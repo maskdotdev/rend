@@ -16,21 +16,21 @@ priv fn export_command(root: str, cwd: str, args: [str]) -> u8
         0
     } catch {
         kiln.base.Invalid { message } => {
-            let found = diagnose(root, cwd, "export", export_named_game(args), message)
-            if kiln.base.among(args, "--json") { std.sys.Stdio.write_out("${diagnose_json(found)}\n") ?? return 2 }
-            std.sys.Stdio.eprintln("rend export: ${diagnose_text(found)}")
+            let found = kiln.build.diagnose(root, cwd, "export", export_named_game(args), message)
+            if kiln.base.among(args, "--json") { std.sys.Stdio.write_out("${kiln.build.diagnose_json(found)}\n") ?? return 2 }
+            std.sys.Stdio.eprintln("rend export: ${kiln.build.diagnose_text(found)}")
             1
         },
-        std.sys.IoError { kind, path } => path_stopped(kind, path),
+        std.sys.IoError { kind, path } => kiln.build.path_stopped(kind, path),
     }
 }
 
 priv fn export_run(root: str, cwd: str, options: ExportOptions)
     needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Random, std.tasks.Tasks } fails { kiln.base.Invalid, std.sys.IoError } {
-    let found = find_game(root, cwd, options.game)?
-    let renderer = renderer_for(root, found)
-    let project = resolve_game(root, found, renderer, true, true)?.project
-    let rows = targets(project, options.player == "portable" || options.player == "sdl")
+    let found = kiln.build.find_game(root, cwd, options.game)?
+    let renderer = kiln.build.renderer_for(root, found)
+    let project = kiln.build.resolve_game(root, found, renderer, true, true)?.project
+    let rows = kiln.build.catalog_targets(project, options.player == "portable" || options.player == "sdl")
     for one in options.targets { if one.name == "online" { let _ = export_player(rows, one)? } }
     let release = "${options.out}/${found.name}/v${options.version}"
     // Compact releases and standalone four-field cartridges stay reproducible.
@@ -41,15 +41,15 @@ priv fn export_run(root: str, cwd: str, options: ExportOptions)
         session = if options.player != "" { kiln.base.among(["session", "portable"], options.player) }
             else if kind != "" { kind == "session" }
             else { kiln.host.exists("${kiln.base.path_resolve(root, found.home)}/session.json") }
-        if session { project = resolve_game(root, found, renderer, false, true)?.project }
+        if session { project = kiln.build.resolve_game(root, found, renderer, false, true)?.project }
     }
-    let job = ExportJob { root: root.clone(), project: project.clone(), source: project, called: called(root, found)?, options: options.clone(), release, bundle: "" }
+    let job = ExportJob { root: root.clone(), project: project.clone(), source: project, called: kiln.build.called(root, found)?, options: options.clone(), release, bundle: "" }
     if options.check {
         if session { export_verify(job)? } else { export_cartridges(job, job.called)? }
         return
     }
     if session {
-        if compact { rows = targets(job.project, options.player == "portable" || options.player == "sdl") }
+        if compact { rows = kiln.build.catalog_targets(job.project, options.player == "portable" || options.player == "sdl") }
         job.options.targets = export_accept(job.project, options, rows)?
         if options.pace > 0 { job.project = export_timed(job.project)? }
         export_report(job)?
@@ -85,7 +85,7 @@ priv fn export_compact(job: ExportJob)
     }
     let bundle = export_scratch(job.root, "game")?
     defer { let _ = try kiln.host.remove(bundle) }
-    let _ = player_ask("${job.root}/rend", ["tools", "wasm"], job.root, player_tools(job.root, "portable")?.env)?
+    let _ = kiln.build.player_ask("${job.root}/rend", ["tools", "wasm"], job.root, kiln.build.player_tools(job.root, "portable")?.env)?
     if std.slice.any(targets, { one => one.player != "light" }) { cart_build(job.root, job.project, bundle, false)? }
     if light { cart_build(job.root, job.project, "$bundle/light", true)? }
     let next = job.clone()
@@ -150,7 +150,7 @@ priv fn export_next(job: ExportJob, target: ExportTarget) -> str {
     "  It plays by itself for ${job.options.pace} seconds and leaves pace.json. Then run ./rend pace ${job.called} --from pace.json --hardware $how\n"
 }
 
-priv fn export_size(value: std.json.Value, name: str) -> str { typed_commas(kiln.base.whole(value, name)) }
+priv fn export_size(value: std.json.Value, name: str) -> str { kiln.build.typed_commas(kiln.base.whole(value, name)) }
 
 /// Whether a release holds sessions or compact cartridges, or nothing yet. A corrupt or mixed folder must fail before
 /// anything opens or replaces a file in it.
@@ -200,13 +200,13 @@ priv fn export_pack(job: ExportJob, target: ExportTarget, kind: str) -> std.json
     kiln.host.make_folder(stage)?
     defer { let _ = try kiln.host.remove(stage) }
     let temp = "$stage/$name"
-    let content = if kind == "session" { content_digest(job.root, job.source)? } else { "" }
+    let content = if kind == "session" { kiln.build.content_digest(job.root, job.source)? } else { "" }
     let pace: Option<std.json.Value> = if job.options.pace > 0 { .Some(export_stopwatch(job.options.pace, content)?) } else { .None }
     let sizes = if kind != "session" { export_cartridge(job, target, stage, temp)? }
         else if target.player == "portable" { export_portable(job, target, pace, stage, temp)? }
         else { export_plain(job.root, job.project, target.name, job.options.version, temp)? }
     // Somebody may have saved a file while this packed. Then the receipt would vouch for another game.
-    if content != "" && content_digest(job.root, job.source)? != content {
+    if content != "" && kiln.build.content_digest(job.root, job.source)? != content {
         fail kiln.base.Invalid { message: "${kiln.base.text(job.source, "title")} changed during the export. Run it again." }
     }
 
@@ -300,9 +300,9 @@ priv fn export_page(root: str, project: std.json.Value, target: str, version: u6
     let online = target == "online"
     let how = std.json.object()
     how.push("online", .Bool { value: online })
-    let source = html_build(root, project, (move how).finish())?
+    let source = kiln.build.html_build(root, project, (move how).finish())?
     let page = kiln.host.read_text(source)?
-    export_need(export_count(page, "<title>") == 1, "The page needs one title")?
+    export_need(kiln.build.html_count(page, "<title>") == 1, "The page needs one title")?
     let stamped = page.replace("<title>", "${export_stamp(project, version)}\n<title>")
     if online {
         kiln.host.make_folder("$temp/files")?
@@ -311,19 +311,19 @@ priv fn export_page(root: str, project: std.json.Value, target: str, version: u6
         kiln.host.write_text("$temp/index.html", stamped)?
     } else { kiln.host.write_text(temp, stamped)? }
 
-    let module = kiln.host.read_bytes("${player_checked(root, project, "web", "")?}/game.wasm")?
+    let module = kiln.host.read_bytes("${kiln.build.player_checked(root, project, "web", "")?}/game.wasm")?
     let files: Vec<ExportFile> = [export_file("game.wasm", module)]
     let art: Vec<u8> = []
-    let packed = art_build(root, project)?
+    let packed = kiln.build.art_build(root, project)?
     if packed != "" {
         let bytes = kiln.host.read_bytes(packed)?
-        art = packet_prefix(bytes)?
+        art = kiln.build.packet_prefix(bytes)?
         let small = kiln.base.truthy(kiln.base.field(kiln.base.field(project, "presentation"), "quads"))
-        files.push(export_file("game.rpk", if small { pages_lighter(pages_open(root)?, bytes, true)? } else { bytes }))
+        files.push(export_file("game.rpk", if small { kiln.build.pages_lighter(kiln.build.pages_open(root)?, bytes, true)? } else { bytes }))
     }
     let opened = export_open(project, target, version, temp, "")?
     let sizes = opened.sizes
-    if online && library_of(project) { export_library_source(root, project, opened.library)? }
+    if online && kiln.build.library_of(project) { export_library_source(root, project, opened.library)? }
     export_need(export_same(kiln.base.field(sizes, "files"), export_files(files)), "$target changed the game files during packaging")?
     if !online || !kiln.base.truthy(kiln.base.field(project, "pictures")) { return sizes }
     let more = std.json.object()
@@ -341,7 +341,7 @@ priv fn export_request(root: str, cwd: str, op: str, args: [str]) -> str
     let mac = args.len() > 0 && args[0] == "macos" && op == "page-export"
     if args.len() < 3 || args.len() > 5 || !mac && export_arches(args[0]) != ["wasm32"] { fail kiln.base.Invalid { message: "$op needs a target, a version and a file" } }
     let version = export_whole(args[1], 99999999) ?? fail kiln.base.Invalid { message: "Expected a version" }
-    let project = player_settings()?
+    let project = kiln.build.player_settings()?
     let file = kiln.base.path_resolve(cwd, args[2])
     if op == "page-export" { return export_plain(root, project, args[0], version, file)?.encode() }
     let parts = export_open(project, args[0], version, file, if args.len() > 3 { args[3].clone() } else { "" })?

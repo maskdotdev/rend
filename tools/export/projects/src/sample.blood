@@ -93,9 +93,9 @@ priv fn sample_press(kit: SampleKit, mut run: SampleRun) -> kiln.base.Press fail
     if run.tick >= run.tape.length.to_u64() { return press }
     if run.player >= SAMPLE_SIMPLE && runs_call(kit.module, mut run.seat.machine, "rend_press", kit.press,
         [run.player, run.tape.seed.to_u64(), run.tick, kit.keys, kit.width, kit.height, run.pressed, 3])? & 0xffff_ffff != 0 {
-        press.keys = module_word(run.seat.machine.memory, run.pressed, 0).to_u32()
-        press.x = module_word(run.seat.machine.memory, run.pressed, 1).to_u32()
-        press.y = module_word(run.seat.machine.memory, run.pressed, 2).to_u32()
+        press.keys = kiln.build.module_word(run.seat.machine.memory, run.pressed, 0).to_u32()
+        press.x = kiln.build.module_word(run.seat.machine.memory, run.pressed, 1).to_u32()
+        press.y = kiln.build.module_word(run.seat.machine.memory, run.pressed, 2).to_u32()
         return press
     }
     let .Some(own) = run.own else { fail kiln.base.Invalid { message: "Unknown player ${run.player}" } }
@@ -224,19 +224,19 @@ priv fn sample_kit(root: str, given: std.json.Value) -> (SampleKit, str)
     needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock, std.sys.Stdio } fails { kiln.base.Invalid } {
     // The build of ./rend replay has the same settings, so both share it.
     let project = kiln.base.without(given, ["measure", "nativeOnly", "paintReason", "proofTape"])
-    let bytes = kiln.host.read_bytes("${player_checked(root, project, "web", "press")?}/game.wasm")?
+    let bytes = kiln.host.read_bytes("${kiln.build.player_checked(root, project, "web", "press")?}/game.wasm")?
     let reason = ""
     let art = try { picture_art(root, project)? } catch {
         kiln.base.Invalid { message } => { reason = "Its art could not be made, so nothing was drawn. ${message.split("\n")[0]}"; [] }
     }
     let m = kiln.wasm.read(bytes)?
-    let format = tape_format(project)
+    let format = kiln.build.tape_format(project)
     let pictures = kiln.base.field(project, "pictures")
     let kit = SampleKit {
         root: root.clone(), names: kiln.base.keys(kiln.base.field(project, "metrics")), magic: format.magics.clone(), format, visual: reason == "",
-        pixels: core_empty(kiln.base.field(project, "presentation")), keys: kiln.base.whole(project, "keys"), width: kiln.base.whole(project, "width"),
+        pixels: kiln.build.core_empty(kiln.base.field(project, "presentation")), keys: kiln.base.whole(project, "keys"), width: kiln.base.whole(project, "width"),
         height: kiln.base.whole(project, "height"), places: kiln.base.whole(pictures, "places"), kind: kiln.base.whole(pictures, "kind").to_u32(),
-        press: module_export(m, "rend_press")?, agent: module_export(m, "rend_agent")?, module: move m, bytes: move bytes, art: move art, project: move project,
+        press: kiln.build.module_export(m, "rend_press")?, agent: kiln.build.module_export(m, "rend_agent")?, module: move m, bytes: move bytes, art: move art, project: move project,
     }
     (kit, reason)
 }
@@ -244,7 +244,7 @@ priv fn sample_kit(root: str, given: std.json.Value) -> (SampleKit, str)
 priv fn sample_desk(kit: SampleKit) -> SampleDesk needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock, std.sys.Stdio } {
     let meter = kiln.art.flash_new(kit.width, kit.height)
     // Untyped rules can play in machine code, which makes their finished pictures much sooner than the module.
-    let native = kit.pixels && !kiln.base.flag(kit.project, "typed") && core_empty(kiln.base.field(kit.project, "messages"))
+    let native = kit.pixels && !kiln.base.flag(kit.project, "typed") && kiln.build.core_empty(kiln.base.field(kit.project, "messages"))
     let desk = SampleDesk { easel: easel_meter(kit.root, kit.project, kiln.art.flash_xs(meter), kiln.art.flash_ys(meter)), native }
     if !kit.pixels {
         let opened = try { desk.easel.open()? }

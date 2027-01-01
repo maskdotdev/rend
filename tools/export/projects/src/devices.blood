@@ -111,8 +111,8 @@ priv fn devices_games(root: str, cwd: str, asked: [str]) -> Vec<(std.json.Value,
     let found = share_games(root, cwd, asked)?
     let out: Vec<(std.json.Value, str)> = []
     for one in found {
-        let game = Found { name: one.name.clone(), home: one.home.clone() }
-        out.push((resolve_game(root, game, renderer_for(root, game), false, true)?.project.clone(), called(root, game)?))
+        let game = kiln.build.Found { name: one.name.clone(), home: one.home.clone() }
+        out.push((kiln.build.resolve_game(root, game, kiln.build.renderer_for(root, game), false, true)?.project.clone(), kiln.build.called(root, game)?))
     }
     out
 }
@@ -132,7 +132,7 @@ priv fn devices_entry(job: DeviceJob, draw: [u32], device: str, found: CourseFou
             else { "--ticks ${std.num.max(COURSE_REPORT, tick)}${if usual { "" } else { " --draw ${std.text.join(numbers, ",")}" }}" }
         entry.leg = course_leg(job.made, place.leg)
         entry.command = "./rend devices ${job.called} --on $device $again"
-        if first.is_some() { entry.keys = key_names(job.project, place.keys); entry.place = .Some(place) }
+        if first.is_some() { entry.keys = kiln.build.key_names(job.project, place.keys); entry.place = .Some(place) }
     }
     entry.differs = .Some(parting)
     entry
@@ -334,7 +334,7 @@ priv fn devices_command(root: str, cwd: str, args: [str]) -> (str, u8)
     let code: u8 = if devices_passed(results, broken.len(), !asked.games.is_empty()) { 0 } else { 1 }
     // The digest is taken again, so that an edit during the run cannot lend its name to the old game. An edit may also end the build.
     for job in mut jobs {
-        let same = match try { content_digest(root, job.game)? } { .Ok(now) => now == job.content, .Err(_) => false }
+        let same = match try { kiln.build.content_digest(root, job.game)? } { .Ok(now) => now == job.content, .Err(_) => false }
         if !same { job.content = "" }
     }
     // Several games play a course of the same length. Recordings have their own.

@@ -9,13 +9,13 @@ priv const ALBUM_STILL: str = "(p => p.unsharp === 0 && p.coming === 0 ? 'still'
 priv const ALBUM_STAMP: str = "document.getElementById('art@')"
 
 priv fn album_game(root: str, options: str = "{}", memory: u64 = 0, blocks: bool = false) -> PieceGame needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { kiln.base.Invalid } {
-    let project = resolve_game(root, Found { name: "album", home: ALBUM.clone() }, .None, false, true)?.project.clone()
+    let project = kiln.build.resolve_game(root, kiln.build.Found { name: "album", home: ALBUM.clone() }, .None, false, true)?.project.clone()
     if memory != 0 { project = kiln.base.with_field(project, "library", kiln.base.with_field(kiln.base.field(project, "library"), "memoryMiB", std.json.Value.from_u64(memory))) }
     if blocks { project = kiln.base.with_field(project, "library", kiln.base.with_field(kiln.base.field(project, "library"), "blocks", .Bool { value: true })) }
-    let url = html_build(root, project, std.json.Value.parse(options) ?? .Null)?
-    let dir = player_checked(root, project, "web", "press")?
+    let url = kiln.build.html_build(root, project, std.json.Value.parse(options) ?? .Null)?
+    let dir = kiln.build.player_checked(root, project, "web", "press")?
     let bytes = kiln.host.read_bytes("$dir/game.wasm")?
-    PieceGame { project: html_sized(project, dir)?, module: kiln.wasm.read(bytes)?, bytes, url }
+    PieceGame { project: kiln.build.html_sized(project, dir)?, module: kiln.wasm.read(bytes)?, bytes, url }
 }
 
 priv fn album_rest(mut c: kiln.host.Chrome, tab: str, what: str) needs { std.sys.Process, std.sys.Clock } fails { kiln.base.Invalid } {
@@ -139,7 +139,7 @@ priv fn album_all(root: str, mut c: kiln.host.Chrome) needs { std.sys.Fs, std.sy
 }
 
 /// Which picture of the page has this name, or one that no page has.
-priv fn album_place(all: [LibraryPicture], name: str) -> u64 {
+priv fn album_place(all: [kiln.build.LibraryPicture], name: str) -> u64 {
     for i in 0..all.len() { if all[i].name == name { return i } }
     all.len()
 }
@@ -149,7 +149,7 @@ priv fn album_fail(root: str, mut c: kiln.host.Chrome) needs { std.sys.Fs, std.s
     let g = album_game(root)?
     let tab = kiln.fixtures.visit(mut c, "file://${g.url}?seed=5&test", PIECES_WIDE, true)?
     let project = g.project.clone()
-    let all = library_pictures(root, project)?
+    let all = kiln.build.library_pictures(root, project)?
     all.sort_by_key(|one| one.id)
     let hurt = [ALBUM_STAMP.replace("@", "${album_place(all, "stamps/plain_$name")}") for name in ["08", "09", "11"]]
     let _ = c.ask(tab, "window.whole = [${std.text.join(hurt, ",")}].map(e => e.textContent); ${hurt[0]}.textContent = ''; ${hurt[1]}.textContent = 'AAAA'; ${hurt[2]}.textContent = ${ALBUM_STAMP.replace("@", "${album_place(all, "covers/book-1")}")}.textContent")?

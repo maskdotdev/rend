@@ -28,29 +28,29 @@ priv fn pieces_made(root: str, dir: str, kind: str, project: std.json.Value, ope
 
 /// tests/pixels/pieces.m for this game.
 priv fn pieces_mac_made(root: str, dir: str, plain: std.json.Value, options: str = "{}", other: str = "") needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { kiln.base.Invalid } {
-    let own = player_checked(root, plain, "native", "")?
-    let project = html_sized(plain, own)?
-    let painter = if player_pieces(project) { kiln.base.path_folder(kernel_built(root, kernel_pieces(root, project, "native")?)?) } else { "" }
+    let own = kiln.build.player_checked(root, plain, "native", "")?
+    let project = kiln.build.html_sized(plain, own)?
+    let painter = if kiln.build.player_pieces(project) { kiln.base.path_folder(kiln.build.kernel_built(root, kiln.build.kernel_pieces(root, project, "native")?)?) } else { "" }
     let blocks = kiln.base.truthy(kiln.base.field(kiln.base.field(project, "library"), "blocks"))
-    let opener = if other != "" { other.clone() } else if library_of(project) { kiln.base.path_folder(kernel_built(root, kernel_opener(root, "native", blocks)?)?) } else { "" }
+    let opener = if other != "" { other.clone() } else if kiln.build.library_of(project) { kiln.base.path_folder(kiln.build.kernel_built(root, kiln.build.kernel_opener(root, "native", blocks)?)?) } else { "" }
     kiln.host.make_folder(dir)?
-    let art = packet_prefix(kiln.host.read_bytes(art_build(root, project)?)?)?
-    let files = packet_files(root, kiln.base.with_field(project, "presentation", kiln.base.with_field(kiln.base.field(project, "presentation"), "atlas", .Null)), "")?
-    kiln.host.write_text("$dir/project.h", app_header(project)?)?
-    let shaders = app_shaders(art, files)?
-    let library = app_quads(root, shaders.0, shaders.1, dir, app_compiler(root)?)?
+    let art = kiln.build.packet_prefix(kiln.host.read_bytes(kiln.build.art_build(root, project)?)?)?
+    let files = kiln.build.packet_files(root, kiln.base.with_field(project, "presentation", kiln.base.with_field(kiln.base.field(project, "presentation"), "atlas", .Null)), "")?
+    kiln.host.write_text("$dir/project.h", kiln.build.app_header(project)?)?
+    let shaders = kiln.build.app_shaders(art, files)?
+    let library = kiln.build.app_quads(root, shaders.0, shaders.1, dir, kiln.build.app_compiler(root)?)?
     kiln.host.publish("$dir/art", art)?
     // A program without a bundle has its resources beside it.
-    if painter != "" { kiln.host.publish("$dir/pieces.bin", pieces_packed(root, project)?)? }
-    if opener != "" { kiln.host.publish("$dir/library.bin", library_packed(root, project)?)? }
-    let ask = app_asked(project, std.json.Value.parse(options) ?? .Null, true)?
+    if painter != "" { kiln.host.publish("$dir/pieces.bin", kiln.build.pieces_packed(root, project)?)? }
+    if opener != "" { kiln.host.publish("$dir/library.bin", kiln.build.library_packed(root, project)?)? }
+    let ask = kiln.build.app_asked(project, std.json.Value.parse(options) ?? .Null, true)?
     let args: Vec<str> = ["$root/tests/pixels/pieces.m"]
-    let flags = app_flags(root, project, ask, dir, own, painter, opener, "$dir/pieces", library)
+    let flags = kiln.build.app_flags(root, project, ask, dir, own, painter, opener, "$dir/pieces", library)
     for i in 1..flags.len() { if !flags[i].ends_with("/pixels.m") && !flags[i].ends_with("/pixel_devices.m") { args.push(flags[i].clone()) } }
     if painter != "" { args.push("-DREND_PIECES_WATCHED=1") }
     let words: Vec<str> = ["clang"]
     words.append_cloned(args)
-    let _ = app_run("xcrun", words, root)?
+    let _ = kiln.build.app_run("xcrun", words, root)?
 }
 
 /// Plays these steps in one run: the keys, for how many ticks, the milliseconds between two of them, and what to wait for.
@@ -62,7 +62,7 @@ priv fn pieces_mac_play(root: str, dir: str, kind: str, steps: [(u32, u64, u64, 
     // Metal's own checks stop the program at any wrong call.
     let args: Vec<str> = ["MTL_DEBUG_LAYER=1", "REND_PREVIEW=$dir", "$dir/pieces", if kind == "metal" { "$dir/art" } else { "$dir/bundle/game/" }, hole.clone()]
     for i in 0..steps.len() { for word in ["${steps[i].0}", "${steps[i].1}", "${steps[i].2}", steps[i].3.clone(), "$dir/$i"] { args.push(word.clone()) } }
-    let said = app_run("/usr/bin/env", args, root)?.split("\n")
+    let said = kiln.build.app_run("/usr/bin/env", args, root)?.split("\n")
     if said.len() != steps.len() { fail kiln.base.Invalid { message: "The player told of ${said.len()} steps and not of ${steps.len()}" } }
     let out: Vec<PieceTold> = []
     for i in 0..steps.len() {

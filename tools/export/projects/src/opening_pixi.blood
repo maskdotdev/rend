@@ -154,12 +154,12 @@ priv fn opening_captured(mut c: kiln.host.Chrome, file: str) -> Vec<OpeningArt> 
     out
 }
 
-priv fn opening_tag(id: str, bytes: [u8]) -> str { "<script type=\"application/octet-stream\" id=\"$id\">${html_pack(bytes)}</script>\n" }
+priv fn opening_tag(id: str, bytes: [u8]) -> str { "<script type=\"application/octet-stream\" id=\"$id\">${kiln.build.html_pack(bytes)}</script>\n" }
 
 /// The library without its map and safe inside a script element.
 priv fn opening_library(text: str) -> str {
-    let from = export_find(text, "//# sourceMappingURL", 0)
-    "${text[..from]}${text[export_find(text, "\n", from)..]}".replace("</script", "<\\/script")
+    let from = kiln.build.html_find(text, "//# sourceMappingURL", 0)
+    "${text[..from]}${text[kiln.build.html_find(text, "\n", from)..]}".replace("</script", "<\\/script")
 }
 
 priv fn opening_pixi(cwd: str, args: [str]) needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { kiln.base.Invalid } {

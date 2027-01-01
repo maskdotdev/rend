@@ -44,31 +44,31 @@ priv fn server_command(root: str, cwd: str, operation: str, args: [str]) -> u8
         // Older sessions left the name out. A single installed host can
         // verify the running game's identity before it accepts the stop.
         if asked == "" {
-            for candidate in discover(root)? {
-                if !art_plain(root, "examples/$candidate/host/package.blood") { continue }
+            for candidate in kiln.build.discover(root)? {
+                if !kiln.build.art_plain(root, "examples/$candidate/host/package.blood") { continue }
                 if asked != "" { fail kiln.base.Invalid { message: "Name the running game with ./rend dev GAME --server --stop." } }
                 asked = candidate.clone()
             }
         }
     }
     if asked == "" { fail kiln.base.Invalid { message: "Name the game with ./rend $operation GAME --server." } }
-    let game = find_game(root, cwd, asked)?
-    let project = resolve_game(root, game, renderer_for(root, game), false, true)?.project
+    let game = kiln.build.find_game(root, cwd, asked)?
+    let project = kiln.build.resolve_game(root, game, kiln.build.renderer_for(root, game), false, true)?.project
     let server = kiln.base.field(project, "server")
     if !server.is_object() {
-        fail kiln.base.Invalid { message: "${kiln.base.text(project, "title")} has no development server.\nTry ./rend dev ${called(root, game)?}" }
+        fail kiln.base.Invalid { message: "${kiln.base.text(project, "title")} has no development server.\nTry ./rend dev ${kiln.build.called(root, game)?}" }
     }
     if kiln.base.among(rest, "--duo") && kiln.base.field(server, "seats").len() != 2 { fail kiln.base.Invalid { message: "--duo needs a two-seat server" } }
     let home = "${game.home}/host"
-    if path_outside(home) || home.starts_with("/") || !art_plain(root, "$home/package.blood") {
+    if kiln.build.path_outside(home) || home.starts_with("/") || !kiln.build.art_plain(root, "$home/package.blood") {
         fail kiln.base.Invalid { message: "A development server must belong to this checkout, without links." }
     }
-    let package = path_first_name(kiln.host.read_text("$root/$home/package.blood")?) ?? fail kiln.base.Invalid { message: "$home/package.blood needs a name" }
-    if !path_valid_name(package) { fail kiln.base.Invalid { message: "Invalid development host name in $home/package.blood" } }
+    let package = kiln.build.path_first_name(kiln.host.read_text("$root/$home/package.blood")?) ?? fail kiln.base.Invalid { message: "$home/package.blood needs a name" }
+    if !kiln.build.path_valid_name(package) { fail kiln.base.Invalid { message: "Invalid development host name in $home/package.blood" } }
     let packages = kiln.host.code_homes(root)?
     packages.push(home.clone())
-    let files = kernel_packages(root, packages)?
-    let exe = kernel_built(root, Kernel { home: "${game.name}/host", title: "${game.name} development host", files,
+    let files = kiln.build.kernel_packages(root, packages)?
+    let exe = kiln.build.kernel_built(root, kiln.build.Kernel { home: "${game.name}/host", title: "${game.name} development host", files,
         entry: "$package.main", target: "program", args: [], output: "preview" })?
     let cmd = std.sys.command(exe)
     for arg in [root.clone(), project.encode(), operation.clone()] { std.sys.arg(mut cmd, arg) }

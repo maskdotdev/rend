@@ -9,11 +9,11 @@ priv const PICTURE_FULL: u64 = 256 // the world after a tick. Less is on the way
 
 /// What a module needs to draw: its own artwork, a background in pixels, and where the picture or the list of a frame goes.
 priv struct PictureView {
-    art: ModulePart, wall: ModulePart, screen: ModulePart, draw: u64,
+    art: kiln.build.ModulePart, wall: kiln.build.ModulePart, screen: kiln.build.ModulePart, draw: u64,
     /// The size that the function gets, whether a frame can be shorter than its memory, and whether outlines are left out.
     size: u64, list: bool, plain: bool,
     /// Where the game writes what a painter needs, in a game with painted pieces.
-    order: ModulePart,
+    order: kiln.build.ModulePart,
 }
 
 /// How close the pictures of one moment are. With `between` above 1 there are as many for each tick, as a fast display would
@@ -49,19 +49,19 @@ priv fn picture_refused(why: u64) -> str {
     }
 }
 
-priv fn picture_room(m: kiln.wasm.Module, mut machine: kiln.wasm.Machine, words: u64) -> ModulePart fails { kiln.base.Invalid } {
+priv fn picture_room(m: kiln.wasm.Module, mut machine: kiln.wasm.Machine, words: u64) -> kiln.build.ModulePart fails { kiln.base.Invalid } {
     let at = kiln.wasm.call(m, mut machine, "blood_alloc", [std.num.max(words, 1) * 4, 16])? & 0xffff_ffff
     if at == 0 || at % 16 != 0 || at + 4 * words > machine.memory.len() { fail kiln.base.Invalid { message: "game.wasm could not allocate its buffers" } }
-    ModulePart { at, words }
+    kiln.build.ModulePart { at, words }
 }
 
 /// The artwork that a game reads itself, or nothing. Every other picture belongs to its presentation.
 priv fn picture_art(root: str, project: std.json.Value) -> Vec<u8>
     needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { kiln.base.Invalid } {
     if !kiln.base.truthy(kiln.base.field(project, "art")) { return [] }
-    let packed = kiln.host.read_bytes(art_build(root, project)?)?
+    let packed = kiln.host.read_bytes(kiln.build.art_build(root, project)?)?
     if packed.len() < 4 { fail kiln.base.invalid("Invalid game artwork size") }
-    let own = try { std.compress.deflate.inflate_zlib(packed[4..], std.compress.deflate.Options { max_out: PACKET_LIMIT })? } catch {
+    let own = try { std.compress.deflate.inflate_zlib(packed[4..], std.compress.deflate.Options { max_out: kiln.build.PACKET_LIMIT })? } catch {
         _ => fail kiln.base.invalid("The game's own artwork is damaged"),
     }
     if own.len() % 4 != 0 { fail kiln.base.Invalid { message: "The artwork must contain whole words." } }
@@ -94,13 +94,13 @@ priv fn picture_view(m: kiln.wasm.Module, mut seat: RunsSeat, project: std.json.
         fail kiln.base.Invalid { message: "Wasm refused rend_prepare" }
     }
     let size = kiln.base.field(project, "frameSpan").as_u64()
-    let order = ModulePart { at: 0, words: 0 }
-    if player_pieces(project) && kiln.wasm.function(m, "rend_order").is_some() {
+    let order = kiln.build.ModulePart { at: 0, words: 0 }
+    if kiln.build.player_pieces(project) && kiln.wasm.function(m, "rend_order").is_some() {
         let size = kiln.wasm.call(m, mut seat.machine, "rend_order_size", [])?
         order = picture_room(m, mut seat.machine, size / 4)?
         std.slice.fill(mut seat.machine.memory[order.at..order.at + 4 * order.words], 0)
     }
-    PictureView { order, art: sprites, wall, screen, draw: module_export(m, "rend_draw")?, size: size ?? pixels, list: size.is_some(),
+    PictureView { order, art: sprites, wall, screen, draw: kiln.build.module_export(m, "rend_draw")?, size: size ?? pixels, list: size.is_some(),
         plain: kiln.base.field(kiln.base.field(project, "presentation"), "outlines").as_bool() == .Some(false) }
 }
 
@@ -131,11 +131,11 @@ priv fn picture_drawn(m: kiln.wasm.Module, mut seat: RunsSeat, v: PictureView, a
         v.art.at, v.art.words, v.wall.at, v.wall.words, alpha, v.screen.at, v.size, r.answer.at, RUNS_ANSWER])?
     let memory = seat.machine.memory.view_of()
     if drawn != 1 {
-        let why = if v.list { module_word(memory, v.screen.at, 2) } else { 0 }
+        let why = if v.list { kiln.build.module_word(memory, v.screen.at, 2) } else { 0 }
         // Rules from before a game had detail refuse the bits of a choice.
         fail kiln.base.Invalid { message: if why == 0 && alpha > PICTURE_FULL { "This build offers no detail or calm. Leave out --detail and --calm to show it" } else { picture_refused(why) } }
     }
-    let used = if v.list { module_used(memory, v.screen) } else { v.screen.words }
+    let used = if v.list { kiln.build.module_used(memory, v.screen) } else { v.screen.words }
     if used > v.screen.words { fail kiln.base.Invalid { message: "Invalid packet count" } }
     if v.plain && picture_outlined(memory[v.screen.at..v.screen.at + 4 * used]) {
         fail kiln.base.Invalid { message: "World.draw gave a sprite an outline. Take outlines out of presentation to show it." }
@@ -147,9 +147,9 @@ priv fn picture_drawn(m: kiln.wasm.Module, mut seat: RunsSeat, v: PictureView, a
 
 /// Whether a sprite of a list has an outline, which a game can leave out of its shaders.
 priv fn picture_outlined(list: [u8]) -> bool {
-    for i in 0..module_word(list, 0, 32) {
+    for i in 0..kiln.build.module_word(list, 0, 32) {
         let at = 40 + 8 * i
-        if module_word(list, 0, at + 7) & 255 == 1 && module_word(list, 0, at + 6) >> 10 & 1023 != 0 { return true }
+        if kiln.build.module_word(list, 0, at + 7) & 255 == 1 && kiln.build.module_word(list, 0, at + 6) >> 10 & 1023 != 0 { return true }
     }
     false
 }
@@ -167,7 +167,7 @@ priv fn picture_next(m: kiln.wasm.Module, mut reel: PictureReel, tape: kiln.base
     let goal = moments[reel.next]
     while reel.tick < goal { picture_step(m, mut reel, tape)? }
     let tick = reel.tick
-    let whole = pace.between > 1 && (tick == 0 || module_word(reel.seat.machine.memory, reel.seat.room.answer.at, 0) & PICTURE_SMOOTH == 0)
+    let whole = pace.between > 1 && (tick == 0 || kiln.build.module_word(reel.seat.machine.memory, reel.seat.room.answer.at, 0) & PICTURE_SMOOTH == 0)
     if picture_alpha(tick, reel.part, whole, pace) is .Some(alpha) {
         reel.part += 1
         return .Some(PictureShot { tick, part: reel.part, whole, press: .None, frame: picture_frame(m, mut reel, alpha | pace.look) })
@@ -185,6 +185,6 @@ priv fn picture_end(m: kiln.wasm.Module, mut reel: PictureReel, tape: kiln.base.
     let hash = runs_hash(reel.seat)
     if hash != tape.final_hash { fail kiln.base.Invalid { message: PICTURE_DIVERGED } }
     if reel.trouble != "" { fail kiln.base.Invalid { message: reel.trouble.clone() } }
-    let flags = module_word(reel.seat.machine.memory, reel.seat.room.answer.at, 0).to_u32()
+    let flags = kiln.build.module_word(reel.seat.machine.memory, reel.seat.room.answer.at, 0).to_u32()
     PictureEnd { outcome: runs_outcome(m, mut reel.seat)?, metrics: runs_observe(m, mut reel.seat)?, hash, flags }
 }

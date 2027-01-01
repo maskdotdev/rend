@@ -9,13 +9,13 @@ pub struct Witness { m: kiln.wasm.Module, agent: u64, seat: RunsSeat, build: str
 /// The rules of a game as they are now, in a folder or by name.
 pub fn witness(root: str, game: str) -> Witness
     needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { kiln.base.Invalid } {
-    let found = find_game(root, root, game)?
-    let project = resolve_game(root, found, renderer_for(root, found), false, true)?.project.clone()
-    let folder = player_checked(root, project, "web", "press")?
+    let found = kiln.build.find_game(root, root, game)?
+    let project = kiln.build.resolve_game(root, found, kiln.build.renderer_for(root, found), false, true)?.project.clone()
+    let folder = kiln.build.player_checked(root, project, "web", "press")?
     let bytes = kiln.host.read_bytes("$folder/game.wasm")?
     let m = kiln.wasm.read(bytes)?
-    let seat = runs_seat(m, bytes, html_sized(project, folder)?, [])?
-    Witness { agent: module_export(m, "rend_agent")?, m, seat, build: runs_last(folder) }
+    let seat = runs_seat(m, bytes, kiln.build.html_sized(project, folder)?, [])?
+    Witness { agent: kiln.build.module_export(m, "rend_agent")?, m, seat, build: runs_last(folder) }
 }
 
 /// The name of the build, which stands for these rules in a page and in the runs that it sends.
@@ -60,12 +60,12 @@ pub struct Reeled { pub pieces: Vec<Vec<u8>>, pub worlds: Vec<Vec<u32>> }
 /// Plays these ticks in the module of a page and has it write the pieces.
 pub fn witness_reel(root: str, game: str, seed: u32, moves: [Moved]) -> Reeled
     needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { kiln.base.Invalid } {
-    let found = find_game(root, root, game)?
-    let project = resolve_game(root, found, renderer_for(root, found), false, true)?.project.clone()
-    let folder = player_checked(root, project, "web", "")?
+    let found = kiln.build.find_game(root, root, game)?
+    let project = kiln.build.resolve_game(root, found, kiln.build.renderer_for(root, found), false, true)?.project.clone()
+    let folder = kiln.build.player_checked(root, project, "web", "")?
     let bytes = kiln.host.read_bytes("$folder/game.wasm")?
     let m = kiln.wasm.read(bytes)?
-    let w = Witness { agent: 0, m, seat: runs_seat(m, bytes, html_sized(project, folder)?, [], false)?, build: "" }
+    let w = Witness { agent: 0, m, seat: runs_seat(m, bytes, kiln.build.html_sized(project, folder)?, [], false)?, build: "" }
     let size = witness_asks(mut w, "rend_reel_size", [])?
     let (reel, news) = (picture_room(w.m, mut w.seat.machine, size)?, picture_room(w.m, mut w.seat.machine, kiln.base.whole(project, "history"))?)
     w.open(seed, 0)?
@@ -90,10 +90,10 @@ pub fn witness_reel(root: str, game: str, seed: u32, moves: [Moved]) -> Reeled
 priv fn joined_u64(first: [u64], more: [u64]) -> Vec<u64> { let all = first.to_vec(); for one in more { all.push(one) }; all }
 
 priv fn witness_asks(mut w: Witness, name: str, given: [u64]) -> u64 fails { kiln.base.Invalid } {
-    runs_call(w.m, mut w.seat.machine, name, module_export(w.m, name)?, given)? & 0xffff_ffff
+    runs_call(w.m, mut w.seat.machine, name, kiln.build.module_export(w.m, name)?, given)? & 0xffff_ffff
 }
 
-priv fn witness_cut(mut w: Witness, reel: ModulePart) -> Vec<u8> fails { kiln.base.Invalid } {
+priv fn witness_cut(mut w: Witness, reel: kiln.build.ModulePart) -> Vec<u8> fails { kiln.base.Invalid } {
     let r = w.seat.room
     let words = witness_asks(mut w, "rend_reel_cut", [r.world.at, r.world.words, reel.at, reel.words])?
     w.seat.machine.memory[reel.at..reel.at + 4 * words].to_vec()

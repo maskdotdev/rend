@@ -33,18 +33,18 @@ priv struct DevParty {
 }
 
 /// Reads who plays and how bad their line is, and finds the room of the game.
-priv fn dev_party(root: str, cwd: str, game: Found, typed: str, given: kiln.base.Given) -> DevParty needs { std.sys.Fs, std.sys.Env } fails { kiln.base.Invalid } {
+priv fn dev_party(root: str, cwd: str, game: kiln.build.Found, typed: str, given: kiln.base.Given) -> DevParty needs { std.sys.Fs, std.sys.Env } fails { kiln.base.Invalid } {
     let text = given.values.lookup("--players") ?? return DevParty {}
     let p = DevParty { players: play_whole(text, "players", 1, 16)? }
     if given.values.lookup("--delay") is .Some(value) { p.delay = room_number_given(value, "delay")? }
     if given.values.lookup("--uneven") is .Some(value) { p.uneven = room_number_given(value, "uneven")? }
     if given.values.lookup("--loss") is .Some(value) { p.loss = room_share(value)? }
-    let project = resolve_game(root, game, renderer_for(root, game), false, true)?.project.clone()
+    let project = kiln.build.resolve_game(root, game, kiln.build.renderer_for(root, game), false, true)?.project.clone()
     let room = kiln.base.field(project, "room")
-    if core_empty(room) { fail kiln.base.Invalid { message: "$typed joins no room. Its export.json needs \"room\", the folder of one. See docs/rooms.md" } }
+    if kiln.build.core_empty(room) { fail kiln.base.Invalid { message: "$typed joins no room. Its export.json needs \"room\", the folder of one. See docs/rooms.md" } }
     let own = kiln.base.text(room, "home")
     p.name = kiln.base.text(room, "name")
-    let settings = room_read(root, own, p.name)?
+    let settings = kiln.build.room_read(root, own, p.name)?
     dev_seats(mut p, given, cwd, settings.title, settings.seats)?
     let home = std.path.parent(own) ?? ""
     p.asked = if home == game.home { typed.clone() } else { "./$home" }
@@ -346,7 +346,7 @@ priv fn dev_windows(s: Dev, mut run: DevRun) needs { std.sys.Fs, std.sys.Env, st
 
 /// Opens an address in the browser of whoever sits here. A computer without one still has the address.
 priv fn dev_browser(mut run: DevRun, address: str) needs { std.sys.Process, std.sys.Stdio } {
-    let command = std.sys.command(if player_mac() { "open" } else { "xdg-open" })
+    let command = std.sys.command(if kiln.build.player_mac() { "open" } else { "xdg-open" })
     std.sys.arg(mut command, address)
     dev_spawn(mut run, .Browser, DevRevision {}, command, "") catch { kiln.base.Invalid { .. } => std.sys.Stdio.eprintln("Open this address in a browser") }
 }

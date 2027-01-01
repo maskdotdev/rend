@@ -107,26 +107,26 @@ test "export: a session names its second Mac player" {
 test "a page's bytes are read back only as an export writes them" {
     let data = kiln.fixtures.noise(4099)
     for n in [1u64, 2, 3, 4, 5, 6, 7, 255, 4096, 4099] {
-        let back = html_unembed(html_embed(data[0..n])) ?? []
+        let back = kiln.build.html_unembed(kiln.build.html_embed(data[0..n])) ?? []
         assert back.len() >= n && back.len() < n + 6 && back[0..n] == data[0..n]
         for i in n..back.len() { assert back[i] == 0 }
     }
-    let text = html_embed(data)
-    for wrong in ["$text ", " $text", "$text$text ", "é", "<b>", "\u{0}"] { assert html_unembed(wrong) != .Some(data.clone()) }
-    for wrong in ["\u{0}", "\u{7f}", "\u{10000}", "abc"] { assert html_unembed(wrong).is_none() }
+    let text = kiln.build.html_embed(data)
+    for wrong in ["$text ", " $text", "$text$text ", "é", "<b>", "\u{0}"] { assert kiln.build.html_unembed(wrong) != .Some(data.clone()) }
+    for wrong in ["\u{0}", "\u{7f}", "\u{10000}", "abc"] { assert kiln.build.html_unembed(wrong).is_none() }
 }
 
-priv fn export_scanned(page: str) -> str { std.text.join(["${one.tag}${page[one.from..one.to]}" for one in export_elements(page)], "|") }
+priv fn export_scanned(page: str) -> str { std.text.join(["${one.tag}${page[one.from..one.to]}" for one in kiln.build.html_elements(page)], "|") }
 
 test "only scripts without a tag in them count as elements" {
     assert export_scanned("") == ""
     assert export_scanned("<script id=\"a\">one</script><script>two</script><script id=\"b\"></script>") == "<script id=\"a\">one|<script id=\"b\">"
     assert export_scanned("<script id=\"a\">if(x<2)</script><script id=\"b\">two</script>") == "<script id=\"b\">two"
     for cut in ["<script id=\"a\">one", "<script id=\"a\"", "<script id=\"a\">one</scrip"] { assert export_scanned(cut) == "" }
-    assert export_has("<script id=\"bundle\">", "id=\"bundle\"")
-    assert !export_has("<script data_id=\"bundle\">", "id=\"bundle\"")
-    assert export_number("<a 12>", "<a ", ">") == .Some(12)
-    for wrong in ["<a 012>", "<a 1x>", "<a >", "<a -1>", "<b 12>", "<a 99999999999999999999>"] { assert export_number(wrong, "<a ", ">").is_none() }
+    assert kiln.build.html_has("<script id=\"bundle\">", "id=\"bundle\"")
+    assert !kiln.build.html_has("<script data_id=\"bundle\">", "id=\"bundle\"")
+    assert kiln.build.html_number("<a 12>", "<a ", ">") == .Some(12)
+    for wrong in ["<a 012>", "<a 1x>", "<a >", "<a -1>", "<b 12>", "<a 99999999999999999999>"] { assert kiln.build.html_number(wrong, "<a ", ">").is_none() }
     assert std.text.from_utf8_lossy(export_without("0123456789", [(1, 3), (3, 4), (8, 10)])) == "04567"
 }
 
@@ -138,7 +138,7 @@ priv fn export_moth(more: str) -> std.json.Value {
 priv fn export_head(title: str, version: str) -> str { "<html><meta name=\"rend-export\" content=\"org.example.moth $version\">\n<title>$title</title>" }
 
 priv fn export_wrap(bundle: [u8], more: str) -> str {
-    "${export_head("Moth &#38; Co", "3")}<script type=\"application/octet-stream\" id=\"bundle\">${html_embed(bundle)}</script>$more</html>"
+    "${export_head("Moth &#38; Co", "3")}<script type=\"application/octet-stream\" id=\"bundle\">${kiln.build.html_embed(bundle)}</script>$more</html>"
 }
 
 /// The bytes behind their length and, with `packed`, deflated.
@@ -218,7 +218,7 @@ test "every record of a picture is read" {
     let png = kiln.fixtures.noise_png(256, 256, 9)
     let baked = r#"{"files":["a.png"],"bake":true}"#
     let early = r#"{"files":["a.png"],"bake":true,"mipFirst":true}"#
-    let plain = bake_gpu(png, 1, 1, false)?
+    let plain = kiln.build.bake_gpu(png, 1, 1, false)?
     assert export_judged(baked, "a.png", plain, .None) == "fine"
     assert export_judged(baked, "a.png", png, .None) == "fine"
     assert export_judged(baked, "a.png", plain[0..plain.len() - 1], .None) == "damaged GPU strip"
@@ -231,7 +231,7 @@ test "every record of a picture is read" {
         assert export_judged(baked, "a.png", spoiled, .None) != "fine"
     }
 
-    let both = bake_gpu(png, 1, 1, true)?
+    let both = kiln.build.bake_gpu(png, 1, 1, true)?
     let cut = 24 + kiln.base.u32_at(both, 16)
     let small = both[0..cut].to_vec()
     let detail = both[cut..].to_vec()
@@ -244,7 +244,7 @@ test "every record of a picture is read" {
     assert export_judged(early, "a.png", detail, .Some(spoiled)) == "damaged GPU strip"
 
     let fonts = r#"{"files":["a.png"],"fonts":true}"#
-    let mask = pages_make(.Mask, png)?
+    let mask = kiln.build.pages_make(.Mask, png)?
     assert export_judged(fonts, "a.r8", mask, .None) == "fine"
     assert export_judged(fonts, "a.r8", export_together([mask, [0]]), .None) == "invalid font page stream"
     assert export_judged(fonts, "a.r8", kiln.base.deflated(std.bytes.of_str("R8D1")), .None) == "invalid font page stream"
@@ -305,7 +305,7 @@ priv fn export_copied(id: str, size: u64, bytes: [u8]) -> str {
 test "the copies of an atlas for a graphics card belong to it" {
     provide { std.sys.MemFs } {
         let png = kiln.fixtures.noise_png(32, 32, 9)
-        let raw = bake_gpu(png, 1, 0, false)?
+        let raw = kiln.build.bake_gpu(png, 1, 0, false)?
         let project = export_moth(r#","presentation":{"blocks":true}"#)
         let bundle = export_together([kiln.base.deflated(kiln.fixtures.noise(100)), export_sized(kiln.fixtures.sheet_block("rows", png, [], 0), true)])
         let one = export_copied("0", raw.len(), raw)
@@ -320,7 +320,7 @@ test "the copies of an atlas for a graphics card belong to it" {
         assert export_seen(project, "web", export_wrap(bundle, "$one$one"), "") == "invalid GPU atlas"
         assert export_seen(project, "web", export_wrap(bundle, export_copied("1", raw.len(), raw)), "") == "invalid GPU atlas"
         assert export_seen(project, "web", export_wrap(bundle, export_copied("0", raw.len() + 1, raw)), "") == "invalid GPU atlas"
-        let strange = bake_gpu(kiln.fixtures.noise_png(32, 32, 200), 1, 0, false)?
+        let strange = kiln.build.bake_gpu(kiln.fixtures.noise_png(32, 32, 200), 1, 0, false)?
         assert export_seen(project, "web", export_wrap(bundle, export_copied("0", strange.len(), strange)), "") == "damaged GPU atlas"
         let spoiled = raw.clone()
         spoiled[100] = spoiled[100] ^ 1
@@ -342,7 +342,7 @@ test "an adaptive page holds every picture once, in the order of its download" {
         let module = kiln.base.deflated(kiln.fixtures.noise(3000))
         let halves: Vec<(str, str)> = []
         for (i, high) in [(1u64, 256u64), (2, 320)] {
-            let both = bake_gpu(kiln.fixtures.noise_png(256, high, 9), 1, 1, true)?
+            let both = kiln.build.bake_gpu(kiln.fixtures.noise_png(256, high, 9), 1, 1, true)?
             let cut = 24 + kiln.base.u32_at(both, 16)
             halves.push((export_shown("mip$i", both[0..cut]), export_shown("picture$i", both[cut..])))
         }
@@ -381,7 +381,7 @@ priv fn export_beside_page(bytes: [u8], extension: str) -> str needs { std.sys.F
 
 /// A page for a site with this program, whose bundle is one file.
 priv fn export_dressed(code: str, size: u64, program: str) -> str {
-    let host = html_embed(kiln.base.deflated(std.bytes.of_str(program)))
+    let host = kiln.build.html_embed(kiln.base.deflated(std.bytes.of_str(program)))
     "${export_head("Moth &#38; Co", "3")}<link rel=\"preload\" href=\"$code\"><script id=\"bundle\">[[\"$code\",$size]]</script><script id=\"host\">$host</script>"
 }
 
@@ -420,11 +420,11 @@ test "export: the painter and its inputs belong to the page, online and embedded
         std.sys.Fs.remove("/out/site/$input")?
         assert export_seen(project, "online", online, "") == "the page and the files beside it disagree"
         let table = "pieces:{files:[[${module.len()}],[3e3],[3000]]}"
-        let host = "<script id=\"host\">${html_embed(kiln.base.deflated(std.bytes.of_str(table)))}</script>"
+        let host = "<script id=\"host\">${kiln.build.html_embed(kiln.base.deflated(std.bytes.of_str(table)))}</script>"
         let data = std.bytes.Bytes.new()
-        html_element(mut data, "application/octet-stream", "piece0", "", worker)
-        html_element(mut data, "application/octet-stream", "piece1", "", file)
-        html_element(mut data, "application/octet-stream", "piece2", "", file)
+        kiln.build.html_element(mut data, "application/octet-stream", "piece0", "", worker)
+        kiln.build.html_element(mut data, "application/octet-stream", "piece1", "", file)
+        kiln.build.html_element(mut data, "application/octet-stream", "piece2", "", file)
         let page = export_wrap(game, "$host${std.text.from_utf8_lossy(data.view_of())}")
         assert export_seen(project, "web", page, "") == "130 0 1 ${page.len()}"
         assert export_seen(project, "web", page.replace("piece2\"", "piece1\""), "") == "the page has a missing or invalid painter file"
@@ -435,7 +435,7 @@ test "export: the painter and its inputs belong to the page, online and embedded
 test "a site and its page name the same files" {
     provide { std.sys.MemFs } {
         let png = kiln.fixtures.noise_png(256, 256, 9)
-        let both = bake_gpu(png, 1, 1, true)?
+        let both = kiln.build.bake_gpu(png, 1, 1, true)?
         let cut = 24 + kiln.base.u32_at(both, 16)
         let module = kiln.base.deflated(kiln.fixtures.noise(3000))
         let code = export_beside_page(module, "bin")?
@@ -589,7 +589,7 @@ test "a check says where two packages part" {
     let project = kiln.fixtures.json(r#"{"policies":["pilot","still"]}"#)
     assert export_parted(known, known.play) == "fine"
     assert export_parted(known, ["rules 8", "0 1 600 aa", "2 1 600 bb"]) == "diverged from web, which plays by other rules"
-    assert export_parted(known, ["rules 7", "0 1 600 ab", "2 1 600 bb"]) == "diverged from web by tick 600 of seed 1, ${typed_policy(project, 0)}"
+    assert export_parted(known, ["rules 7", "0 1 600 ab", "2 1 600 bb"]) == "diverged from web by tick 600 of seed 1, ${kiln.build.typed_policy(project, 0)}"
     assert export_parted(known, ["rules 7", "0 1 600 aa", "2 1 600 bc"]) == "diverged from web by tick 600 of seed 1, random input"
     for (ns, text) in [(0u64, "0"), (4999, "0"), (5000, "0.01"), (1050000, "1.05"), (1500000, "1.5"), (2000000, "2"), (12345678, "12.35")] {
         assert export_ms(ns) == text

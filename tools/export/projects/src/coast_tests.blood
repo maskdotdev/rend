@@ -52,16 +52,16 @@ test "coast: the atlas of the cove is what this file makes" {
 
 /// A build of the cove, with a look of its own instead of the usual one if there is a file for it.
 priv fn cove_build(root: str, look: str = "") -> Pond needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { kiln.base.Invalid } {
-    let project = resolve_game(root, Found { name: "cove", home: "tests/games/cove" }, .None, false, true)?.project.clone()
+    let project = kiln.build.resolve_game(root, kiln.build.Found { name: "cove", home: "tests/games/cove" }, .None, false, true)?.project.clone()
     if look != "" {
         // As if the game named the file in its export.json.
         let wanted = std.json.Value.parse("{\"renderer\":\"quads\",\"presentation\":{\"atlas\":\"atlas.png\",\"packages\":{\"coast\":{\"reach\":48,\"look\":\"$look\"}}}}") ?? .Null
-        let shown = presentations(wanted, "g.json", Location { root: root.clone(), home: "tests/games/cove" }, "quads")?.selected.clone()
+        let shown = kiln.build.presentations(wanted, "g.json", kiln.build.Location { root: root.clone(), home: "tests/games/cove" }, "quads")?.selected.clone()
         project = kiln.base.with_field(project, "presentation", kiln.base.field(shown, "presentation"))
     }
-    let dir = player_checked(root, project, "web", "press")?
+    let dir = kiln.build.player_checked(root, project, "web", "press")?
     let bytes = kiln.host.read_bytes("$dir/game.wasm")?
-    Pond { root: root.clone(), project: html_sized(project, dir)?, bytes, module: kiln.wasm.read(bytes)? }
+    Pond { root: root.clone(), project: kiln.build.html_sized(project, dir)?, bytes, module: kiln.wasm.read(bytes)? }
 }
 
 /// What the patient bot sees after this many ticks, on a tier. An even seed is a night.
@@ -78,7 +78,7 @@ priv fn cove_with(list: [u8], keep: u32, add: u32, first: u64 = 0) -> Vec<u8> {
     for i in first..kinds.len() {
         if kinds[i] < 128 { continue }
         let at = 4 * (POND_WHOLE + 8 * i + 5)
-        let word = (module_word(list, 0, at / 4).to_u32() & keep) ^ add
+        let word = (kiln.build.module_word(list, 0, at / 4).to_u32() & keep) ^ add
         for k in 0..4u64 { out[at + k] = (word >> (8 * k.to_u32()) & 255).to_u8() }
     }
     out
@@ -244,7 +244,7 @@ test "coast: a page draws the water like the painter" {
         let c = kiln.host.chrome_open()?
         let done = try {
             for (name, p) in builds {
-                let tab = kiln.fixtures.visit(mut c, "file://${html_build(root, p.project, std.json.object().finish())?}?seed=3&test", [480, 320], true)?
+                let tab = kiln.fixtures.visit(mut c, "file://${kiln.build.html_build(root, p.project, std.json.object().finish())?}?seed=3&test", [480, 320], true)?
                 for tier in 0..2u64 { for ticks in [40u64, 131] {
                     chrome_choose(mut c, tab, "Detail", ["100", "50", "0"][tier])?
                     let _ = c.ask(tab, "advance($ticks)")?
@@ -254,7 +254,7 @@ test "coast: a page draws the water like the painter" {
                     pond_agrees("$name, ${POND_TIERS[tier]}, $ticks more ticks", painted[0], shown, 480)?
                     if pond_apart(painted[1], shown, 480).same { fail kiln.base.Invalid { message: "The limits missed another moment" } }
                 } }
-                let dark = kiln.fixtures.visit(mut c, "file://${html_build(root, p.project, std.json.object().finish())?}?seed=4&test", [480, 320], true)?
+                let dark = kiln.fixtures.visit(mut c, "file://${kiln.build.html_build(root, p.project, std.json.object().finish())?}?seed=4&test", [480, 320], true)?
                 let _ = c.ask(dark, "advance(100)")?
                 let list = chrome_words(mut c, dark, "rendTest.packets()")?
                 pond_agrees("$name at night", p.paint([list], pond_view([480, 320]))?[0], kiln.fixtures.look(mut c, dark)?, 480)?
@@ -297,11 +297,11 @@ test "coast: the renderer of the portable player draws the water like the painte
             let dir = "$root/.rend/qa/cove-opengl-${std.sys.Process.pid()}"
             kiln.host.make_folder(dir)?
             let done = try {
-                kiln.host.publish("$dir/art", packet_prefix(kiln.host.read_bytes(art_build(root, p.project)?)?)?)?
+                kiln.host.publish("$dir/art", kiln.build.packet_prefix(kiln.host.read_bytes(kiln.build.art_build(root, p.project)?)?)?)?
                 for (name, list) in cove_lists(p)? {
                     kiln.host.publish("$dir/list", list)?
                     for zoom in [1u64, 2] {
-                        let _ = app_run("$build/quads", ["$dir/art", "0", "$dir/list", "${480 * zoom}", "${320 * zoom}", "$dir/rgba"], root)?
+                        let _ = kiln.build.app_run("$build/quads", ["$dir/art", "0", "$dir/list", "${480 * zoom}", "${320 * zoom}", "$dir/rgba"], root)?
                         let painted = p.paint([list.clone()], pond_view([480, 320], zoom))?
                         pond_agrees("OpenGL $look $name at $zoom", painted[0], kiln.host.read_bytes("$dir/rgba")?, 480 * zoom)?
                     }

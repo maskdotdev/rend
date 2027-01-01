@@ -53,7 +53,7 @@ priv fn probe_finish(s: CheckState, move task: PendingProbe) -> std.json.Value
         let word = kiln.base.whole(moved, "word")
         let header = kiln.host.read_text(kiln.base.path_join(std.path.parent(s.recorder) ?? "", "game.h"))?
         let name = kiln.base.text(s.project, "name")
-        let place = match typed_locate(typed_layouts(header), "${name}_World", 4 * word) {
+        let place = match kiln.build.typed_locate(kiln.build.typed_layouts(header), "${name}_World", 4 * word) {
             .Some(found) => "World.${found.0}", .None => "Word $word",
         }
         moved = kiln.base.with_field(moved, "field", kiln.base.string_value(place))

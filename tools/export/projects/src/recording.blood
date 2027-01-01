@@ -35,12 +35,12 @@ priv fn recording_piece(text: str) -> (u32, u32) fails { kiln.base.Invalid } {
 priv fn recording_part(q: Query, dir: str) -> str needs { std.sys.Fs } fails { kiln.base.Invalid } {
     let (from, to) = recording_piece(q.given.lookup("piece") ?? "")?
     let file = "$dir/part.${kiln.base.text(kiln.base.field(q.project, "tape"), "extension")}"
-    kiln.host.write_new(file, kiln.base.tape_cut(tape_format(q.project), kiln.host.read_bytes(q.file)?, from, to)?)?
+    kiln.host.write_new(file, kiln.base.tape_cut(kiln.build.tape_format(q.project), kiln.host.read_bytes(q.file)?, from, to)?)?
     file
 }
 
 priv fn recording_file(project: std.json.Value, game: str, file: str) needs { std.sys.Fs } fails { kiln.base.Invalid } {
-    let max = tape_room(project) >> 20
+    let max = kiln.build.tape_room(project) >> 20
     let stat = try { std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(file))? } catch {
         std.sys.IoError { kind, .. } => {
             if kind != .NotFound { fail kiln.base.path_failure(kind, "stat", file) }
@@ -159,7 +159,7 @@ priv fn recording_report(root: str, cwd: str, q: Query, compiler: str) -> std.js
 
 priv fn recording_build(root: str, project: std.json.Value, compiler: str, rules: Option<str>) -> str
     needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock } fails { kiln.base.Invalid } {
-    let .Some(prefix) = rules else { return build_worker(root, project, compiler, true)? }
+    let .Some(prefix) = rules else { return kiln.build.build_worker(root, project, compiler, true)? }
     let game = kiln.base.field(project, "name").as_str() ?? ""
     let found = ""
     let kept: Vec<str> = []
@@ -182,7 +182,7 @@ priv struct RecordingBuild { name: str, exe: str, time: i64 }
 priv fn recording_cache(root: str, game: str) -> Vec<RecordingBuild> needs { std.sys.Fs } fails { kiln.base.Invalid } {
     let dir = "$root/.rend/recorders/$game"
     let builds: Vec<RecordingBuild> = []
-    if !path_is_dir(dir) { return builds }
+    if !kiln.build.path_is_dir(dir) { return builds }
     for entry in kiln.host.list(dir)? {
         let name = entry.name
         if name.len() != 24 || !kiln.host.exists("$dir/$name/.recording") { continue }

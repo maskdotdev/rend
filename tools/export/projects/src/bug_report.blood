@@ -79,8 +79,8 @@ priv fn bug_replay(root: str, q: Query, compiler: str, made: BugReport) -> std.j
     let kept = kiln.host.exists("$own/trials")
     let asked = q.given.lookup("rules")
     let exe = if asked is .Some(rules) {
-        if rules == "current" { build_worker(root, q.project, compiler, true)? } else { recording_build(root, q.project, compiler, asked)? }
-    } else if kept && !q.given.contains("patch") { "$own/trials" } else { build_worker(root, q.project, compiler, true)? }
+        if rules == "current" { kiln.build.build_worker(root, q.project, compiler, true)? } else { recording_build(root, q.project, compiler, asked)? }
+    } else if kept && !q.given.contains("patch") { "$own/trials" } else { kiln.build.build_worker(root, q.project, compiler, true)? }
     let same = bug_rules(exe) == made.rules
     if !same {
         let short = made.rules[..12]

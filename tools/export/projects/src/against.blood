@@ -7,7 +7,7 @@ priv const AGAINST_CHANGES: u64 = 24 // changed fields in one list
 priv const AGAINST_AHEAD: u64 = 600 // moments to follow a difference, ten seconds
 
 /// One field in both worlds. `size` is its length in bytes if both have the same kind, and otherwise 0.
-priv struct AgainstPair { one: Lens, two: Lens, size: u64, seen: bool }
+priv struct AgainstPair { one: kiln.build.Lens, two: kiln.build.Lens, size: u64, seen: bool }
 
 /// What the comparison has found so far. `alike` says that both worlds have the same fields in the same places. The first
 /// `named` pairs are the fields that were asked for, and the others the plain memory of worlds with a rend.Server.
@@ -23,8 +23,8 @@ priv struct Against {
 
 /// `first` and `second` are all fields of each game in order. `a` and `b` have not shown a moment yet. `memory` has the fields
 /// of the first world without the names of its facts, or nothing if it has none.
-priv fn inspect_against(mut a: Trace, mut b: Trace, q: Query, first: [Lens], second: [Lens],
-    recordings: bool, memory: Vec<Lens> = []) -> std.json.Value needs { std.sys.Process } fails { kiln.base.Invalid } {
+priv fn inspect_against(mut a: Trace, mut b: Trace, q: Query, first: [kiln.build.Lens], second: [kiln.build.Lens],
+    recordings: bool, memory: Vec<kiln.build.Lens> = []) -> std.json.Value needs { std.sys.Process } fails { kiln.base.Invalid } {
     let project = q.project
     let pattern = q.given.lookup("fields")
     let found = against_start(first, second, pattern, recordings, memory)?
@@ -55,13 +55,13 @@ priv fn inspect_against(mut a: Trace, mut b: Trace, q: Query, first: [Lens], sec
 }
 
 /// Whether two worlds have the same fields. Their places follow from that.
-priv fn against_alike(first: [Lens], second: [Lens]) -> bool {
+priv fn against_alike(first: [kiln.build.Lens], second: [kiln.build.Lens]) -> bool {
     if first.len() != second.len() { return false }
     for i in 0..first.len() { if first[i].path != second[i].path || first[i].kind != second[i].kind { return false } }
     true
 }
 
-priv fn against_start(first: [Lens], second: [Lens], pattern: Option<str>, recordings: bool, memory: Vec<Lens> = [])
+priv fn against_start(first: [kiln.build.Lens], second: [kiln.build.Lens], pattern: Option<str>, recordings: bool, memory: Vec<kiln.build.Lens> = [])
     -> Against fails { kiln.base.Invalid } {
     let places = Map.with_capacity<str, u64>(second.len())
     for i in 0..second.len() { places.insert(second[i].path.clone(), i) }
@@ -78,7 +78,7 @@ priv fn against_start(first: [Lens], second: [Lens], pattern: Option<str>, recor
     }
     let pairs = match pattern {
         .Some(text) => {
-            let chosen = select_lenses(first, text)?
+            let chosen = kiln.build.select_lenses(first, text)?
             against_pairs(chosen, second, places)
         },
         .None => against_pairs(first, second, places),
@@ -93,7 +93,7 @@ priv fn against_start(first: [Lens], second: [Lens], pattern: Option<str>, recor
     }
 }
 
-priv fn against_pairs(chosen: [Lens], second: [Lens], places: Map<str, u64>) -> Vec<AgainstPair> {
+priv fn against_pairs(chosen: [kiln.build.Lens], second: [kiln.build.Lens], places: Map<str, u64>) -> Vec<AgainstPair> {
     let pairs: Vec<AgainstPair> = []
     for i in 0..chosen.len() {
         let .Some(at) = places.lookup(chosen[i].path) else { continue }
@@ -157,7 +157,7 @@ priv fn against_follow(mut s: Against, project: std.json.Value, tick: u64, one: 
         for n in 0..count {
             if n == AGAINST_CHANGES { break }
             let i = s.apart[n]
-            fields.push(s.pairs[i].one.path.clone(), kiln.base.list_value([Lens.value(s.pairs[i].one, one), Lens.value(s.pairs[i].two, two)]))
+            fields.push(s.pairs[i].one.path.clone(), kiln.base.list_value([kiln.build.Lens.value(s.pairs[i].one, one), kiln.build.Lens.value(s.pairs[i].two, two)]))
         }
         row.push("fields", fields.finish())
         s.worlds = .Some(row.finish())
@@ -208,20 +208,20 @@ priv fn against_differs(pair: AgainstPair, one: [u32], two: [u32]) -> bool {
             _ => true,
         }
     }
-    let x = Lens.number(pair.one, one)
-    let y = Lens.number(pair.two, two)
+    let x = kiln.build.Lens.number(pair.one, one)
+    let y = kiln.build.Lens.number(pair.two, two)
     x != y && !(x.is_nan() && y.is_nan())
 }
 
 priv fn against_wide(kind: str) -> bool { kind == "int64_t" || kind == "uint64_t" }
 
 /// The sign and the size of a whole number, or nothing if the field holds another one. An f64 would round 64 bits.
-priv fn against_whole(lens: Lens, words: [u32]) -> Option<(bool, u64)> {
+priv fn against_whole(lens: kiln.build.Lens, words: [u32]) -> Option<(bool, u64)> {
     if against_wide(lens.kind) {
         let bits = against_bits(words, lens.at, 8)
         return if lens.kind == "int64_t" && (bits >> 63) == 1 { .Some((true, 0xffffffffffffffff - bits + 1)) } else { .Some((false, bits)) }
     }
-    let x = Lens.number(lens, words)
+    let x = kiln.build.Lens.number(lens, words)
     if !x.is_finite() || x.trunc() != x || x.abs() >= 18446744073709551616.0 { return .None }
     .Some((x < 0.0, x.abs().to_u64()))
 }

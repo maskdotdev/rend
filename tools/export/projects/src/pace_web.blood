@@ -33,7 +33,7 @@ priv fn pace_page(job: PaceJob) -> PacePage
     options.push("pace", .Bool { value: true })
     if job.tape.is_empty() { options.push("demo", .Bool { value: true }) }
     else { options.push("tape", kiln.base.string_value(kiln.base.base64(job.tape))) }
-    let file = html_build(job.root, job.project, (move options).finish())?
+    let file = kiln.build.html_build(job.root, job.project, (move options).finish())?
     let html = kiln.host.read_bytes(file)?
     let build = kiln.base.sha256_hex(html)
     let play = if job.tape.is_empty() { "seed=1&demo&" } else { "" }
@@ -131,7 +131,7 @@ priv fn pace_web_picture(bytes: [u8]) -> (u64, u64, u64) fails { kiln.base.Inval
     let words = std.bytes.load_u32_le(bytes, 8).to_u64()
     let end = 12 + 4 * words
     if w == 0 || h == 0 || words < 40 || end > bytes.len() || bytes.len() % 4 != 0 || w * h != (bytes.len() - end) / 4 { fail bad }
-    if module_used(bytes, ModulePart { at: 12, words }) != words { fail bad }
+    if kiln.build.module_used(bytes, kiln.build.ModulePart { at: 12, words }) != words { fail bad }
     (w, h, end)
 }
 

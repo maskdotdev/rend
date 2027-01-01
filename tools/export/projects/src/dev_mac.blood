@@ -23,7 +23,7 @@ priv fn dev_launch(mut s: Dev, mut run: DevRun) needs { std.sys.Fs, std.sys.Env,
     let command = std.sys.command("$folder/${programs[0].name}")
     let seat = dev_app_seat(s)
     for arg in ["--seed", "${s.seed}"] { std.sys.arg(mut command, arg) }
-    if seat > 0 { for arg in ["--room", "${s.url}/$seat/$ROOM_DOOR"] { std.sys.arg(mut command, arg) } }
+    if seat > 0 { for arg in ["--room", "${s.url}/$seat/${kiln.build.ROOM_DOOR}"] { std.sys.arg(mut command, arg) } }
     let env: Vec<str> = []
     for (name, value) in std.sys.Env.vars() { if !name.is_empty() && !name.starts_with("REND_PREVIEW=") { env.push("$name=$value") } }
     for one in ["REND_PREVIEW=${s.home}", "REND_REVISION=${s.current.revision}", "REND_PAUSED=${if s.paused { "1" } else { "0" }}"] { env.push(one.clone()) }
@@ -79,7 +79,7 @@ priv fn dev_receive(mut s: Dev) needs { std.sys.Fs, std.sys.Clock } fails { kiln
     let now = std.sys.Clock.now()
     if s.home == "" || now < s.asked + DEV_HEAR { return }
     s.asked = now
-    let text = build_kept_text("${s.home}/receipt")? ?? return
+    let text = kiln.build.build_kept_text("${s.home}/receipt")? ?? return
     let lines = text.split("\n")
     let revision = lines[0].clone()
     if revision == s.heard || !kiln.base.is_hex(revision, 12) { return }

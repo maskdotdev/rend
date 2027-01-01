@@ -10,13 +10,13 @@ priv fn export_app(root: str, project: std.json.Value, version: u64, temp: str) 
     needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Process, std.sys.Clock } fails { kiln.base.Invalid } {
     let how = std.json.object()
     how.push("version", std.json.Value.from_u64(version))
-    let app = app_build(root, project, (move how).finish())?
+    let app = kiln.build.app_build(root, project, (move how).finish())?
     let title = kiln.base.text(project, "title")
     let files: Vec<ExportFile> = [export_file(title, kiln.host.read_bytes("$app/Contents/MacOS/$title")?)]
-    let art = art_build(root, project)?
+    let art = kiln.build.art_build(root, project)?
     if art != "" { files.push(export_file("game.rpk", kiln.host.read_bytes(art)?)) }
-    if player_pieces(project) { files.push(export_file("pieces.bin", pieces_packed(root, project)?)) }
-    if library_of(project) { files.push(export_file("library.bin", library_packed(root, project)?)) }
+    if kiln.build.player_pieces(project) { files.push(export_file("pieces.bin", kiln.build.pieces_packed(root, project)?)) }
+    if kiln.build.library_of(project) { files.push(export_file("library.bin", kiln.build.library_packed(root, project)?)) }
     // Neither the user's options nor the attributes of a Mac file belong in the package.
     export_tool("zip", ["-q", "-9", "-X", "-r", temp.clone(), app[kiln.base.path_folder(app).len() + 1..].clone()], kiln.base.path_folder(app), ["ZIPOPT=", "COPYFILE_DISABLE=1"])?
     let folder = export_scratch(root, "app")?
@@ -60,7 +60,7 @@ priv fn export_app_open(root: str, project: std.json.Value, version: u64, artifa
 
 priv fn export_app_read(root: str, project: std.json.Value, version: u64, data: [u8], hash: str, artifact: str, folder: str) -> ExportApp
     needs { std.sys.Fs, std.sys.Process } fails { kiln.base.Invalid } {
-    export_need(app_silicon(root)?, "check the Mac package on an Apple silicon Mac")?
+    export_need(kiln.build.app_silicon(root)?, "check the Mac package on an Apple silicon Mac")?
     let title = kiln.base.text(project, "title")
     let app = "${kiln.base.text(project, "display")}.app"
     let contents = "$app/Contents"
@@ -68,8 +68,8 @@ priv fn export_app_read(root: str, project: std.json.Value, version: u64, data: 
     let wanted: Vec<str> = ["$contents/Info.plist", "$contents/MacOS/$title", "$contents/_CodeSignature/CodeResources"]
     // What a painter reads and the pictures of a library.
     let more: Vec<str> = []
-    if player_pieces(project) { more.push("pieces.bin") }
-    if library_of(project) { more.push("library.bin") }
+    if kiln.build.player_pieces(project) { more.push("pieces.bin") }
+    if kiln.build.library_of(project) { more.push("library.bin") }
     if drawn { wanted.push("$contents/Resources/game.rpk") }
     for name in more { wanted.push("$contents/Resources/$name") }
     if kiln.base.truthy(kiln.base.field(project, "icon")) { wanted.push("$contents/Resources/Game.icns") }
@@ -77,7 +77,7 @@ priv fn export_app_read(root: str, project: std.json.Value, version: u64, data: 
     let names: Vec<str> = [entry.name.clone() for entry in entries]
     export_need(export_app_whole(names, wanted, "$contents/Resources/"), "the ZIP does not hold exactly one complete app")?
 
-    let _ = app_run("ditto", ["-x", "-k", artifact.clone(), folder.clone()], root)?
+    let _ = kiln.build.app_run("ditto", ["-x", "-k", artifact.clone(), folder.clone()], root)?
     let installed = 0u64
     for name in wanted {
         let found = export_stat("$folder/$name")?
@@ -87,12 +87,12 @@ priv fn export_app_read(root: str, project: std.json.Value, version: u64, data: 
     let exe = "$folder/$contents/MacOS/$title"
     let code = kiln.host.read_bytes(exe)?
     export_need(export_app_code(code) && export_stat(exe)?.mode & 0x40 != 0, "the app has no arm64 executable")?
-    let text = app_run("plutil", ["-convert", "json", "-o", "-", "$folder/$contents/Info.plist"], root)?
+    let text = kiln.build.app_run("plutil", ["-convert", "json", "-o", "-", "$folder/$contents/Info.plist"], root)?
     export_app_named(project, version, std.json.Value.parse(text) ?? .Null)?
-    let _ = app_run("codesign", ["--verify", "--strict", "--deep", "$folder/$app"], root)?
+    let _ = kiln.build.app_run("codesign", ["--verify", "--strict", "--deep", "$folder/$app"], root)?
 
     let packed: Vec<u8> = if drawn { kiln.host.read_bytes("$folder/$contents/Resources/game.rpk")? } else { [] }
-    let art = packet_prefix(packed)?
+    let art = kiln.build.packet_prefix(packed)?
     let files: Vec<ExportFile> = [export_file(title, code)]
     let content = packed.len()
     if drawn { files.push(export_file("game.rpk", packed)) }
@@ -156,8 +156,8 @@ priv fn export_app_play(root: str, project: std.json.Value, app: ExportOpened, r
     let library = "$folder/probe.dylib"
     let art = "$folder/art.bin"
     kiln.host.publish(art, app.art)?
-    let _ = app_run("xcrun", ["clang", "-std=gnu11", "-O2", "-Wall", "-Wextra", "-Werror", "-dynamiclib", "-DTICKS=$MODULE_TICKS",
-        "-DMARK=$MODULE_MARK", "-DHOLD=$MODULE_HOLD", "-o", library.clone(), "$APP_MAC/probe.c"], root)?
+    let _ = kiln.build.app_run("xcrun", ["clang", "-std=gnu11", "-O2", "-Wall", "-Wextra", "-Werror", "-dynamiclib", "-DTICKS=${kiln.build.MODULE_TICKS}",
+        "-DMARK=${kiln.build.MODULE_MARK}", "-DHOLD=${kiln.build.MODULE_HOLD}", "-o", library.clone(), "${kiln.build.APP_MAC}/probe.c"], root)?
     let words = kiln.base.whole(project, "words")
     let typed = kiln.base.flag(project, "typed")
     let args: Vec<str> = [art, "$words"]

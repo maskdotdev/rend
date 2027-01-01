@@ -1,0 +1,41 @@
+// One digest for what a game consists of, whichever player shows it: its rules as the browser module, its unpacked art
+// and every file of sound, music and pictures. A package, a measurement and a course of one candidate share it, and an
+// edit to any of them ends it. It says nothing about the player around the game.
+namespace kiln.build
+
+pub fn content_digest(root: str, project: std.json.Value) -> str needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Process, std.sys.Clock } fails { kiln.base.Invalid } {
+    let module = kiln.host.read_bytes("${player_checked(root, project, "web", "")?}/game.wasm")?
+    let packed = art_build(root, project)?
+    let art: Option<Vec<u8>> = if packed == "" { .None } else { .Some(packet_prefix(kiln.host.read_bytes(packed)?)?) }
+    let painter: Vec<u8> = if player_pieces(project) { kiln.host.read_bytes(kernel_built(root, kernel_pieces(root, project)?)?)? } else { [] }
+    content_hash(root, project, module, art, painter)?
+}
+
+pub fn content_hash(root: str, project: std.json.Value, module: [u8], art: Option<Vec<u8>>, painter: [u8] = []) -> str needs { std.sys.Fs } fails { kiln.base.Invalid } {
+    let hash = std.crypto.Sha256.new()
+    content_add(mut hash, "game.wasm", module)
+    if art is .Some(bytes) { content_add(mut hash, "art", bytes) }
+    if !painter.is_empty() { content_add(mut hash, "painter.wasm", painter) }
+    let sounds = kiln.base.field(project, "sounds")
+    let files: Vec<str> = [kiln.base.text(sounds, "table")]
+    let recordings = kiln.base.field(sounds, "recordings")
+    for name in kiln.base.keys(recordings) { files.push(kiln.base.text(recordings, name)) }
+    for file in files { if file != "" { content_add(mut hash, file, kiln.host.read_bytes(kiln.base.path_resolve(root, file))?) } }
+    for track in player_items(kiln.base.field(project, "music"), "tracks") {
+        // A host may write the same number in another way.
+        let how = std.json.object()
+        for name in kiln.base.keys(track) { if name != "file" { how.push(name, kiln.base.canonical_number(kiln.base.field(track, name))) } }
+        content_add(mut hash, (move how).finish().encode(), kiln.host.read_bytes(kiln.base.path_resolve(root, kiln.base.text(track, "file")))?)
+    }
+    for key in ["pictures", "pieces"] {
+        for file in kiln.base.strings(kiln.base.field(kiln.base.field(project, key), "files")) { content_add(mut hash, file, kiln.host.read_bytes(kiln.base.path_resolve(root, file))?) }
+    }
+    for one in library_pictures(root, project)? { content_add(mut hash, one.file, kiln.host.read_bytes("$root/${one.file}")?) }
+    let digest = hash.finish()
+    std.text.to_hex([digest[i] for i in 0..32u64])
+}
+
+priv fn content_add(mut hash: std.crypto.Sha256, name: str, bytes: [u8]) {
+    hash.update("$name\0${bytes.len()}\0")
+    hash.update(bytes)
+}

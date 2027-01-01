@@ -96,7 +96,7 @@ priv fn play_parse(args: [str]) -> PlayArgs fails { kiln.base.Invalid } {
         let value = args[i].clone()
         i += 1
         // A negative number gets a better answer from the range of its option.
-        let negative = kiln.base.among(PLAY_NUMBERS, name) && value.len() > 1 && core_kind(value.byte(1)) == CORE_DIGIT
+        let negative = kiln.base.among(PLAY_NUMBERS, name) && value.len() > 1 && kiln.build.core_kind(value.byte(1)) == kiln.build.CORE_DIGIT
         if value.len() > 1 && value.starts_with("-") && !negative {
             fail kiln.base.Invalid { message: "${option} needs a value before ${value}. If that is the value, write ${option}=${value}" }
         }
@@ -129,11 +129,11 @@ priv fn play_options(root: str, cwd: str, args: [str], processors: u64) -> PlayO
     let json = given.contains("json")
     if patch != "" && watch { fail kiln.base.Invalid { message: "--watch follows the game's own files. Apply the patch first" } }
 
-    let found = find_game(root, cwd, game)?
-    let own = resolve_game(root, found, renderer_for(root, found), false, true)?.project
+    let found = kiln.build.find_game(root, cwd, game)?
+    let own = kiln.build.resolve_game(root, found, kiln.build.renderer_for(root, found), false, true)?.project
     let project = play_project(own, given.lookup("screen"), patch)?
     if report != "" && !kiln.base.has(project, "recorder") { fail kiln.base.Invalid { message: "--report needs the setting recorder in the export.json of ${found.name}, such as \"recorder\": {}" } }
-    let shown = called(root, found)?
+    let shown = kiln.build.called(root, found)?
     if json && !watch { fail kiln.base.Invalid { message: "--json goes with --watch. Every other playtest already prints JSON" } }
     let seed = play_number(given, "seed", 1, 0, PLAY_SEEDS)?
     if inputs != "" {
@@ -192,7 +192,7 @@ priv fn play_whole(text: str, name: str, min: u64, max: u64) -> u64 fails { kiln
     let n = 0u64
     let fine = !text.is_empty()
     for i in 0..text.len() {
-        if core_kind(text.byte(i)) != CORE_DIGIT { fine = false; break }
+        if kiln.build.core_kind(text.byte(i)) != kiln.build.CORE_DIGIT { fine = false; break }
         // One past the largest stays there, so any number of digits fits.
         n = std.num.min(n * 10 + (text.byte(i) - 48).to_u64(), max + 1)
     }

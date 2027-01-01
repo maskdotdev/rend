@@ -161,7 +161,7 @@ priv fn knob_diff(g: KnobGame, edits: [KnobEdit]) -> str {
     let after = Map.new<str, str>()
     for i in 0..g.files.len() { after.insert(g.files[i].path.clone(), knob_edited(g.files[i].text, i, edits)) }
     // A patch counts from the repository, and for a game outside it from the game's own folder.
-    let prefix = if path_outside(g.home) { "games/${g.name}/" } else { "" }
+    let prefix = if kiln.build.path_outside(g.home) { "games/${g.name}/" } else { "" }
     let out = ""
     for path in g.before.keys_view() {
         let old = g.before.lookup(path) ?? ""

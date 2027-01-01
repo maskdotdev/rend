@@ -24,7 +24,7 @@ typedef struct {
 // tiles could still change the finished piece.
 typedef struct { uint32_t ticket, rows; bool soft, ended; const char *failed; bool asked; uint32_t misses; } PainterNews;
 
-// `files` is what pieces_packed in tools/export/projects/src/pieces_build.blood wrote, and stays until the painters are closed. A painter that ended calls
+// `files` is what pieces_packed in tools/kiln/build/src/pieces_build.blood wrote, and stays until the painters are closed. A painter that ended calls
 // `wake`, unless another did since `painters_listen`.
 bool painters_open(unsigned count, const void *files, size_t size, void (*wake)(void));
 bool painters_paint(unsigned painter, const PainterJob *job);

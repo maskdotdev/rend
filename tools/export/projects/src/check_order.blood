@@ -8,7 +8,7 @@ priv const CHECK_ROUNDS: u64 = 8 // of them in one process
 
 priv fn check_heard(mut s: CheckState)
     needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock } fails { kiln.base.Invalid } {
-    if !check_hears(s.project) { return }
+    if !kiln.build.check_hears(s.project) { return }
     if s.files.is_empty() {
         s.parts[CHECK_ORDER].unchecked.push("Only a recording has messages. Add one or more: ./rend check ${s.game} FILE")
         return
@@ -29,7 +29,7 @@ priv fn check_heard(mut s: CheckState)
         if kiln.base.has(result, "error") {
             let seed = kiln.base.whole(result, "seed")
             let why = if kiln.base.has(result, "drawn") {
-                typed_problem(s.project, Map.new<str, TypedLayout>(), "problem draw ${kiln.base.whole(result, "drawn")}")
+                kiln.build.typed_problem(s.project, Map.new<str, kiln.build.TypedLayout>(), "problem draw ${kiln.base.whole(result, "drawn")}")
             } else { check_plain(kiln.base.text(result, "error")) }
             let stop = if why.ends_with(".") { "" } else { "." }
             check_find(mut s, CHECK_ORDER,

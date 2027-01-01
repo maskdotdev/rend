@@ -12,7 +12,7 @@ priv const EXPORT_GZIP: str = "blood-2"
 priv struct ExportFile { name: str, bytes: u64, sha256: str }
 
 /// What a finished page holds. `sizes` goes into its receipt, and `library` has the pictures by name of a site.
-priv struct ExportParts { module: Vec<u8>, art: Vec<u8>, sizes: std.json.Value, library: Vec<LibraryPicture> = [] }
+priv struct ExportParts { module: Vec<u8>, art: Vec<u8>, sizes: std.json.Value, library: Vec<kiln.build.LibraryPicture> = [] }
 
 priv fn export_need(passed: bool, message: str) fails { kiln.base.Invalid } { if !passed { fail kiln.base.Invalid { message: message.clone() } } }
 
@@ -93,19 +93,19 @@ priv fn export_open(project: std.json.Value, target: str, version: u64, artifact
 priv fn export_read(project: std.json.Value, version: u64, data: [u8], hash: str, folder: str, files: [ExportFile]) -> ExportParts
     needs { std.sys.Fs } fails { kiln.base.Invalid } {
     let page = std.text.from_utf8(data.to_vec()) ?? fail kiln.base.Invalid { message: "the page is not UTF-8" }
-    let title = "<title>${html_escape(kiln.base.text(project, "display"))}</title>"
-    if export_count(page, "<title>") != 1 || export_count(page, title) != 1 ||
-        export_count(page, "<meta name=\"rend-export\"") != 1 || export_count(page, export_stamp(project, version)) != 1 {
+    let title = "<title>${kiln.build.html_escape(kiln.base.text(project, "display"))}</title>"
+    if kiln.build.html_count(page, "<title>") != 1 || kiln.build.html_count(page, title) != 1 ||
+        kiln.build.html_count(page, "<meta name=\"rend-export\"") != 1 || kiln.build.html_count(page, export_stamp(project, version)) != 1 {
         fail kiln.base.Invalid { message: "the page does not match the project or version" }
     }
-    let elements = export_elements(page)
-    let bundles: Vec<u64> = [i for i in 0..elements.len() if export_has(elements[i].tag, "id=\"bundle\"")]
+    let elements = kiln.build.html_elements(page)
+    let bundles: Vec<u64> = [i for i in 0..elements.len() if kiln.build.html_has(elements[i].tag, "id=\"bundle\"")]
     if bundles.len() != 1 { fail kiln.base.Invalid { message: "expected one game bundle, found ${bundles.len()}" } }
     let text = page[elements[bundles[0]].from..elements[bundles[0]].to].clone()
     let pieces: Vec<(str, u64)> = []
     let bundle: Vec<u8> = []
     if folder == "" {
-        bundle = html_unembed(text) ?? fail kiln.base.Invalid { message: "the game bundle holds other characters than an export writes" }
+        bundle = kiln.build.html_unembed(text) ?? fail kiln.base.Invalid { message: "the game bundle holds other characters than an export writes" }
     } else {
         pieces = export_pieces(text)?
         for piece in pieces {
@@ -117,21 +117,21 @@ priv fn export_read(project: std.json.Value, version: u64, data: [u8], hash: str
     }
 
     // Each zlib stream knows its own end. An offline page has padding after the last one.
-    let module = export_inflate(bundle, EXPORT_MODULE)?
+    let module = kiln.build.html_inflate(bundle, EXPORT_MODULE)?
     let end = module.used
     let art: Vec<u8> = []
     let made: Vec<ExportFile> = [export_file("game.wasm", module.bytes)]
     if export_wants_art(project) {
         let from = end
         if from + 4 > bundle.len() { fail kiln.base.Invalid { message: "the page has no art" } }
-        let stream = export_inflate(bundle[from + 4..], EXPORT_ART)?
+        let stream = kiln.build.html_inflate(bundle[from + 4..], EXPORT_ART)?
         export_need(stream.bytes.len() == kiln.base.u32_at(bundle, from), "the art has another size than it declares")?
         end = from + 4 + stream.used
         made.push(export_file("game.rpk", bundle[from..end]))
         art = stream.bytes
     }
     if kiln.base.truthy(kiln.base.field(project, "sounds")) {
-        let stream = export_inflate(bundle[end..], EXPORT_ART)?
+        let stream = kiln.build.html_inflate(bundle[end..], EXPORT_ART)?
         export_need(export_recordings(project, stream.bytes), "the page holds other recordings than the project")?
         end += stream.used
     }
@@ -151,9 +151,9 @@ priv fn export_read(project: std.json.Value, version: u64, data: [u8], hash: str
         export_compressed(mut sizes, packed, shell)
         sizes.push("files", export_files(made))
     } else {
-        let program = export_host(page)?
+        let program = kiln.build.html_host(page)?
         let rest = program.clone()
-        if library_of(project) {
+        if kiln.build.library_of(project) {
             let settings = export_settings(program, project)?
             library = export_library(project, settings.all)?
             // What is left names the files of everything else.
@@ -168,7 +168,7 @@ priv fn export_read(project: std.json.Value, version: u64, data: [u8], hash: str
         sizes.push("downloadBytes", std.json.Value.from_u64(all))
         sizes.push("files", export_files(made))
         sizes.push("site", export_files(files))
-        if library_of(project) { sizes.push("library", export_library_receipt(library)) }
+        if kiln.build.library_of(project) { sizes.push("library", export_library_receipt(library)) }
         sizes.push("opening", opening)
         sizes.push("initialBytes", std.json.Value.from_u64(opens))
         sizes.push("installedBytes", std.json.Value.from_u64(all))
@@ -193,7 +193,7 @@ priv fn export_pieces(text: str) -> Vec<(str, u64)> fails { kiln.base.Invalid } 
     let out: Vec<(str, u64)> = []
     for i in 0..list.len() {
         let one = kiln.base.item(list, i)
-        out.push((kiln.base.item(one, 0).as_str() ?? "", typed_at(one, 1)))
+        out.push((kiln.base.item(one, 0).as_str() ?? "", kiln.build.typed_at(one, 1)))
     }
     out
 }
@@ -208,16 +208,16 @@ priv fn export_recordings(project: std.json.Value, bytes: [u8]) -> bool {
     for i in 0..list.len() {
         let one = kiln.base.item(list, i)
         names.push(kiln.base.item(one, 0).as_str() ?? "")
-        end += typed_at(one, 1)
+        end += kiln.build.typed_at(one, 1)
     }
     end == bytes.len() && names == kiln.base.keys(kiln.base.field(kiln.base.field(project, "sounds"), "recordings"))
 }
 
 /// An offline page without the game, its artwork, pictures and music. It checks the pictures and the music on the way.
-priv fn export_shell(project: std.json.Value, page: str, elements: [ExportElement], bundle: u64) -> Vec<u8> fails { kiln.base.Invalid } {
+priv fn export_shell(project: std.json.Value, page: str, elements: [kiln.build.HtmlElement], bundle: u64) -> Vec<u8> fails { kiln.base.Invalid } {
     let pictures = kiln.base.field(project, "pictures")
     let paint = kiln.base.field(project, "pieces")
-    let rows = if kiln.base.truthy(paint) { export_painter_rows(export_host(page)?, paint)? } else { kiln.base.list_value([]) }
+    let rows = if kiln.base.truthy(paint) { export_painter_rows(kiln.build.html_host(page)?, paint)? } else { kiln.base.list_value([]) }
     let painted = 0u64
     let music = kiln.base.field(project, "music")
     let cut: Vec<(u64, u64)> = []
@@ -231,7 +231,7 @@ priv fn export_shell(project: std.json.Value, page: str, elements: [ExportElemen
     for i in 0..elements.len() {
         let one = elements[i]
         if !kiln.base.truthy(pictures) { break }
-        let id = export_number(one.tag, "<script type=\"application/octet-stream\" id=\"mip", "\">") ?? continue
+        let id = kiln.build.html_number(one.tag, "<script type=\"application/octet-stream\" id=\"mip", "\">") ?? continue
         export_need(!previews.contains(id), "duplicate mip preview")?
         previews.insert(id, kiln.base.unbase64(page[one.from..one.to]) ?? [])
     }
@@ -240,7 +240,7 @@ priv fn export_shell(project: std.json.Value, page: str, elements: [ExportElemen
         if i == bundle { cut.push((one.from, one.to)); continue }
         if export_atlas_tag(one.tag).is_some() { cut.push((one.at, one.end)); continue }
         if kiln.base.truthy(paint) && one.tag.starts_with(EXPORT_PIECE) {
-            let id = export_number(one.tag, EXPORT_PIECE, "\">") ?? rows.len()
+            let id = kiln.build.html_number(one.tag, EXPORT_PIECE, "\">") ?? rows.len()
             export_need(id == painted && id < rows.len(), "the page has a missing or invalid painter file")?
             let row = kiln.base.item(rows, id)
             export_need(row.len() == 1, "an offline painter needs embedded files")?
@@ -251,10 +251,10 @@ priv fn export_shell(project: std.json.Value, page: str, elements: [ExportElemen
             continue
         }
         if kiln.base.truthy(pictures) {
-            if export_number(one.tag, "<script type=\"application/octet-stream\" id=\"mip", "\">").is_some() { cut.push((one.at, one.end)); continue }
+            if kiln.build.html_number(one.tag, "<script type=\"application/octet-stream\" id=\"mip", "\">").is_some() { cut.push((one.at, one.end)); continue }
             let picture = "<script type=\"application/octet-stream\" id=\"picture"
             if one.tag.starts_with(picture) {
-                let id = export_number(one.tag, picture, "\">") ?? 0
+                let id = kiln.build.html_number(one.tag, picture, "\">") ?? 0
                 shown += 1
                 export_need(id > 0 && id <= files.len() && (id == shown || !ordered), "the page has a missing or invalid picture")?
                 export_need(!held[id - 1], "the page has a missing or invalid picture")?
@@ -265,7 +265,7 @@ priv fn export_shell(project: std.json.Value, page: str, elements: [ExportElemen
                 continue
             }
         }
-        if kiln.base.truthy(music) && export_number(one.tag, "<script type=\"audio/mpeg\" id=\"music", "\">") is .Some(id) {
+        if kiln.base.truthy(music) && kiln.build.html_number(one.tag, "<script type=\"audio/mpeg\" id=\"music", "\">") is .Some(id) {
             let start = if one.to - one.from >= 4 { kiln.base.unbase64(page[one.from..one.from + 4]) ?? [] } else { [] }
             export_need(id == heard && export_mp3(start), "the page has a missing or invalid music piece")?
             heard += 1
@@ -285,11 +285,11 @@ priv const EXPORT_PIECE: str = "<script type=\"application/octet-stream\" id=\"p
 /// Row zero holds the program, followed by one row per input, including two inputs with the same bytes.
 priv fn export_painter_rows(program: str, paint: std.json.Value) -> std.json.Value fails { kiln.base.Invalid } {
     let missing = kiln.base.Invalid { message: "the page is missing files for the painter" }
-    let first = export_find(program, "pieces:{", 0)
+    let first = kiln.build.html_find(program, "pieces:{", 0)
     if first == program.len() { fail missing }
-    let at = export_find(program, "files:[[", first)
+    let at = kiln.build.html_find(program, "files:[[", first)
     if at == program.len() { fail missing }
-    let end = export_find(program, "]]", at)
+    let end = kiln.build.html_find(program, "]]", at)
     if end == program.len() { fail missing }
     let rows = std.json.Value.parse(program[at + 6..end + 2]) ?? fail missing
     if !rows.is_array() || rows.len() != 1 + kiln.base.field(paint, "files").len() { fail missing }
@@ -302,7 +302,7 @@ priv fn export_painter_file(packed: [u8], row: std.json.Value, index: u64) fails
     let n = kiln.base.item(row, 0).as_f64() ?? fail kiln.base.Invalid { message: "missing painter file size" }
     export_need(n >= 0.0 && n <= 268435456.0 && n.floor() == n, "invalid painter file size")?
     let size = n.to_u64()
-    let read = export_inflate(packed, std.num.max(size, 1))?
+    let read = kiln.build.html_inflate(packed, std.num.max(size, 1))?
     export_need(read.used == packed.len() && read.bytes.len() == size, "wrong length of painter file $index")?
     if index == 0 {
         let module = kiln.wasm.read(read.bytes)?
@@ -315,12 +315,12 @@ priv fn export_painter_file(packed: [u8], row: std.json.Value, index: u64) fails
 /// Checks the files beside a page for a site. The page and its unpacked program name every file they will ever ask for.
 /// The game opens with those that the page asks for in its head. Recordings of sounds follow after the first picture.
 /// `program` comes without the settings of the library, whose pictures are in `library`.
-priv fn export_beside(project: std.json.Value, page: str, program: str, library: [LibraryPicture], pieces: [(str, u64)], folder: str, files: [ExportFile]) -> std.json.Value
+priv fn export_beside(project: std.json.Value, page: str, program: str, library: [kiln.build.LibraryPicture], pieces: [(str, u64)], folder: str, files: [ExportFile]) -> std.json.Value
     needs { std.sys.Fs } fails { kiln.base.Invalid } {
     let opening = std.json.object()
     opening.push("page", std.json.Value.from_u64(files[0].bytes))
     for i in 0..pieces.len() {
-        if export_count(page, "<link rel=\"preload\" href=\"${pieces[i].0}\"") == 0 { continue }
+        if kiln.build.html_count(page, "<link rel=\"preload\" href=\"${pieces[i].0}\"") == 0 { continue }
         opening.push(if i == 0 { "code" } else if i == 1 && export_wants_art(project) { "artwork" } else { "sounds" }, std.json.Value.from_u64(pieces[i].1))
     }
     let asked = export_asked(program, ["png", "webp", "mp3", "r8", "rpi", "mip"])
@@ -371,7 +371,7 @@ priv fn export_beside(project: std.json.Value, page: str, program: str, library:
 /// The files with one of these endings that a text names, in its order.
 priv fn export_asked(text: str, endings: [str]) -> Vec<str> {
     let out: Vec<str> = []
-    let at = export_find(text, "files/", 0)
+    let at = kiln.build.html_find(text, "files/", 0)
     while at < text.len() {
         let end = at + 6
         while end < text.len() && end < at + 30 && export_hex(text.byte(end)) { end += 1 }
@@ -383,7 +383,7 @@ priv fn export_asked(text: str, endings: [str]) -> Vec<str> {
                 break
             }
         }
-        at = export_find(text, "files/", end)
+        at = kiln.build.html_find(text, "files/", end)
     }
     out
 }
@@ -392,13 +392,13 @@ priv fn export_hex(byte: u8) -> bool { byte >= 48 && byte <= 57 || byte >= 97 &&
 
 /// The table of the small pictures that go ahead of large ones.
 priv fn export_previews(program: str) -> std.json.Value {
-    let at = export_find(program, "previews:[", 0)
+    let at = kiln.build.html_find(program, "previews:[", 0)
     while at < program.len() {
-        let end = export_find(program, "]", at) + 1
-        if (at == 0 || !export_word(program.byte(at - 1))) && end <= program.len() {
+        let end = kiln.build.html_find(program, "]", at) + 1
+        if (at == 0 || !kiln.build.html_word(program.byte(at - 1))) && end <= program.len() {
             return std.json.Value.parse(program[at + 9..end]) ?? kiln.base.list_value([])
         }
-        at = export_find(program, "previews:[", at + 1)
+        at = kiln.build.html_find(program, "previews:[", at + 1)
     }
     kiln.base.list_value([])
 }

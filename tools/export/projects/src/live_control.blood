@@ -81,7 +81,7 @@ priv fn live_error(message: str) -> std.json.Value {
 
 // ---- Commands to players ----
 
-priv fn live_number(value: std.json.Value) -> bool { (core_integer(value) ?? 0xffffffff + 1) <= 0xffffffff }
+priv fn live_number(value: std.json.Value) -> bool { (kiln.build.core_integer(value) ?? 0xffffffff + 1) <= 0xffffffff }
 
 /// What is wrong with an answer, or nothing.
 priv fn live_wrong(player: str, reply: std.json.Value) -> str {
@@ -140,7 +140,7 @@ priv fn live_hear(mut s: Dev, mut wait: LiveWait, op: str, started: u64) needs {
     let reply: std.json.Value = .Null
     if mac {
         let file = "${s.home}/answer"
-        if build_kept_text(file)? is .Some(text) {
+        if kiln.build.build_kept_text(file)? is .Some(text) {
             let read = std.json.Value.parse(text) ?? live_error("The app gave no answer that can be read.")
             kiln.host.remove(file)?
             if kiln.base.text(read, "id") == wait.id || kiln.base.text(read, "error") != "" { reply = read }
@@ -181,27 +181,27 @@ priv fn live_step(project: std.json.Value, ask: std.json.Value) -> std.json.Valu
 
 /// Plays what a player recorded again, in the module of its rules. Fails when that ends in another world.
 priv fn live_check(m: kiln.wasm.Module, bytes: [u8], project: std.json.Value, player: str, reply: std.json.Value) fails { kiln.base.Invalid } {
-    let seed = (core_integer(kiln.base.field(reply, "seed")) ?? 0).to_u32()
-    let hash = (core_integer(kiln.base.field(reply, "hash")) ?? 0).to_u32()
+    let seed = (kiln.build.core_integer(kiln.base.field(reply, "seed")) ?? 0).to_u32()
+    let hash = (kiln.build.core_integer(kiln.base.field(reply, "hash")) ?? 0).to_u32()
     let seat = runs_seat(m, bytes, project, [], false)?
     let version = seat.game.version
     let initial = seat.game.initial.clone()
-    if core_integer(kiln.base.field(reply, "inputs")) == (.Some(0)) {
+    if kiln.build.core_integer(kiln.base.field(reply, "inputs")) == (.Some(0)) {
         // Nothing to play, but the size of the stage is part of a world.
         let first = kiln.base.field(reply, "first")
-        if first.len() > 0 { initial = [typed_at(first, i).to_u32() for i in 0..first.len()] }
+        if first.len() > 0 { initial = [kiln.build.typed_at(first, i).to_u32() for i in 0..first.len()] }
         runs_open(m, mut seat, seed, 0, version, initial)?
         if runs_hash(seat) != hash { fail kiln.base.Invalid { message: "The starting state has changed" } }
         return
     }
-    let tape = kiln.base.tape_open(tape_format(project), kiln.base.unbase64(kiln.base.text(reply, "tape")) ?? fail kiln.base.Invalid { message: "$player sent no recording" })?
+    let tape = kiln.base.tape_open(kiln.build.tape_format(project), kiln.base.unbase64(kiln.base.text(reply, "tape")) ?? fail kiln.base.Invalid { message: "$player sent no recording" })?
     if tape.until > tape.first { initial = tape.data[tape.first..tape.until].to_vec() }
     runs_begin(m, mut seat, tape, initial)?
     for tick in 0..tape.length {
         let press = tape.input(tick)
         runs_step(m, mut seat, press, tape.data[press.start..press.end])?
     }
-    let same = core_integer(kiln.base.field(reply, "inputs")) == (.Some(tape.length.to_u64())) && tape.seed == seed && tape.final_hash == hash
+    let same = kiln.build.core_integer(kiln.base.field(reply, "inputs")) == (.Some(tape.length.to_u64())) && tape.seed == seed && tape.final_hash == hash
     if !same || runs_hash(seat) != hash { fail kiln.base.Invalid { message: "$player recording does not match its world" } }
 }
 
@@ -308,15 +308,15 @@ priv fn live_execute(mut s: Dev, mut run: DevRun, ask: std.json.Value) -> std.js
     (move out).finish()
 }
 
-priv fn live_same(a: std.json.Value, b: std.json.Value, key: str) -> bool { core_integer(kiln.base.field(a, key)) == core_integer(kiln.base.field(b, key)) }
+priv fn live_same(a: std.json.Value, b: std.json.Value, key: str) -> bool { kiln.build.core_integer(kiln.base.field(a, key)) == kiln.build.core_integer(kiln.base.field(b, key)) }
 
 /// What a player needs to go back to a run.
 priv fn live_saved(project: std.json.Value, saved: std.json.Value) -> std.json.Value fails { kiln.base.Invalid } {
     let out = std.json.object()
     let tape = kiln.base.text(saved, "tape")
     // A player reads only ordinary recordings, also when it writes them in pieces.
-    if tape != "" && reels_seconds(project) > 0 {
-        tape = kiln.base.base64(kiln.base.tape_whole(tape_format(project), kiln.base.unbase64(tape) ?? fail kiln.base.Invalid { message: "The saved run cannot be read" })?)
+    if tape != "" && kiln.build.reels_seconds(project) > 0 {
+        tape = kiln.base.base64(kiln.base.tape_whole(kiln.build.tape_format(project), kiln.base.unbase64(tape) ?? fail kiln.base.Invalid { message: "The saved run cannot be read" })?)
     }
     out.push("tape", kiln.base.string_value(tape))
     if kiln.base.has(saved, "first") { out.push("first", kiln.base.field(saved, "first")) }

@@ -38,7 +38,7 @@ priv fn tune_search_new(move table: TuneTable, project: std.json.Value, goals: V
     s
 }
 
-priv fn tune_search_plural(n: u64, one: str) -> str { "${typed_commas(n)} $one${if n == 1 { "" } else { "s" }}" }
+priv fn tune_search_plural(n: u64, one: str) -> str { "${kiln.build.typed_commas(n)} $one${if n == 1 { "" } else { "s" }}" }
 
 /// Math.round, which sends a half up.
 priv fn tune_search_whole(value: f64) -> f64 {

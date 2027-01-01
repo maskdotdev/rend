@@ -7,10 +7,10 @@ priv struct PictureWitness { run: WitnessRun, easel: Easel }
 
 priv fn witness_run(root: str, project: std.json.Value, tape: kiln.base.Recording) -> WitnessRun
     needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { kiln.base.Invalid } {
-    let folder = player_checked(root, project, "web", "press")?
+    let folder = kiln.build.player_checked(root, project, "web", "press")?
     let bytes = kiln.host.read_bytes("$folder/game.wasm")?
     let module = kiln.wasm.read(bytes)?
-    let reel = picture_reel(module, bytes, html_sized(project, folder)?, picture_art(root, project)?, tape, true)?
+    let reel = picture_reel(module, bytes, kiln.build.html_sized(project, folder)?, picture_art(root, project)?, tape, true)?
     WitnessRun { module, reel }
 }
 
@@ -23,8 +23,8 @@ priv fn witness_seek(mut w: WitnessRun, tape: kiln.base.Recording, tick: u64) fa
 /// A timed run must stop before the recording ends. Check the hash outside the measured interval.
 priv fn witness_replay(root: str, project: std.json.Value, tape: kiln.base.Recording, proof: std.json.Value, device: str) -> std.json.Value
     needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { kiln.base.Invalid } {
-    let ticks = core_integer(kiln.base.field(proof, "ticks")) ?? 0
-    let hash = core_integer(kiln.base.field(proof, "hash")) ?? 0x1_0000_0000
+    let ticks = kiln.build.core_integer(kiln.base.field(proof, "ticks")) ?? 0
+    let hash = kiln.build.core_integer(kiln.base.field(proof, "hash")) ?? 0x1_0000_0000
     if ticks == 0 || ticks >= tape.length.to_u64() || hash > 0xffff_ffff {
         fail kiln.base.Invalid { message: "Missing or incomplete $device replay measurement" }
     }
@@ -74,15 +74,15 @@ priv fn witness_check(mut w: PictureWitness, tape: kiln.base.Recording, tick: u6
 }
 
 priv fn witness_commands(mut frame: Vec<u8>, packets: [u8], label: str) fails { kiln.base.Invalid } {
-    if frame.len() < 160 || (module_word(frame, 0, 0) != 5 && module_word(frame, 0, 32) == 0) {
+    if frame.len() < 160 || (kiln.build.module_word(frame, 0, 0) != 5 && kiln.build.module_word(frame, 0, 32) == 0) {
         fail kiln.base.Invalid { message: "$label produced an invalid draw packet count" }
     }
-    let used = 4 * module_used(frame, ModulePart { at: 0, words: frame.len() / 4 })
+    let used = 4 * kiln.build.module_used(frame, kiln.build.ModulePart { at: 0, words: frame.len() / 4 })
     if used > frame.len() || frame[..used] != packets {
         fail kiln.base.Invalid { message: "$label produced different drawing commands" }
     }
     // What a painter needs for the pieces of a list comes behind it.
-    if module_word(frame, 0, 39) == 0 { frame.truncate(used) }
+    if kiln.build.module_word(frame, 0, 39) == 0 { frame.truncate(used) }
 }
 
 @inline(always) priv fn witness_delta(a: u8, b: u8) -> u64 { if a >= b { (a - b).to_u64() } else { (b - a).to_u64() } }
@@ -109,7 +109,7 @@ priv fn witness_colors(expected: [u8], shown: [u8], label: str, mac: bool) -> f6
 /// Pace asks the painter to draw at the size of the measured screen, which can differ from the game's stage.
 priv fn witness_compare(root: str, project: std.json.Value, width: u64, height: u64, list: [u8], pixels: [u8]) -> std.json.Value
     needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { kiln.base.Invalid } {
-    if !single_quads(project) || list.len() < 160 || module_word(list, 0, 0) != 5 { fail kiln.base.Invalid { message: "Incomplete quad list" } }
+    if !kiln.build.single_quads(project) || list.len() < 160 || kiln.build.module_word(list, 0, 0) != 5 { fail kiln.base.Invalid { message: "Incomplete quad list" } }
     let e = easel_new(root, project, .None)
     errdefer easel_leave(move e, false)
     e.open()?

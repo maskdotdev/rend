@@ -85,7 +85,7 @@ test "portable: only backdrops that SDL cannot read change" {
         let block = portable_block(back)
         assert (portable_art(kiln.fixtures.json(game), block.clone()) ?? []) == block
     }
-    let bank = packet_backgrounds([png.clone(), kiln.art.empty(2, 2)]) ?? []
+    let bank = kiln.build.packet_backgrounds([png.clone(), kiln.art.empty(2, 2)]) ?? []
     let block = portable_block(bank)
     assert (portable_art(kiln.fixtures.json(game), block.clone()) ?? []) == block
     assert portable_arted("{}", [1, 2, 3]) == "3 bytes"

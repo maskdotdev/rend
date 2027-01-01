@@ -64,12 +64,12 @@ priv fn opener_strips(root: str, file: [u8], format: u32, trap: bool = false) ->
         let line = "    let real = std.num.min(rows, h - o.given)"
         let faulty = album_opener(root, line, "$line\n    if first && w == 2047 { return data[data.len()].to_u32() }", true)?
         "$faulty/opener.a"
-    } else { kernel_built(root, kernel_opener(root, "native", true)?)? }
+    } else { kiln.build.kernel_built(root, kiln.build.kernel_opener(root, "native", true)?)? }
     let files = Map.new<str, str>()
     files.insert("src/play.blood", OPENER_PLAY.clone())
-    files.insert("package.blood", KERNEL_VIEW.replace("view", "play").replace("\"game_*\"", "\"opener_*\"").replace(".Stdio", ".Fs, .Env, .Clock, .Stdio"))
-    files.insert("workspace.blood", stage_workspace(["."]))
-    let play = kernel_built(root, Kernel { home: "library/play", title: "The test of the opener", files, entry: "play.main", target: "program", args: [], output: "play", library })?
+    files.insert("package.blood", kiln.build.KERNEL_VIEW.replace("view", "play").replace("\"game_*\"", "\"opener_*\"").replace(".Stdio", ".Fs, .Env, .Clock, .Stdio"))
+    files.insert("workspace.blood", kiln.build.stage_workspace(["."]))
+    let play = kiln.build.kernel_built(root, kiln.build.Kernel { home: "library/play", title: "The test of the opener", files, entry: "play.main", target: "program", args: [], output: "play", library })?
     let out: Vec<Vec<u8>> = []
     let dir = "$root/.rend/pixels/library/said-${kiln.host.kept_hash([std.text.from_utf8_lossy(file[0..std.num.min(file.len(), 4096)]), "$format"])}"
     std.sys.Fs.make_dir_all(dir) ?? fail kiln.base.Invalid { message: "Cannot make $dir" }
@@ -78,7 +78,7 @@ priv fn opener_strips(root: str, file: [u8], format: u32, trap: bool = false) ->
     let done = kiln.host.run(play, ["$dir/library.bin", dir.clone(), "$format"], dir)?
     std.sys.Stdio.eprintln(done.err)
     if done.status != 0 { fail kiln.base.Invalid { message: "The opener failed: ${done.out} ${done.err}" } }
-    for i in 0..module_word(file, 0, 0) { out.push(kiln.host.read_bytes("$dir/$i")?) }
+    for i in 0..kiln.build.module_word(file, 0, 0) { out.push(kiln.host.read_bytes("$dir/$i")?) }
     out
 }
 
@@ -118,7 +118,7 @@ priv fn opener_same(p: kiln.art.Texture, said: [u8], format: u32) -> bool {
     let (at, y) = (0u64, 0u64)
     while y < high {
         if at + 4 > said.len() { return false }
-        let rows = module_word(said, at, 0)
+        let rows = kiln.build.module_word(said, at, 0)
         at += 4
         assert rows != 0 && rows % (more + 1) == 0 && wide * rows <= 262144 && y + rows <= high
         assert y + rows == high || wide * (rows + more + 1) > 262144
@@ -131,7 +131,7 @@ priv fn opener_same(p: kiln.art.Texture, said: [u8], format: u32) -> bool {
                 count /= 4
             }
             if at + 4 * count > said.len() { return false }
-            for i in 0..count { if module_word(said, at, i) != want[i].to_u64() { return false } }
+            for i in 0..count { if kiln.build.module_word(said, at, i) != want[i].to_u64() { return false } }
             at += 4 * count
         }
         y += rows
@@ -213,16 +213,16 @@ priv fn opener_checked() needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.s
         pages.push(kiln.art.library_page(bytes)?)
         all.push(kiln.art.atlas_page(bytes)?)
     }
-    assert module_word(pages[6], 12, 0) == 8 && module_word(pages[7], 12, 0) == 8 && module_word(pages[8], 12, 0) == 4
-    let file = library_joined(Vec.filled<u8>(12 * pages.len(), 0), pages)?
+    assert kiln.build.module_word(pages[6], 12, 0) == 8 && kiln.build.module_word(pages[7], 12, 0) == 8 && kiln.build.module_word(pages[8], 12, 0) == 4
+    let file = kiln.build.library_joined(Vec.filled<u8>(12 * pages.len(), 0), pages)?
     let said = opener_strips(root, file, 0)?
     for i in 0..all.len() { assert opener_same(all[i], said[i], 0) }
     let edge = [opener_padded(2, 55996), opener_padded(1, 55997), pages[0].clone()]
     assert edge[0].len() == 24 + 280000 && edge[1].len() == 24 + 280001
-    let checked = opener_strips(root, library_joined(Vec.filled<u8>(36, 0), edge)?, 0)?
+    let checked = opener_strips(root, kiln.build.library_joined(Vec.filled<u8>(36, 0), edge)?, 0)?
     assert checked[0] == said[0] && checked[1].len() == 0 && checked[2] == said[0]
     // A trap skips the ordinary error return. Even a direct caller must start the next picture with its first strip.
-    let pair = library_joined(Vec.filled<u8>(24, 0), [pages[5].clone(), pages[0].clone()])?
+    let pair = kiln.build.library_joined(Vec.filled<u8>(24, 0), [pages[5].clone(), pages[0].clone()])?
     let stopped = opener_strips(root, pair, 0, true)?
     assert stopped[0].len() == 0 && stopped[1] == said[0]
     for format in [4u32, 4 | 1 << 4, 4 | 2 << 4] {
@@ -233,7 +233,7 @@ priv fn opener_checked() needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.s
     for (at, format) in [(12u64, 0u32), (30, 0), (pages[4].len() - 9, 0), (pages[4].len() / 2, 4)] {
         let broken = [page.clone() for page in pages]
         broken[4][at] ^= 1
-        let rest = opener_strips(root, library_joined(Vec.filled<u8>(12 * pages.len(), 0), broken)?, format)?
+        let rest = opener_strips(root, kiln.build.library_joined(Vec.filled<u8>(12 * pages.len(), 0), broken)?, format)?
         assert rest[4].len() < (if format == 0 { said[4].len() } else { said[4].len() / 4 })
         assert opener_same(all[5], rest[5], format)
     }
@@ -248,20 +248,20 @@ test "opener: every strip has the colors of its file, filled and with its smalle
 test "opener: a library goes into one file in the order of its table" {
     provide { std.sys.Host } {
         let root = std.sys.Fs.resolve(".")?
-        let project = resolve_game(root, Found { name: "album", home: ALBUM.clone() }, .None, false, true)?.project.clone()
-        let file = library_packed(root, project)?
-        let count = module_word(file, 0, 0)
-        let pictures = library_pictures(root, project)?
+        let project = kiln.build.resolve_game(root, kiln.build.Found { name: "album", home: ALBUM.clone() }, .None, false, true)?.project.clone()
+        let file = kiln.build.library_packed(root, project)?
+        let count = kiln.build.module_word(file, 0, 0)
+        let pictures = kiln.build.library_pictures(root, project)?
         assert count == pictures.len()
         let sizes = Map.new<u64, (u64, u64)>()
         for one in pictures { sizes.insert(one.id.to_u64(), (one.width, one.height)) }
         let head = (4 + 20 * count + 15) & ~15
         for i in 0..count {
-            let id = module_word(file, 4, 3 * i)
-            assert i == 0 || module_word(file, 4, 3 * i - 3) < id
-            let at = head + module_word(file, 4 + 12 * count, 2 * i)
-            assert at % 16 == 0 && at + module_word(file, 4 + 12 * count, 2 * i + 1) <= file.len()
-            assert kiln.base.has_text(file, at, "RPI2") && sizes.lookup(id) == .Some((module_word(file, at, 1), module_word(file, at, 2)))
+            let id = kiln.build.module_word(file, 4, 3 * i)
+            assert i == 0 || kiln.build.module_word(file, 4, 3 * i - 3) < id
+            let at = head + kiln.build.module_word(file, 4 + 12 * count, 2 * i)
+            assert at % 16 == 0 && at + kiln.build.module_word(file, 4 + 12 * count, 2 * i + 1) <= file.len()
+            assert kiln.base.has_text(file, at, "RPI2") && sizes.lookup(id) == .Some((kiln.build.module_word(file, at, 1), kiln.build.module_word(file, at, 2)))
         }
     }
 }

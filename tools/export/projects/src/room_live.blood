@@ -19,7 +19,7 @@ priv fn room_live_files(root: str, g: RoomGame, way: RoomQuic) -> Map<str, str> 
     let (files, members) = room_files(root, g, false)?
     let rules = room_rules(files)
     for (home, to) in [(ROOM_NET.clone(), "sockets"), (ROOM_LIVE.clone(), "tools/live")] {
-        for path in path_sources(root, home, home, false)? { files.insert("$to${path[home.len()..]}", kiln.host.read_text("$root/$path")?) }
+        for path in kiln.build.path_sources(root, home, home, false)? { files.insert("$to${path[home.len()..]}", kiln.host.read_text("$root/$path")?) }
         files.insert("$to/package.blood", kiln.host.read_text("$root/$home/package.blood")?)
         members.push(to.clone())
     }
@@ -47,7 +47,7 @@ priv fn room_live_files(root: str, g: RoomGame, way: RoomQuic) -> Map<str, str> 
     files.insert("entry/package.blood", "Package { name: \"room_entry\", entry: \"room_entry.main\", ffi: Ffi { symbols: [\"memcpy\"] }, deps: [Dep { name: \"room_live\", caps: $all, allow_ffi: true }, ${match way { .Ngtcp2 => ROOM_QUIC, .Apple => ROOM_APPLE, _ => "Dep { name: \"quic\" }" }}, Dep { name: \"rooms\" }, Dep { name: \"${g.name}\" }] }\n")
     files.insert("entry/src/main.blood", room_entry(g, rules, "room_live", "quic.Native, std.sys.Host, std.os.Libc, room_live.Usage"))
     members.push("entry")
-    files.insert("workspace.blood", "Workspace { members: ${core_list(members).encode()}, grants: ${if quic { ROOM_QUIC_GRANTS } else { ROOM_GRANTS }} }\n")
+    files.insert("workspace.blood", "Workspace { members: ${kiln.build.core_list(members).encode()}, grants: ${if quic { ROOM_QUIC_GRANTS } else { ROOM_GRANTS }} }\n")
     files.insert("package.lock", kiln.host.read_text("$root/$ROOM_LIVE/${if quic { "quic" } else { "plain" }}.lock")?)
     files
 }
@@ -58,7 +58,7 @@ priv fn room_live_built(root: str, g: RoomGame, outside: bool = false) -> str
     needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { kiln.base.Invalid } {
     let files = room_live_files(root, g, if outside { .Apple } else { .None })?
     room_layout(root, g)?
-    try { kernel_built(root, Kernel { home: "rooms/${g.name}/${if outside { "outside" } else { "live" }}", title: "The room of ${g.settings.title}", files: move files, entry: "room_entry.main", target: "program", args: [], output: "match" })? } catch { kiln.base.Invalid { message } => fail kiln.base.Invalid { message: room_places(message, g) } }
+    try { kiln.build.kernel_built(root, kiln.build.Kernel { home: "rooms/${g.name}/${if outside { "outside" } else { "live" }}", title: "The room of ${g.settings.title}", files: move files, entry: "room_entry.main", target: "program", args: [], output: "match" })? } catch { kiln.base.Invalid { message } => fail kiln.base.Invalid { message: room_places(message, g) } }
 }
 
 /// The name of the lab's image, from everything that goes into it. Two checkouts whose labs differ get two images, and
@@ -86,14 +86,14 @@ priv fn room_lab_built(root: str, g: RoomGame) -> str
     let home = std.os.env("HOME") ?? ""
     let packages = "$home/.cache/blood/v1/pkgs"
     let rows: Vec<str> = [image.clone(), layers.out.trim().clone()]
-    for name in build_names(files) { rows.push(name.clone()); rows.push(files.lookup(name) ?? "") }
+    for name in kiln.build.build_names(files) { rows.push(name.clone()); rows.push(files.lookup(name) ?? "") }
     let key = kiln.host.kept_hash(rows)
     let title = "The room of ${g.settings.title}"
     let dir = kiln.host.kept_folder("$root/.rend/pixels/rooms/${g.name}/lab", title, || key.clone(), { dir =>
         let work = "$dir/stage"
-        build_sync(work, files)?
+        kiln.build.build_sync(work, files)?
         // The container reaches no network, so the packages have to be here before.
-        let by = player_tools(root, "program")?
+        let by = kiln.build.player_tools(root, "program")?
         let fetched = kiln.host.run(by.compiler, ["pkg", "fetch", "--frozen"], work, .Some(by.env.clone()))?
         if fetched.killed || fetched.status != 0 { fail kiln.base.Invalid { message: "$title needs packages that could not be fetched\n${fetched.err}".trim().clone() } }
         let built = room_docker(root, [

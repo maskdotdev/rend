@@ -19,7 +19,7 @@ priv fn studio_app_options(s: Studio, cwd: str, args: [str]) -> StudioApp needs 
         if args[i] == "--version" { version = value } else { out = kiln.base.path_resolve(cwd, value) }
         i += 2
     }
-    if version.starts_with("0") || !core_word(version, CORE_DIGIT, CORE_DIGIT, 8) {
+    if version.starts_with("0") || !kiln.build.core_word(version, kiln.build.CORE_DIGIT, kiln.build.CORE_DIGIT, 8) {
         fail kiln.base.Invalid { message: "--version must be from 1 to 99999999." }
     }
     let identity = std.os.env("REND_MAC_IDENTITY") ?? ""

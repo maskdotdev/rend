@@ -53,11 +53,11 @@ priv fn album_native_all(root: str, dir: str, kind: str) needs { std.sys.Fs, std
 
 /// The folder of an opener with another line in its place. No file that is known stops the real one.
 priv fn album_opener(root: str, from: str, to: str, blocks: bool = false) -> str needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { kiln.base.Invalid } {
-    let kernel = kernel_opener(root, "native", blocks)?
+    let kernel = kiln.build.kernel_opener(root, "native", blocks)?
     let source = kernel.files.lookup("src/opener.blood") ?? ""
     if source.split(from).len() != 2 { fail kiln.base.Invalid { message: "opener.blood no longer has one $from" } }
     kernel.files.insert("src/opener.blood", source.replace(from, to))
-    kiln.base.path_folder(kernel_built(root, kernel)?)
+    kiln.base.path_folder(kiln.build.kernel_built(root, kernel)?)
 }
 
 /// One that stops in the middle of a file that does not begin as it should, where the real one refuses it.
@@ -73,12 +73,12 @@ priv fn album_full(root: str) -> str needs { std.sys.Fs, std.sys.Env, std.sys.Pr
 /// Damages two of the stamps that a walk of 60 ticks shows, the first one at its beginning.
 priv fn album_hurt(root: str, path: str, project: std.json.Value) needs { std.sys.Fs, std.sys.Process, std.sys.Clock } fails { kiln.base.Invalid } {
     let file = kiln.host.read_bytes(path)?
-    let all = library_pictures(root, project)?
-    let count = module_word(file, 0, 0)
+    let all = kiln.build.library_pictures(root, project)?
+    let count = kiln.build.module_word(file, 0, 0)
     let head = (4 + 20 * count + 15) & ~15
     for (name, off) in [("stamps/plain_08", 1u64), ("stamps/plain_11", 40)] {
         let one = all[album_place(all, name)].id.to_u64()
-        for i in 0..count { if module_word(file, 4, 3 * i) == one { file[head + module_word(file, 4 + 12 * count, 2 * i) + off] ^= 255 } }
+        for i in 0..count { if kiln.build.module_word(file, 4, 3 * i) == one { file[head + kiln.build.module_word(file, 4 + 12 * count, 2 * i) + off] ^= 255 } }
     }
     kiln.host.publish(path, file)?
 }

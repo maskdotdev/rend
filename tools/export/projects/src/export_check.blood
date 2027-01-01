@@ -17,7 +17,7 @@ priv fn export_verify(job: ExportJob)
         fail kiln.base.Invalid { message: "No exports in ${job.release}. Run ./rend export ${job.called} --version ${options.version} first." }
     }
     let policies = kiln.base.field(job.project, "policies").len()
-    let lines = 1 + (policies + 1) * options.runs * (MODULE_TICKS / MODULE_MARK)
+    let lines = 1 + (policies + 1) * options.runs * (kiln.build.MODULE_TICKS / kiln.build.MODULE_MARK)
     let folder = export_scratch(job.root, "check")?
     defer { let _ = try kiln.host.remove(folder) }
     let first: Option<ExportFirst> = .None
@@ -52,7 +52,7 @@ priv fn export_verify(job: ExportJob)
         }
     }
     let .Some(known) = first else { return }
-    let ticks = (policies + 1) * options.runs * MODULE_TICKS
+    let ticks = (policies + 1) * options.runs * kiln.build.MODULE_TICKS
     let rules = std.text.split_whitespace(known.play[0])[1].clone()
     let hash = kiln.base.sha256_hex(std.bytes.of_str(std.text.join(known.play, "\n")))[0..16].clone()
     let play = std.json.object()
@@ -168,7 +168,7 @@ priv fn export_played(job: ExportJob, opened: ExportOpened, folder: str) -> Vec<
     needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.tasks.Tasks } fails { kiln.base.Invalid } {
     if opened.exe == "" {
         let lanes = std.num.max(1u64, kiln.base.loose_number(std.os.env("REND_PROCESSORS") ?? "1"))
-        return module_play(job.project, opened.module, opened.art, job.options.runs, lanes)?
+        return kiln.build.module_play(job.project, opened.module, opened.art, job.options.runs, lanes)?
     }
     export_app_play(job.root, job.project, opened, job.options.runs, folder)?
 }
@@ -180,7 +180,7 @@ priv fn export_agrees(project: std.json.Value, known: ExportFirst, play: [str]) 
         let words = std.text.split_whitespace(play[i])
         if words.len() != 4 { fail kiln.base.Invalid { message: "diverged from ${known.name}, which plays by other rules" } }
         let policy = kiln.base.loose_number(words[0])
-        let who = if policy < kiln.base.field(project, "policies").len() { typed_policy(project, policy) } else { "random input" }
+        let who = if policy < kiln.base.field(project, "policies").len() { kiln.build.typed_policy(project, policy) } else { "random input" }
         fail kiln.base.Invalid { message: "diverged from ${known.name} by tick ${words[2]} of seed ${words[1]}, $who" }
     }
 }

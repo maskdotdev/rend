@@ -18,9 +18,9 @@ priv fn knob_project(home: str) -> std.json.Value {
 
 priv fn knob_patched(root: str, project: std.json.Value, patch: str) -> Map<str, str> needs { std.sys.Fs } fails { kiln.base.Invalid } {
     let g = knob_game(root, project)?
-    let prefix = if path_outside(g.home) { "games/${g.name}/" } else { "" }
+    let prefix = if kiln.build.path_outside(g.home) { "games/${g.name}/" } else { "" }
     let files = g.before
-    patch_apply(mut files, g.name, prefix, "p", patch)?
+    kiln.build.patch_apply(mut files, g.name, prefix, "p", patch)?
     files
 }
 
@@ -82,10 +82,10 @@ test "knobs: a table feeds every constant made from its knob" {
         let mark = "${0x52656e6454756e65i64}, ${0x1f3d5b79a7c5e30bi64}"
         let last = 0x6b8b4567327b2300i64
         // Only the first match is code. The other one is in a comment or a text.
-        let wanted = stage_first(KNOB_COIN, "const EASY: u32 = 900", "fn EASY() -> u32 { std.i64.black_box(EASY_KNOB[std.u64.black_box(3)]).to_u32() }\nconst EASY_KNOB: [i64; 4] = [$mark, ${last + 1}, 900]")
-        wanted = stage_first(wanted, "const HARD: u32 = 50 * 2", "fn HARD() -> u32 { std.i64.black_box(HARD_KNOB[std.u64.black_box(3)]).to_u32() }\nconst HARD_KNOB: [i64; 4] = [$mark, $last, 100]")
-        wanted = stage_first(wanted, "const LUCK: u32 =\n    EASY - HARD", "fn LUCK() -> u32 { EASY() - HARD() }")
-        wanted = stage_first(wanted, "seed > EASY { coin.EASY } else { LUCK }", "seed > EASY() { coin.EASY() } else { LUCK() }")
+        let wanted = kiln.build.stage_first(KNOB_COIN, "const EASY: u32 = 900", "fn EASY() -> u32 { std.i64.black_box(EASY_KNOB[std.u64.black_box(3)]).to_u32() }\nconst EASY_KNOB: [i64; 4] = [$mark, ${last + 1}, 900]")
+        wanted = kiln.build.stage_first(wanted, "const HARD: u32 = 50 * 2", "fn HARD() -> u32 { std.i64.black_box(HARD_KNOB[std.u64.black_box(3)]).to_u32() }\nconst HARD_KNOB: [i64; 4] = [$mark, $last, 100]")
+        wanted = kiln.build.stage_first(wanted, "const LUCK: u32 =\n    EASY - HARD", "fn LUCK() -> u32 { EASY() - HARD() }")
+        wanted = kiln.build.stage_first(wanted, "seed > EASY { coin.EASY } else { LUCK }", "seed > EASY() { coin.EASY() } else { LUCK() }")
         assert files.lookup("examples/coin/src/coin.blood") == .Some(wanted)
         assert files.lookup("examples/coin/src/far.blood") == .Some("namespace coin.far\nfn TWICE() -> u64 { coin.LUCK().to_u64() * 2 }\nfn far() -> u64 { TWICE() + coin.far.TWICE() }")
         let set = tune_patch("/repo", project, tune_knobs("/repo", project, ["EASY:1..2"])?, [2], true)?
@@ -165,7 +165,7 @@ test "knobs: hunks give the right places after lines were added and removed" {
     let files = Map.new<str, str>()
     files.insert("f", before.replace("line 39\n", "line 39"))
     let ends = after.replace("end", "line 39")
-    patch_apply(mut files, "coin", "", "p", "--- a/f\n+++ b/f\n${knob_hunks(before.replace("line 39\n", "line 39"), ends)}")?
+    kiln.build.patch_apply(mut files, "coin", "", "p", "--- a/f\n+++ b/f\n${knob_hunks(before.replace("line 39\n", "line 39"), ends)}")?
     assert files.lookup("f") == .Some(ends)
 }
 

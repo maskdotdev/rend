@@ -21,12 +21,12 @@ priv fn watch_changed(files: Vec<Watched>) -> bool needs { std.sys.Fs } {
     false
 }
 
-priv fn watch_files(root: str, game: Found, last: Vec<Watched>) -> Vec<Watched> needs { std.sys.Fs } {
+priv fn watch_files(root: str, game: kiln.build.Found, last: Vec<Watched>) -> Vec<Watched> needs { std.sys.Fs } {
     let files: Vec<Watched> = []
     let home = kiln.base.path_resolve(root, game.home)
     for name in ["export.json", "package.blood", "session.blood", "session.json", "src"] { files.push(watch_file(kiln.base.path_join(home, name))) }
     files.push(watch_file(kiln.base.path_join(root, "workspace.blood")))
-    let plan = source_plan(root, game, "worker") ?? .Null
+    let plan = kiln.build.source_plan(root, game, "worker") ?? .Null
     if kiln.base.field(plan, "packages") is .List { items } {
         let folders = Set.new<str>()
         for package in items.view_of() {
@@ -42,7 +42,7 @@ priv fn watch_files(root: str, game: Found, last: Vec<Watched>) -> Vec<Watched> 
         for folder in folders.items_view() { files.push(watch_file(folder)) }
         for path in kiln.base.strings(kiln.base.field(plan, "worker")) { files.push(watch_file(kiln.base.path_resolve(root, path))) }
         for file in ["src", "package.blood", "entry.blood.in", "typed.blood.in", "main.blood.in", "validate.blood.in"] {
-            files.push(watch_file(kiln.base.path_join(root, kiln.base.path_join(STAGE_WORKER, file))))
+            files.push(watch_file(kiln.base.path_join(root, kiln.base.path_join(kiln.build.STAGE_WORKER, file))))
         }
     } else if !last.is_empty() {
         files = []
@@ -53,9 +53,9 @@ priv fn watch_files(root: str, game: Found, last: Vec<Watched>) -> Vec<Watched> 
 
 priv fn watch_games(root: str, cwd: str, args: [str], processors: u64, original: PlayOptions, compiler: str) -> str
     needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { kiln.base.Invalid } {
-    let game = Found { name: kiln.base.field(original.project, "name").as_str() ?? "", home: kiln.base.field(original.project, "home").as_str() ?? "" }
+    let game = kiln.build.Found { name: kiln.base.field(original.project, "name").as_str() ?? "", home: kiln.base.field(original.project, "home").as_str() ?? "" }
     let policy = (kiln.base.field(original.project, "policies").at(original.policy) ?? .Null).as_str() ?? ""
-    let again = "./rend playtest ${called(root, game)?} --policy ${policy}"
+    let again = "./rend playtest ${kiln.build.called(root, game)?} --policy ${policy}"
     if play_parse(args)?.given.lookup("screen") is .Some(size) { again.push(" --screen ${size}") }
     let first_wins = 0u64
     let last = Batch { totals: .Null, rows: [] }
@@ -70,7 +70,7 @@ priv fn watch_games(root: str, cwd: str, args: [str], processors: u64, original:
             if play_policy(options.project, .Some(policy.clone()))? != options.policy {
                 fail kiln.base.Invalid { message: "The selected policy changed" }
             }
-            let exe = build_worker(root, options.project, compiler, false)?
+            let exe = kiln.build.build_worker(root, options.project, compiler, false)?
             let batch = campaign(exe, options, true, false)?
             let diff: std.json.Value = if last.totals.is_null() { .Null } else { compare_campaigns(last, batch, kiln.base.field(options.project, "metrics"))? }
             (batch, diff)
@@ -97,12 +97,12 @@ priv fn watch_games(root: str, cwd: str, args: [str], processors: u64, original:
             },
             .Err(kiln.base.Invalid { message }) => {
                 failed = true
-                let found = diagnose_live(diagnose(root, cwd, "playtest", kiln.base.field(original.project, "name").as_str() ?? "", message))
+                let found = kiln.build.diagnose_live(kiln.build.diagnose(root, cwd, "playtest", kiln.base.field(original.project, "name").as_str() ?? "", message))
                 if original.json {
-                    diagnose_push(mut out, found)
+                    kiln.build.diagnose_push(mut out, found)
                     out.push("ms", std.json.Value.from_u64(ms))
                     line = out.finish().encode()
-                } else { line = watch_failure(diagnose_text(found)) }
+                } else { line = watch_failure(kiln.build.diagnose_text(found)) }
             },
         }
         if !line.is_empty() {

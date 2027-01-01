@@ -73,7 +73,7 @@ priv fn real_new(name: str, target: str) -> Rehearsal needs { std.sys.Fs, std.sy
     errdefer real_end(move it)
     it.tree = "${std.sys.Fs.resolve(it.temp.path()) ?? fail kiln.base.Invalid { message: "no folder for the test" }}/tree"
     // On a Mac the copy shares its blocks with the original until one of them changes.
-    let copies: Vec<str> = if player_mac() { ["-Rc", from, it.tree.clone()] } else { ["-R", "--reflink=auto", from, it.tree.clone()] }
+    let copies: Vec<str> = if kiln.build.player_mac() { ["-Rc", from, it.tree.clone()] } else { ["-R", "--reflink=auto", from, it.tree.clone()] }
     let copied = kiln.host.run("/bin/cp", copies, "/")?
     if copied.status != 0 { fail kiln.base.Invalid { message: copied.err } }
     it.dir = "${it.tree}/.rend/updates/$name"
@@ -244,7 +244,7 @@ priv fn real_mac(name: str) needs { std.sys.Fs, std.sys.Env, std.sys.Process, st
     // The app that players get from ./rend export cannot do any of this.
     let made = kiln.host.run("${it.tree}/rend", ["export", real_folder(it), "--target", "macos", "--version", "1", "--out", "${it.tree}/made", "--json"], it.tree)?
     if made.status != 0 { fail kiln.base.Invalid { message: made.err } }
-    let artifact = kiln.base.text(player_items(std.json.Value.parse(made.out) ?? .Null, "exports")[0], "artifact")
+    let artifact = kiln.base.text(kiln.build.player_items(std.json.Value.parse(made.out) ?? .Null, "exports")[0], "artifact")
     let opened = kiln.host.run("/usr/bin/ditto", ["-x", "-k", artifact, "${it.tree}/opened"], it.tree)?
     if opened.status != 0 { fail kiln.base.Invalid { message: opened.err } }
     let title = kiln.host.list("${it.tree}/opened")?[0].name.clone()
@@ -331,7 +331,7 @@ priv fn real_album(target: str) needs { std.sys.Fs, std.sys.Env, std.sys.Process
     let first = real_works(it, "0 installed 1/1 -")?
     let _ = real_edit(it, it.game.code)?
     let covers = "${real_folder(it)}/pictures/covers"
-    let _ = app_run("/bin/cp", ["$covers/book-1.png", "$covers/book-0.png"], "/")?
+    let _ = kiln.build.app_run("/bin/cp", ["$covers/book-1.png", "$covers/book-0.png"], "/")?
     real_sign(it, 2)?
     if real_works(it, "0 updated 2/2 -")? == first { fail kiln.base.Invalid { message: "an edit did not reach the build" } }
     let _ = real_rend(it, ["rollback", "1"])?

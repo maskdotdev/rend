@@ -50,22 +50,22 @@ test "repeats: the pictures of the quilt are what this file makes" {
 priv fn quilt_png(side: u64, kind: u8 = 6) -> Vec<u8> { let out = kiln.art.empty(side, side); out[25] = kind; out }
 
 priv fn quilt_told(images: [Vec<u8>]) -> str {
-    try { let _ = packet_repeated(images, [])?; "" } catch { kiln.base.Invalid { message } => message }
+    try { let _ = kiln.build.packet_repeated(images, [])?; "" } catch { kiln.base.Invalid { message } => message }
 }
 
 test "repeats: they stand before the backgrounds, which stay as they are" {
     let back = std.bytes.of_str("RBG1 and more")
-    let packed = packet_repeated([quilt_png(64), quilt_png(64)], back)?
-    let found = packet_repeats(packed)?
+    let packed = kiln.build.packet_repeated([quilt_png(64), quilt_png(64)], back)?
+    let found = kiln.build.packet_repeats(packed)?
     assert found.images == [quilt_png(64), quilt_png(64)]
     assert packed[found.end..] == back
     // A game without any keeps every byte.
-    for plain in [back.clone(), kiln.art.empty(1, 1), []] { assert packet_repeats(plain)?.end == 0 }
+    for plain in [back.clone(), kiln.art.empty(1, 1), []] { assert kiln.build.packet_repeats(plain)?.end == 0 }
     let bad: Vec<Vec<u8>> = [packed[0..11].to_vec(), packed[0..found.end - 1].to_vec(), packed.clone(), packed.clone(), packed.clone()]
     bad[2][4] = 0
     bad[3][4] = 9
     bad[4][11] = 255
-    for one in bad { assert kiln.fixtures.said(try { let _ = packet_repeats(one)? }) == "Invalid list of pictures that repeat" }
+    for one in bad { assert kiln.fixtures.said(try { let _ = kiln.build.packet_repeats(one)? }) == "Invalid list of pictures that repeat" }
 }
 
 test "repeats: only squares of one size with four plain channels are taken" {
@@ -98,14 +98,14 @@ test "repeats: only squares of one size with four plain channels are taken" {
 
 test "repeats: the shader has them only when a game does" {
     let text = "a\n// @REPEATS@ stack\nb\n"
-    assert packet_pages(text, 1, false, false, 0, false) == "a\nb\n"
-    assert packet_pages(text, 1, false, false, 0, true) == "a\nstack\nb\n"
+    assert kiln.build.packet_pages(text, 1, false, false, 0, false) == "a\nb\n"
+    assert kiln.build.packet_pages(text, 1, false, false, 0, true) == "a\nstack\nb\n"
 }
 
 test "repeats: a damaged file ends the build and never reaches a page" {
     provide { std.sys.Host } {
         let root = std.sys.Fs.resolve(".")?
-        let project = resolve_game(root, Found { name: "quilt", home: "tests/games/quilt" }, .None, false, true)?.project.clone()
+        let project = kiln.build.resolve_game(root, kiln.build.Found { name: "quilt", home: "tests/games/quilt" }, .None, false, true)?.project.clone()
         let dir = "$root/.rend/qa/quilt-damaged-${std.sys.Process.pid()}"
         kiln.host.make_folder(dir)?
         let whole = kiln.host.read_bytes("$root/tests/games/quilt/grain.png")?
@@ -116,7 +116,7 @@ test "repeats: a damaged file ends the build and never reaches a page" {
         let said: Vec<str> = []
         for bytes in [bent, whole[..whole.len() - 12].to_vec(), whole] {
             kiln.host.publish("$dir/grain.png", bytes)?
-            said.push(kiln.fixtures.said(try { let _ = art_build(root, broken)? }))
+            said.push(kiln.fixtures.said(try { let _ = kiln.build.art_build(root, broken)? }))
         }
         kiln.host.remove(dir)?
         assert said[0].ends_with("grain.png is damaged")
@@ -128,10 +128,10 @@ test "repeats: a damaged file ends the build and never reaches a page" {
 // ---- Pixels ----
 
 priv fn quilt_build(root: str) -> Pond needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { kiln.base.Invalid } {
-    let project = resolve_game(root, Found { name: "quilt", home: "tests/games/quilt" }, .None, false, true)?.project.clone()
-    let dir = player_checked(root, project, "web", "press")?
+    let project = kiln.build.resolve_game(root, kiln.build.Found { name: "quilt", home: "tests/games/quilt" }, .None, false, true)?.project.clone()
+    let dir = kiln.build.player_checked(root, project, "web", "press")?
     let bytes = kiln.host.read_bytes("$dir/game.wasm")?
-    Pond { root: root.clone(), project: html_sized(project, dir)?, bytes, module: kiln.wasm.read(bytes)? }
+    Pond { root: root.clone(), project: kiln.build.html_sized(project, dir)?, bytes, module: kiln.wasm.read(bytes)? }
 }
 
 /// What the patient bot has sewn after this many ticks.
@@ -234,7 +234,7 @@ priv fn quilt_compare(p: Pond, dir: str, mut c: kiln.host.Chrome)
     let (tape, length) = p.played(0, [])?
     let options = std.json.object()
     options.push("tape", kiln.base.string_value(kiln.base.base64(tape)))
-    let page = html_build(p.root, p.project, options.finish())?
+    let page = kiln.build.html_build(p.root, p.project, options.finish())?
     let tab = kiln.fixtures.visit(mut c, "file://$page?test", [480, 320], true)?
     let at = 0u64
     let stacks = [quilt_stack(quilt_picture(0)), quilt_stack(quilt_picture(1))]
@@ -331,7 +331,7 @@ priv fn quilt_shows(mut c: kiln.host.Chrome, tab: str, stacks: [QuiltStack], nam
 priv fn quilt_troubles(p: Pond, mut c: kiln.host.Chrome) needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { kiln.base.Invalid } {
     let options = std.json.object()
     options.push("tape", kiln.base.string_value(kiln.base.base64(p.played(0, [])?.0)))
-    let url = "file://${html_build(p.root, p.project, options.finish())?}?test"
+    let url = "file://${kiln.build.html_build(p.root, p.project, options.finish())?}?test"
     let stacks = [quilt_stack(quilt_picture(0)), quilt_stack(quilt_picture(1))]
     // Without a name and without the options the numbers stay the same, also on a new card.
     for starts in [QUILT_ANON.clone(), r#"window.refuse = (from, how) => how.premultiplyAlpha === "none"; window.dirty = () => card.pixelStorei(card.UNPACK_PREMULTIPLY_ALPHA_WEBGL, true)"#] {
@@ -383,7 +383,7 @@ priv fn quilt_troubles(p: Pond, mut c: kiln.host.Chrome) needs { std.sys.Fs, std
     c.close_tab(tab)?
     if c.kit { return }
     // Only a file is refused and not the question before it. An element would show whatever is left of such a file.
-    let tab = quilt_opened(mut c, url, r#"window.refuse = (from, how) => how.premultiplyAlpha === "none" && from.size === @SIZE@"#.replace("@SIZE@", "${player_size("${p.root}/tests/games/quilt/weave.png")}"))?
+    let tab = quilt_opened(mut c, url, r#"window.refuse = (from, how) => how.premultiplyAlpha === "none" && from.size === @SIZE@"#.replace("@SIZE@", "${kiln.build.player_size("${p.root}/tests/games/quilt/weave.png")}"))?
     quilt_stops(mut c, tab, "refused on purpose")?
 }
 
@@ -426,19 +426,19 @@ test "repeats: the renderer of the portable player draws the lists of a run like
         let root = std.sys.Fs.resolve(".")?
         let p = quilt_build(root)?
         let build = "$root/.rend/quads/repeats"
-        let sdl = app_run("/bin/sh", ["-c", ". ./tools/lib/portable.sh; rend_sdl_source"], root)?.trim()
-        let _ = app_run("cmake", ["-S", "$root/tests/native-quads", "-B", build.clone(), "-DCMAKE_BUILD_TYPE=Release", "-DREND_REPEATS=ON", "-DSDL_SOURCE=$sdl"], root)?
-        let _ = app_run("cmake", ["--build", build.clone(), "--target", "quads", "--parallel", "4"], root)?
+        let sdl = kiln.build.app_run("/bin/sh", ["-c", ". ./tools/lib/portable.sh; rend_sdl_source"], root)?.trim()
+        let _ = kiln.build.app_run("cmake", ["-S", "$root/tests/native-quads", "-B", build.clone(), "-DCMAKE_BUILD_TYPE=Release", "-DREND_REPEATS=ON", "-DSDL_SOURCE=$sdl"], root)?
+        let _ = kiln.build.app_run("cmake", ["--build", build.clone(), "--target", "quads", "--parallel", "4"], root)?
         let dir = "$root/.rend/qa/quilt-opengl-${std.sys.Process.pid()}"
         kiln.host.make_folder(dir)?
         let done = try {
-            kiln.host.publish("$dir/art", packet_prefix(kiln.host.read_bytes(art_build(root, p.project)?)?)?)?
+            kiln.host.publish("$dir/art", kiln.build.packet_prefix(kiln.host.read_bytes(kiln.build.art_build(root, p.project)?)?)?)?
             for ticks in [40u64, 100, 300] {
                 let list = quilt_list(p, ticks)?
                 kiln.host.publish("$dir/list", list)?
                 for zoom in [1u64, 2] {
                     // The program also loses its context once before this picture.
-                    let _ = app_run("$build/quads", ["$dir/art", "0", "$dir/list", "${480 * zoom}", "${320 * zoom}", "$dir/rgba"], root)?
+                    let _ = kiln.build.app_run("$build/quads", ["$dir/art", "0", "$dir/list", "${480 * zoom}", "${320 * zoom}", "$dir/rgba"], root)?
                     let painted = p.paint([list.clone()], pond_view([480, 320], zoom))?
                     pond_agrees("quilt with OpenGL, tick $ticks at $zoom", painted[0], kiln.host.read_bytes("$dir/rgba")?, 480 * zoom)?
                 }

@@ -53,7 +53,7 @@ priv fn cart_build(root: str, project: std.json.Value, bundle: str, light: bool)
     cart_smoke(cart_game(move bytes, sprites)?)?
     for one in made { kiln.host.write_new("$game/${one.0}", one.1)? }
     let lines: Vec<str> = ["#define REND_TITLE \"${kiln.base.text(project, "title")}\"", "#define REND_ID \"${kiln.base.text(project, "id")}\"",
-        "#define REND_ARCADE ${app_flag(cart_flag(project, "arcade"))}", "#define REND_MATERIAL {${std.text.join(material, ", ")}}\n"]
+        "#define REND_ARCADE ${kiln.build.app_flag(cart_flag(project, "arcade"))}", "#define REND_MATERIAL {${std.text.join(material, ", ")}}\n"]
     kiln.host.write_text("$bundle/cartridge.h", std.text.join(lines, "\n"))?
     kiln.host.write_text("$bundle/material.json", "[${std.text.join(material, ",")}]")?
     kiln.host.copy_file("$home/assets/icon.png", "$bundle/icon.png")?
@@ -80,7 +80,7 @@ priv fn cart_image(path: str, width: u64, height: u64) -> Vec<u8> needs { std.sy
 }
 
 priv fn cart_png(path: str, png: [u8], width: u64, height: u64) fails { kiln.base.Invalid } {
-    if png.len() < 33 || png.len() > PACKET_LIMIT || std.bytes.load_u64_be(png, 0) != 0x89504e470d0a1a0a || std.bytes.load_u64_be(png, 8) != 0x0d49484452 {
+    if png.len() < 33 || png.len() > kiln.build.PACKET_LIMIT || std.bytes.load_u64_be(png, 0) != 0x89504e470d0a1a0a || std.bytes.load_u64_be(png, 8) != 0x0d49484452 {
         fail cart_wrong("Expected a PNG of at most 16 MiB at $path")
     }
     let w = std.bytes.load_u32_be(png, 16).to_u64()
@@ -114,7 +114,7 @@ priv fn cart_page(root: str, project: std.json.Value, bundle: str, version: u64,
     let small = "${cart_home(root, project)}/assets/favicon.png"
     let icon = kiln.base.base64(kiln.host.read_bytes(if kiln.host.exists(small) { small } else { "$bundle/icon.png" })?)
     let script = "$bundle/browser.js"
-    let _ = app_run("$root/rend", ["bundle", entry.clone(), "--script", "--out", script.clone()], root)?
+    let _ = kiln.build.app_run("$root/rend", ["bundle", entry.clone(), "--script", "--out", script.clone()], root)?
     let data = std.json.object()
     for name in cart_files(cart_flag(project, "sprites"), false) { data.push(name, kiln.base.string_value(kiln.base.base64(kiln.host.read_bytes("$bundle/game/$name")?))) }
     let config = std.json.object()
@@ -128,7 +128,7 @@ priv fn cart_page(root: str, project: std.json.Value, bundle: str, version: u64,
         "<link rel=\"icon\" href=\"data:image/png;base64,$icon\">", "<style>", CART_STYLE.clone(), "</style>",
         "<canvas tabindex=\"0\" aria-label=\"$title\"></canvas>", "<div id=\"status\" role=\"status\">Opening $title…</div>",
         "${cart_script("game")}${(move config).finish().encode()}</script>", "${cart_script("cartridge")}${(move data).finish().encode()}</script>",
-        "<script>${html_program(kiln.host.read_text(script)?)}</script>", "</html>\n"]
+        "<script>${kiln.build.html_program(kiln.host.read_text(script)?)}</script>", "</html>\n"]
     kiln.host.write_new(file, std.bytes.of_str(std.text.join(lines, "\n")))?
 }
 
@@ -166,8 +166,8 @@ priv fn export_cartridge(job: ExportJob, target: ExportTarget, stage: str, temp:
 priv fn cart_request(root: str, cwd: str, args: [str]) -> str
     needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock } fails { kiln.base.Invalid } {
     if args.len() != 3 { fail kiln.base.Invalid { message: "Expected a game, a file and its program" } }
-    let found = find_game(root, cwd, args[0])?
-    let project = resolve_game(root, found, .None, true, true)?.project
+    let found = kiln.build.find_game(root, cwd, args[0])?
+    let project = kiln.build.resolve_game(root, found, .None, true, true)?.project
     let bundle = export_scratch(root, "game")?
     defer { let _ = try kiln.host.remove(bundle) }
     cart_build(root, project, bundle, false)?

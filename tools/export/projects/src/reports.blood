@@ -202,8 +202,8 @@ priv fn compare_campaigns(old: Batch, current: Batch, metrics: std.json.Value) -
     out.push("against", kiln.base.field(before, "rules"))
     for key in ["rules", "seed", "ticks"] { out.push(key, kiln.base.field(after, key)) }
     out.push("runs", std.json.Value.from_u64(n))
-    for key in ["wins", "losses", "unfinished"] { out.push(key, draw_list([kiln.base.field(before, key), kiln.base.field(after, key)])) }
-    out.push("winRate", draw_list([
+    for key in ["wins", "losses", "unfinished"] { out.push(key, kiln.build.draw_list([kiln.base.field(before, key), kiln.base.field(after, key)])) }
+    out.push("winRate", kiln.build.draw_list([
         report_round(100.0 * report_number(before, "wins") / runs, 2), report_round(100.0 * report_number(after, "wins") / runs, 2),
     ]))
     out.push("change", report_round(100.0 * net / runs, 2))
@@ -221,7 +221,7 @@ priv fn compare_campaigns(old: Batch, current: Batch, metrics: std.json.Value) -
             let key = keys.get(i).clone()
             // Only a sum adds up to an average per run.
             if (values.get(i).as_str() ?? "") != "sum" || !kiln.base.has(then_totals, key) { continue }
-            averages.push(key, draw_list([
+            averages.push(key, kiln.build.draw_list([
                 report_round(report_number(then_totals, key) / runs, 2), report_round(report_number(now_totals, key) / runs, 2),
             ]))
         }

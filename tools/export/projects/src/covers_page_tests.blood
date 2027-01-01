@@ -29,14 +29,14 @@ priv fn covers_game(root: str, whole: bool, blocks: bool, ordered: bool = false)
     if whole { changes.push(("src/atrium.blood", COVERS_MARK.clone(), "")) }
     if ordered { for (from, to) in [("sample(i)", "sample(i, w.seed)"), (COVERS_SAMPLE, COVERS_SMALL)] { changes.push(("src/atrium.blood", from.clone(), to.clone())) } }
     project = covers_edited(root, project, changes)?
-    let url = "file://${html_build(root, project, std.json.object().finish())?}?seed=5&test"
-    let dir = player_checked(root, project, "web", "press")?
+    let url = "file://${kiln.build.html_build(root, project, std.json.object().finish())?}?seed=5&test"
+    let dir = kiln.build.player_checked(root, project, "web", "press")?
     let bytes = kiln.host.read_bytes("$dir/game.wasm")?
-    PieceGame { project: html_sized(project, dir)?, module: kiln.wasm.read(bytes)?, bytes, url }
+    PieceGame { project: kiln.build.html_sized(project, dir)?, module: kiln.wasm.read(bytes)?, bytes, url }
 }
 
 priv const COVERS_HOME: str = "tests/games/atrium"
-priv fn covers_project(root: str) -> std.json.Value needs { std.sys.Fs } fails { kiln.base.Invalid } { resolve_game(root, Found { name: "atrium", home: COVERS_HOME.clone() }, .None, false, true)?.project.clone() }
+priv fn covers_project(root: str) -> std.json.Value needs { std.sys.Fs } fails { kiln.base.Invalid } { kiln.build.resolve_game(root, kiln.build.Found { name: "atrium", home: COVERS_HOME.clone() }, .None, false, true)?.project.clone() }
 
 /// The project with other text in some of its files. Each change is a file, what stands there and what takes its place.
 priv fn covers_edited(root: str, project: std.json.Value, changes: [(str, str, str)]) -> std.json.Value needs { std.sys.Fs } fails { kiln.base.Invalid } {
@@ -105,8 +105,8 @@ priv fn covers_rest(mut c: kiln.host.Chrome, tab: str, what: str, open: u64, who
         let now = covers_frame(mut c, tab)?
         let gone: Vec<u64> = []
         let first = covers_first(now.list)
-        for i in 0..module_word(now.list, 0, 32) {
-            if module_word(now.list, 160 + 32 * i, 7) & 255 == COVERS_DUST && !covers_sized(now.list, 160 + 32 * i) { gone.push(i) }
+        for i in 0..kiln.build.module_word(now.list, 0, 32) {
+            if kiln.build.module_word(now.list, 160 + 32 * i, 7) & 255 == COVERS_DUST && !covers_sized(now.list, 160 + 32 * i) { gone.push(i) }
         }
         if whole.is_empty() && gone.len() != 0 { fail kiln.base.Invalid { message: "$what: the page that draws everything left out ${gone.len()} times dust" } }
         for i in gone {
@@ -138,28 +138,28 @@ priv fn covers_rest(mut c: kiln.host.Chrome, tab: str, what: str, open: u64, who
 }
 
 /// Whether the quad there has a width or a height.
-priv fn covers_sized(list: [u8], at: u64) -> bool { list[at + 3] != 0 || list[at + 7] != 0 || module_word(list, at, 2) != 0 }
+priv fn covers_sized(list: [u8], at: u64) -> bool { list[at + 3] != 0 || list[at + 7] != 0 || kiln.build.module_word(list, at, 2) != 0 }
 
 /// The first quad with dust, with which begins what stands in.
 priv fn covers_first(list: [u8]) -> u64 {
     let i = 0u64
-    while i < module_word(list, 0, 32) && module_word(list, 160 + 32 * i, 7) & 255 != COVERS_DUST { i += 1 }
+    while i < kiln.build.module_word(list, 0, 32) && kiln.build.module_word(list, 160 + 32 * i, 7) & 255 != COVERS_DUST { i += 1 }
     i
 }
 
 /// The pixels of an upright quad as left, top, right and bottom, by the rule for edges in docs/drawing.md.
 priv fn covers_pixels(list: [u8], i: u64, size: [u8]) -> [u64; 4] {
     let at = 160 + 32 * i
-    let (stage_w, stage_h) = (module_word(list, 0, 36), module_word(list, 0, 37))
-    let (across, down) = (module_word(size, 0, 0), module_word(size, 0, 1))
+    let (stage_w, stage_h) = (kiln.build.module_word(list, 0, 36), kiln.build.module_word(list, 0, 37))
+    let (across, down) = (kiln.build.module_word(size, 0, 0), kiln.build.module_word(size, 0, 1))
     let w = std.num.min(across, down * stage_w / stage_h)
     let h = std.num.min(down, across * stage_h / stage_w)
-    let half = [(module_word(list, at, 2) & 0xffff | module_word(list, at, 0) >> 24 << 16).to_f64() / 256.0, (module_word(list, at, 2) >> 16 | module_word(list, at, 1) >> 24 << 16).to_f64() / 256.0]
+    let half = [(kiln.build.module_word(list, at, 2) & 0xffff | kiln.build.module_word(list, at, 0) >> 24 << 16).to_f64() / 256.0, (kiln.build.module_word(list, at, 2) >> 16 | kiln.build.module_word(list, at, 1) >> 24 << 16).to_f64() / 256.0]
     let out = [0u64; 4]
     for n in 0..4u64 {
         let side = n % 2
         let (pixels, stage) = if side == 0 { (w, stage_w) } else { (h, stage_h) }
-        let edge = paint_place(module_word(list, at, side)) + (if n < 2 { -half[side] } else { half[side] })
+        let edge = paint_place(kiln.build.module_word(list, at, side)) + (if n < 2 { -half[side] } else { half[side] })
         let on = std.num.clamp((edge * pixels.to_f64() / stage.to_f64() - 0.501953125).ceil(), 0.0, pixels.to_f64()).to_u64()
         out[n] = on + if side == 0 { (across - w) / 2 } else { (down - h) / 2 }
     }
@@ -168,17 +168,17 @@ priv fn covers_pixels(list: [u8], i: u64, size: [u8]) -> [u64; 4] {
 
 /// How many pieces from quad `from` on share a pixel with quad `i` and are missing or coarse in `now`.
 priv fn covers_unready(now: [u8], whole: [u8], i: u64, from: u64, size: [u8]) -> u64 fails { kiln.base.Invalid } {
-    let count = module_word(whole, 0, 32)
-    if module_word(now, 0, 32) != count || !covers_sized(whole, 160 + 32 * i) { fail kiln.base.Invalid { message: "The pages list other pictures" } }
+    let count = kiln.build.module_word(whole, 0, 32)
+    if kiln.build.module_word(now, 0, 32) != count || !covers_sized(whole, 160 + 32 * i) { fail kiln.base.Invalid { message: "The pages list other pictures" } }
     let a = covers_pixels(whole, i, size)
     let (over, open) = (0u64, 0u64)
     for j in from..count {
         let at = 160 + 32 * j
-        if module_word(whole, at, 6) >> 20 & 15 != PIECES_PAGE { continue }
+        if kiln.build.module_word(whole, at, 6) >> 20 & 15 != PIECES_PAGE { continue }
         let b = covers_pixels(whole, j, size)
         if std.num.max(a[0], b[0]) >= std.num.min(a[2], b[2]) || std.num.max(a[1], b[1]) >= std.num.min(a[3], b[3]) { continue }
         over += 1
-        if !covers_sized(now, at) || module_word(now, at, 3) >> 16 & 15 != 0 { open += 1 }
+        if !covers_sized(now, at) || kiln.build.module_word(now, at, 3) >> 16 & 15 != 0 { open += 1 }
     }
     if over == 0 { fail kiln.base.Invalid { message: "Quad $i was left out with no piece over it" } }
     open
@@ -186,8 +186,8 @@ priv fn covers_unready(now: [u8], whole: [u8], i: u64, from: u64, size: [u8]) ->
 
 /// How many pixels in there differ.
 priv fn covers_apart(a: [u8], b: [u8], box: [u64; 4], size: [u8]) -> u64 fails { kiln.base.Invalid } {
-    let wide = module_word(size, 0, 0)
-    if a.len() != b.len() || a.len() != 4 * wide * module_word(size, 0, 1) || box[0] >= box[2] || box[1] >= box[3] { fail kiln.base.Invalid { message: "A picture has another size" } }
+    let wide = kiln.build.module_word(size, 0, 0)
+    if a.len() != b.len() || a.len() != 4 * wide * kiln.build.module_word(size, 0, 1) || box[0] >= box[2] || box[1] >= box[3] { fail kiln.base.Invalid { message: "A picture has another size" } }
     let off = 0u64
     for y in box[1]..box[3] { for x in box[0]..box[2] {
         let at = 4 * (y * wide + x)
@@ -207,8 +207,8 @@ fn CoversPair.same(p: CoversPair, mut c: kiln.host.Chrome, what: str, under: u64
 
 /// Holds the list of a player against the whole one, as `same` says.
 priv fn covers_lists(what: str, less: [u8], whole: [u8], under: u64) -> u64 fails { kiln.base.Invalid } {
-    let count = module_word(whole, 0, 32)
-    if count == 0 || less.len() != whole.len() || module_word(less, 0, 32) != count { fail kiln.base.Invalid { message: "$what: the lists have other lengths" } }
+    let count = kiln.build.module_word(whole, 0, 32)
+    if count == 0 || less.len() != whole.len() || kiln.build.module_word(less, 0, 32) != count { fail kiln.base.Invalid { message: "$what: the lists have other lengths" } }
     let first = covers_first(whole)
     if first + under > count { fail kiln.base.Invalid { message: "$what: nothing stands in" } }
     let gone = 0u64
@@ -216,9 +216,9 @@ priv fn covers_lists(what: str, less: [u8], whole: [u8], under: u64) -> u64 fail
     for i in 0..count {
         let at = 160 + 32 * i
         // A piece may lie at another place on another card, in word 3.
-        let place = module_word(whole, at, 6) >> 20 & 15 == PIECES_PAGE
+        let place = kiln.build.module_word(whole, at, 6) >> 20 & 15 == PIECES_PAGE
         let alike = true
-        for n in 0..8u64 { if module_word(less, at, n) != module_word(whole, at, n) && !(place && n == 3) { alike = false } }
+        for n in 0..8u64 { if kiln.build.module_word(less, at, n) != kiln.build.module_word(whole, at, n) && !(place && n == 3) { alike = false } }
         if alike { continue }
         if i < first || i >= first + under || covers_sized(less, at) || !covers_sized(whole, at) { fail kiln.base.Invalid { message: "$what: quad $i changed and does not stand in" } }
         gone += 1

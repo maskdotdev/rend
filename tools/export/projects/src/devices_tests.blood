@@ -161,6 +161,6 @@ test "devices: the newest installation is found by its numbers" {
         std.sys.Fs.make_dir_all("/sdk/platforms/android-36")?
         std.sys.Fs.make_dir_all("/sdk/platforms/android-9")?
         assert device_newest("/sdk/platforms", "android-") == .Some("36")
-        provide { std.sys.Env.Fixed(std.sys.EnvMap.from([("HOME", "/me"), ("ANDROID_HOME", "/sdk")])?) } { assert native_ndk()? == "/sdk/ndk/29.0.14206865" }
+        provide { std.sys.Env.Fixed(std.sys.EnvMap.from([("HOME", "/me"), ("ANDROID_HOME", "/sdk")])?) } { assert kiln.build.native_ndk()? == "/sdk/ndk/29.0.14206865" }
     }
 }

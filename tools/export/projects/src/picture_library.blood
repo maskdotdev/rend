@@ -10,11 +10,11 @@ priv const LIBRARY_TEXELS: u64 = 64 << 20
 priv struct LibraryKept { id: u32, texels: u64, used: u64 }
 
 /// The files of a game's library by their numbers, and what our painter has of them.
-pub struct LibraryDesk { files: Map<u32, LibraryPicture>, kept: Vec<LibraryKept> = [], lists: u64 = 0, room: u64 = LIBRARY_TEXELS }
+pub struct LibraryDesk { files: Map<u32, kiln.build.LibraryPicture>, kept: Vec<LibraryKept> = [], lists: u64 = 0, room: u64 = LIBRARY_TEXELS }
 
 priv fn library_desk(root: str, project: std.json.Value) -> LibraryDesk needs { std.sys.Fs } fails { kiln.base.Invalid } {
-    let files = Map.new<u32, LibraryPicture>()
-    for one in library_pictures(root, project)? { files.insert(one.id, one.clone()) }
+    let files = Map.new<u32, kiln.build.LibraryPicture>()
+    for one in kiln.build.library_pictures(root, project)? { files.insert(one.id, one.clone()) }
     LibraryDesk { files }
 }
 
@@ -22,9 +22,9 @@ priv fn library_desk(root: str, project: std.json.Value) -> LibraryDesk needs { 
 priv fn library_listed(list: [u8]) -> Vec<u32> {
     let out: Vec<u32> = []
     let seen = Set.new<u32>()
-    for i in 0..module_word(list, 0, 32) + module_word(list, 0, 33) {
-        if module_word(list, 0, 40 + 8 * i + 6) >> 20 & 15 != 15 { continue }
-        let id = module_word(list, 0, 40 + 8 * i + 3).to_u32()
+    for i in 0..kiln.build.module_word(list, 0, 32) + kiln.build.module_word(list, 0, 33) {
+        if kiln.build.module_word(list, 0, 40 + 8 * i + 6) >> 20 & 15 != 15 { continue }
+        let id = kiln.build.module_word(list, 0, 40 + 8 * i + 3).to_u32()
         if seen.contains(id) { continue }
         seen.insert(id)
         out.push(id)
@@ -33,11 +33,11 @@ priv fn library_listed(list: [u8]) -> Vec<u32> {
 }
 
 /// What of the next list our painter lacks.
-pub fn LibraryDesk.lacks(mut d: LibraryDesk, ids: [u32]) -> Vec<LibraryPicture> fails { kiln.base.Invalid } {
+pub fn LibraryDesk.lacks(mut d: LibraryDesk, ids: [u32]) -> Vec<kiln.build.LibraryPicture> fails { kiln.base.Invalid } {
     d.lists += 1
     let has = Map.new<u32, u64>()
     for i in 0..d.kept.len() { has.insert(d.kept[i].id, i) }
-    let out: Vec<LibraryPicture> = []
+    let out: Vec<kiln.build.LibraryPicture> = []
     for id in ids {
         if has.lookup(id) is .Some(i) { d.kept[i].used = d.lists; continue }
         out.push(d.files.lookup(id) ?? fail kiln.base.Invalid { message: "The game shows picture $id, and no file of library.folder has that number" })
@@ -46,10 +46,10 @@ pub fn LibraryDesk.lacks(mut d: LibraryDesk, ids: [u32]) -> Vec<LibraryPicture> 
 }
 
 /// Camera.known pads each side to a multiple of eight and keeps four levels. Each 8 by 8 block takes 64 + 16 + 4 + 1 words.
-priv fn library_texels(one: LibraryPicture) -> u64 { ((one.width + 7) / 8) * ((one.height + 7) / 8) * 85 }
+priv fn library_texels(one: kiln.build.LibraryPicture) -> u64 { ((one.width + 7) / 8) * ((one.height + 7) / 8) * 85 }
 
 /// How many texels too many there are with these.
-pub fn LibraryDesk.over(d: LibraryDesk, more: [LibraryPicture]) -> u64 {
+pub fn LibraryDesk.over(d: LibraryDesk, more: [kiln.build.LibraryPicture]) -> u64 {
     let sum = 0u64
     for one in more { sum += library_texels(one) }
     for one in d.kept { sum += one.texels }
@@ -57,14 +57,14 @@ pub fn LibraryDesk.over(d: LibraryDesk, more: [LibraryPicture]) -> u64 {
 }
 
 /// Whether others can go and have to before these come. Pictures that need those have to be finished then.
-pub fn LibraryDesk.full(d: LibraryDesk, more: [LibraryPicture]) -> bool {
+pub fn LibraryDesk.full(d: LibraryDesk, more: [kiln.build.LibraryPicture]) -> bool {
     if more.is_empty() || d.over(more) == 0 { return false }
     for one in d.kept { if one.used != d.lists { return true } }
     false
 }
 
 /// Drops what no list named for longest until these fit or everything left belongs to this list.
-pub fn Easel.clear(mut e: Easel, more: [LibraryPicture]) needs { std.sys.Process } fails { kiln.base.Invalid } {
+pub fn Easel.clear(mut e: Easel, more: [kiln.build.LibraryPicture]) needs { std.sys.Process } fails { kiln.base.Invalid } {
     while !e.library[0].kept.is_empty() && e.library[0].over(more) != 0 {
         let oldest = 0u64
         for i in 1..e.library[0].kept.len() { if e.library[0].kept[i].used < e.library[0].kept[oldest].used { oldest = i } }
@@ -75,7 +75,7 @@ pub fn Easel.clear(mut e: Easel, more: [LibraryPicture]) needs { std.sys.Process
     }
 }
 
-pub fn Easel.fetch(mut e: Easel, more: [LibraryPicture]) needs { std.sys.Fs, std.sys.Process } fails { kiln.base.Invalid } {
+pub fn Easel.fetch(mut e: Easel, more: [kiln.build.LibraryPicture]) needs { std.sys.Fs, std.sys.Process } fails { kiln.base.Invalid } {
     for one in more {
         let colors = kiln.art.atlas_page(kiln.host.read_bytes("${e.root}/${one.file}")?)?
         if colors.width != one.width || colors.height != one.height { fail kiln.base.Invalid { message: "${one.file} changed meanwhile" } }

@@ -96,7 +96,7 @@ priv fn script_steps(stage: ScriptStage, text: str) -> Vec<u8> fails { kiln.base
         let keys = script_shape(step, index)?
         let ticks: u64 = 1
         if step.get_view("ticks") is .Some(given) {
-            ticks = core_integer(given) ?? 0
+            ticks = kiln.build.core_integer(given) ?? 0
         }
         if ticks < 1 || ticks > SCRIPT_TICKS - total {
             fail kiln.base.Invalid {
@@ -285,7 +285,7 @@ priv fn script_fingers(stage: ScriptStage, mut down: Vec<Option<u64>>, list: std
     }
     for id in 0..most { down[id] = next[id] }
     if changed {
-        batch.push(SCRIPT_FINGERS)
+        batch.push(kiln.build.SCRIPT_FINGERS)
         batch.push(data.len())
         for word in data { batch.push(word) }
     }
@@ -293,7 +293,7 @@ priv fn script_fingers(stage: ScriptStage, mut down: Vec<Option<u64>>, list: std
 
 // A whole number below `size`.
 priv fn script_place(value: std.json.Value, size: u64) -> Option<u64> {
-    if core_integer(value) is .Some(n) { if n < size { return .Some(n) } }
+    if kiln.build.core_integer(value) is .Some(n) { if n < size { return .Some(n) } }
     .None
 }
 
@@ -307,7 +307,7 @@ priv fn script_wheel(stage: ScriptStage, turn: std.json.Value, mut batch: Vec<u6
     let .Some(down) = script_within(kiln.base.field(turn, "down"), -32767, 32767) else { fail kiln.base.Invalid { message: bad } }
     let .Some(pinch) = kiln.base.field(turn, "pinch").as_bool() else { fail kiln.base.Invalid { message: bad } }
     if across == 0 && down == 0 { fail kiln.base.Invalid { message: bad } }
-    batch.push(SCRIPT_WHEEL)
+    batch.push(kiln.build.SCRIPT_WHEEL)
     batch.push(2)
     batch.push(x | (y << 12) | (if pinch { 1 << 24 } else { 0 }))
     batch.push(script_half(across) | (script_half(down) << 16))

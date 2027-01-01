@@ -4,7 +4,7 @@ priv fn held(project: std.json.Value, input: [u32]) -> std.json.Value {
     if kiln.base.has(project, "roomRules") { return room_held(kiln.base.field(project, "roomRules"), input) }
     let b = std.json.object()
     b.push("keys", std.json.Value.from_u64(input[0].to_u64()))
-    b.push("names", kiln.base.string_value(key_names(project, input[0])))
+    b.push("names", kiln.base.string_value(kiln.build.key_names(project, input[0])))
     if input[1] != 0 || input[2] != 0 {
         b.push("x", std.json.Value.from_u64(input[1].to_u64()))
         b.push("y", std.json.Value.from_u64(input[2].to_u64()))
@@ -35,7 +35,7 @@ priv fn inspected(t: Trace, project: std.json.Value) -> std.json.ObjectBuilder f
     out
 }
 
-priv fn inspect_changes(mut out: std.json.ObjectBuilder, fields: [Lens], before: [u32], after: [u32], limit: u64) {
+priv fn inspect_changes(mut out: std.json.ObjectBuilder, fields: [kiln.build.Lens], before: [u32], after: [u32], limit: u64) {
     let changed = std.json.object()
     let count = 0u64
     for f in fields {
@@ -47,11 +47,11 @@ priv fn inspect_changes(mut out: std.json.ObjectBuilder, fields: [Lens], before:
     if count > limit { out.push("changedLeftOut", std.json.Value.from_u64(count - limit)) }
 }
 
-priv fn inspect_at(mut t: Trace, q: Query, fields: [Lens], types: Map<str, TypedLayout>, world: str, facts: std.json.Value) -> std.json.Value
+priv fn inspect_at(mut t: Trace, q: Query, fields: [kiln.build.Lens], types: Map<str, kiln.build.TypedLayout>, world: str, facts: std.json.Value) -> std.json.Value
     needs { std.sys.Process } fails { kiln.base.Invalid } {
     let pattern = q.given.lookup("fields")
-    let view = if pattern is .Some(text) { Lenses { fields: select_lenses(fields, text)?, left: .Null } }
-        else { read_lenses(types, world, 16, facts)? }
+    let view = if pattern is .Some(text) { kiln.build.Lenses { fields: kiln.build.select_lenses(fields, text)?, left: .Null } }
+        else { kiln.build.read_lenses(types, world, 16, facts)? }
     let at = if q.given.lookup("at") is .Some(text) { play_whole(text, "at", 0, t.length.to_u64())? } else { t.length.to_u64() }
     let before: Vec<u32> = []
     let by: Vec<u32> = []
@@ -88,7 +88,7 @@ priv fn inspect_words(list: std.json.Value) -> Vec<u32> fails { kiln.base.Invali
     words
 }
 
-priv fn inspect_why(root: str, exe: str, rules: str, q: Query, fields: [Lens]) -> std.json.Value
+priv fn inspect_why(root: str, exe: str, rules: str, q: Query, fields: [kiln.build.Lens]) -> std.json.Value
     needs { std.sys.Process } fails { kiln.base.Invalid } {
     let policy = try { play_policy(q.project, q.given.lookup("policy"))? } catch {
         kiln.base.Invalid { message } => {
@@ -148,7 +148,7 @@ priv fn start_trace(exe: str, file: str, at: str, old: bool, used: Vec<u64>) -> 
     Trace { child, rules: recorded_name(exe), old, used: used.clone() }
 }
 
-priv fn inspect_pair(mut current: Trace, q: Query, fields: [Lens], memory: Vec<Lens>, world: str, other: str, recordings: bool, exe: str)
+priv fn inspect_pair(mut current: Trace, q: Query, fields: [kiln.build.Lens], memory: Vec<kiln.build.Lens>, world: str, other: str, recordings: bool, exe: str)
     -> std.json.Value needs { std.sys.Process, std.sys.Fs } fails { kiln.base.Invalid } {
     let file = if recordings { other.clone() } else { q.file.clone() }
     let second = start_trace(exe, file, "*", !recordings || current.old, [])?
@@ -163,32 +163,32 @@ priv fn inspect_pair(mut current: Trace, q: Query, fields: [Lens], memory: Vec<L
         }
         else if recordings { inspect_against(mut current, mut second, q, fields, fields, true, memory)? }
         else {
-            let past = typed_layouts(kiln.host.read_text("${recorded_dir(exe)}/game.h")?)
-            let prior = read_lenses(past, world, 0, recorded_facts(exe)?)?
+            let past = kiln.build.typed_layouts(kiln.host.read_text("${recorded_dir(exe)}/game.h")?)
+            let prior = kiln.build.read_lenses(past, world, 0, recorded_facts(exe)?)?
             // An engine that keeps its facts in other places has no memory to compare.
-            let same = !memory.is_empty() && against_alike(read_lenses(past, world, 0)?.fields, memory)
-            let shared: Vec<Lens> = if same { memory.clone() } else { [] }
+            let same = !memory.is_empty() && against_alike(kiln.build.read_lenses(past, world, 0)?.fields, memory)
+            let shared: Vec<kiln.build.Lens> = if same { memory.clone() } else { [] }
             inspect_against(mut second, mut current, q, prior.fields, fields, false, shared)?
         }
     }
     finish_trace(move second, move result)?
 }
 
-priv fn inspect_numbers(count: u64) -> Vec<Lens> { [Lens { path: "words[$i]", kind: "uint32_t", at: 4 * i } for i in 0..count] }
+priv fn inspect_numbers(count: u64) -> Vec<kiln.build.Lens> { [kiln.build.Lens { path: "words[$i]", kind: "uint32_t", at: 4 * i } for i in 0..count] }
 
 priv fn inspect_run(root: str, cwd: str, q: Query, compiler: str, mode: str, exe: str) -> std.json.Value
     needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock } fails { kiln.base.Invalid } {
     let world = "${kiln.base.field(q.project, "name").as_str() ?? ""}_World"
     let typed = kiln.base.flag(q.project, "typed")
-    let types = if typed { typed_layouts(kiln.host.read_text("${recorded_dir(exe)}/game.h")?) } else { Map.new<str, TypedLayout>() }
+    let types = if typed { kiln.build.typed_layouts(kiln.host.read_text("${recorded_dir(exe)}/game.h")?) } else { Map.new<str, kiln.build.TypedLayout>() }
     let facts = recorded_facts(exe)?
-    let all = if typed { read_lenses(types, world, 0, facts)? } else { Lenses { fields: [], left: .Null } }
+    let all = if typed { kiln.build.read_lenses(types, world, 0, facts)? } else { kiln.build.Lenses { fields: [], left: .Null } }
     if mode == "why" { return inspect_why(root, exe, recorded_name(exe), q, all.fields)? }
     let at = if mode == "at" { q.given.lookup("at") ?? "-" } else { "*" }
     if q.given.contains("at") { play_whole(at, "at", 0, PLAY_MOST_TICKS)? }
     let text = q.given.lookup(mode) ?? ""
-    let asked: Option<Condition> = if mode == "when" { .Some(condition(all.fields, text)?) } else { .None }
-    let chosen: Vec<Lens> = if mode == "track" { select_lenses(all.fields, text)? } else { [] }
+    let asked: Option<kiln.build.Condition> = if mode == "when" { .Some(kiln.build.lens_condition(all.fields, text)?) } else { .None }
+    let chosen: Vec<kiln.build.Lens> = if mode == "track" { kiln.build.select_lenses(all.fields, text)? } else { [] }
     let used = if asked is .Some(c) { series_words(c.fields) } else { series_words(chosen) }
     // Never exceed the OS command-line budget for a very wide wildcard.
     if used.len() > 1024 { used.clear() }
@@ -200,7 +200,7 @@ priv fn inspect_run(root: str, cwd: str, q: Query, compiler: str, mode: str, exe
             let recordings = kiln.host.exists(other)
             if recordings { recording_file(q.project, q.game, other)? }
             let second = if recordings { exe.clone() } else { recording_build(root, q.project, compiler, .Some(text))? }
-            let memory: Vec<Lens> = if facts.len() > 0 { read_lenses(types, world, 0)?.fields } else { [] }
+            let memory: Vec<kiln.build.Lens> = if facts.len() > 0 { kiln.build.read_lenses(types, world, 0)?.fields } else { [] }
             inspect_pair(mut t, q, all.fields, memory, world, other, recordings, second)?
         } else if asked is .Some(c) { inspect_when(mut t, q.project, c, text)? }
         else if mode == "track" { inspect_track(mut t, q.project, chosen, text)? }

@@ -52,28 +52,28 @@ priv fn dev_project(root: str, given: std.json.Value) -> std.json.Value needs { 
     }
     let music = kiln.base.field(project, "music").clone()
     if kiln.base.truthy(music) {
-        project = dev_marked(root, project, "music", [kiln.base.text(track, "file") for track in player_items(music, "tracks")])?
+        project = dev_marked(root, project, "music", [kiln.base.text(track, "file") for track in kiln.build.player_items(music, "tracks")])?
     }
     let adapter = kiln.base.text(kiln.base.field(project, "messages"), "adapter")
     if adapter != "" { project = dev_marked(root, project, "messages", [adapter])? }
-    if kiln.base.truthy(kiln.base.field(project, "pictures")) { project = kiln.base.with_field(project, "picturePaths", html_picture_paths(root, project)?) }
-    if player_pieces(project) {
+    if kiln.base.truthy(kiln.base.field(project, "pictures")) { project = kiln.base.with_field(project, "picturePaths", kiln.build.html_picture_paths(root, project)?) }
+    if kiln.build.player_pieces(project) {
         let files: Vec<str> = kiln.base.strings(kiln.base.field(kiln.base.field(project, "pieces"), "files"))
         let painter = std.crypto.Sha256.new()
-        let sources = kernel_pieces(root, project)?.files
+        let sources = kiln.build.kernel_pieces(root, project)?.files
         let names: Vec<str> = [name.clone() for name in sources.keys()]
         names.sort()
         for name in names { painter.update("$name\n${sources.lookup(name) ?? ""}") }
         project = dev_marked(root, project, "pieces", files)?
         project = kiln.base.with_field(project, "pieces", kiln.base.with_field(kiln.base.field(project, "pieces"), "code", kiln.base.string_value(std.enc.hex_32(painter.finish())[..12].clone())))
     }
-    if library_of(project) { project = dev_marked(root, project, "library", [one.file.clone() for one in library_pictures(root, project)?])? }
+    if kiln.build.library_of(project) { project = dev_marked(root, project, "library", [one.file.clone() for one in kiln.build.library_pictures(root, project)?])? }
     project
 }
 
 priv fn dev_art(packed: str) -> Vec<u8> needs { std.sys.Fs } fails { kiln.base.Invalid } {
     if packed == "" { let none: Vec<u8> = []; return none }
-    packet_prefix(kiln.host.read_bytes(packed)?)?
+    kiln.build.packet_prefix(kiln.host.read_bytes(packed)?)?
 }
 
 /// The program's folder changes even for an edit to rules that only the server uses.
@@ -88,14 +88,14 @@ priv fn dev_revision(move hash: std.crypto.Sha256, root: str, room: str) -> str 
 priv fn dev_build(root: str, name: str, home: str, kind: str, last: str, exchange: str) -> str
     needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { kiln.base.Invalid } {
     let native = kind == "native"
-    let found = Found { name: name.clone(), home: home.clone() }
-    let project = resolve_game(root, found, renderer_for(root, found), false, true)?.project.clone()
-    let module = player_checked(root, project, "web", "")?
-    let machine = if native { player_checked(root, app_reels(project), "native", "")? } else { "" }
+    let found = kiln.build.Found { name: name.clone(), home: home.clone() }
+    let project = kiln.build.resolve_game(root, found, kiln.build.renderer_for(root, found), false, true)?.project.clone()
+    let module = kiln.build.player_checked(root, project, "web", "")?
+    let machine = if native { kiln.build.player_checked(root, kiln.build.app_reels(project), "native", "")? } else { "" }
     let room = if kind == "room" { dev_room_built(root, project)? } else { "" }
     // A typed world has a size and a layout that only its build knows.
-    project = html_sized(project, if native { machine } else { module })?
-    let packed = art_build(root, packet_numbered(project))?
+    project = kiln.build.html_sized(project, if native { machine } else { module })?
+    let packed = kiln.build.art_build(root, kiln.build.packet_numbered(project))?
     let art = dev_art(packed)?
     project = dev_project(root, project)?
     let archive = if native { kiln.host.read_bytes("$machine/game.a")? } else { let none: Vec<u8> = []; none }
@@ -112,7 +112,7 @@ priv fn dev_build(root: str, name: str, home: str, kind: str, last: str, exchang
         if reason != "" { out.push("refused", kiln.base.string_value(reason)) } else {
             dev_link(root, "$machine/game.a", "$exchange/$revision.dylib")?
             // The app compares its shaders with those that it was built from.
-            kiln.host.publish("$exchange/$revision.art", dev_art(art_build(root, project)?)?)?
+            kiln.host.publish("$exchange/$revision.art", dev_art(kiln.build.art_build(root, project)?)?)?
         }
     }
     if room != "" { out.push("room", kiln.base.string_value(room)) }
@@ -132,7 +132,7 @@ priv fn dev_link(root: str, archive: str, file: str) needs { std.sys.Process } f
     }
     args.push("-o")
     args.push(file.clone())
-    let _ = app_run("xcrun", args, root)?
+    let _ = kiln.build.app_run("xcrun", args, root)?
 }
 
 // ---- What to watch ----
@@ -147,7 +147,7 @@ priv fn dev_picture_folders(project: std.json.Value) -> Vec<str> {
     let from = kiln.base.text(kiln.base.field(presentation, "atlas"), "from")
     if from != "" { folders.push(kiln.base.path_join("examples", from)) }
     let named: Vec<std.json.Value> = [kiln.base.field(presentation, "atlas").clone(), kiln.base.field(presentation, "background").clone(), kiln.base.field(presentation, "vertex").clone(), kiln.base.field(presentation, "repeats").clone()]
-    for item in player_items(presentation, "fragment") { named.push(item.clone()) }
+    for item in kiln.build.player_items(presentation, "fragment") { named.push(item.clone()) }
     let files: Vec<str> = []
     for item in named {
         if item.as_str() is .Some(text) { files.push(text.clone()) }
@@ -171,12 +171,12 @@ priv fn dev_below(folder: str, mut seen: Set<str>, mut files: Vec<Watched>) need
 }
 
 /// The files that decide what a build of this game becomes, as they are now.
-priv fn dev_watch(root: str, game: Found) -> Vec<Watched> needs { std.sys.Fs, std.sys.Env } fails { kiln.base.Invalid } {
-    let project = resolve_game(root, game, renderer_for(root, game), false, true)?.project.clone()
+priv fn dev_watch(root: str, game: kiln.build.Found) -> Vec<Watched> needs { std.sys.Fs, std.sys.Env } fails { kiln.base.Invalid } {
+    let project = kiln.build.resolve_game(root, game, kiln.build.renderer_for(root, game), false, true)?.project.clone()
     let homes: Vec<str> = [game.home.clone()]
-    for package in player_items(source_plan(root, game, "game")?, "packages") { homes.push(kiln.base.text(package, "home")) }
-    if player_pieces(project) {
-        for package in player_items(source_plan(root, pieces_painter(root, project)?, "game", .Some(kiln.base.text(project, "home")))?, "packages") { homes.push(kiln.base.text(package, "home")) }
+    for package in kiln.build.player_items(kiln.build.source_plan(root, game, "game")?, "packages") { homes.push(kiln.base.text(package, "home")) }
+    if kiln.build.player_pieces(project) {
+        for package in kiln.build.player_items(kiln.build.source_plan(root, kiln.build.pieces_painter(root, project)?, "game", .Some(kiln.base.text(project, "home")))?, "packages") { homes.push(kiln.base.text(package, "home")) }
     }
     for folder in dev_picture_folders(project) { homes.push(folder.clone()) }
     let seen: Set<str> = Set.new()

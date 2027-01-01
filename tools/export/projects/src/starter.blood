@@ -32,9 +32,9 @@ priv fn starter(root: str, cwd: str, args: [str]) -> (str, u8) needs { std.sys.F
         let name = given.lookup("--name") ?? starter_name(leaf)
         let quality = given.lookup("--quality") ?? "standard"
         if !kiln.base.among(["standard", "light", "shader"], quality) { fail kiln.base.Invalid { message: STARTER_USAGE } }
-        if !core_word(name, CORE_LOWER, CORE_LOWER | CORE_DIGIT, 40) {
+        if !kiln.build.core_word(name, kiln.build.CORE_LOWER, kiln.build.CORE_LOWER | kiln.build.CORE_DIGIT, 40) {
             // Letters without a Latin form leave nothing to name a package with, so show a command that works.
-            let few = core_word("game$name", CORE_LOWER, CORE_LOWER | CORE_DIGIT, 40) && name != ""
+            let few = kiln.build.core_word("game$name", kiln.build.CORE_LOWER, kiln.build.CORE_LOWER | kiln.build.CORE_DIGIT, 40) && name != ""
             fail kiln.base.Invalid { message: "Choose --name followed by up to 40 lowercase letters and digits, starting with a letter.\nTry ./rend new ${kiln.base.shell_word(folder)} --name ${if few { "game$name" } else { "mygame" }}" }
         }
         // Session and worker sources both refer to the namespace as a bare identifier.
@@ -43,11 +43,11 @@ priv fn starter(root: str, cwd: str, args: [str]) -> (str, u8) needs { std.sys.F
             "struct", "test", "true", "while"], name) {
             fail kiln.base.Invalid { message: "$name is reserved. Choose another name with --name." }
         }
-        if kiln.host.exists(kiln.base.path_join(root, path_named(root, name)?.home)) {
+        if kiln.host.exists(kiln.base.path_join(root, kiln.build.path_named(root, name)?.home)) {
             fail kiln.base.Invalid { message: "The name $name is taken. Choose another with --name." }
         }
-        let game = Found { name: name.clone(), home: kiln.base.path_relative(root, folder) }
-        let next = "./rend dev ${called(root, game)?}"
+        let game = kiln.build.Found { name: name.clone(), home: kiln.base.path_relative(root, folder) }
+        let next = "./rend dev ${kiln.build.called(root, game)?}"
         let display = if given.contains("--name") { "" } else { starter_title(leaf) }
         starter_write(root, game, quality, display)?
         if !json { return ("Created $name ($quality). Play with $next", 0) }
@@ -60,7 +60,7 @@ priv fn starter(root: str, cwd: str, args: [str]) -> (str, u8) needs { std.sys.F
         kiln.base.Invalid { message } => {
             if !json { fail kiln.base.Invalid { message } }
             out.push("ok", .Bool { value: false })
-            diagnose_push(mut out, diagnose(root, cwd, "new", if folder == "" { "" } else { args[0].clone() }, message))
+            kiln.build.diagnose_push(mut out, kiln.build.diagnose(root, cwd, "new", if folder == "" { "" } else { args[0].clone() }, message))
             (out.finish().encode(), 1)
         },
     }
@@ -92,10 +92,10 @@ priv fn starter_title(folder: str) -> str {
         words.push(if first == 0 { word.clone() } else { "${std.text.upper(word[0..1])}${word[1..]}" })
     }
     let title = std.text.join(words, " ")
-    if title == "" || core_units(title) > 60 || !core_printable(title) || !core_names_folder(title) { "" } else { title }
+    if title == "" || kiln.build.core_units(title) > 60 || !kiln.build.core_printable(title) || !kiln.build.core_names_folder(title) { "" } else { title }
 }
 
-priv fn starter_write(root: str, game: Found, quality: str, display: str) needs { std.sys.Fs } fails { kiln.base.Invalid } {
+priv fn starter_write(root: str, game: kiln.build.Found, quality: str, display: str) needs { std.sys.Fs } fails { kiln.base.Invalid } {
     let name = game.name.clone()
     let folder = kiln.base.path_resolve(root, game.home)
     let source = kiln.base.path_join(root, "templates/lantern")

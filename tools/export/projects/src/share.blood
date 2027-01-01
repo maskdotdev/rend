@@ -163,8 +163,8 @@ priv fn share_run(mut s: Share, game: u64, body: [u8]) -> kiln.host.ServeReply n
 priv fn share_project(s: Share, game: u64) -> std.json.Value needs { std.sys.Fs, std.sys.Env } fails { kiln.base.Invalid } {
     if s.games[game].page is .Some(page) { return page.project.clone() }
     // A page that stayed open while the server started again can be first.
-    let found = Found { name: s.games[game].name.clone(), home: s.games[game].home.clone() }
-    resolve_game(s.root, found, renderer_for(s.root, found), false, true)?.project.clone()
+    let found = kiln.build.Found { name: s.games[game].name.clone(), home: s.games[game].home.clone() }
+    kiln.build.resolve_game(s.root, found, kiln.build.renderer_for(s.root, found), false, true)?.project.clone()
 }
 
 /// What a stranger wrote, for a terminal.
@@ -253,12 +253,12 @@ priv fn share_secret(home: str) -> str needs { std.sys.Fs, std.sys.Random } fail
 priv fn share_games(root: str, cwd: str, asked: [str]) -> Vec<ShareGame> needs { std.sys.Fs, std.sys.Env } fails { kiln.base.Invalid } {
     let games: Vec<ShareGame> = []
     if asked.is_empty() {
-        for name in discover(root)? { let found = find_game(root, root, name)?; games.push(ShareGame { name: found.name.clone(), home: found.home.clone() }) }
+        for name in kiln.build.discover(root)? { let found = kiln.build.find_game(root, root, name)?; games.push(ShareGame { name: found.name.clone(), home: found.home.clone() }) }
         return games
     }
-    let _ = selection(root, cwd, asked)? // reports two different games with one name
+    let _ = kiln.build.chosen_renderer(root, cwd, asked)? // reports two different games with one name
     for word in asked {
-        let found = find_game(root, cwd, word)?
+        let found = kiln.build.find_game(root, cwd, word)?
         let known = false
         for game in games { if game.name == found.name { known = true } }
         if !known { games.push(ShareGame { name: found.name.clone(), home: found.home.clone() }) }

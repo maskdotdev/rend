@@ -10,7 +10,7 @@ priv struct SiegeShow { seed: Option<u64> = .None, demo: bool = false, tape: Vec
 
 /// The rules as a module for a page.
 priv fn siege_module(root: str) -> str needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { kiln.base.Invalid } {
-    kernel_built(root, Kernel { home: "siege/web", title: "The siege", files: kernel_packages(root, ["engine", "examples/siege", "tools/siege/bridge"])?,
+    kiln.build.kernel_built(root, kiln.build.Kernel { home: "siege/web", title: "The siege", files: kiln.build.kernel_packages(root, ["engine", "examples/siege", "tools/siege/bridge"])?,
         entry: "siege_bridge.reset", target: "web", args: [], output: "siege.wasm" })?
 }
 
@@ -19,8 +19,8 @@ priv fn siege_library(root: str, home: str, entry: str, package: str) -> str
     needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { kiln.base.Invalid } {
     // Apple's linker reads Blood's ThinLTO archive.
     let args: Vec<str> = ["--opt", "3", "--emit", "staticlib"]
-    if player_mac() { args.push("--lto"); args.push("thin") }
-    kernel_built(root, Kernel { home: "siege/$home", title: "The siege", files: kernel_packages(root, ["engine", "examples/siege", package.clone()])?,
+    if kiln.build.player_mac() { args.push("--lto"); args.push("thin") }
+    kiln.build.kernel_built(root, kiln.build.Kernel { home: "siege/$home", title: "The siege", files: kiln.build.kernel_packages(root, ["engine", "examples/siege", package.clone()])?,
         entry: entry.clone(), target: "native", args, output: "siege.a" })?
 }
 
@@ -31,7 +31,7 @@ priv fn siege_art(root: str, size: SiegeSize, name: str) -> str
     project.push("title", kiln.base.string_value(size.title))
     project.push("home", kiln.base.string_value("examples/${size.art}"))
     project.push("renderer", kiln.base.string_value("pixels"))
-    art_file(art_made(root, project.finish(), size.art)?, name)?
+    kiln.build.art_file(kiln.build.art_made(root, project.finish(), size.art)?, name)?
 }
 
 // ---- Pages ----
@@ -55,7 +55,7 @@ priv fn siege_fill(file: str, text: str, values: Map<str, str>) -> str fails { k
 
 /// A script of a page, which stands in the page itself and so exports nothing.
 priv fn siege_script(root: str, name: str) -> str needs { std.sys.Fs } fails { kiln.base.Invalid } {
-    stage_first(kiln.host.read_text("$root/$SIEGE_WEB/$name.mjs")?, "export ", "")
+    kiln.build.stage_first(kiln.host.read_text("$root/$SIEGE_WEB/$name.mjs")?, "export ", "")
 }
 
 /// The program, the artwork and the script NAME.mjs, as every page of these battles takes them.
@@ -64,7 +64,7 @@ priv fn siege_parts(root: str, size: SiegeSize, name: str) -> Map<str, str>
     let program = kiln.host.read_bytes(siege_module(root)?)?
     let parts = Map.new<str, str>()
     parts.insert("host", siege_script(root, name)?)
-    parts.insert("wasm", html_pack(program))
+    parts.insert("wasm", kiln.build.html_pack(program))
     parts.insert("codeBytes", "${program.len()}")
     parts.insert("art", kiln.base.base64(kiln.host.read_bytes(siege_art(root, size, "field.rpk")?)?))
     parts
@@ -86,7 +86,7 @@ priv fn siege_marked(page: str, show: SiegeShow) -> str {
     if show.seed is .Some(seed) { marks = "data-seed=\"$seed\" " }
     if show.demo { marks = "${marks}data-demo " }
     if !show.tape.is_empty() { marks = "data-replay=\"${kiln.base.base64(show.tape)}\" " }
-    if marks == "" { page.clone() } else { stage_first(page, "<canvas ", "<canvas $marks") }
+    if marks == "" { page.clone() } else { kiln.build.stage_first(page, "<canvas ", "<canvas $marks") }
 }
 
 /// Where a page that opens stays. A browser may tie what it saves to this address.
@@ -116,13 +116,13 @@ priv fn siege_open(root: str, size: SiegeSize, target: str, show: SiegeShow)
     // An ordinary battle comes back to the window that is already open.
     if args.len() == 3 { return siege_look(root, app)? }
     rift_print("$app\n")?
-    let _ = app_run("open", args, root)?
+    let _ = kiln.build.app_run("open", args, root)?
 }
 
 /// Opens a file with the program that the player chose for it.
 priv fn siege_look(root: str, file: str) needs { std.sys.Process, std.sys.Stdio } fails { kiln.base.Invalid } {
     rift_print("$file\n")?
-    let _ = app_run(if player_mac() { "open" } else { "xdg-open" }, [file.clone()], root)?
+    let _ = kiln.build.app_run(if kiln.build.player_mac() { "open" } else { "xdg-open" }, [file.clone()], root)?
 }
 
 // ---- The Mac app ----
@@ -130,34 +130,34 @@ priv fn siege_look(root: str, file: str) needs { std.sys.Process, std.sys.Stdio 
 /// The path of the finished app. A `proof` shows the battle in steps and writes down every frame, for the tests.
 priv fn siege_app(root: str, size: SiegeSize, proof: bool) -> str
     needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { kiln.base.Invalid } {
-    if !player_mac() { fail kiln.base.Invalid { message: "The native siege player needs macOS. Use ./rend siege web or ./rend siege playtest." } }
+    if !kiln.build.player_mac() { fail kiln.base.Invalid { message: "The native siege player needs macOS. Use ./rend siege web or ./rend siege playtest." } }
     let field = siege_art(root, size, "field.rpk")?
     let icon = siege_art(root, size, "Citadel.icns")?
     let library = siege_library(root, "mac", "siege_bridge.reset", "tools/siege/bridge")?
     let header = "${std.path.parent(library) ?? "."}/game.h"
-    let inputs: Vec<str> = ["$root/$APP_MAC/siege.m", "$root/$APP_MAC/siege.plist", library.clone(), header.clone(), field.clone(), icon.clone()]
+    let inputs: Vec<str> = ["$root/${kiln.build.APP_MAC}/siege.m", "$root/${kiln.build.APP_MAC}/siege.plist", library.clone(), header.clone(), field.clone(), icon.clone()]
     let name = if proof { "Siege Proof.app" } else { "${size.title}.app" }
     let settings = kiln.host.kept_hash([name.clone(), size.id.clone(), kiln.host.package_code(root, "projects")?,
-        app_run("xcrun", ["clang", "--version"], root)?, app_run("xcrun", ["--show-sdk-version"], root)?])
+        kiln.build.app_run("xcrun", ["clang", "--version"], root)?, kiln.build.app_run("xcrun", ["--show-sdk-version"], root)?])
     let dir = kiln.host.kept_folder("$root/.rend/siege/${size.folder}/mac", size.title, || kiln.host.kept_hash([settings.clone(), kiln.host.kept_contents(inputs)? ?? ""]), { dir =>
         let contents = "$dir/$name/Contents"
         let include = "$dir/include"
         for folder in ["$contents/MacOS", "$contents/Resources", include.clone()] { kiln.host.make_folder(folder)? }
         kiln.host.copy_file(header, "$include/siege.h")?
         kiln.host.copy_file(field, "$contents/Resources/field.rpk")?
-        kiln.host.publish("$contents/Resources/Citadel.icns", app_icon(icon, kiln.host.read_bytes(icon)?)?)?
-        kiln.host.write_text("$contents/Info.plist", stage_first(kiln.host.read_text("$root/$APP_MAC/siege.plist")?, "games.rend.emberfall", size.id).replace("Fractara Siege", size.title))?
+        kiln.host.publish("$contents/Resources/Citadel.icns", kiln.build.app_icon(icon, kiln.host.read_bytes(icon)?)?)?
+        kiln.host.write_text("$contents/Info.plist", kiln.build.stage_first(kiln.host.read_text("$root/${kiln.build.APP_MAC}/siege.plist")?, "games.rend.emberfall", size.id).replace("Fractara Siege", size.title))?
         let exe = "$contents/MacOS/FractaraSiege"
         let args: Vec<str> = ["clang", "-std=gnu11", "-O3", "-Wall", "-Wextra", "-Werror", "-fobjc-arc", "-mmacosx-version-min=15.0", "-Wl,-dead_strip"]
         if proof { args.push("-DSIEGE_PROOF") }
         if size.fighters == 100000 { args.push("-DSIEGE_GRAND") }
-        for word in ["-I", include.clone(), "$root/$APP_MAC/siege.m", library.clone(), "-framework", "Cocoa", "-framework", "QuartzCore",
+        for word in ["-I", include.clone(), "$root/${kiln.build.APP_MAC}/siege.m", library.clone(), "-framework", "Cocoa", "-framework", "QuartzCore",
             "-framework", "IOSurface", "-lz", "-o", exe.clone()] { args.push(word.clone()) }
-        let _ = app_run("xcrun", args, root)?
-        let _ = app_run("xcrun", ["strip", "-x", exe], root)?
+        let _ = kiln.build.app_run("xcrun", args, root)?
+        let _ = kiln.build.app_run("xcrun", ["strip", "-x", exe], root)?
         kiln.host.remove(include)?
-        let _ = app_run("codesign", ["--force", "--sign", "-", "--timestamp=none", "$dir/$name"], root)?
-        let _ = app_run("codesign", ["--verify", "--strict", "--deep", "$dir/$name"], root)?
+        let _ = kiln.build.app_run("codesign", ["--force", "--sign", "-", "--timestamp=none", "$dir/$name"], root)?
+        let _ = kiln.build.app_run("codesign", ["--verify", "--strict", "--deep", "$dir/$name"], root)?
     })?
     "$dir/$name"
 }
@@ -171,20 +171,20 @@ priv fn siege_batch(root: str, size: SiegeSize) -> std.json.Value
     let world = siege_library(root, "training", "training.world", "tools/siege/lab")?
     let header = "${std.path.parent(world) ?? "."}/game.h"
     let home = "$root/platform/agents"
-    let name = if player_mac() { "worlds.dylib" } else { "worlds.so" }
-    let cc = std.os.env("CC") ?? player_ask("$root/rend", ["tools", "native"], root, player_tools(root, "native")?.env)?.trim().clone()
-    let settings = kiln.host.kept_hash([name.clone(), kiln.host.package_code(root, "projects")?, app_run(cc, ["--version"], root)?])
+    let name = if kiln.build.player_mac() { "worlds.dylib" } else { "worlds.so" }
+    let cc = std.os.env("CC") ?? kiln.build.player_ask("$root/rend", ["tools", "native"], root, kiln.build.player_tools(root, "native")?.env)?.trim().clone()
+    let settings = kiln.host.kept_hash([name.clone(), kiln.host.package_code(root, "projects")?, kiln.build.app_run(cc, ["--version"], root)?])
     let inputs: Vec<str> = [world.clone(), header.clone(), "$home/worlds.c", "$home/worlds.h"]
     let dir = kiln.host.kept_folder("$root/.rend/siege/batch", "The training library", || kiln.host.kept_hash([settings.clone(), kiln.host.kept_contents(inputs)? ?? ""]), { dir =>
         kiln.host.copy_file(header, "$dir/world.h")?
         let args: Vec<str> = ["-std=c11", "-O3", "-Wall", "-Wextra", "-Werror", "-pthread", "-fPIC", "-I", dir.clone(), "$home/worlds.c", world.clone()]
-        if player_mac() {
+        if kiln.build.player_mac() {
             for word in ["-dynamiclib", "-Wl,-dead_strip"] { args.push(word.clone()) }
             for ask in SIEGE_ASKS { args.push("-Wl,-exported_symbol,_rend_$ask") }
         } else { for word in ["-shared", "-Wl,--gc-sections,--exclude-libs,ALL,-z,defs", "-ldl", "-lm"] { args.push(word.clone()) } }
         args.push("-o")
         args.push("$dir/$name")
-        let _ = app_run(cc, args, root)?
+        let _ = kiln.build.app_run(cc, args, root)?
     })?
     let out = std.json.object()
     out.push("ok", .Bool { value: true })

@@ -95,7 +95,7 @@ A page is one file. Nothing is playable before it has arrived and nothing follow
 | Quiver | 25,375 | 25,095 | 23,493 | 23,216 | `7ab95d758f5dfe25` |
 | Riftfall | 867,036 | 864,249 | 819,194 | 816,678 | `157e33ae4ab6a5fc` |
 
-The gain comes from [a compressor in Blood](../tools/export/projects/src/html_dense.blood) that looks longer for the same format. Every browser reads it as before. It weighs all copies of each length, finds where a new block pays and repeats that with the codes it got. Costs are whole numbers, so each computer writes the same bytes. The export unpacks each stream again and refuses one that differs. An export with Node and Bun hidden made the same Lantern page, byte for byte.
+The gain comes from [a compressor in Blood](../tools/kiln/build/src/html_dense.blood) that looks longer for the same format. Every browser reads it as before. It weighs all copies of each length, finds where a new block pays and repeats that with the codes it got. Costs are whole numbers, so each computer writes the same bytes. The export unpacks each stream again and refuses one that differs. An export with Node and Bun hidden made the same Lantern page, byte for byte.
 
 The game modules are identical, and so is every pixel and room of the artwork. Lantern and the blank scene now carry their atlas of one tile as a WebP of 36 bytes instead of a PNG of 69. Unpacking a module takes 11 to 12% more instructions, 0.4 million more once per visit for Riftfall. Its artwork takes 0.4% more.
 

@@ -19,7 +19,7 @@ priv fn quic_key(root: str) -> str needs { std.sys.Process, std.sys.Fs } fails {
 }
 
 priv fn hall_fetch(root: str, dir: str, title: str) -> str needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock } fails { kiln.base.Invalid } {
-    let by = player_tools(root, "program")?
+    let by = kiln.build.player_tools(root, "program")?
     let deps = "$dir/deps"
     for name in ["package.blood", "package.lock", "workspace.blood"] { kiln.host.make_folder(deps)?; kiln.host.write_text("$deps/$name", kiln.host.read_text("$root/$HALL/deps/$name")?)? }
     // Blood keeps packages in one cache for the whole computer. A fetch checks each against its hash, and downloads only
@@ -81,7 +81,7 @@ priv fn hall_h3(root: str) -> str needs { std.sys.Fs, std.sys.Env, std.sys.Proce
 
 /// What a workspace needs for the server of browsers: the package itself and the patched one.
 priv fn hall_files(root: str, to: str, mut files: Map<str, str>) needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock } fails { kiln.base.Invalid } {
-    for path in path_sources(root, HALL, HALL, false)? { files.insert("$to${path[HALL.len()..]}", kiln.host.read_text("$root/$path")?) }
+    for path in kiln.build.path_sources(root, HALL, HALL, false)? { files.insert("$to${path[HALL.len()..]}", kiln.host.read_text("$root/$path")?) }
     files.insert("$to/package.blood", kiln.host.read_text("$root/$HALL/package.blood")?)
     let from = hall_h3(root)?
     for entry in kiln.host.list(from)? { if !entry.name.ends_with("_tests.blood") { files.insert("h3/${entry.name}", kiln.host.read_text("$from/${entry.name}")?) } }

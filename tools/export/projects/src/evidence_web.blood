@@ -114,7 +114,7 @@ priv fn evidence_download(mut p: TrialPage, folder: str, extension: str) needs {
     let place = page_look(mut p, EVIDENCE_BUTTON, PAGE_ANSWER)?
     let button = place.is_array()
     let event = if button { "Input.dispatchMouseEvent" } else { "Input.dispatchKeyEvent" }
-    let what = if button { "\"x\":${typed_at(place, 0)},\"y\":${typed_at(place, 1)},\"button\":\"left\",\"clickCount\":1" }
+    let what = if button { "\"x\":${kiln.build.typed_at(place, 0)},\"y\":${kiln.build.typed_at(place, 1)},\"button\":\"left\",\"clickCount\":1" }
         else { r#""code":"KeyV","key":"v","modifiers":0,"windowsVirtualKeyCode":86"# }
     let kinds = if button { if p.webkit { ["down", "up"] } else { ["mousePressed", "mouseReleased"] } }
         else { [if p.webkit { "keyDown" } else { "rawKeyDown" }, "keyUp"] }

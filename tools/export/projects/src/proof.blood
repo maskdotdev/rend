@@ -323,7 +323,7 @@ priv fn proof_waiver(raw: std.json.Value, candidate: ProofCandidate, today: str)
     if proof_text(raw, "format") != "rend.waiver.1" { fail kiln.base.Invalid { message: "it is no rend.waiver.1" } }
     let missing: Vec<str> = []
     for name in ["game", "target", "stage", "scope", "reason", "owner", "risk", "until", "next", "content"] {
-        if lens_trim(proof_text(raw, name)) == "" { missing.push(name.clone()) }
+        if kiln.build.lens_trim(proof_text(raw, name)) == "" { missing.push(name.clone()) }
     }
     if missing.len() > 0 { fail kiln.base.Invalid { message: "it lacks ${std.text.join(missing, ", ")}" } }
     let until = proof_text(raw, "until")

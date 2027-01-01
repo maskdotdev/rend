@@ -41,7 +41,7 @@ priv fn check_state(root: str, project: std.json.Value, compiler: str, folder: s
         root: root.clone(), project: project.clone(), compiler: compiler.clone(), folder: folder.clone(), exe: "",
         game: assess_called(project), policies: check_strings(kiln.base.field(project, "policies")), typed: kiln.base.flag(project, "typed"),
         seed, full, slow: if full { 10.0 } else { 1.0 }, span: if full { CHECK_WATCHED } else { CHECK_FRAMES },
-        visual: false, judged: false, parts: check_parts(check_hears(project)), seen: Map.new<str, (u64, u64)>(), stems: Map.new<str, u64>(),
+        visual: false, judged: false, parts: check_parts(kiln.build.check_hears(project)), seen: Map.new<str, (u64, u64)>(), stems: Map.new<str, u64>(),
         jobs: [], refused: [], rules: "", total: CheckCount { runs: 0, wins: 0, losses: 0, unfinished: 0 }, first: .None,
         ticks: 0, frames: 0, compared: 0, frozen: 0, profiles: .Null,
     }
@@ -58,8 +58,8 @@ priv fn check_game(root: str, project: std.json.Value, compiler: str, folder: st
     s.visual = s.paint
     s.judged = s.paint
     let ready: Result<str, kiln.base.Invalid> = try {
-        let recorder = build_worker(root, project, compiler, true)?
-        if !s.policies.is_empty() { s.exe = build_worker(root, project, compiler, false)? }
+        let recorder = kiln.build.build_worker(root, project, compiler, true)?
+        if !s.policies.is_empty() { s.exe = kiln.build.build_worker(root, project, compiler, false)? }
         kiln.host.make_folder("$root/$folder")?
         .Ok(recorder)
     } catch { kiln.base.Invalid { message } => .Err(kiln.base.Invalid { message }) }
@@ -129,7 +129,7 @@ priv fn check_summary(mut s: CheckState) {
         } else if explain_truthy(shown) {
             let width = kiln.base.whole(s.project, "width")
             let height = kiln.base.whole(s.project, "height")
-            s.parts[CHECK_FLASH].tried.push("Its shaders ran without a browser on the ${typed_commas(check_spots(width, height))} pixels of $width x $height that the measurement reads. Each has the color it has in the whole picture.")
+            s.parts[CHECK_FLASH].tried.push("Its shaders ran without a browser on the ${kiln.build.typed_commas(check_spots(width, height))} pixels of $width x $height that the measurement reads. Each has the color it has in the whole picture.")
         }
     } else if s.judged { s.parts[CHECK_FLASH].unchecked.push("No run could be drawn.") }
     if s.compared > 0 {
@@ -363,10 +363,10 @@ priv fn check_sweep(mut s: CheckState)
     }
     check_ask(mut s, run, 0, .None)
     let tried = check_swept(run.rows, bits)
-    s.parts[CHECK_TRAP].tried.push("${typed_commas(tried)} of ${typed_commas(all)} key combinations, with the pointer at every edge and corner.")
+    s.parts[CHECK_TRAP].tried.push("${kiln.build.typed_commas(tried)} of ${kiln.build.typed_commas(all)} key combinations, with the pointer at every edge and corner.")
     if tried < all {
         let hint = if s.full { "" } else { " Add --full to play ten times as long." }
-        s.parts[CHECK_TRAP].unchecked.push("The other ${typed_commas(all - tried)} combinations were not pressed on purpose.$hint")
+        s.parts[CHECK_TRAP].unchecked.push("The other ${kiln.build.typed_commas(all - tried)} combinations were not pressed on purpose.$hint")
     }
 }
 

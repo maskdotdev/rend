@@ -65,7 +65,7 @@ priv fn knob_read(g: KnobGame, text: str) -> TuneKnob fails { kiln.base.Invalid 
 priv fn knob_range(text: str) -> Option<KnobRange> {
     let halves = text.split(":")
     if halves.len() != 2 || halves[0].is_empty() { return .None }
-    for i in 0..halves[0].len() { if !path_word(halves[0].byte(i)) { return .None } }
+    for i in 0..halves[0].len() { if !kiln.build.path_word(halves[0].byte(i)) { return .None } }
     let parts = halves[1].split("/")
     if parts.len() > 2 { return .None }
     let ends = parts[0].split("..")
@@ -83,7 +83,7 @@ priv fn knob_range(text: str) -> Option<KnobRange> {
 /// A number with an optional minus. One that needs more than 64 bits becomes the largest, which fits no knob.
 priv fn knob_whole(text: str) -> Option<i64> {
     let from: u64 = if text.starts_with("-") { 1 } else { 0 }
-    if from == text.len() || lens_digits(text, from) != text.len() { return .None }
+    if from == text.len() || kiln.build.lens_digits(text, from) != text.len() { return .None }
     .Some(std.num.parse_i64(text) ?? if from == 1 { std.i64.MIN } else { std.i64.MAX })
 }
 
@@ -145,18 +145,18 @@ priv fn knob_places(g: KnobGame, list: [u64]) -> str {
 priv fn knob_game(root: str, project: std.json.Value) -> KnobGame needs { std.sys.Fs } fails { kiln.base.Invalid } {
     let name = kiln.base.field(project, "name").as_str() ?? ""
     let home = kiln.base.field(project, "home").as_str() ?? ""
-    let plan = source_plan(root, Found { name: name.clone(), home: home.clone() }, "game")?
+    let plan = kiln.build.source_plan(root, kiln.build.Found { name: name.clone(), home: home.clone() }, "game")?
     let before = Map.new<str, str>()
     let after = Map.new<str, str>()
     let own: Vec<str> = []
     if kiln.base.field(plan, "packages") is .List { items } {
         for package in items.view_of() {
             let from = kiln.base.field(package, "home").as_str() ?? ""
-            let settings = stage_path(root, name, home, kiln.base.path_join(from, "package.blood"))
-            before.insert(settings.clone(), stage_manifest(package))
-            after.insert(settings, stage_manifest(package))
+            let settings = kiln.build.stage_path(root, name, home, kiln.base.path_join(from, "package.blood"))
+            before.insert(settings.clone(), kiln.build.stage_manifest(package))
+            after.insert(settings, kiln.build.stage_manifest(package))
             for path in kiln.base.strings(kiln.base.field(package, "paths")) {
-                let staged = stage_path(root, name, home, path)
+                let staged = kiln.build.stage_path(root, name, home, path)
                 let text = kiln.host.read_text(kiln.base.path_resolve(root, path))?
                 if from == home { own.push(staged.clone()) }
                 before.insert(staged.clone(), text.clone())
@@ -164,7 +164,7 @@ priv fn knob_game(root: str, project: std.json.Value) -> KnobGame needs { std.sy
             }
         }
     }
-    if kiln.base.field(project, "patch").as_str() is .Some(patch) { patch_sources(mut after, project, patch)? }
+    if kiln.base.field(project, "patch").as_str() is .Some(patch) { kiln.build.patch_sources(mut after, project, patch)? }
     let g = KnobGame { name, home, before, after, files: [], all: [], adapter: .None }
     for path in own {
         let file = knob_file(path, g.after.lookup(path) ?? "")
@@ -199,7 +199,7 @@ priv fn knob_tokens(text: str) -> Vec<KnobToken> {
     let out: Vec<KnobToken> = []
     let at = 0u64
     while at < bytes.len() {
-        let blank = path_blank(bytes, at)
+        let blank = kiln.build.path_blank(bytes, at)
         if blank > 0 {
             at += blank
             continue
@@ -223,8 +223,8 @@ priv fn knob_token_end(bytes: [u8], at: u64) -> u64 {
         while open < bytes.len() && bytes[open] == '#' { open += 1 }
         if open < bytes.len() && bytes[open] == '"' { return knob_raw_end(bytes, open + 1, open - end) }
     }
-    if path_word(bytes[at]) {
-        while end < bytes.len() && path_word(bytes[end]) { end += 1 }
+    if kiln.build.path_word(bytes[at]) {
+        while end < bytes.len() && kiln.build.path_word(bytes[end]) { end += 1 }
         return end
     }
     if bytes[at] == '"' {
@@ -270,7 +270,7 @@ priv fn knob_constants(file: KnobFile, index: u64, mut all: Vec<KnobConst>) {
         if equals + 1 >= file.code.len() { return }
         let last = knob_value_end(file, equals + 1)
         let at = file.code[i].at
-        let kind = lens_trim(file.text[file.code[i + 2].end..file.code[equals].at])
+        let kind = kiln.build.lens_trim(file.text[file.code[i + 2].end..file.code[equals].at])
         all.push(KnobConst { name: file.code[i + 1].word.clone(), file: index, line: file.text[0..at].count("\n") + 1, at, kind,
             from: file.code[equals + 1].at, to: file.code[last].end, first: equals + 1, last })
         i = last + 1

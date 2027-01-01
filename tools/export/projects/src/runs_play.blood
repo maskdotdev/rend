@@ -22,7 +22,7 @@ priv struct RunsGame {
     open: u64, advance: u64, outcome: u64, observe: u64,
 }
 
-priv struct RunsRoom { world: ModulePart, past: ModulePart, before: ModulePart, answer: ModulePart, measured: ModulePart }
+priv struct RunsRoom { world: kiln.build.ModulePart, past: kiln.build.ModulePart, before: kiln.build.ModulePart, answer: kiln.build.ModulePart, measured: kiln.build.ModulePart }
 
 /// The end of a round. It began with the first key after the one before.
 priv struct RunsEnd { at: u64, from: u64, outcome: str, metrics: Vec<u32> }
@@ -55,21 +55,21 @@ priv fn runs_seat(m: kiln.wasm.Module, bytes: [u8], project: std.json.Value, nam
         // A struct counts as one element.
         typed, judged, words, span, version: kiln.base.field(kiln.base.field(project, "tape"), "magic").len(),
         point: kiln.base.whole(kiln.base.field(project, "controls"), "point").to_u32(), names: [name.clone() for name in names],
-        initial: [typed_at(first, i).to_u32() for i in 0..first.len()],
+        initial: [kiln.build.typed_at(first, i).to_u32() for i in 0..first.len()],
         past, inbox: if kiln.base.truthy(messages) { RUNS_NOTES + 2 + kiln.base.whole(messages, "words") } else { 0 },
         tail: past.saturating_sub(kiln.base.whole(kiln.base.field(project, "pictures"), "places") + kiln.base.whole(server, "part")), server: kiln.base.truthy(server),
         source: if live { RUNS_REPLAY } else { RUNS_SCRIPTED }, kept: if live { span } else { 0 },
-        open: module_export(m, "rend_open")?, advance: module_export(m, "rend_advance")?,
-        outcome: if judged { module_export(m, "rend_outcome")? } else { 0 }, observe: if names.is_empty() { 0 } else { module_export(m, "rend_observe")? },
+        open: kiln.build.module_export(m, "rend_open")?, advance: kiln.build.module_export(m, "rend_advance")?,
+        outcome: if judged { kiln.build.module_export(m, "rend_outcome")? } else { 0 }, observe: if names.is_empty() { 0 } else { kiln.build.module_export(m, "rend_observe")? },
     }
-    let parts: Vec<ModulePart> = []
+    let parts: Vec<kiln.build.ModulePart> = []
     // An empty part keeps a valid address. An untyped world has a place for its history, but none is kept.
     for size in [words, past, if live || seen { words } else { 0 }, RUNS_ANSWER, names.len()] {
         let at = kiln.wasm.call(m, mut machine, "blood_alloc", [std.num.max(size, 1) * 4, 16])? & 0xffff_ffff
         if at == 0 || at % 16 != 0 || at + 4 * size > machine.memory.len() { fail kiln.base.Invalid { message: "game.wasm could not allocate its buffers" } }
         // Blood refuses a world whose memory holds, say, a bool of 7, even to reset it.
         std.slice.fill(mut machine.memory[at..at + 4 * size], 0)
-        parts.push(ModulePart { at, words: size })
+        parts.push(kiln.build.ModulePart { at, words: size })
     }
     let room = RunsRoom { world: parts[0], past: parts[1], before: parts[2], answer: parts[3], measured: parts[4] }
     RunsSeat { machine, game, room }
@@ -129,13 +129,13 @@ priv fn runs_step(m: kiln.wasm.Module, mut s: RunsSeat, press: kiln.base.Press, 
         r.past.at, r.past.words, r.before.at, s.game.kept, r.answer.at, RUNS_ANSWER])? == 1 { return }
     // A world with a server leaves a word that says why in place of its requests.
     let asked = if s.game.server && s.game.tail + 1 < s.game.past { std.bytes.load_u32_le(s.machine.memory, r.past.at + 4 * (s.game.tail + 1)) } else { 0u32 }
-    if asked == 0xffffffff { fail kiln.base.Invalid { message: TYPED_ASKS_MORE } }
-    if asked == 0xfffffffe { fail kiln.base.Invalid { message: TYPED_ASKS_LONG } }
+    if asked == 0xffffffff { fail kiln.base.Invalid { message: kiln.build.TYPED_ASKS_MORE } }
+    if asked == 0xfffffffe { fail kiln.base.Invalid { message: kiln.build.TYPED_ASKS_LONG } }
     fail kiln.base.Invalid { message: "Wasm refused rend_advance" }
 }
 
 /// The hash that a recording ends with.
-priv fn runs_hash(s: RunsSeat) -> u32 { module_fold_words(2166136261, s.machine.memory, s.room.world.at, s.room.world.words) }
+priv fn runs_hash(s: RunsSeat) -> u32 { kiln.build.module_fold_words(2166136261, s.machine.memory, s.room.world.at, s.room.world.words) }
 
 priv fn runs_outcome(m: kiln.wasm.Module, mut s: RunsSeat) -> str fails { kiln.base.Invalid } {
     if !s.game.judged { return "running" }

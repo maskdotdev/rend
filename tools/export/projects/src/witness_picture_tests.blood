@@ -64,8 +64,8 @@ test "witness: independent stops match the whole world and reject wrong hashes, 
         let root = std.sys.Fs.resolve(".")?
         // A raw pixel frame and a complete world, without the private artwork of a game.
         let fixture = "tests/fixtures/counter"
-        let project = resolve_game(root, find_game(root, root, fixture)?, .None, false, true)?.project.clone()
-        let format = tape_format(project)
+        let project = kiln.build.resolve_game(root, kiln.build.find_game(root, root, fixture)?, .None, false, true)?.project.clone()
+        let format = kiln.build.tape_format(project)
         let sample = kiln.base.tape_note(format, [])
         let game = witness(root, fixture)?
         game.open(7, 0)?
@@ -106,8 +106,8 @@ test "witness: independent stops match the whole world and reject wrong hashes, 
 test "witness: pace redraws a typed game's list at the device size and detects a blank screen" {
     provide { std.sys.Host } {
         let root = std.sys.Fs.resolve(".")?
-        let project = resolve_game(root, Found { name: "bell", home: "tests/games/bell" }, .None, false, true)?.project.clone()
-        let format = tape_format(project)
+        let project = kiln.build.resolve_game(root, kiln.build.Found { name: "bell", home: "tests/games/bell" }, .None, false, true)?.project.clone()
+        let format = kiln.build.tape_format(project)
         let sample = kiln.base.tape_note(format, [])
         sample.add(kiln.base.Press { keys: 1 }, [])?
         sample.add(kiln.base.Press { keys: 0 }, [])?

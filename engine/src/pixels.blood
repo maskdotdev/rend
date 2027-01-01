@@ -4,7 +4,7 @@ namespace rend.pixels
 //
 // A game keeps its world in `r`, any history in `h` and never sees `p`, the world one tick earlier.
 // `o` tells the host what to do next. Hosts read o[0..8] and must not interpret `r` or `h`.
-// tools/export/projects/src/player_text.blood writes the `Game` below from the ordinary functions a game defines.
+// tools/kiln/build/src/player_text.blood writes the `Game` below from the ordinary functions a game defines.
 
 pub const OUTPUT: u64 = 16
 

@@ -248,7 +248,7 @@ In `export.json`, set the resolution, world size and controls. `keys` is the uni
 
 Pick a unique four-character recording header in `tape.magic` so the player can refuse another game’s recordings. Run `./tools/check-games` to catch duplicate headers and app IDs.
 
-Use physical key codes such as `KeyA`, `ArrowLeft`, `Space`, `Enter`, `Escape`, `Digit1` and `Numpad1`. The [key table](../tools/export/projects/src/core.blood) lists the codes all players understand. **V** saves a recording unless the game [binds it](#use-shift-and-v).
+Use physical key codes such as `KeyA`, `ArrowLeft`, `Space`, `Enter`, `Escape`, `Digit1` and `Numpad1`. The [key table](../tools/kiln/build/src/core.blood) lists the codes all players understand. **V** saves a recording unless the game [binds it](#use-shift-and-v).
 
 `KeyF` toggles full screen unless the game binds it. A bound F reaches `tick` like any other key. Full screen then stays on Control-Command-F on the Mac. To offer it with the mouse in both players, define `pub fn pointer(screen: u32, x: u32, y: u32) -> u32` and return `rend.pixels.FULLSCREEN` over your own button. The Mac also has [window buttons](#window-buttons). In a typed world `rend.pixels.SETTINGS` opens the [settings](worlds.md#show-the-settings-from-your-own-button).
 
@@ -373,7 +373,7 @@ pub fn window(screen: u32, hover: u32, full: bool, mut pixels: [u32]) -> u32 {
 - **Screens and controls** can supply `describe`, `pointer`, `touch` and `pad`. A screen change releases held keys. Pointer hits use the last presented screen. A pad receives its device layout explicitly. See [Riftfall's input rules](../examples/riftfall/src/session.blood).
 - **Practice** in a [typed world](worlds.md#take-over-a-loss-in-a-player) works from a recording with no extra game hooks. A game with numbered words reserves `history` words. Implement `open_history`, `live` and `practice` to keep a branch distinct from the genuine run. A jump changes its stamp and resets interpolation. [Last Light](../examples/riftfall/src/last_light.blood) uses this to replay a defeat.
 
-[The session](../engine/src/pixels.blood) defines the shared behavior. [The bindings](../tools/export/projects/src/player_text.blood) show how optional art, backdrop and history slices extend the three functions. Keep the game's namespace free of foreign exports.
+[The session](../engine/src/pixels.blood) defines the shared behavior. [The bindings](../tools/kiln/build/src/player_text.blood) show how optional art, backdrop and history slices extend the three functions. Keep the game's namespace free of foreign exports.
 
 ## Build and verify
 

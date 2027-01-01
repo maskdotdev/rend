@@ -48,7 +48,7 @@ priv fn check_report(parts: [CheckPart], game: str, rules: str, seed: u64, profi
             let out = std.json.object()
             out.push("problem", kiln.base.string_value(one.problem))
             out.push("sure", kiln.base.string_value(one.sure))
-            out.push("commands", core_list(one.commands))
+            out.push("commands", kiln.build.core_list(one.commands))
             if one.more > 0 { out.push("more", std.json.Value.from_u64(one.more)) }
             findings.push(out.finish())
         }
@@ -57,10 +57,10 @@ priv fn check_report(parts: [CheckPart], game: str, rules: str, seed: u64, profi
         out.push("id", kiln.base.string_value(part.id))
         out.push("title", kiln.base.string_value(part.title))
         out.push("status", kiln.base.string_value(status))
-        out.push("tried", core_list(part.tried))
+        out.push("tried", kiln.build.core_list(part.tried))
         out.push("findings", .List { items: findings })
-        out.push("notes", core_list(part.notes))
-        out.push("unchecked", core_list(part.unchecked))
+        out.push("notes", kiln.build.core_list(part.notes))
+        out.push("unchecked", kiln.build.core_list(part.unchecked))
         if part.id == "odds" && !profiles.is_null() { out.push("profiles", profiles) }
         checks.push(out.finish())
     }
@@ -121,7 +121,7 @@ priv fn check_percent(value: f64) -> str { "${report_round(100.0 * value, 1).enc
 /// `many` is only needed where an s at the end is wrong.
 priv fn check_plural(n: u64, one: str, many: str = "") -> str {
     let word = if n == 1 { one.clone() } else if many == "" { "${one}s" } else { many.clone() }
-    "${typed_commas(n)} $word"
+    "${kiln.build.typed_commas(n)} $word"
 }
 
 priv fn check_minutes(ticks: u64) -> str { check_plural(ticks / 3600, "minute") }

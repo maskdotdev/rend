@@ -60,7 +60,7 @@ priv fn page_tier(mut c: kiln.host.Chrome, url: str, tier: u64, world: u32) -> V
     chrome_choose(mut c, tab, "Detail", ["100", "50", "0"][tier])?
     let _ = c.ask(tab, "advance(100)")?
     let ended = chrome_words(mut c, tab, "rendTest.snapshot()")?
-    if module_fold_words(2166136261, ended, 0, ended.len() / 4) != world { fail kiln.base.Invalid { message: "$name changed the run" } }
+    if kiln.build.module_fold_words(2166136261, ended, 0, ended.len() / 4) != world { fail kiln.base.Invalid { message: "$name changed the run" } }
     let own = false
     for kind in pond_kinds(chrome_words(mut c, tab, "rendTest.packets()")?) { if kind >= 128 { own = true } }
     if own != (tier == 0) { fail kiln.base.Invalid { message: "$name has the wrong materials" } }
@@ -91,7 +91,7 @@ priv fn page_tier(mut c: kiln.host.Chrome, url: str, tier: u64, world: u32) -> V
 
 priv fn page_detail(root: str, mut c: kiln.host.Chrome) needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { kiln.base.Invalid } {
     let p = pond_build(root)?
-    let url = "file://${html_build(root, p.project, std.json.object().finish())?}?seed=$PAGE_SEED&test"
+    let url = "file://${kiln.build.html_build(root, p.project, std.json.object().finish())?}?seed=$PAGE_SEED&test"
     let world = page_world(p, 200)?
     let shown: Vec<Vec<u8>> = []
     for tier in 0..3u64 { shown.push(page_tier(mut c, url, tier, world)?) }
@@ -126,7 +126,7 @@ priv fn chrome_pictures(mut c: kiln.host.Chrome, tab: str, count: u64, gap: str)
 /// Keeps the device late until the page draws less, then lets the player decide.
 priv fn page_eases(root: str, mut c: kiln.host.Chrome) needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { kiln.base.Invalid } {
     let p = pond_build(root)?
-    let url = "file://${html_build(root, p.project, std.json.object().finish())?}?seed=$PAGE_SEED&test"
+    let url = "file://${kiln.build.html_build(root, p.project, std.json.object().finish())?}?seed=$PAGE_SEED&test"
     let tab = kiln.fixtures.visit(mut c, url, PAGE_WIDE, true)?
     let _ = c.ask(tab, "advance(1)")?
     kiln.fixtures.hold(mut c, tab, "Space")?
@@ -140,7 +140,7 @@ priv fn page_eases(root: str, mut c: kiln.host.Chrome) needs { std.sys.Fs, std.s
     chrome_settings(mut c, tab, ["Detail=0"], "detail came back by itself")?
     let ticks = c.ask(tab, "rendTest.stats().recorded")?.as_u64() ?? 0
     let ended = chrome_words(mut c, tab, "rendTest.snapshot()")?
-    if ticks < 250 || module_fold_words(2166136261, ended, 0, ended.len() / 4) != page_world(p, ticks)? { fail kiln.base.Invalid { message: "Less detail changed the run after $ticks ticks" } }
+    if ticks < 250 || kiln.build.module_fold_words(2166136261, ended, 0, ended.len() / 4) != page_world(p, ticks)? { fail kiln.base.Invalid { message: "Less detail changed the run after $ticks ticks" } }
 
     // Nothing was stored, so the next visit judges anew. From then on the player's word counts.
     let _ = c.ask(tab, "window.old = true")?
@@ -180,8 +180,8 @@ test "page: only a game with detail ships its settings" {
     provide { std.sys.Host } {
         let root = std.sys.Fs.resolve(".")?
         for (name, wanted) in [("bell", false), ("pier", true)] {
-            let project = resolve_game(root, Found { name: name.clone(), home: "tests/games/$name" }, .None, false, true)?.project.clone()
-            let host = export_host(kiln.host.read_text(html_build(root, project, std.json.object().finish())?)?)?
+            let project = kiln.build.resolve_game(root, kiln.build.Found { name: name.clone(), home: "tests/games/$name" }, .None, false, true)?.project.clone()
+            let host = kiln.build.html_host(kiln.host.read_text(kiln.build.html_build(root, project, std.json.object().finish())?)?)?
             for text in ["Less motion", "prefers-reduced-motion", "rend_ease"] { assert host.contains(text) == wanted }
         }
     }

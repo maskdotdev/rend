@@ -53,7 +53,7 @@ priv struct DevPage { revision: str, html: Vec<u8> }
 priv struct DevBuilt { next: DevRevision, refused: str = "", room: str = "" }
 
 priv struct Dev {
-    root: str, exe: str, game: Found, web: bool, native: bool, seed: u64, paused: bool = false,
+    root: str, exe: str, game: kiln.build.Found, web: bool, native: bool, seed: u64, paused: bool = false,
     json: bool = false, cwd: str = "", typed: str = "", // the caller's folder and the game as they typed it
     url: str = "", // without a slash at its end
     home: str = "", // the folder that the app and the preview share
@@ -91,10 +91,10 @@ priv fn dev_report(mut s: Dev, target: str, revision: str, error: str) {
 
 /// Reports a build that failed, with its place in the author's own files.
 priv fn dev_wrong(mut s: Dev, target: str, revision: str, wrong: str) needs { std.sys.Fs } {
-    let found = diagnose_live(diagnose(s.root, s.cwd, "dev", s.typed, wrong))
-    if !s.json { dev_report(mut s, target, revision, diagnose_text(found)); return }
+    let found = kiln.build.diagnose_live(kiln.build.diagnose(s.root, s.cwd, "dev", s.typed, wrong))
+    if !s.json { dev_report(mut s, target, revision, kiln.build.diagnose_text(found)); return }
     let out = dev_row(target, revision, false)
-    diagnose_push(mut out, found)
+    kiln.build.diagnose_push(mut out, found)
     s.said.push((move out).finish().encode())
 }
 
@@ -145,7 +145,7 @@ priv fn dev_body(s: Dev, kind: str, bytes: [u8]) -> kiln.host.ServeReply {
 
 /// The largest answer to a live command: a picture and a recording as text, and some words about them.
 priv fn dev_answer_room(project: std.json.Value) -> u64 {
-    kiln.base.whole(project, "width") * kiln.base.whole(project, "height") * 6 + 4 * ((tape_room(project) + 2) / 3) + (1 << 20)
+    kiln.base.whole(project, "width") * kiln.base.whole(project, "height") * 6 + 4 * ((kiln.build.tape_room(project) + 2) / 3) + (1 << 20)
 }
 
 /// Answers a request, or lets it wait for a page and answers after that.
@@ -154,7 +154,7 @@ priv fn dev_route(mut s: Dev, request: kiln.host.ServeRequest) -> Option<kiln.ho
     if "http://${request.host}" != s.url || (request.origin ?? s.url.clone()) != s.url { return .Some(kiln.host.serve_plain(403, "Origin refused.")) }
     let json = request.kind == "application/json"
     let (who, path) = dev_who(s.party, request.path)
-    if request.method == "POST" && who > 0 && path == "/$ROOM_DOOR" {
+    if request.method == "POST" && who > 0 && path == "/${kiln.build.ROOM_DOOR}" {
         if request.origin.is_none() { return .Some(kiln.host.serve_plain(403, "Refused.")) }
         s.party.knocks.push((request.link, who))
         return .None
@@ -171,7 +171,7 @@ priv fn dev_route(mut s: Dev, request: kiln.host.ServeRequest) -> Option<kiln.ho
         let reply = std.json.Value.parse_bytes(request.body.view_of()) ?? return .Some(kiln.host.serve_plain(400, "Expected JSON."))
         let revision = ""
         for c in kiln.base.text(reply, "revision").chars() { if c >= '0' && c <= '9' || c >= 'a' && c <= 'f' { revision.push_char(c) } }
-        dev_report(mut s, "web", revision, share_line(draw_named(kiln.base.text(reply, "error"), s.current.project), DEV_RECEIPT))
+        dev_report(mut s, "web", revision, share_line(kiln.build.draw_named(kiln.base.text(reply, "error"), s.current.project), DEV_RECEIPT))
         return .Some(kiln.host.serve_plain(200, ""))
     }
     if request.method != "GET" { return .Some(kiln.host.serve_plain(405, "Not allowed.")) }
@@ -241,7 +241,7 @@ priv fn dev_built(text: str, last: str) -> DevBuilt needs { std.sys.Fs } fails {
     if next.revision != last {
         next.wasm = kiln.host.read_bytes(kiln.base.text(made, "wasm"))?
         let art = kiln.base.text(made, "art")
-        if art != "" { next.art = packet_prefix(kiln.host.read_bytes(art)?)? }
+        if art != "" { next.art = kiln.build.packet_prefix(kiln.host.read_bytes(art)?)? }
     }
     DevBuilt { next, refused: kiln.base.text(made, "refused"), room: kiln.base.text(made, "room") }
 }
@@ -512,16 +512,16 @@ priv fn dev_number(given: kiln.base.Given, option: str, most: u64) -> Option<u64
 }
 
 /// Whether the pieces of the game need tiles that only a page has beside it.
-priv fn dev_page_only(root: str, game: Found) -> bool needs { std.sys.Fs, std.sys.Env } fails { kiln.base.Invalid } {
-    let project = resolve_game(root, game, renderer_for(root, game), false, true)?.project.clone()
-    pieces_abroad(project, "") != ""
+priv fn dev_page_only(root: str, game: kiln.build.Found) -> bool needs { std.sys.Fs, std.sys.Env } fails { kiln.base.Invalid } {
+    let project = kiln.build.resolve_game(root, game, kiln.build.renderer_for(root, game), false, true)?.project.clone()
+    kiln.build.pieces_abroad(project, "") != ""
 }
 
 priv fn dev_command(root: str, cwd: str, args: [str])
     needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio, std.sys.Net, std.sys.Poll, std.sys.Random, std.sys.Signals } fails { kiln.base.Invalid } {
     let given = preview_dev(args)?
     if given.values.contains("--help") { std.sys.Stdio.write_out(DEV_USAGE) ?? (); return }
-    let game = find_game(root, cwd, given.words[0])?
+    let game = kiln.build.find_game(root, cwd, given.words[0])?
     let pid = given.values.lookup("--pid") ?? ""
     if given.values.contains("--stop") {
         let stopped = preview_stop(root, game.name, pid)?
@@ -535,7 +535,7 @@ priv fn dev_command(root: str, cwd: str, args: [str])
     }
     let seed = dev_number(given, "--seed", 0xffffffff)?
     let port = dev_number(given, "--port", 65535)? ?? 0
-    let silicon = app_silicon(root)?
+    let silicon = kiln.build.app_silicon(root)?
     let party = dev_party(root, cwd, game, given.words[0], given)?
     let target = given.values.lookup("--target") ?? if silicon && party.players == 0 && !dev_page_only(root, game)? { "both" } else { "web" }
     if !kiln.base.among(["web", "macos", "native", "both"], target) { fail kiln.base.Invalid { message: "For live previews choose --target web, macos or both. Use ./rend devices for other platforms." } }
@@ -582,7 +582,7 @@ priv fn dev_serve(mut s: Dev, mut run: DevRun, name: str, port: u16, open: bool)
         out.push("seed", std.json.Value.from_u64(s.seed))
         out.push("pid", std.json.Value.from_u64(std.sys.Process.pid().to_u64()))
         if !addresses.is_empty() { out.push("url", kiln.base.string_value(addresses[0])) }
-        if s.party.players > 0 { out.push("urls", core_list(addresses)) }
+        if s.party.players > 0 { out.push("urls", kiln.build.core_list(addresses)) }
         if dev_app_seat(s) > 0 { out.push("app", std.json.Value.from_u64(dev_app_seat(s))) }
         if recorded { out.push("replies", kiln.base.string_value("recorded")) }
         share_print((move out).finish().encode())

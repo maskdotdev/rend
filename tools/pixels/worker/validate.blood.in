@@ -1,6 +1,6 @@
 namespace worker_entry
 
-// Written by tools/export/projects/src/typed.blood in place of the campaign's entry while a new worker is checked.
+// Written by tools/kiln/build/src/typed.blood in place of the campaign's entry while a new worker is checked.
 // It plays the same runs in memory full of zeros and in memory that holds other legal values, and compares every
 // byte after each tick. It prints one line of numbers for the first problem. The builder has the names and sentences.
 //

@@ -168,9 +168,9 @@ test "named site: pictures by number and by name, music and a painter share a pa
 
 /// Puts another program into a finished page.
 priv fn named_rewrite(dir: str, page: str, program: str) needs { std.sys.Fs } fails { kiln.base.Invalid } {
-    let at = export_find(page, "id=\"host\">", 0) + 10
-    let end = export_find(page, "<", at)
-    kiln.host.write_text("$dir/index.html", "${page[..at]}${html_embed(kiln.base.deflated(std.bytes.of_str(program)))}${page[end..]}")?
+    let at = kiln.build.html_find(page, "id=\"host\">", 0) + 10
+    let end = kiln.build.html_find(page, "<", at)
+    kiln.host.write_text("$dir/index.html", "${page[..at]}${kiln.build.html_embed(kiln.base.deflated(std.bytes.of_str(program)))}${page[end..]}")?
 }
 
 priv fn named_opened(project: std.json.Value, dir: str, hash: str) -> str needs { std.sys.Fs } {
@@ -187,7 +187,7 @@ priv fn named_built(root: str, project: std.json.Value, name: str, pictures: u64
     let hash = kiln.base.text(sizes, "sha256")
     export_need(named_opened(project, dir, hash) == "fine", named_opened(project, dir, hash))?
     let page = kiln.host.read_text("$dir/index.html")?
-    let program = export_host(page)?
+    let program = kiln.build.html_host(page)?
     let settings = kiln.base.field(export_settings(program, project)?.all, "library")
     let table = kiln.base.text(settings, "table")
     let paths = kiln.base.strings(kiln.base.field(settings, "paths"))
@@ -230,7 +230,7 @@ priv fn named_built(root: str, project: std.json.Value, name: str, pictures: u64
 priv fn named_run(both: bool) needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Process, std.sys.Clock } {
     let said = try {
         let root = std.sys.Fs.resolve(".") ?? "."
-        let project = if both { album_museum(root)?.project } else { resolve_game(root, Found { name: "album", home: ALBUM.clone() }, .None, false, true)?.project }
+        let project = if both { album_museum(root)?.project } else { kiln.build.resolve_game(root, kiln.build.Found { name: "album", home: ALBUM.clone() }, .None, false, true)?.project }
         named_built(root, project, if both { "both" } else { "album" }, 46)?
         ""
     } catch { kiln.base.Invalid { message } => message }

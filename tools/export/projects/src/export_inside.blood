@@ -66,10 +66,10 @@ priv fn inside_read(project: std.json.Value, target: ExportTarget, data: [u8], e
             export_need(entry.size > 0 && entry.size <= INSIDE_ART && entry.size % 4 == 0, "invalid session artwork size")?
             art = kiln.host.zip_take(data, entry)?
         } else if name == "pieces.bin" {
-            export_need(player_pieces(project), "unexpected '${entry.name}' in the game folder")?
+            export_need(kiln.build.player_pieces(project), "unexpected '${entry.name}' in the game folder")?
             pieces = kiln.host.zip_take(data, entry)?
         } else if name == "library.bin" {
-            export_need(library_of(project), "unexpected '${entry.name}' in the game folder")?
+            export_need(kiln.build.library_of(project), "unexpected '${entry.name}' in the game folder")?
             library = kiln.host.zip_take(data, entry)?
         } else {
             let picture = inside_number(name, "p", ".rpi")
@@ -83,15 +83,15 @@ priv fn inside_read(project: std.json.Value, target: ExportTarget, data: [u8], e
     export_need(!module.is_empty(), "missing game files: game.wasm")?
     inside_player(outside, target, kiln.base.text(project, "title"), compiled, stream)?
     // The painter and what opens a library are machine code beside an interpreted game too. Elsewhere they are part of the executable.
-    for (name, needed) in [("painter", player_pieces(project)), ("opener", library_of(project))] {
+    for (name, needed) in [("painter", kiln.build.player_pieces(project)), ("opener", kiln.build.library_of(project))] {
         if needed && target.name == "windows" { inside_windows(outside, "$name.dll", target.arch, true)? }
         if needed && target.name == "android" { inside_elf(outside, "lib/arm64-v8a/lib$name.so", target.arch, true)? }
     }
     pictures.sort_by_key({ page => page.number })
     atlases.sort_by_key({ page => page.number })
     inside_fits(project, target.name, module, art, pictures, atlases)?
-    if player_pieces(project) { inside_pieces(pieces, kiln.base.field(kiln.base.field(project, "pieces"), "files").len())? }
-    if library_of(project) { inside_shelf(library)? }
+    if kiln.build.player_pieces(project) { inside_pieces(pieces, kiln.base.field(kiln.base.field(project, "pieces"), "files").len())? }
+    if kiln.build.library_of(project) { inside_shelf(library)? }
 
     let files: Vec<std.json.Value> = [inside_row("game.wasm", module, []) ]
     if !art.is_empty() { files.push(inside_row("game.bin", art, [])) }
@@ -143,7 +143,7 @@ priv fn inside_ends(file: str, ends: [str]) -> bool {
 
 /// What a file in a package is for. `measure.py --parts` has the same names and shares no code with this.
 priv fn inside_part(name: str) -> str {
-    let file = player_base(name)
+    let file = kiln.build.player_base(name)
     if file == "Notices.txt" { return "notices" }
     if name.starts_with("game/") || name.contains("/game/") { return if file == "game.wasm" { "game rules" } else { "art" } }
     if kiln.base.among(["libgame.so", "libpainter.so", "libopener.so"], file) { return "game machine code" }
@@ -194,8 +194,8 @@ priv fn inside_budget(parts: [InsidePart]) -> u64 fails { kiln.base.Invalid } {
     for part in player { bytes += part.bytes }
     if bytes >= INSIDE_ANDROID {
         let largest: Vec<str> = []
-        for i in 0..std.num.min(5u64, player.len()) { largest.push("${player[i].name} ${typed_commas(player[i].bytes)}") }
-        fail kiln.base.Invalid { message: "The android player adds ${typed_commas(bytes)} bytes to the game and must stay under ${typed_commas(INSIDE_ANDROID)}. Largest: ${std.text.join(largest, ", ")}" }
+        for i in 0..std.num.min(5u64, player.len()) { largest.push("${player[i].name} ${kiln.build.typed_commas(player[i].bytes)}") }
+        fail kiln.base.Invalid { message: "The android player adds ${kiln.build.typed_commas(bytes)} bytes to the game and must stay under ${kiln.build.typed_commas(INSIDE_ANDROID)}. Largest: ${std.text.join(largest, ", ")}" }
     }
     bytes
 }
@@ -283,8 +283,8 @@ priv fn inside_fits(project: std.json.Value, target: str, module: [u8], art: [u8
     export_need(whole, "Missing or mismatched native pictures")?
     if atlases.is_empty() { return }
     export_need(!art.is_empty() && kiln.base.truthy(kiln.base.field(presentation, "blocks")), "Unexpected permanent GPU pages")?
-    let place = pages_atlas(art)?
-    let pages = pages_list(art[place.from..place.to])?
+    let place = kiln.build.pages_atlas(art)?
+    let pages = kiln.build.pages_list(art[place.from..place.to])?
     let levels: u32 = if kiln.base.u32_at(art, place.info + 28) != 0 { 1 } else { 4 }
     let format: u32 = if inside_phone(target) { 3 } else { 1 }
     for one in atlases {
@@ -351,7 +351,7 @@ priv fn inside_level(data: [u8], mut at: u64, width: u64, height: u64, level: u6
     while y < h {
         let from = inside_strip(data, mut at, 70000, name)?
         let size = w * std.num.min(step, h - y)
-        let done = try { export_inflate(data[from..at], size)? } catch { kiln.base.Invalid { .. } => fail kiln.base.Invalid { message: "invalid GPU strip in $name" } }
+        let done = try { kiln.build.html_inflate(data[from..at], size)? } catch { kiln.base.Invalid { .. } => fail kiln.base.Invalid { message: "invalid GPU strip in $name" } }
         export_need(done.bytes.len() == size && done.used == at - from, "invalid GPU strip in $name")?
         y += step
     }

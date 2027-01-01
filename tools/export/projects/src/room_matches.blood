@@ -2,23 +2,23 @@ namespace projects
 
 // Use the same names and number reader as inspect. The worker only needs the word offsets, and sends back just those
 // words for each seed. A large room with one score costs one word per match.
-priv struct Tells { names: Vec<str>, fields: Vec<Lens> = [], offsets: Vec<u64> = [] }
+priv struct Tells { names: Vec<str>, fields: Vec<kiln.build.Lens> = [], offsets: Vec<u64> = [] }
 
-priv fn room_tells(g: RoomGame, types: Map<str, TypedLayout>) -> Tells fails { kiln.base.Invalid } {
+priv fn room_tells(g: RoomGame, types: Map<str, kiln.build.TypedLayout>) -> Tells fails { kiln.base.Invalid } {
     let tells = kiln.base.field(g.raw, "tells")
     let out = Tells { names: kiln.base.keys(tells) }
     if out.names.is_empty() { return out }
-    let all = read_lenses(types, room_world(g), 0, .Null)?.fields
+    let all = kiln.build.read_lenses(types, room_world(g), 0, .Null)?.fields
     for name in out.names {
         let path = kiln.base.text(tells, name)
         let why = "room.json tells.$name needs the name of one number in ${g.settings.room}"
         if name.trim() == "" || kiln.base.field(tells, name).as_str().is_none() || path == "" { fail kiln.base.Invalid { message: why } }
-        let found = select_lenses(all, path) catch { kiln.base.Invalid { message } => fail kiln.base.Invalid { message: "$why. $message" } }
+        let found = kiln.build.select_lenses(all, path) catch { kiln.base.Invalid { message } => fail kiln.base.Invalid { message: "$why. $message" } }
         if found.len() != 1 || found[0].path != path { fail kiln.base.Invalid { message: "$why. '$path' is not one field" } }
         let f = found[0]
-        out.fields.push(Lens { at: out.offsets.len() * 4 + f.at % 4, ..f.clone() })
+        out.fields.push(kiln.build.Lens { at: out.offsets.len() * 4 + f.at % 4, ..f.clone() })
         out.offsets.push(f.at / 4)
-        if lens_size(f.kind) == 8 { out.offsets.push(f.at / 4 + 1) }
+        if kiln.build.lens_size(f.kind) == 8 { out.offsets.push(f.at / 4 + 1) }
     }
     out
 }

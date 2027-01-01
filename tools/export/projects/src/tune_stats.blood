@@ -32,7 +32,7 @@ priv struct TuneEstimate { value: f64, low: f64, high: f64 }
 
 /// Reads "POLICY MEASURE LOW..HIGH".
 priv fn tune_goal(project: std.json.Value, text: str) -> TuneGoal fails { kiln.base.Invalid } {
-    let whole = lens_trim(text)
+    let whole = kiln.build.lens_trim(text)
     let .Some(parts) = tune_parts(whole) else {
         fail tune_refused(text, "needs a policy, what to measure and a range, as in 'hands wins 40..60%'. Leave out one end for at least or at most")
     }
@@ -79,13 +79,13 @@ priv fn tune_parts(text: str) -> Option<TuneParts> {
     let at: u64 = 0
     for c in text.chars() {
         // Only a space ends the policy, and a goal is one line.
-        if first.is_none() && c != 32 && core_space(c) { return .None }
+        if first.is_none() && c != 32 && kiln.build.core_space(c) { return .None }
         if c == 10 || c == 13 || c == 8232 || c == 8233 { return .None }
         if c == 32 {
             if first.is_none() { first = .Some(at) }
             last = at
         }
-        at += lens_width(c)
+        at += kiln.build.lens_width(c)
     }
     let .Some(start) = first else { return .None }
     if start == 0 || last < start + 2 { return .None }

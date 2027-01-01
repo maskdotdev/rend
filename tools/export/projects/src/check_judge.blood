@@ -4,7 +4,7 @@ namespace projects
 
 /// What two builds must agree on, written the same way for both.
 priv fn check_facts(run: std.json.Value) -> str {
-    kiln.base.canonical(draw_list([kiln.base.field(run, "outcome"), kiln.base.field(run, "inputs"), kiln.base.field(run, "hash"), kiln.base.field(run, "metrics")])).encode()
+    kiln.base.canonical(kiln.build.draw_list([kiln.base.field(run, "outcome"), kiln.base.field(run, "inputs"), kiln.base.field(run, "hash"), kiln.base.field(run, "metrics")])).encode()
 }
 
 /// The first input to draw after, or nothing when this run is not drawn.

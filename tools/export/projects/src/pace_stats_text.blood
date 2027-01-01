@@ -37,8 +37,8 @@ priv fn pace_usage_text(resources: std.json.Value, mut lines: Vec<str>) {
 priv fn pace_explain(result: std.json.Value) -> str {
     let lines: Vec<str> = []
     let quads = kiln.base.field(result, "quads")
-    let least = typed_commas(kiln.base.whole(quads, "least"))
-    let most = typed_commas(kiln.base.whole(quads, "most"))
+    let least = kiln.build.typed_commas(kiln.base.whole(quads, "least"))
+    let most = kiln.build.typed_commas(kiln.base.whole(quads, "most"))
     let range = if least == most { most } else { "$least to $most" }
     let display = report_number(result, "display")
     let interval = if display > 0.0 { report_fixed(1000.0 / display, 2) } else { pace_decimal(result, "typical", 2) }

@@ -8,7 +8,7 @@ priv const LOUPE: str = "tests/games/loupe"
 // ---- Settings, shaders and files ----
 
 priv fn loupe_marks(values: bool, clips: bool) -> str {
-    packet_pages(packet_values("a\n// @VALUES@ row\n// @CLIPS@ layout(x) y;\n// @CLIPS@ edge\nb\n", values, clips), 1, clips, false, 0, false)
+    kiln.build.packet_pages(kiln.build.packet_values("a\n// @VALUES@ row\n// @CLIPS@ layout(x) y;\n// @CLIPS@ edge\nb\n", values, clips), 1, clips, false, 0, false)
 }
 
 test "values: the shaders have them only when a game does" {
@@ -21,8 +21,8 @@ test "values: the shaders have them only when a game does" {
         let root = std.sys.Fs.resolve(".")?
         for file in ["engine/shaders/quads.vert", "engine/shaders/quads.frag"] {
             for clips in [false, true] {
-                let plain = std.text.from_utf8_lossy(packet_code(root, file, 1, clips)?)
-                let with = std.text.from_utf8_lossy(packet_code(root, file, 1, clips, false, false, true)?)
+                let plain = std.text.from_utf8_lossy(kiln.build.packet_code(root, file, 1, clips)?)
+                let with = std.text.from_utf8_lossy(kiln.build.packet_code(root, file, 1, clips, false, false, true)?)
                 assert !plain.contains("vValues") && !plain.contains("vSpot") && with.contains("vValues") && with.contains("vSpot")
                 assert plain.contains("uBoxes[255]") == (clips && file.ends_with("vert")) && with.contains("uBoxes[255]") == file.ends_with("vert")
             }
@@ -33,13 +33,13 @@ test "values: the shaders have them only when a game does" {
 test "values: a game without them has none of their file, lines or room" {
     provide { std.sys.Host } {
         let root = std.sys.Fs.resolve(".")?
-        let found = Found { name: "loupe", home: LOUPE.clone() }
-        let game = resolve_game(root, found, .None, false, true)?.project.clone()
-        let plan = source_plan(root, found, "game")?
+        let found = kiln.build.Found { name: "loupe", home: LOUPE.clone() }
+        let game = kiln.build.resolve_game(root, found, .None, false, true)?.project.clone()
+        let plan = kiln.build.source_plan(root, found, "game")?
         let all: Vec<Map<str, str>> = []
         for without in ["", "values", "clips", "values clips"] {
             let out = Map.new<str, str>()
-            let _ = stage_game(root, kiln.base.with_field(game, "presentation", kiln.base.without(kiln.base.field(game, "presentation"), without.split(" "))), plan, false, mut out)?
+            let _ = kiln.build.stage_game(root, kiln.base.with_field(game, "presentation", kiln.base.without(kiln.base.field(game, "presentation"), without.split(" "))), plan, false, mut out)?
             all.push(move out)
         }
         let (own, list) = ("engine/src/values.blood", "engine/src/canvas.blood")
@@ -59,7 +59,7 @@ test "values: a game without them has none of their file, lines or room" {
 
 /// The game, with other lines in place of some of its own, and without some of its settings.
 priv fn loupe_build(root: str, from: str = "", to: str = "", without: str = "") -> Pond needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { kiln.base.Invalid } {
-    let project = resolve_game(root, Found { name: "loupe", home: LOUPE.clone() }, .None, false, true)?.project.clone()
+    let project = kiln.build.resolve_game(root, kiln.build.Found { name: "loupe", home: LOUPE.clone() }, .None, false, true)?.project.clone()
     let edits = std.json.object()
     let rules = kiln.host.read_text("$root/$LOUPE/src/loupe.blood")?
     if from != "" {
@@ -74,9 +74,9 @@ priv fn loupe_build(root: str, from: str = "", to: str = "", without: str = "") 
     edits.push("$LOUPE/src/loupe.blood", kiln.base.string_value(rules))
     project = kiln.base.with_field(project, "edits", edits.finish())
     if without != "" { project = kiln.base.with_field(project, "presentation", kiln.base.without(kiln.base.field(project, "presentation"), without.split(" "))) }
-    let dir = player_checked(root, project, "web", "press")?
+    let dir = kiln.build.player_checked(root, project, "web", "press")?
     let bytes = kiln.host.read_bytes("$dir/game.wasm")?
-    Pond { root: root.clone(), project: html_sized(project, dir)?, bytes, module: kiln.wasm.read(bytes)? }
+    Pond { root: root.clone(), project: kiln.build.html_sized(project, dir)?, bytes, module: kiln.wasm.read(bytes)? }
 }
 
 /// What the patient bot sees after this many ticks.
@@ -87,8 +87,8 @@ priv fn loupe_list(p: Pond, ticks: u64, seed: u32 = 3) -> Vec<u8> fails { kiln.b
 }
 
 /// Where the numbers of a list begin, in words.
-priv fn loupe_row(list: [u8]) -> u64 { POND_WHOLE + 8 * (module_word(list, 0, 32) + module_word(list, 0, 33)) }
-priv fn loupe_values(list: [u8]) -> Vec<u32> { [module_word(list, 0, loupe_row(list) + i).to_u32() for i in 0..8u64] }
+priv fn loupe_row(list: [u8]) -> u64 { POND_WHOLE + 8 * (kiln.build.module_word(list, 0, 32) + kiln.build.module_word(list, 0, 33)) }
+priv fn loupe_values(list: [u8]) -> Vec<u32> { [kiln.build.module_word(list, 0, loupe_row(list) + i).to_u32() for i in 0..8u64] }
 priv fn loupe_with(list: [u8], which: u64, number: u32) -> Vec<u8> {
     let out = list.to_vec()
     std.bytes.store_u32_le_slice(mut out, 4 * (loupe_row(list) + which), number)
@@ -113,9 +113,9 @@ test "values: each picture begins with zeros, the last call counts and the run k
             let list = drawn?
             assert loupe_values(list) == [loupe_pair(120, 160), loupe_pair(56, 14), 0xf6c860ff, 0xffb04040, 0, if tick == 2 { 9u32 } else { 0 }, tick.to_u32(), 0]
             // The window of the strip is the first behind them.
-            let strip = module_word(list, 0, 32) - 1
-            assert module_word(list, 0, 38) == 3 && module_word(list, 0, POND_WHOLE + 8 * strip + 6) >> 24 == 3
-            assert [module_word(list, 0, loupe_row(list) + 8 + i) for i in 0..4u64] == [360 * 256, 8 * 256, 472 * 256, 48 * 256]
+            let strip = kiln.build.module_word(list, 0, 32) - 1
+            assert kiln.build.module_word(list, 0, 38) == 3 && kiln.build.module_word(list, 0, POND_WHOLE + 8 * strip + 6) >> 24 == 3
+            assert [kiln.build.module_word(list, 0, loupe_row(list) + 8 + i) for i in 0..4u64] == [360 * 256, 8 * 256, 472 * 256, 48 * 256]
             assert reel.seat.machine.memory[world.at..world.at + 4 * world.words] == before
             p.tick(mut reel, 0)?
         }
@@ -125,7 +125,7 @@ test "values: each picture begins with zeros, the last call counts and the run k
         assert loupe_build(root, "", "", "values")?.played(0, [])? == (tape, ticks)
         // With no windows there are two rows and no more.
         let alone = loupe_list(loupe_build(root, "", "", "clips")?, 40)?
-        assert module_word(alone, 0, 38) == 2 && loupe_values(alone) == loupe_values(loupe_list(plain, 40)?)
+        assert kiln.build.module_word(alone, 0, 38) == 2 && loupe_values(alone) == loupe_values(loupe_list(plain, 40)?)
     }
 }
 
@@ -166,7 +166,7 @@ priv fn loupe_sheet(x: f64, y: f64) -> [f64; 3] {
 /// The middle of a quad, in stage pixels.
 priv fn loupe_middle(list: [u8], i: u64) -> (f64, f64) {
     let at = POND_WHOLE + 8 * i
-    let (x, y) = (module_word(list, 0, at) & 0xffffff, module_word(list, 0, at + 1) & 0xffffff)
+    let (x, y) = (kiln.build.module_word(list, 0, at) & 0xffffff, kiln.build.module_word(list, 0, at + 1) & 0xffffff)
     ((if x >= 8388608 { x.to_f64() - 16777216.0 } else { x.to_f64() }) / 256.0, (if y >= 8388608 { y.to_f64() - 16777216.0 } else { y.to_f64() }) / 256.0)
 }
 
@@ -178,7 +178,7 @@ priv fn loupe_apart(picture: [u8], list: [u8], zoom: u64, values: [u32], stop_ab
     let kinds = pond_kinds(list)
     let stamps = [loupe_middle(list, i) for i in 0..kinds.len() if kinds[i] == 129]
     // Without a window the second sheet covers all that it reaches.
-    let strip = if module_word(list, 0, 38) == 2 { [119.0f64, 480.0, 0.0, 181.0] } else { [359.0f64, 473.0, 7.0, 49.0] }
+    let strip = if kiln.build.module_word(list, 0, 38) == 2 { [119.0f64, 480.0, 0.0, 181.0] } else { [359.0f64, 473.0, 7.0, 49.0] }
     let most = 0.0f64
     for row in 0..320 * zoom { for column in 0..480 * zoom {
         let (x, y) = ((column.to_f64() + 0.5) / zoom.to_f64(), (row.to_f64() + 0.5) / zoom.to_f64())
@@ -205,7 +205,7 @@ test "values: the painter draws what the shader says of every pixel, wherever th
             // At rest, on the way, far along the sheet, and with a glass that has left the stage to the upper left.
             let moved = loupe_list(p, 200)?
             let lists: Vec<Vec<u8>> = [loupe_list(p, 0)?, loupe_list(p, 60)?, moved.clone(), loupe_with(loupe_with(moved, 0, loupe_pair(-20, -13)), 4, loupe_pair(-900, 77))]
-            assert module_word(lists[2], 0, POND_WHOLE) != module_word(lists[0], 0, POND_WHOLE)
+            assert kiln.build.module_word(lists[2], 0, POND_WHOLE) != kiln.build.module_word(lists[0], 0, POND_WHOLE)
             for zoom in [1u64, 2] {
                 let pictures = p.paint(lists.clone(), pond_view([480, 320], zoom))?
                 for i in 0..lists.len() {
@@ -250,7 +250,7 @@ priv fn loupe_browse(root: str, mut c: kiln.host.Chrome)
         let (tape, length) = p.played(0, [])?
         let options = std.json.object()
         options.push("tape", kiln.base.string_value(kiln.base.base64(tape)))
-        let tab = kiln.fixtures.visit(mut c, "file://${html_build(root, p.project, options.finish())?}?test", [480, 320], true)?
+        let tab = kiln.fixtures.visit(mut c, "file://${kiln.build.html_build(root, p.project, options.finish())?}?test", [480, 320], true)?
         let at = 0u64
         for i in 0..4u64 {
             let tick = (2 * i + 1) * length / 8
@@ -264,7 +264,7 @@ priv fn loupe_browse(root: str, mut c: kiln.host.Chrome)
         }
 
         // On an even sheet nothing moves by itself. Then the card has nothing to do, and one number is enough to wake it.
-        let still = kiln.fixtures.visit(mut c, "file://${html_build(root, p.project, std.json.object().finish())?}?seed=4&test", [480, 320], true)?
+        let still = kiln.fixtures.visit(mut c, "file://${kiln.build.html_build(root, p.project, std.json.object().finish())?}?seed=4&test", [480, 320], true)?
         let _ = c.ask(still, "advance(5)")?
         let _ = c.ask(still, "((p, d) => { window.sent = 0; p.drawArraysInstanced = function (...a) { sent++; return d.apply(this, a) } })(WebGL2RenderingContext.prototype, WebGL2RenderingContext.prototype.drawArraysInstanced)")?
         let rest = chrome_words(mut c, still, "rendTest.packets()")?
@@ -277,7 +277,7 @@ priv fn loupe_browse(root: str, mut c: kiln.host.Chrome)
         let same = list.clone()
         for which in 0..8u64 { same = loupe_with(same, which, loupe_values(rest)[which]) }
         // The clock of the scene is one more word, which a picture without a moving shader ignores.
-        std.bytes.store_u32_le_slice(mut same, 4, module_word(rest, 0, 1).to_u32())
+        std.bytes.store_u32_le_slice(mut same, 4, kiln.build.module_word(rest, 0, 1).to_u32())
         if same != rest || loupe_values(list) == loupe_values(rest) { fail kiln.base.Invalid { message: "More than the numbers has changed" } }
         if sent == 0 { fail kiln.base.Invalid { message: "New numbers drew nothing" } }
         pond_agrees("$name after new numbers", p.paint([list.clone()], pond_view([480, 320]))?[0], kiln.fixtures.look(mut c, still)?, 480)?
@@ -336,11 +336,11 @@ test "values: the renderer of the portable player draws them like the painter" {
             let dir = "$root/.rend/qa/loupe-opengl-${std.sys.Process.pid()}"
             kiln.host.make_folder(dir)?
             let done = try {
-                kiln.host.publish("$dir/art", packet_prefix(kiln.host.read_bytes(art_build(root, p.project)?)?)?)?
+                kiln.host.publish("$dir/art", kiln.build.packet_prefix(kiln.host.read_bytes(kiln.build.art_build(root, p.project)?)?)?)?
                 for list in loupe_lists(p)? {
                     kiln.host.publish("$dir/list", list)?
                     for zoom in [1u64, 2] {
-                        let _ = app_run("$build/quads", ["$dir/art", "0", "$dir/list", "${480 * zoom}", "${320 * zoom}", "$dir/rgba"], root)?
+                        let _ = kiln.build.app_run("$build/quads", ["$dir/art", "0", "$dir/list", "${480 * zoom}", "${320 * zoom}", "$dir/rgba"], root)?
                         pond_agrees("OpenGL at $zoom", p.paint([list.clone()], pond_view([480, 320], zoom))?[0], kiln.host.read_bytes("$dir/rgba")?, 480 * zoom)?
                     }
                 }

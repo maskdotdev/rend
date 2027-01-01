@@ -68,7 +68,7 @@ priv fn release_contract(project: std.json.Value) -> std.json.Value {
     out.push("controls", (move controls).finish())
     // A typed game keeps the notes of a bot there, which no player offers.
     let typed = kiln.base.truthy(kiln.base.field(project, "typed"))
-    out.push("capabilities", core_list([name.clone() for name in RELEASE_FEATURES if kiln.base.truthy(kiln.base.field(project, name)) && !(typed && name == "history")]))
+    out.push("capabilities", kiln.build.core_list([name.clone() for name in RELEASE_FEATURES if kiln.base.truthy(kiln.base.field(project, name)) && !(typed && name == "history")]))
     (move out).finish()
 }
 
@@ -228,7 +228,7 @@ priv fn release_checked(manifest: std.json.Value, head: str, digest: str) -> Rel
     let names = if listed is .Object { .. } { kiln.base.keys(listed) } else { [] }
     for name in names { if !kiln.base.among(RELEASE_TARGETS, name) { names = []; break } }
     if names.is_empty() { fail release_wrong("release targets must be among macos, web") }
-    for name in names { targets.push((name.clone(), release_described(name, player_items(listed, name))?)) }
+    for name in names { targets.push((name.clone(), release_described(name, kiln.build.player_items(listed, name))?)) }
     Release { head: head.clone(), revision: digest[0..16].clone(), digest: digest.clone(), title: title.clone(), sequence, expires, withdraw: action == "withdraw", contract, targets }
 }
 

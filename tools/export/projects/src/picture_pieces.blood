@@ -9,8 +9,8 @@ priv const PIECE_FILES: u64 = 16
 
 /// The game's painter with the memory that it works in.
 priv struct PieceArtist {
-    module: kiln.wasm.Module, machine: kiln.wasm.Machine, box: u64, sizes: Vec<u32>, room: ModulePart,
-    order: u64, order_bytes: u64, table: u64, spans: u64, shelf: u64, lengths: u64, wanted: u64, asked: u64, out: ModulePart, beside: u64,
+    module: kiln.wasm.Module, machine: kiln.wasm.Machine, box: u64, sizes: Vec<u32>, room: kiln.build.ModulePart,
+    order: u64, order_bytes: u64, table: u64, spans: u64, shelf: u64, lengths: u64, wanted: u64, asked: u64, out: kiln.build.ModulePart, beside: u64,
     /// The bytes of its memory when it began.
     least: u64,
 }
@@ -21,22 +21,22 @@ priv struct PieceKept { key: [u32; 4], order: u32, words: u64, used: u64 }
 
 /// What a picture without a server cannot show, or nothing.
 priv fn piece_bare(project: std.json.Value) -> str {
-    if core_empty(kiln.base.field(kiln.base.field(project, "pieces"), "tiles")) { return "" }
+    if kiln.build.core_empty(kiln.base.field(kiln.base.field(project, "pieces"), "tiles")) { return "" }
     "Pieces that need tiles were painted as if none had ever arrived, because a recording has none."
 }
 
 /// Why the picture of a player is not compared with ours, or nothing. A page draws a piece once it is there and until then leaves
 /// it out or shows a draft, so its list is another one at the same input.
 priv fn piece_apart(project: std.json.Value) -> str {
-    if player_pieces(project) { return "A player shows painted pieces as they get ready, so its picture cannot be compared with the CPU's." }
-    if library_of(project) { return "A player shows the pictures of its library as they arrive, so its picture cannot be compared with the CPU's." }
+    if kiln.build.player_pieces(project) { return "A player shows painted pieces as they get ready, so its picture cannot be compared with the CPU's." }
+    if kiln.build.library_of(project) { return "A player shows the pictures of its library as they arrive, so its picture cannot be compared with the CPU's." }
     ""
 }
 
 /// Adds behind a list what the game orders from its painter for each row: how many words that are, and those.
 priv fn piece_orders(m: kiln.wasm.Module, mut seat: RunsSeat, v: PictureView, mut frame: Vec<u8>) fails { kiln.base.Invalid } {
     let from = piece_rows(frame, frame.len())?
-    for row in 0..module_word(frame, 0, 39) {
+    for row in 0..kiln.build.module_word(frame, 0, 39) {
         let key = piece_key(frame, from + 4 * row)
         let words = kiln.wasm.call(m, mut seat.machine, "rend_order", [seat.room.world.at, seat.game.span,
             key[0].to_u64(), key[1].to_u64(), key[2].to_u64(), key[3].to_u64(), v.order.at, 1])? & 0xffff_ffff
@@ -52,16 +52,16 @@ priv fn piece_orders(m: kiln.wasm.Module, mut seat: RunsSeat, v: PictureView, mu
 /// Only the list itself, before any orders, can hold the rows. An unpaired clip needs padding only before a row.
 priv fn piece_rows(list: [u8], used: u64) -> u64 fails { kiln.base.Invalid } {
     if used < 160 || used > list.len() || used % 4 != 0 { fail kiln.base.Invalid { message: "Incomplete quad list" } }
-    let count = module_word(list, 0, 39)
-    let clips = module_word(list, 0, 38)
-    let first = 40 + 8 * (module_word(list, 0, 32) + module_word(list, 0, 33)) + 4 * clips
+    let count = kiln.build.module_word(list, 0, 39)
+    let clips = kiln.build.module_word(list, 0, 38)
+    let first = 40 + 8 * (kiln.build.module_word(list, 0, 32) + kiln.build.module_word(list, 0, 33)) + 4 * clips
     if count != 0 && clips % 2 != 0 { first += 4 }
     if count > 128 || first + 4 * count > used / 4 { fail kiln.base.Invalid { message: "Invalid painted piece table" } }
     first
 }
 
 priv fn piece_key(list: [u8], at: u64) -> [u32; 4] {
-    [module_word(list, 0, at).to_u32(), module_word(list, 0, at + 1).to_u32(), module_word(list, 0, at + 2).to_u32(), module_word(list, 0, at + 3).to_u32()]
+    [kiln.build.module_word(list, 0, at).to_u32(), kiln.build.module_word(list, 0, at + 1).to_u32(), kiln.build.module_word(list, 0, at + 2).to_u32(), kiln.build.module_word(list, 0, at + 3).to_u32()]
 }
 
 priv fn piece_texels(key: [u32; 4]) -> u64 { (key[3] & 0xffff).to_u64() * (key[3] >> 16).to_u64() }
@@ -73,9 +73,9 @@ priv fn piece_listed(frame: [u8], used: u64) -> Vec<PieceRow> fails { kiln.base.
     let rows: Vec<PieceRow> = []
     let first = piece_rows(frame, used)?
     let at = used
-    for row in 0..module_word(frame, 0, 39) {
+    for row in 0..kiln.build.module_word(frame, 0, 39) {
         if at + 4 > frame.len() { fail kiln.base.Invalid { message: "Only a recording says what the painted pieces of a list need" } }
-        let end = at + 4 + 4 * module_word(frame, at, 0)
+        let end = at + 4 + 4 * kiln.build.module_word(frame, at, 0)
         if end > frame.len() { fail kiln.base.Invalid { message: "Incomplete order for a painted piece" } }
         rows.push(PieceRow { key: piece_key(frame, first + 4 * row), from: at + 4, to: end })
         at = end
@@ -83,7 +83,7 @@ priv fn piece_listed(frame: [u8], used: u64) -> Vec<PieceRow> fails { kiln.base.
     rows
 }
 
-priv fn piece_order_sum(order: [u8]) -> u32 { module_fold_words(2166136261, order, 0, order.len() / 4) }
+priv fn piece_order_sum(order: [u8]) -> u32 { kiln.build.module_fold_words(2166136261, order, 0, order.len() / 4) }
 
 pub fn Easel.has(e: Easel, key: [u32; 4]) -> Option<u64> {
     for i in 0..e.pieces.len() { if e.pieces[i].key == key { return .Some(i) } }
@@ -162,14 +162,14 @@ priv fn piece_told(key: [u32; 4]) -> str { "painter ${key[0]}, place ${key[1]}, 
 /// Starts the painter of a game.
 priv fn piece_artist(root: str, project: std.json.Value) -> PieceArtist
     needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { kiln.base.Invalid } {
-    let bytes = kiln.host.read_bytes(kernel_built(root, kernel_pieces(root, project)?)?)?
+    let bytes = kiln.host.read_bytes(kiln.build.kernel_built(root, kiln.build.kernel_pieces(root, project)?)?)?
     let m = kiln.wasm.read(bytes)?
     let machine = kiln.wasm.open(m, bytes)?
     let _ = kiln.wasm.call(m, mut machine, "__wasm_call_ctors", [])?
     let settings = kiln.base.field(project, "pieces")
     let sizes: Vec<u32> = []
     let all = 0u64
-    for file in player_items(settings, "files") {
+    for file in kiln.build.player_items(settings, "files") {
         let path = "$root/${file.as_str() ?? ""}"
         let found = try { std.sys.Fs.stat(path)? } catch { std.sys.IoError { kind, .. } => fail kiln.base.path_failure(kind, "open", path) }
         sizes.push(found.len.to_u32())
@@ -190,8 +190,8 @@ priv fn piece_artist(root: str, project: std.json.Value) -> PieceArtist
     for i in 0..sizes.len() { std.bytes.store_u32_le_slice(mut machine.memory, spots[4] + 4 * i, sizes[i]) }
     let box = kiln.wasm.call(m, mut machine, "rend_painter_new", [])?
     let least = machine.memory.len()
-    PieceArtist { module: m, machine, least, box, sizes, room: ModulePart { at: spots[7], words: room }, order: spots[0], order_bytes, table: spots[1], spans: spots[2], shelf: spots[3],
-        lengths: spots[4], wanted: spots[5], asked: spots[6], out: ModulePart { at: spots[8], words: texels }, beside: if beside { spots[9] } else { 0 } }
+    PieceArtist { module: m, machine, least, box, sizes, room: kiln.build.ModulePart { at: spots[7], words: room }, order: spots[0], order_bytes, table: spots[1], spans: spots[2], shelf: spots[3],
+        lengths: spots[4], wanted: spots[5], asked: spots[6], out: kiln.build.ModulePart { at: spots[8], words: texels }, beside: if beside { spots[9] } else { 0 } }
 }
 
 /// Check the variable length Order before copying it to the painter's reused memory. Only the final stage needs tile spans.
@@ -202,24 +202,24 @@ priv fn piece_final(key: [u32; 4], order: [u8], capacity: u64, side: u64) -> (u6
     if key[0] == 0 || width == 0 || height == 0 || (width | height) & 7 != 0 {
         fail kiln.base.Invalid { message: "Invalid dimensions or painter for ${piece_told(key)}" }
     }
-    if order.len() < 4 * 291 || order.len() > capacity || module_word(order, 0, 290) > 16_384 ||
-       order.len() != 4 * (291 + module_word(order, 0, 290)) {
+    if order.len() < 4 * 291 || order.len() > capacity || kiln.build.module_word(order, 0, 290) > 16_384 ||
+       order.len() != 4 * (291 + kiln.build.module_word(order, 0, 290)) {
         fail kiln.base.Invalid { message: "Invalid order length for ${piece_told(key)}" }
     }
-    if module_word(order, 0, 0) != key[0].to_u64() || module_word(order, 0, 1) != key[1].to_u64() ||
-       module_word(order, 0, 2) != key[2].to_u64() || module_word(order, 0, 3) != width || module_word(order, 0, 4) != height ||
-       module_word(order, 0, 5) != 0 || module_word(order, 0, 16) != 0 { fail kiln.base.Invalid { message: "Wrong order for ${piece_told(key)}" } }
-    let stage = module_word(order, 0, 6)
-    if stage > 3 || module_word(order, 0, 17) > PIECE_FILES { fail kiln.base.Invalid { message: "Too many drafts or files for ${piece_told(key)}" } }
+    if kiln.build.module_word(order, 0, 0) != key[0].to_u64() || kiln.build.module_word(order, 0, 1) != key[1].to_u64() ||
+       kiln.build.module_word(order, 0, 2) != key[2].to_u64() || kiln.build.module_word(order, 0, 3) != width || kiln.build.module_word(order, 0, 4) != height ||
+       kiln.build.module_word(order, 0, 5) != 0 || kiln.build.module_word(order, 0, 16) != 0 { fail kiln.base.Invalid { message: "Wrong order for ${piece_told(key)}" } }
+    let stage = kiln.build.module_word(order, 0, 6)
+    if stage > 3 || kiln.build.module_word(order, 0, 17) > PIECE_FILES { fail kiln.base.Invalid { message: "Too many drafts or files for ${piece_told(key)}" } }
     let first = 0u64
     for i in 0..stage {
-        let end = module_word(order, 0, 11 + i)
+        let end = kiln.build.module_word(order, 0, 11 + i)
         if end < first || end > 64 { fail kiln.base.Invalid { message: "Invalid draft tiles for ${piece_told(key)}" } }
         first = end
     }
     // A painter can ask for drafts without any tiles for the final piece.
-    let last = module_word(order, 0, 14)
-    let options = module_word(order, 0, 15)
+    let last = kiln.build.module_word(order, 0, 14)
+    let options = kiln.build.module_word(order, 0, 15)
     if last > 64 || (last != 0 && last < first) || options > 64 ||
        (options != 0 && (options < last || options < first || options > last + 32)) {
         fail kiln.base.Invalid { message: "Invalid tiles for ${piece_told(key)}" }
@@ -261,10 +261,10 @@ priv fn piece_files(root: str, project: std.json.Value, mut a: PieceArtist, stag
         if missing == 0xffff_ffff { fail kiln.base.Invalid { message: "The files of a piece need more than pieces.filesMiB, or one has no such number" } }
         for i in 0..count {
             if missing >> i & 1 == 0 { continue }
-            let number = module_word(a.machine.memory, a.table, 3 * i)
+            let number = kiln.build.module_word(a.machine.memory, a.table, 3 * i)
             let file = kiln.host.read_bytes("$root/${kiln.base.item(kiln.base.field(kiln.base.field(project, "pieces"), "files"), number - 1).as_str() ?? ""}")?
             if file.len() != a.sizes[number - 1].to_u64() { fail kiln.base.Invalid { message: "A file of the painter changed meanwhile" } }
-            a.machine.memory.copy_from_slice(a.room.at + module_word(a.machine.memory, a.table, 3 * i + 1), file, 0, file.len())
+            a.machine.memory.copy_from_slice(a.room.at + kiln.build.module_word(a.machine.memory, a.table, 3 * i + 1), file, 0, file.len())
         }
     }
     fail kiln.base.Invalid { message: "The painter never has enough files" }

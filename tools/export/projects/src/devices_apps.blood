@@ -63,14 +63,14 @@ priv fn device_android_tools() -> DeviceAndroid needs { std.sys.Fs, std.sys.Env 
     let home = std.sys.Env.var("HOME") ?? ""
     let wrong = kiln.base.Invalid { message: "No Android SDK with platform 35 and build-tools 35 or newer found. Set ANDROID_HOME." }
     let sdk = ""
-    for folder in [device_named("ANDROID_HOME") ?? "", device_named("ANDROID_SDK_ROOT") ?? "", "$home/Library/Android/sdk", "$home/Android/Sdk", kiln.base.path_normal("${native_ndk()?}/../..")] {
+    for folder in [device_named("ANDROID_HOME") ?? "", device_named("ANDROID_SDK_ROOT") ?? "", "$home/Library/Android/sdk", "$home/Android/Sdk", kiln.base.path_normal("${kiln.build.native_ndk()?}/../..")] {
         if sdk == "" && folder != "" && kiln.host.exists("$folder/platforms") { sdk = folder.clone() }
     }
     if sdk == "" { fail wrong }
     let platform = device_newest("$sdk/platforms", "android-") ?? fail wrong
     let tools = device_newest("$sdk/build-tools", "") ?? fail wrong
     // Older tools cannot align libraries for 16 KB pages.
-    if native_newest(["35", platform.clone()]) != platform || native_newest(["35", tools.clone()]) != tools { fail wrong }
+    if kiln.build.native_newest(["35", platform.clone()]) != platform || kiln.build.native_newest(["35", tools.clone()]) != tools { fail wrong }
     let java = device_named("JAVA_HOME") ?? "/Applications/Android Studio.app/Contents/jbr/Contents/Home"
     if !kiln.host.exists("$java/bin/javac") { fail kiln.base.Invalid { message: "No JDK in $java. Set JAVA_HOME." } }
     let env: Vec<str> = ["$name=$value" for (name, value) in device_env([("JAVA_HOME", java.clone()), ("PATH", "$java/bin:${std.sys.Env.var("PATH") ?? ""}")])]

@@ -68,14 +68,14 @@ priv fn proof_args(args: [str], allowed: [str]) -> ProofArgs fails { kiln.base.I
 
 /// Whether a package is still the one that its receipt describes. An online one is a folder.
 priv fn proof_intact(path: str, sha256: str, site: std.json.Value) -> bool needs { std.sys.Fs } fails { kiln.base.Invalid } {
-    if !path_is_dir(path) { return kiln.base.sha256_hex(kiln.host.read_bytes(path)?) == sha256 }
+    if !kiln.build.path_is_dir(path) { return kiln.base.sha256_hex(kiln.host.read_bytes(path)?) == sha256 }
     let files = try { export_site(path)? } catch { kiln.base.Invalid { .. } => return false }
     files[0].sha256 == sha256 && export_same(site, export_files(files))
 }
 
 priv fn proof_newest(folder: str) -> u64 needs { std.sys.Fs } fails { kiln.base.Invalid } {
     let newest = 0u64
-    if path_is_dir(folder) {
+    if kiln.build.path_is_dir(folder) {
         for entry in kiln.host.list(folder)? {
             if !entry.name.starts_with("v") { continue }
             let n = std.num.parse_u64(entry.name[1..].clone()) ?? 0
@@ -90,7 +90,7 @@ priv fn proof_candidate(game: str, called: str, out: str, version: Option<str>) 
     if version.is_some() && asked == 0 { fail kiln.base.Invalid { message: "--version takes a positive number" } }
     let candidate = ProofCandidate { game: game.clone(), called: called.clone(), version: if asked == 0 { 1 } else { asked }, content: "", quads: true, packages: [] }
     let folder = "$out/$game/v${candidate.version}"
-    if !path_is_dir(folder) { return candidate }
+    if !kiln.build.path_is_dir(folder) { return candidate }
     for entry in kiln.host.list(folder)? {
         let receipt = "$folder/${entry.name}/receipt.json"
         if entry.name.starts_with(".") || !kiln.host.exists(receipt) { continue }
@@ -118,7 +118,7 @@ priv fn proof_gather(root: str, candidate: ProofCandidate) -> ProofFound needs {
     let sessions: Vec<ProofSession> = []
     for part in ["pace", "devices", "proof"] {
         let folder = "$root/.rend/$part/${candidate.game}"
-        if !path_is_dir(folder) { continue }
+        if !kiln.build.path_is_dir(folder) { continue }
         for entry in kiln.host.list(folder)? {
             if entry.name.starts_with(".") || !entry.name.ends_with(".json") { continue }
             let file = ".rend/$part/${candidate.game}/${entry.name}"
@@ -266,7 +266,7 @@ priv fn proof_report(found: ProofFound, required: [(str, str)], asked: [ProofWai
             let value = std.json.object()
             value.push("state", kiln.base.string_value(proof_state_name(cell.state)))
             if cell.text != "" { value.push("text", kiln.base.string_value(cell.text)) }
-            if cell.devices.len() > 0 && stage != "built" { value.push("devices", core_list(cell.devices)) }
+            if cell.devices.len() > 0 && stage != "built" { value.push("devices", kiln.build.core_list(cell.devices)) }
             if cell.state != .Proven {
                 let next = proof_next(candidate, target, stage)
                 value.push("next", if next == "" { .Null } else { kiln.base.string_value(next) })
@@ -304,7 +304,7 @@ priv fn proof_report(found: ProofFound, required: [(str, str)], asked: [ProofWai
         for (name, value) in [("target", evidence.target.clone()), ("device", evidence.device.clone()), ("state", proof_state_name(run.state)), ("at", evidence.at.clone()), ("file", evidence.file.clone()),
             ("clock", if run.estimate { "callbacks, an estimate" } else { "presentation" })] { line.push(name.clone(), kiln.base.string_value(value)) }
         line.push("steady30", .Bool { value: run.steady30 })
-        line.push("why", core_list(run.why))
+        line.push("why", kiln.build.core_list(run.why))
         line.push("all", proof_span_value(run.all))
         line.push("firstTwoMinutes", proof_span_value(run.first))
         line.push("lastTwoMinutes", proof_span_value(run.last))
@@ -438,9 +438,9 @@ priv fn proof_out(root: str, cwd: str, given: Map<str, str>) -> str {
 }
 
 /// A name without a game would only look unproven.
-priv fn proof_game(root: str, cwd: str, asked: str) -> Found needs { std.sys.Fs } fails { kiln.base.Invalid } {
-    let found = find_game(root, cwd, asked)?
-    resolve_game(root, found, .None, false, false)?
+priv fn proof_game(root: str, cwd: str, asked: str) -> kiln.build.Found needs { std.sys.Fs } fails { kiln.base.Invalid } {
+    let found = kiln.build.find_game(root, cwd, asked)?
+    kiln.build.resolve_game(root, found, .None, false, false)?
     found
 }
 
@@ -455,7 +455,7 @@ priv fn proof_command(root: str, cwd: str, args: [str]) -> (str, u8)
     let today = asked.given.lookup("today") ?? now.clone()
     // Tomorrow's gate can be tried today. Yesterday's would revive a waiver that has ended.
     if today < now { fail kiln.base.Invalid { message: "--today cannot lie in the past" } }
-    let candidate = proof_candidate(found.name, called(root, found)?, proof_out(root, cwd, asked.given), asked.given.lookup("version"))?
+    let candidate = proof_candidate(found.name, kiln.build.called(root, found)?, proof_out(root, cwd, asked.given), asked.given.lookup("version"))?
     let required = if asked.given.lookup("require") is .Some(list) { proof_required(list)? } else { [] }
     let waivers: Vec<ProofWaiver> = []
     let refused: Vec<ProofRejected> = []
@@ -480,7 +480,7 @@ priv fn proof_note(root: str, cwd: str, args: [str]) -> str
     if asked.words.len() != 1 { fail kiln.base.Invalid { message: "Name one game. See ./rend proof --help" } }
     let given = asked.given
     let found = proof_game(root, cwd, asked.words[0])?
-    let candidate = proof_candidate(found.name, called(root, found)?, proof_out(root, cwd, given), given.lookup("version"))?
+    let candidate = proof_candidate(found.name, kiln.build.called(root, found)?, proof_out(root, cwd, given), given.lookup("version"))?
     let key = given.lookup("target") ?? ""
     let package: Option<ProofPackage> = .None
     for one in candidate.packages { if one.key == key || one.target == key { package = .Some(one.clone()) } }
@@ -500,7 +500,7 @@ priv fn proof_note(root: str, cwd: str, args: [str]) -> str
     for name in ["saw", "failed"] {
         let items = if given.lookup(name) is .Some(list) { std.text.split(list, ",") } else { [] }
         all += items.len()
-        out.push(name.clone(), core_list(items))
+        out.push(name.clone(), kiln.build.core_list(items))
     }
     if all == 0 { fail kiln.base.Invalid { message: "Say what happened with --saw or --failed" } }
     if given.lookup("note") is .Some(text) { out.push("note", kiln.base.string_value(text)) }

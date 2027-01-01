@@ -65,7 +65,7 @@ priv fn live_wait(file: str) -> std.json.Value needs { std.sys.Fs, std.sys.Clock
     let started = std.sys.Clock.now()
     loop {
         let asked = kiln.host.exists(file) // before the look for a reply, which comes first
-        if build_kept_text("$file.reply")? is .Some(text) {
+        if kiln.build.build_kept_text("$file.reply")? is .Some(text) {
             let reply = std.json.Value.parse(text) ?? fail kiln.base.Invalid { message: "The preview gave no answer that can be read" }
             let error = kiln.base.text(reply, "error")
             if error != "" { fail kiln.base.Invalid { message: error } }
@@ -144,7 +144,7 @@ priv fn live_line(root: str, cwd: str, args: [str]) -> str
     if given.values.contains("--help") { return LIVE_USAGE.trim_end().clone() }
     let count = given.words.len()
     if count < 2 || count > 3 || !kiln.base.among(LIVE_OPERATIONS, given.words[1]) { fail kiln.base.Invalid { message: LIVE_USAGE.trim_end().clone() } }
-    let name = find_game(root, cwd, given.words[0])?.name.clone()
+    let name = kiln.build.find_game(root, cwd, given.words[0])?.name.clone()
     let command = given.words[1].clone()
     let has_input = count == 3 || given.values.contains("--keys") || given.values.contains("--point")
     if has_input && command != "step" { fail kiln.base.Invalid { message: "Inputs go with step" } }

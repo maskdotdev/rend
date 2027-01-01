@@ -4,20 +4,20 @@ namespace projects
 
 priv fn launch_evidence(root: str, q: Query, target: str, parent: str) -> std.json.Value
     needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio, std.sys.Net, std.sys.Poll, std.sys.Random } fails { kiln.base.Invalid } {
-    let bytes = kiln.base.tape_whole(tape_format(q.project), kiln.host.read_bytes(q.file)?)?
-    let tape = kiln.base.tape_open(tape_format(q.project), bytes)?
+    let bytes = kiln.base.tape_whole(kiln.build.tape_format(q.project), kiln.host.read_bytes(q.file)?)?
+    let tape = kiln.base.tape_open(kiln.build.tape_format(q.project), bytes)?
     let app = ""
     let page = ""
     if target != "web" {
         let options = std.json.object()
         options.push("qa", .Bool { value: true })
         options.push("qaHeader", kiln.base.string_value("tools/pixels/evidence.h"))
-        app = app_build(root, q.project, options.finish())?
+        app = kiln.build.app_build(root, q.project, options.finish())?
     }
     if target != "macos" {
         let options = std.json.object()
         options.push("tape", kiln.base.string_value(kiln.base.base64(bytes)))
-        page = kiln.base.path_resolve(root, html_build(root, q.project, options.finish())?)
+        page = kiln.base.path_resolve(root, kiln.build.html_build(root, q.project, options.finish())?)
     }
 
     kiln.host.make_folder(parent)?
@@ -39,7 +39,7 @@ priv fn launch_evidence(root: str, q: Query, target: str, parent: str) -> std.js
             let seen = if name == "macos" { replay_mac(root, q.project, app, file, dir, tape)? }
                 else { replay_web(root, q.project, name, page, dir, tape)? }
             let saved = kiln.host.read_bytes("$dir/recording.$extension")?
-            let recording = replay_saved(tape_format(q.project), tape, bytes, saved, dir)?
+            let recording = replay_saved(kiln.build.tape_format(q.project), tape, bytes, saved, dir)?
             out.push(name, kiln.base.with_field(seen, "recording", kiln.base.string_value(recording)))
         } catch { kiln.base.Invalid { message } => fail kiln.base.Invalid { message: "$message\nThe incomplete evidence is in $folder" } }
     }

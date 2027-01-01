@@ -1,6 +1,6 @@
 namespace projects
 
-priv fn series_lens(kind: str, at: u64) -> Lens { Lens { path: "f$at", kind: kind.clone(), at } }
+priv fn series_lens(kind: str, at: u64) -> kiln.build.Lens { kiln.build.Lens { path: "f$at", kind: kind.clone(), at } }
 
 priv fn series_told(numbers: [u32]) -> str {
     let series: Vec<f64> = []
@@ -80,11 +80,11 @@ test "ranges compare large integers exactly" {
 }
 
 test "a row of a list needs every place where it can stand" {
-    let fields = read_lenses(typed_layouts(kiln.fixtures.served_header()), "g_World", 0, kiln.fixtures.served_facts())?.fields
+    let fields = kiln.build.read_lenses(kiln.build.typed_layouts(kiln.fixtures.served_header()), "g_World", 0, kiln.fixtures.served_facts())?.fields
     // The count, the order and the column of all four places, each once.
-    let found = select_lenses(fields, "server.tide[1], server.ships[1][2], server.ships[0][2]")?
+    let found = kiln.build.select_lenses(fields, "server.tide[1], server.ships[1][2], server.ships[0][2]")?
     assert series_words(found) == [13, 7, 26, 16, 19, 22, 25]
-    let packed = series_packed(select_lenses(fields, "server.tide[1], server.ships[1][2]")?, [13])
+    let packed = series_packed(kiln.build.select_lenses(fields, "server.tide[1], server.ships[1][2]")?, [13])
     assert packed[0].value([7, 1, 12]).encode() == "7"
     assert packed[1].value([7, 1, 12]).encode() == "12" && packed[1].value([7, 0, 0]).is_null()
     let range = series_range(found[2])
@@ -95,7 +95,7 @@ test "a row of a list needs every place where it can stand" {
 }
 
 test "a row that is not there has no value but does not turn the way" {
-    let gone = Lens { path: "f", kind: "uint32_t", at: 4, row: .Some(LensRow { index: 0, count: 0, order: 0, wide: 0, room: 1 }) }
+    let gone = kiln.build.Lens { path: "f", kind: "uint32_t", at: 4, row: .Some(kiln.build.LensRow { index: 0, count: 0, order: 0, wide: 0, room: 1 }) }
     let series: Vec<f64> = []
     assert series_way(gone, [0, 0, 0, 0, 1, 5, 1, 7, 0, 0], 2, mut series).encode()
         == r#"{"min":[2,5],"max":[3,7],"changes":3,"steps":[[0,null],[2,5],[3,7],[4,null]],"values":[null,null,5,7,null]}"#

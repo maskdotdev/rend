@@ -141,7 +141,7 @@ priv fn riftfall(root: str, cwd: str, args: [str])
     }
     let file = kiln.base.path_resolve(cwd, ask.words[1])
     if !kiln.host.exists(file) { fail kiln.base.path_failure(.NotFound, "stat", ask.words[1]) }
-    if player_size(file) > RIFT_LONGEST { fail kiln.base.Invalid { message: "Replay file is too long." } }
+    if kiln.build.player_size(file) > RIFT_LONGEST { fail kiln.base.Invalid { message: "Replay file is too long." } }
     let exe = rift_searcher(root, game)?
     if command == "rescue" { return rift_report(run_recording(root, exe, ["search", "rescue", file, "$ticks"])?)? }
     if command == "replay" { return rift_replay(root, game, exe, Launch { file, rematch }, target, save)? }
@@ -164,7 +164,7 @@ priv fn riftfall(root: str, cwd: str, args: [str])
 /// The recorder of the game with its searches.
 priv fn rift_searcher(root: str, game: std.json.Value) -> str
     needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock } fails { kiln.base.Invalid } {
-    build_worker(root, kiln.base.with_field(game, "search", kiln.base.string_value("tools/riftfall")), rift_compiler()?, true)?
+    kiln.build.build_worker(root, kiln.base.with_field(game, "search", kiln.base.string_value("tools/riftfall")), rift_compiler()?, true)?
 }
 
 priv fn rift_compiler() -> str needs { std.sys.Env } fails { kiln.base.Invalid } {
@@ -187,7 +187,7 @@ priv fn rift_free(cwd: str, name: str) -> str needs { std.sys.Fs } fails { kiln.
     if name == "" { return "" }
     let save = kiln.base.path_resolve(cwd, name)
     if play_taken(save) { fail kiln.base.path_failure(.Exists, "open", name) }
-    if !path_is_dir(std.path.parent(save) ?? "/") { fail kiln.base.path_failure(.NotFound, "open", name) }
+    if !kiln.build.path_is_dir(std.path.parent(save) ?? "/") { fail kiln.base.path_failure(.NotFound, "open", name) }
     save
 }
 
@@ -207,7 +207,7 @@ priv fn rift_publish(dir: str, save: str) needs { std.sys.Fs } fails { kiln.base
 /// Builds a page that plays without this repository and copies it to a new file.
 priv fn rift_page(root: str, game: std.json.Value, options: std.json.Value, save: str)
     needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { kiln.base.Invalid } {
-    let page = kiln.base.path_resolve(root, html_build(root, game, options)?)
+    let page = kiln.base.path_resolve(root, kiln.build.html_build(root, game, options)?)
     let dir = rift_draft(save)?
     defer { kiln.host.remove(dir) ?? () }
     kiln.host.copy_file(page, "$dir/new")?
@@ -228,15 +228,15 @@ priv fn rift_build(root: str, cwd: str, game: std.json.Value, target: str, out: 
     if folder != "" && play_taken(folder) { fail kiln.base.Invalid { message: "Choose a new output directory to protect existing files." } }
     let plain = std.json.object().finish()
     let made: Vec<(str, str)> = []
-    if target != "web" { made.push(("native", kiln.base.path_resolve(root, app_build(root, game, plain)?))) }
-    if target != "native" { made.push(("web", kiln.base.path_resolve(root, html_build(root, game, plain)?))) }
+    if target != "web" { made.push(("native", kiln.base.path_resolve(root, kiln.build.app_build(root, game, plain)?))) }
+    if target != "native" { made.push(("web", kiln.base.path_resolve(root, kiln.build.html_build(root, game, plain)?))) }
     let report = std.json.object()
     for (kind, file) in made {
         let path = file.clone()
         if folder != "" {
             kiln.host.make_folder(folder)?
             path = "$folder/${std.path.file_name(file) ?? kind}"
-            if path_is_dir(file) { kiln.host.copy_folder(file, path)? } else { kiln.host.copy_file(file, path)? }
+            if kiln.build.path_is_dir(file) { kiln.host.copy_folder(file, path)? } else { kiln.host.copy_file(file, path)? }
         }
         let one = std.json.object()
         one.push("path", kiln.base.string_value(path))
@@ -248,7 +248,7 @@ priv fn rift_build(root: str, cwd: str, game: std.json.Value, target: str, out: 
 
 /// The length of a file, or of all files of a folder.
 priv fn rift_bytes(path: str) -> u64 needs { std.sys.Fs } fails { kiln.base.Invalid } {
-    if !path_is_dir(path) { return player_size(path) }
+    if !kiln.build.path_is_dir(path) { return kiln.build.player_size(path) }
     let sum: u64 = 0
     for entry in kiln.host.list(path)? { sum += rift_bytes("$path/${entry.name}")? }
     sum
@@ -259,7 +259,7 @@ priv fn rift_bytes(path: str) -> u64 needs { std.sys.Fs } fails { kiln.base.Inva
 /// `limit` in the options counts recorded ticks. The report has the names and the order that it had before all games shared one.
 priv fn rift_playtest(root: str, options: PlayOptions) -> std.json.Value
     needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock } fails { kiln.base.Invalid } {
-    let exe = build_worker(root, options.project, rift_compiler()?, false)?
+    let exe = kiln.build.build_worker(root, options.project, rift_compiler()?, false)?
     let batch = campaign_report(campaign(exe, options, false, false)?.totals)
     let metrics = kiln.base.field(batch, "metrics")
     let out = std.json.object()

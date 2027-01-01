@@ -86,7 +86,7 @@ priv fn feed_close(move feed: Feed) needs { std.sys.Fs } {
 
 priv fn feed_listed(state: std.json.Value) -> Vec<str> fails { kiln.base.Invalid } {
     let out: Vec<str> = []
-    for one in player_items(state, "releases") {
+    for one in kiln.build.player_items(state, "releases") {
         let digest = one.as_str() ?? ""
         if !release_hash(digest) { fail kiln.base.Invalid { message: "the feed is damaged" } }
         out.push(digest.clone())
@@ -117,7 +117,7 @@ priv fn feed_append(mut feed: Feed, expires: u64, withdraw: bool, contract: std.
     store_put(feed.store, release.digest, std.bytes.of_str(head))?
     feed.releases.push(release.digest.clone())
     let state = std.json.object()
-    state.push("releases", core_list(feed.releases))
+    state.push("releases", kiln.build.core_list(feed.releases))
     store_commit(feed.store, (move state).finish())?
     release
 }
@@ -176,7 +176,7 @@ priv fn release_copy(path: str, file: ReleaseFile) -> Vec<u8> needs { std.sys.Fs
 /// The app's own signature must hold and name an updater build of the same game. macOS keeps preferences under that name, so an
 /// exported app is refused and the save of its player stays out of reach.
 priv fn release_app(path: str, id: str) needs { std.sys.Process } fails { kiln.base.Invalid } {
-    if !player_mac() { fail kiln.base.Invalid { message: "Mac apps can only be checked on a Mac" } }
+    if !kiln.build.player_mac() { fail kiln.base.Invalid { message: "Mac apps can only be checked on a Mac" } }
     let held = kiln.host.run("/usr/bin/codesign", ["--verify", "--strict", "--deep", path.clone()], "/")?
     if held.status != 0 { fail kiln.base.Invalid { message: "the signature of the app does not hold: ${held.err.trim()}" } }
     let shown = kiln.host.run("/usr/bin/codesign", ["--display", "--verbose=2", path.clone()], "/")?

@@ -37,7 +37,7 @@ priv fn pieces_gl_made(root: str, dir: str, project: std.json.Value, interpret: 
         kiln.host.write_text("$bundle/session.cmake", settings.replace(own, opener))?
     }
     // The tests run side by side, and each would spoil the folder of the others.
-    let _ = app_run("/bin/sh", ["-c", PIECES_GL.clone(), "sh", bundle, "$dir/pieces"], root)?
+    let _ = kiln.build.app_run("/bin/sh", ["-c", PIECES_GL.clone(), "sh", bundle, "$dir/pieces"], root)?
 }
 
 @tag("opengl") @timeout(ms: 600000)

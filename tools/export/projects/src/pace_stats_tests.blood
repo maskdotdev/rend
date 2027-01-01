@@ -3,7 +3,7 @@ namespace projects
 priv fn pace_test_result(text: str) -> std.json.Value fails { std.json.Bad } {
     let found = std.json.Value.parse(text)?
     let out = std.json.object()
-    html_pick(mut out, found, ["on", "gpu", "size", "refresh", "footprint", "peak", "quick", "startup", "hidden", "agent", "replay"])
+    kiln.build.html_pick(mut out, found, ["on", "gpu", "size", "refresh", "footprint", "peak", "quick", "startup", "hidden", "agent", "replay"])
     play_fields(mut out, pace_summary(found))
     out.finish()
 }

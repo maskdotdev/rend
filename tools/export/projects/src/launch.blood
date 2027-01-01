@@ -28,12 +28,12 @@ priv const LAUNCH_PLAIN: str = "!$&'()*+,-./:;=@_"
 priv struct Launch { seed: Option<u64> = .None, demo: bool = false, file: str = "", tape: Vec<u8> = [], rematch: bool = false, at: Option<u64> = .None }
 
 /// The players that a command opens when nobody chose one.
-priv fn launch_usual(root: str) -> str needs { std.sys.Process } fails { kiln.base.Invalid } { if app_silicon(root)? { "macos" } else { "web" } }
+priv fn launch_usual(root: str) -> str needs { std.sys.Process } fails { kiln.base.Invalid } { if kiln.build.app_silicon(root)? { "macos" } else { "web" } }
 
 /// A game of the catalog, for the renderer that was asked for.
 priv fn launch_game(root: str, name: str) -> std.json.Value needs { std.sys.Fs, std.sys.Env } fails { kiln.base.Invalid } {
-    let found = Found { name: name.clone(), home: "examples/$name" }
-    resolve_game(root, found, renderer_for(root, found), false, true)?.project
+    let found = kiln.build.Found { name: name.clone(), home: "examples/$name" }
+    kiln.build.resolve_game(root, found, kiln.build.renderer_for(root, found), false, true)?.project
 }
 
 priv fn launch_target(choice: str) -> str fails { kiln.base.Invalid } {
@@ -48,8 +48,8 @@ priv fn launch_address(path: str) -> str {
     let out = std.bytes.Bytes.new()
     out.push_str("file://")
     for c in std.bytes.of_str(path) {
-        let kind = core_kind(c)
-        if kind == CORE_DIGIT || c >= 65 && c <= 90 || c >= 97 && c <= 122 || plain.contains(c) { out.push_byte(c); continue }
+        let kind = kiln.build.core_kind(c)
+        if kind == kiln.build.CORE_DIGIT || c >= 65 && c <= 90 || c >= 97 && c <= 122 || plain.contains(c) { out.push_byte(c); continue }
         out.push_byte(37)
         out.push_byte(digits[(c >> 4).to_u64()])
         out.push_byte(digits[(c & 15).to_u64()])
@@ -66,7 +66,7 @@ priv fn launch_players(root: str, project: std.json.Value, target: str, ask: Lau
     if target != "web" {
         let options = std.json.object()
         if ask.rematch { options.push("rematch", .Bool { value: true }) }
-        app = app_build(root, project, options.finish())?
+        app = kiln.build.app_build(root, project, options.finish())?
     }
     if target != "macos" {
         let options = std.json.object()
@@ -74,7 +74,7 @@ priv fn launch_players(root: str, project: std.json.Value, target: str, ask: Lau
         if ask.file != "" { options.push("tape", kiln.base.string_value(kiln.base.base64(ask.tape))) }
         if ask.rematch { options.push("rematch", .Bool { value: true }) }
         if ask.at is .Some(at) { options.push("at", std.json.Value.from_u64(at)) }
-        let page = kiln.base.path_resolve(root, html_build(root, project, options.finish())?)
+        let page = kiln.base.path_resolve(root, kiln.build.html_build(root, project, options.finish())?)
         // A browser may tie the save to the address of the page, so ordinary play keeps one while the sources change. A game
         // with a patch that nobody applied gets its own.
         if !ask.demo && ask.file == "" && ask.seed.is_none() && !kiln.base.has(project, "patch") && !kiln.base.has(project, "edits") {
@@ -92,11 +92,11 @@ priv fn launch_players(root: str, project: std.json.Value, target: str, ask: Lau
         if ask.seed is .Some(seed) { args.push("--seed"); args.push("$seed") }
         if ask.file != "" { args.push(if ask.rematch { "--rematch" } else { "--replay" }); args.push(ask.file.clone()) }
         if ask.at is .Some(at) { args.push("--at"); args.push("$at") }
-        app_run("open", args, root)?
+        kiln.build.app_run("open", args, root)?
         opened.push("macos", kiln.base.string_value(app))
     }
     if address != "" {
-        app_run(if player_mac() { "open" } else { "xdg-open" }, [address.clone()], root)?
+        kiln.build.app_run(if kiln.build.player_mac() { "open" } else { "xdg-open" }, [address.clone()], root)?
         opened.push("web", kiln.base.string_value(address))
     }
     opened.finish()
@@ -113,8 +113,8 @@ priv fn launch_command(root: str, cwd: str, args: [str]) -> str
     let seed: Option<u64> = if given.values.lookup("--seed") is .Some(text) { .Some(play_whole(text, "seed", 0, PLAY_SEEDS)?) } else { .None }
     let patch = given.values.lookup("--patch") ?? ""
     if given.values.contains("--patch") && patch == "" { fail kiln.base.Invalid { message: "--patch needs a file name" } }
-    let found = find_game(root, cwd, given.words[0])?
-    let own = resolve_game(root, found, renderer_for(root, found), false, true)?.project
+    let found = kiln.build.find_game(root, cwd, given.words[0])?
+    let own = kiln.build.resolve_game(root, found, kiln.build.renderer_for(root, found), false, true)?.project
     let project = play_project(own, .None, if patch == "" { "" } else { kiln.base.path_resolve(cwd, patch) })?
     let target = (chosen ?? launch_usual(root)?).clone()
     let out = std.json.object()
@@ -146,7 +146,7 @@ priv fn launch_asked(given: Map<str, str>, project: std.json.Value) -> bool need
     if given.contains("target") && target != "headless" && !kiln.base.among(LAUNCH_PLAYERS, target) {
         fail kiln.base.Invalid { message: "--target must be macos, web or both, or headless for the report alone" }
     }
-    if evidence != "" && (evidence == (given.lookup("frame") ?? "") || kiln.host.exists(evidence) && !path_is_dir(evidence)) {
+    if evidence != "" && (evidence == (given.lookup("frame") ?? "") || kiln.host.exists(evidence) && !kiln.build.path_is_dir(evidence)) {
         fail kiln.base.Invalid { message: "--evidence needs a folder separate from the frame file" }
     }
     if rematch && !kiln.base.flag(project, "typed") && !kiln.base.truthy(kiln.base.field(project, "history")) {
@@ -166,8 +166,8 @@ priv fn launch_practice(root: str, q: Query, report: std.json.Value)
         return
     }
     // The recorder plays only the rules. Whether there is practice is known to the session around them.
-    let tape = kiln.base.tape_open(tape_format(q.project), kiln.host.read_bytes(q.file)?)?
-    let builds = [shots_build(player_checked(root, q.project, "web", "press")?, true)?]
+    let tape = kiln.base.tape_open(kiln.build.tape_format(q.project), kiln.host.read_bytes(q.file)?)?
+    let builds = [shots_build(kiln.build.player_checked(root, q.project, "web", "press")?, true)?]
     let end = shots_play(root, q.project, builds, tape, [], PicturePace {}, true, { move _ => () })?
     if end.flags & LAUNCH_REMATCH == 0 { fail kiln.base.Invalid { message: "${kiln.base.text(q.project, "title")} offers no practice at the end of this recording" } }
 }
@@ -193,7 +193,7 @@ priv fn launch_replay(root: str, q: Query, report: std.json.Value) -> std.json.V
     let file = q.file.clone()
     if kiln.base.tape_pieced(tape) {
         // The Mac player opens a file, and goes on reading it after this command.
-        tape = kiln.base.tape_whole(tape_format(q.project), tape)?
+        tape = kiln.base.tape_whole(kiln.build.tape_format(q.project), tape)?
         file = "$root/.rend/pixels/${kiln.base.text(q.project, "name")}/${kiln.host.kept_hash([std.text.to_hex(tape)])[..24]}.${kiln.base.text(kiln.base.field(q.project, "tape"), "extension")}"
         kiln.host.publish(file, tape)?
     }

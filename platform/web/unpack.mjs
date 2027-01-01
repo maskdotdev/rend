@@ -1,4 +1,4 @@
-// Inverse of html_embed in tools/export/projects/src/html_text.blood. Each character holds as many base-116 digits as it
+// Inverse of html_embed in tools/kiln/build/src/html_text.blood. Each character holds as many base-116 digits as it
 // has UTF-8 bytes, and seven digits hold six bytes. All padding must be zero.
 // Both deflate streams carry checksums.
 export function unpack(text, length) {

@@ -1,0 +1,249 @@
+// The small programs of our own that players and tools load beside a game. Each is staged as a package of its own, so
+// a game never contains them, and kept under .rend/pixels like the games.
+namespace kiln.build
+
+priv const KERNEL_STRIP: str = "platform/web/strip"
+priv const PAINTER_HOME: str = "tools/pixels/painter"
+pub const KERNEL_VIEW: str = r#"Package { name: "view", caps: [.Stdio], entry: "view.main",
+    ffi: Ffi { symbols: ["rend_*", "game_*"], common: Link { lib_dirs: ["lib"], libs: ["game"] } } }
+"#
+/// The door through which a page restores a baked picture. It checks the bytes, because they come from outside.
+priv const KERNEL_UNBAKE: str = r#"namespace strip
+@export("unbake")
+pub fn unbake(data: [u8], mut out: [u32], w: u32, h: u32, expand: u32, crc: u32) -> u32 {
+    if w == 0 || h == 0 || w > 4096 || h > 4096 || std.hash.crc32(data) != crc { return 0 }
+    baked_strip(data, mut out, w.to_u64(), h.to_u64(), expand, 17)
+}
+"#
+
+/// A picture of a library that nobody sees in full needs no blocks of its largest copies. Above the format is how many are left out.
+/// BC7 is 4 here, as for painted pieces. The page gives whole strips, whose copies all end with a block.
+priv const KERNEL_LIBRARY: str = r#"namespace strip
+@export("blocks")
+pub fn library_blocks(mut pixels: [u32], width: u32, height: u32, start: u32, format: u32) -> u32 {
+    let first = format >> 4
+    if format & 15 != 4 { return kiln.codec.blocks_between(mut pixels, width, height, start, format & 15, first, 4) }
+    let size = (width * height).to_u64()
+    if first > 3 || (width | height) % 32 != 0 || pixels.len() < size / 64 * 85 { return 0 }
+    let (from, to) = (0u64, 0u64)
+    for level in 0..4u32 {
+        let n = size >> (2 * level)
+        if level >= first {
+            if kiln.codec.painted_blocks(mut pixels[from..from + n], width >> level, height >> level, 4) == 0 { return 0 }
+            if to != from { for i in 0..n / 4 { pixels[to + i] = pixels[from + i] } }
+            to += n / 4
+        }
+        from += n
+    }
+    (4 * to).to_u32()
+}
+"#
+
+/// What to compile, as the folder under .rend/pixels, the name in messages and the compiler's arguments. `target` is a
+/// module for the "web" or for the "portable" interpreter, a library with a header, "native" or for a device, or a "program". One can
+/// link a finished `library`, which it finds as lib/libgame.a. The names inside a library begin with `prefix`, so that a player can link two.
+pub struct Kernel { home: str, title: str, files: Map<str, str>, entry: str, target: str, args: Vec<str>, output: str, library: str = "", prefix: str = "game" }
+
+/// The path of a finished program.
+pub fn kernel_built(root: str, kernel: Kernel) -> str
+    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { kiln.base.Invalid } {
+    let by = player_tools(root, kernel.target)?
+    let module = player_module(kernel.target)
+    let rows: Vec<str> = [kernel.entry.clone(), kernel.output.clone()]
+    if kernel.prefix != "game" { rows.push(kernel.prefix.clone()) }
+    rows.append_cloned(kernel.args)
+    // Its folder has a name that follows from its own sources.
+    if kernel.library != "" { rows.push(kernel.library.clone()) }
+    for name in build_names(kernel.files) { rows.push(name.clone()); rows.push(kernel.files.lookup(name) ?? "") }
+    rows.append_cloned(player_identity(root, module, by)?)
+    // These sources were read once, and nothing reads them again.
+    let key = kiln.host.kept_hash(rows)
+    let dir = kiln.host.kept_folder("$root/.rend/pixels/${kernel.home}", kernel.title, || key.clone(), { dir =>
+        let work = "$dir/build"
+        build_sync(work, kernel.files)?
+        if kernel.library != "" {
+            kiln.host.make_folder("$work/lib")?
+            std.sys.Fs.copy_file(kernel.library, "$work/lib/libgame.a") ?? fail kiln.base.Invalid { message: "Cannot copy ${kernel.library}" }
+        }
+        let args: Vec<str> = ["build", kernel.entry.clone(), "--release"]
+        args.append_cloned(kernel.args)
+        let more: Vec<str> = if module { ["--target", "wasm32-unknown-unknown", "--emit", "cdylib"] }
+            else if kernel.target == "program" { [] } else { ["--rt-prefix", kernel.prefix.clone(), "--emit-header", "$dir/${kernel.prefix}.h"] }
+        args.append_cloned(more)
+        args.push("-o")
+        args.push("$dir/${kernel.output}")
+        let built = player_blood(by, work, args)?
+        if built.killed || built.status != 0 { fail kiln.base.Invalid { message: "${kernel.title} did not compile\n${built.out}${built.err}".trim().clone() } }
+        if built.err.trim() != "" { std.sys.Stdio.eprintln(built.err.trim()) }
+        // Where the app that carries this library keeps it.
+        if kernel.output.ends_with(".dylib") {
+            let _ = player_ask("xcrun", ["install_name_tool", "-id", "@executable_path/../Frameworks/${kernel.output}", "$dir/${kernel.output}"], root, by.env)?
+        }
+        kiln.host.remove(work)?
+    })?
+    "$dir/${kernel.output}"
+}
+
+/// The compiler's arguments for a library called `name` beside a game, "native" or for a device, and its file. It is the same kind of library
+/// as the game there, which Windows and Android load beside the player.
+priv fn kernel_beside(target: str, name: str) -> (Vec<str>, str) {
+    let device = player_device(target)
+    let (emit, output) = if device is .Some(known) { (known.emit.clone(), known.file.replace("game", name)) } else { ("staticlib", "$name.a") }
+    let args: Vec<str> = ["--opt", "3", "--emit", emit]
+    if device is .Some(known) { args.push("--target"); args.push(known.triple.clone()) }
+    if if device is .Some(known) { known.lto } else { player_mac() } { args.push("--lto"); args.push("full") }
+    (args, output)
+}
+
+/// A source file in the namespace of the package that it is staged in.
+pub fn kernel_source(root: str, path: str, package: str) -> str needs { std.sys.Fs } fails { kiln.base.Invalid } {
+    let text = kiln.host.read_text("$root/$path")?
+    for old in ["namespace projects", "namespace image_stream"] {
+        if text.starts_with(old) { return "namespace $package${text[old.len()..]}" }
+    }
+    text
+}
+
+/// The door to the block encoder of kiln.codec for a host that calls it by `name`.
+priv fn kernel_blocks(package: str, name: str) -> str {
+    "namespace $package\n\n@export(\"$name\")\npub fn encoded_blocks(mut pixels: [u32], width: u32, height: u32, start: u32, format: u32) -> u32 { kiln.codec.blocks(mut pixels, width, height, start, format) }\n"
+}
+
+/// Lets a host call a function by `name`.
+priv fn kernel_export(text: str, function: str, name: str) -> str fails { kiln.base.Invalid } {
+    let line = "\npub fn $function("
+    if !text.contains(line) { fail kiln.base.Invalid { message: "Cannot export $function, because its file does not define it" } }
+    stage_first(text, line, "\n@export(\"$name\")$line".replace("\n\n", "\n"))
+}
+
+/// Puts a package of this program, such as kiln.base, beside a game or into a program of our own, and returns its folder.
+pub fn code_beside(root: str, name: str, mut files: Map<str, str>) -> str needs { std.sys.Fs } fails { kiln.base.Invalid } {
+    let home = name.replace("kiln.", "tools/kiln/")
+    files.insert("$home/package.blood", kiln.host.read_text("$root/$home/package.blood")?)
+    for path in path_sources(root, home, home, false)? { files.insert(path.clone(), kiln.host.read_text("$root/$path")?) }
+    home
+}
+
+/// A workspace with these packages of the checkout.
+pub fn kernel_packages(root: str, members: Vec<str>) -> Map<str, str> needs { std.sys.Fs } fails { kiln.base.Invalid } {
+    let files = Map.new<str, str>()
+    for home in members {
+        files.insert("$home/package.blood", kiln.host.read_text("$root/$home/package.blood")?)
+        for path in path_sources(root, home, home, false)? { files.insert(path.clone(), kiln.host.read_text("$root/$path")?) }
+    }
+    files.insert("workspace.blood", stage_workspace(members))
+    // The packages name what their tests need, so the compiler looks for it here too.
+    files.insert("package.lock", kiln.host.read_text("$root/package.lock")?)
+    files
+}
+
+/// The CPU renderer of the quad list. No game goes into it, so all of them share one.
+priv fn kernel_quads(root: str) -> Kernel needs { std.sys.Fs } fails { kiln.base.Invalid } {
+    Kernel { home: "quads/web", title: "The quad renderer", files: kernel_packages(root, ["engine", "platform/quads"])?, entry: "quads.draw",
+        target: "web", args: [], output: "quads.wasm" }
+}
+
+/// The program that draws pictures for this machine. Games with quads share one, unless they have a shader of their own,
+/// which `art` holds. A game with packets gets the one of its shaders, its material and the size of its stage.
+pub fn kernel_painter(root: str, project: std.json.Value, art: [u8]) -> Kernel needs { std.sys.Fs } fails { kiln.base.Invalid } {
+    let title = "The painter"
+    if single_quads(project) {
+        let own = kiln.base.truthy(kiln.base.field(kiln.base.field(project, "presentation"), "fragment"))
+        let files = kernel_packages(root, ["engine", "platform/quads", PAINTER_HOME.clone()])?
+        if own { files.insert("platform/quads/src/material.blood", shade_quads(root, project, art)?) }
+        return Kernel { home: if own { "painter/materials" } else { "painter/quads" }, title, files, entry: "painter.main",
+            target: "program", args: [], output: "painter" }
+    }
+    let files = Map.new<str, str>()
+    let package = kiln.host.read_text("$root/$PAINTER_HOME/package.blood")?
+    files.insert("package.blood", single_change(package, "Dep { name: \"quads\" }", "")?)
+    files.insert("workspace.blood", stage_workspace(["."]))
+    // The shaders come from a compiler that writes for the recorder, which has another name for its package.
+    let code = Map.new<str, str>()
+    raster_painter(mut code, root, project)?
+    code.insert("painter", kiln.host.read_text("$root/$PAINTER_HOME/src/painter.blood")?)
+    for name in build_names(code) { files.insert("src/$name.blood", stage_first(code.lookup(name) ?? "", "namespace worker_entry", "namespace painter")) }
+    Kernel { home: "painter/packets", title, files, entry: "painter.main", target: "program", args: [], output: "painter" }
+}
+
+/// Plays the recordings of a game in machine code and gives its pictures.
+pub fn kernel_view(root: str, project: std.json.Value) -> Kernel
+    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { kiln.base.Invalid } {
+    let files = Map.new<str, str>()
+    files.insert("src/view.blood", kiln.host.read_text("$root/$PAINTER_HOME/view.blood.in")?)
+    files.insert("package.blood", KERNEL_VIEW.clone())
+    files.insert("workspace.blood", stage_workspace(["."]))
+    let game = player_checked(root, project, "native", "press")?
+    Kernel { home: "painter/${kiln.base.text(project, "name")}", title: "The view of ${kiln.base.text(project, "title")}", files, entry: "view.main",
+        target: "program", args: [], output: "view", library: "$game/game.a" }
+}
+
+/// Converts pictures in the worker of a page. `blocks` packs them for the graphics card, `baked` restores baked ones
+/// and `adaptive` adds single details. For a `library` blocks can begin with a smaller copy.
+pub fn kernel_strips(root: str, blocks: bool, baked: bool, adaptive: bool, library: bool = false) -> Kernel needs { std.sys.Fs } fails { kiln.base.Invalid } {
+    let files = Map.new<str, str>()
+    for name in ["package.blood", "src/strip.blood"] { files.insert(name.clone(), kiln.host.read_text("$root/$KERNEL_STRIP/$name")?) }
+    files.insert("workspace.blood", stage_workspace([".", code_beside(root, "kiln.codec", mut files)?]))
+    if adaptive { files.insert("src/detail.blood", kernel_export(kernel_source(root, "$STREAM_HOME/src/detail.blood", "strip")?, "detail", "rend_detail")?) }
+    if library { files.insert("src/library.blood", KERNEL_LIBRARY.clone()) }
+    else if blocks { files.insert("src/blocks.blood", kernel_blocks("strip", "blocks")) }
+    if baked {
+        for name in ["inflate", "unbake"] { files.insert("src/$name.blood", kernel_source(root, "$STREAM_HOME/src/$name.blood", "strip")?) }
+        files.insert("src/gpu.blood", KERNEL_UNBAKE.clone())
+    }
+    Kernel { home: "strips/web", title: "The picture strips", files, entry: "strip.convert", target: "web", args: [], output: "strip.wasm" }
+}
+
+/// The decoder of streamed pictures by itself. The "scalar" module is for hosts where Blood has no machine code, and
+/// "native" for the SDL checks.
+pub fn kernel_stream(root: str, target: str, blocks: bool, baked: bool, adaptive: bool) -> Kernel needs { std.sys.Fs } fails { kiln.base.Invalid } {
+    let paths: Vec<str> = ["$STREAM_HOME/src/decode.blood", "$STREAM_HOME/src/inflate.blood"]
+    if adaptive { for name in ["residency", "detail", "upload"] { paths.push("$STREAM_HOME/src/$name.blood") } }
+    if baked { paths.push("$STREAM_HOME/src/unbake.blood") }
+    let files = Map.new<str, str>()
+    for path in paths {
+        let text = player_stream_text(root, path, "image_stream", baked)?
+        for (file, function, name) in [("residency", "residency", "rend_residency"), ("detail", "detail", "rend_detail"),
+            ("decode", "unpack", "rend_unstrip"),
+            ("upload", "detail_wait", "rend_detail_wait"), ("upload", "upload", "rend_upload")] {
+            if path.ends_with("/$file.blood") { text = kernel_export(text, function, name)? }
+        }
+        files.insert("src/${player_base(path)}", text)
+    }
+    if blocks { files.insert("src/blocks.blood", kernel_blocks("image_stream", "rend_blocks")) }
+    files.insert("workspace.blood", stage_workspace([".", code_beside(root, "kiln.codec", mut files)?]))
+    files.insert("package.blood", player_manifest("image_stream", ["kiln.codec"], ", entry: \"image_stream.unpack\", ffi: Ffi { symbols: [\"rend_*\"] }"))
+    let args: Vec<str> = ["--opt", "3"]
+    let more: Vec<str> = match target {
+        "scalar" => [],
+        // Blood supports dynamic libraries on Intel Macs. Resolve relocations between its units with full LTO before
+        // linking the Mach-O image.
+        "macos-x64" => ["--target", "x86_64-apple-macosx15.0", "--emit", "cdylib", "--lto", "full"],
+        "windows-arm64" => ["--target", "aarch64-pc-windows-msvc", "--emit", "cdylib"],
+        "native" => ["--emit", "staticlib"],
+        _ => fail kiln.base.Invalid { message: "Cannot compile the picture decoder for '$target'" },
+    }
+    args.append_cloned(more)
+    let output = match target { "scalar" => "decode.wasm", "macos-x64" => "stream.dylib", "windows-arm64" => "stream.dll", _ => "decode.a" }
+    Kernel { home: "image_stream/$target", title: "The picture decoder", files, entry: "image_stream.unpack",
+        target: if target == "scalar" { "portable" } else if target == "windows-arm64" { target.clone() } else { "native" }, args, output }
+}
+
+/// Answers a host that asks for one of these by name. `flags` lists what a variant can do, with commas between.
+pub fn kernel_command(root: str, args: [str]) -> str
+    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { kiln.base.Invalid } {
+    let flags: Vec<str> = []
+    for flag in args[args.len() - 1].split(",") { if flag != "" { flags.push(flag.clone()) } }
+    for flag in flags {
+        if !kiln.base.among(["blocks", "baked", "adaptive"], flag) { fail kiln.base.Invalid { message: "Unknown variant '$flag'" } }
+    }
+    let blocks = kiln.base.among(flags, "blocks")
+    let baked = kiln.base.among(flags, "baked")
+    let adaptive = kiln.base.among(flags, "adaptive")
+    let kernel = match args[0] {
+        "quads" => kernel_quads(root)?,
+        "strips" => kernel_strips(root, blocks, baked, adaptive)?,
+        _ => kernel_stream(root, args[0], blocks, baked, adaptive)?,
+    }
+    kernel_built(root, kernel)?
+}

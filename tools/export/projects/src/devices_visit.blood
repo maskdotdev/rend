@@ -264,10 +264,10 @@ priv fn visit_app(desk: DeviceDesk, visit: DeviceVisit, door: DeviceDoor) -> str
 priv fn visit_module(root: str) -> Vec<u8> needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { kiln.base.Invalid } {
     let files = Map.new<str, str>()
     files.insert("package.blood", VISIT_PACKAGE.clone())
-    files.insert("workspace.blood", stage_workspace([".", code_beside(root, "kiln.base", mut files)?]))
+    files.insert("workspace.blood", kiln.build.stage_workspace([".", kiln.build.code_beside(root, "kiln.base", mut files)?]))
     files.insert("src/page.blood", kiln.host.read_text("$root/$VISIT_HOME/page.blood")?)
-    files.insert("src/course_play.blood", kernel_source(root, "tools/export/projects/src/course_play.blood", "coursepage")?)
-    kiln.host.read_bytes(kernel_built(root, Kernel { home: "course-page", title: "The page of ./rend devices", files, entry: "coursepage.course_run", target: "web", args: [], output: "course.wasm" })?)?
+    files.insert("src/course_play.blood", kiln.build.kernel_source(root, "tools/export/projects/src/course_play.blood", "coursepage")?)
+    kiln.host.read_bytes(kiln.build.kernel_built(root, kiln.build.Kernel { home: "course-page", title: "The page of ./rend devices", files, entry: "coursepage.course_run", target: "web", args: [], output: "course.wasm" })?)?
 }
 
 // ---- Devices ----
@@ -367,7 +367,7 @@ priv const VISIT_CHROME: [str; 14] = ["--no-first-run", "--no-default-browser-ch
 
 /// The program of a browser, and what comes before its address.
 priv fn visit_browser(device: str) -> str needs { std.sys.Fs, std.sys.Env, std.sys.Process } fails { kiln.base.Invalid, DeviceSkip } {
-    let mac = player_mac()
+    let mac = kiln.build.player_mac()
     if kiln.base.among(["chrome", "edge"], device) {
         if device_wsl() {
             let place = if device == "chrome" { "Google/Chrome/Application/chrome.exe" } else { "Microsoft/Edge/Application/msedge.exe" }
@@ -430,7 +430,7 @@ priv fn visit_start(device: str, program: str, url: str, measure: bool = false, 
             if device == "chromium" { args.append_move(["--enable-unsafe-swiftshader", "--mute-audio", "--use-mock-keychain", "--password-store=basic"]) }
         }
         // Many systems let only a browser with a helper of root build its sandbox. This one opens nothing but the page.
-        if !wsl && !player_mac() { args.push("--no-sandbox") }
+        if !wsl && !kiln.build.player_mac() { args.push("--no-sandbox") }
         args.push(url.clone())
     }
     let command = std.sys.command("/bin/sh")

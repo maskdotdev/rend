@@ -238,7 +238,7 @@ else ask(url)"#
 @timeout(ms: 60000)
 test "trial page: each tile counts as one that the server does not have, and all else is still refused" {
     provide { std.sys.Host } {
-        let host = "<script type=\"text/plain\" id=\"host\">${html_embed(kiln.base.deflated(std.bytes.of_str(probe_player_tiles(PROBE_TILES))))}</script>"
+        let host = "<script type=\"text/plain\" id=\"host\">${kiln.build.html_embed(kiln.base.deflated(std.bytes.of_str(probe_player_tiles(PROBE_TILES))))}</script>"
         for kind in ["chromium", "webkit"] { for worker in ["true", "false"] {
             for (place, said) in [
                 ("https://tiles.invalid/day/3/40/5.bin?key=1", ""), ("https://tiles.invalid/night/3/40/5.bin?key=1", "asked for https://tiles.invalid/night/3/40/5.bin?key=1"),
@@ -276,7 +276,7 @@ test "trial page: each tile keeps the literals the browser sees" {
     provide { std.sys.Host } {
         let tiles = r#"tiles:[{address:"tiles/rend-x/{z}/{x}/{y}",mostKiB:8},{address:"https://REND-X.invalid/{z}/{x}/{y}",mostKiB:8},{address:"tiles/{z}/{x}/{y}?tag=rend-z",mostKiB:8},{address:"rend-x/{z}/../{x}/{y}",mostKiB:8},{address:"q\"s/{z}/{x}/{y}",mostKiB:8},{address:"a\\b/{z}/{x}/{y}",mostKiB:8},{address:"map/{z}0/{x}{y}#here",mostKiB:8},{address:"https://tile.invalid:{z}/{x}/{y}",mostKiB:8}]"#
         assert page_tiles(probe_player_tiles(tiles), release_lamp()).len() == 8
-        let host = "<script type=\"text/plain\" id=\"host\">${html_embed(kiln.base.deflated(std.bytes.of_str(probe_player_tiles(tiles))))}</script>"
+        let host = "<script type=\"text/plain\" id=\"host\">${kiln.build.html_embed(kiln.base.deflated(std.bytes.of_str(probe_player_tiles(tiles))))}</script>"
         for kind in ["chromium", "webkit"] {
             for place in ["tiles/rend-x/3/40/5", "https://rend-x.invalid/3/40/5", "tiles/3/40/5?tag=rend-z", "rend-x/40/5", "q%22s/3/40/5", "a/b/3/40/5", "map/30/405#here", "https://tile.invalid:3434/40/5"] {
                 probe_place(host, kind, "false", place, "")?

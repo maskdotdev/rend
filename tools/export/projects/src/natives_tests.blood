@@ -1,9 +1,0 @@
-namespace projects
-
-test "natives: the newest stable NDK wins" {
-    assert native_newest([]) == ""
-    assert native_newest(["latest", "29.0.1-beta1", "", ".1", "1.", "1..2"]) == ""
-    assert native_newest(["9.0.1", "29.0.14206865", "28.9.99", "30.0.1-rc1"]) == "29.0.14206865"
-    assert native_newest(["27.0.12", "27.0.9", "27"]) == "27.0.12"
-    assert native_newest(["27", "27.1"]) == "27.1"
-}

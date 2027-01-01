@@ -1,0 +1,256 @@
+namespace kiln.build
+
+priv fn painting_digest(bytes: [u8]) -> str { std.text.to_hex(std.crypto.sha256(bytes).to_vec()) }
+
+/// What a file with these samples has to show, straight from the specification.
+priv struct PaintingCase { width: u64, height: u64, kind: u8, depth: u64, lace: u8, samples: Vec<u64> }
+
+priv fn painting_channels(kind: u8) -> u64 { match kind { 2u8 => 3u64, 4u8 => 2u64, 6u8 => 4u64, _ => 1u64 } }
+
+priv fn painting_case(seed: u64, width: u64, height: u64, kind: u8, depth: u64, lace: u8) -> PaintingCase {
+    let samples: Vec<u64> = []
+    for i in 0..width * height * painting_channels(kind) {
+        samples.push(std.rand.splitmix_word(seed, i) >> (64 - depth).to_u32())
+    }
+    PaintingCase { width, height, kind, depth, lace, samples }
+}
+
+/// Packs the samples like an encoder would. The filter of each row is chosen by `seed`, and the pixels are in three
+/// blocks.
+priv fn painting_file(made: PaintingCase, seed: u64, extra: [kiln.fixtures.TextureChunk]) -> Vec<u8> {
+    let channels = painting_channels(made.kind)
+    let bits = channels * made.depth
+    let step = std.num.max(1u64, bits / 8)
+    let passes: Vec<[u64; 4]> = if made.lace == 1 {
+        [[0u64, 0, 8, 8], [4, 0, 8, 8], [0, 4, 4, 8], [2, 0, 4, 4], [0, 2, 2, 4], [1, 0, 2, 2], [0, 1, 1, 2]]
+    } else { [[0u64, 0, 1, 1]] }
+    let out: Vec<u8> = []
+    let filter = seed
+    for pass in passes {
+        let above: Vec<u8> = []
+        let y = pass[1]
+        while y < made.height && pass[0] < made.width {
+            let row: Vec<u8> = []
+            let held = 0u64
+            let full = 0u64
+            let x = pass[0]
+            while x < made.width {
+                for c in 0..channels {
+                    let v = made.samples[(y * made.width + x) * channels + c]
+                    if made.depth == 16 { row.push((v >> 8).to_u8()); row.push((v & 255).to_u8()); continue }
+                    held = held << made.depth.to_u32() | v
+                    full += made.depth
+                    if full == 8 { row.push(held.to_u8()); held = 0; full = 0 }
+                }
+                x += pass[2]
+            }
+            if full > 0 { row.push((held << (8 - full).to_u32()).to_u8()) }
+            if above.is_empty() { above = Vec.filled<u8>(row.len(), 0u8) }
+            let way = (filter % 5).to_u8()
+            filter += 1
+            out.push(way)
+            for i in 0..row.len() {
+                let a = if i < step { 0i64 } else { row[i - step].to_i64() }
+                let b = above[i].to_i64()
+                let c = if i < step { 0i64 } else { above[i - step].to_i64() }
+                let guess = match way { 0u8 => 0i64, 1u8 => a, 2u8 => b, 3u8 => (a + b) / 2, _ => kiln.fixtures.texture_nearest(a, b, c) }
+                out.push(((row[i].to_i64() + 256 - guess) % 256).to_u8())
+            }
+            above = row
+            y += pass[3]
+        }
+    }
+    let header = kiln.fixtures.texture_header(made.width, made.height, made.depth.to_u8(), made.kind)
+    header[12] = made.lace
+    let chunks: Vec<kiln.fixtures.TextureChunk> = [kiln.fixtures.texture_chunk("IHDR", header)]
+    for chunk in extra { chunks.push(kiln.fixtures.texture_chunk(chunk.kind, chunk.body)) }
+    let packed = std.compress.deflate.deflate_zlib(out)
+    let third = packed.len() / 3
+    chunks.push(kiln.fixtures.texture_chunk("IDAT", packed[..third]))
+    chunks.push(kiln.fixtures.texture_chunk("IDAT", packed[third..2 * third]))
+    chunks.push(kiln.fixtures.texture_chunk("IDAT", packed[2 * third..]))
+    chunks.push(kiln.fixtures.texture_chunk("IEND", []))
+    kiln.fixtures.texture_wrap(chunks)
+}
+
+priv fn painting_pixel(made: PaintingCase, palette: [u32], key: [u64], x: u64, y: u64) -> u32 {
+    let channels = painting_channels(made.kind)
+    let from = (y * made.width + x) * channels
+    if made.kind == 3 { return palette[made.samples[from]] }
+    let most = (1u64 << made.depth.to_u32()) - 1
+    let shown: Vec<u64> = []
+    let same = !key.is_empty()
+    for c in 0..channels {
+        let v = made.samples[from + c]
+        shown.push(if made.depth == 16 { v / 256 } else { v * 255 / most })
+        if same && key[c] != v { same = false }
+    }
+    let gray = channels < 3
+    let alpha = if same { 0u64 } else if channels == 2 { shown[1] } else if channels == 4 { shown[3] } else { 255u64 }
+    (shown[0] | shown[if gray { 0 } else { 1 }] << 8 | shown[if gray { 0 } else { 2 }] << 16 | alpha << 24).to_u32()
+}
+
+test "a painting of every depth and order of rows shows its samples" {
+    let kinds: Vec<(u8, u64)> = [(0, 1), (0, 2), (0, 4), (0, 8), (0, 16), (2, 8), (2, 16), (3, 1), (3, 2), (3, 4), (3, 8),
+        (4, 8), (4, 16), (6, 8), (6, 16)]
+    let seed = 0u64
+    for (kind, depth) in kinds {
+        for lace in [0u8, 1] {
+            for (width, height) in [(1u64, 1u64), (2, 7), (5, 3), (8, 8), (9, 17), (33, 10)] {
+                seed += 1
+                let made = painting_case(seed, width, height, kind, depth, lace)
+                let extra: Vec<kiln.fixtures.TextureChunk> = []
+                let palette: Vec<u32> = []
+                let key: Vec<u64> = []
+                if kind == 3 {
+                    let bytes: Vec<u8> = []
+                    for i in 0..1u64 << depth.to_u32() {
+                        let color = (std.rand.splitmix_word(seed + 1000, i) >> 32).to_u32()
+                        for shift in [0u32, 8, 16] { bytes.push((color >> shift & 255).to_u8()) }
+                        palette.push(color | 0xff000000)
+                    }
+                    extra.push(kiln.fixtures.texture_chunk("PLTE", bytes))
+                    // One alpha for the first color. The rest are opaque.
+                    extra.push(kiln.fixtures.texture_chunk("tRNS", [90u8]))
+                    palette[0] = palette[0] & 0x00ffffff | 90 << 24
+                } else if kind == 0 || kind == 2 {
+                    // The last pixel has the clear color.
+                    let bytes: Vec<u8> = []
+                    let channels = painting_channels(kind)
+                    for c in 0..channels {
+                        let v = made.samples[made.samples.len() - channels + c]
+                        key.push(v)
+                        bytes.push((v >> 8).to_u8())
+                        bytes.push((v & 255).to_u8())
+                    }
+                    extra.push(kiln.fixtures.texture_chunk("tRNS", bytes))
+                }
+                let file = painting_file(made, seed, extra)
+                let image = kiln.art.painting_png(file, "a.png")?
+                assert image.width == width && image.height == height
+                let wanted = [painting_pixel(made, palette, key, i % width, i / width) for i in 0..width * height]
+                assert image.pixels == wanted
+                // The reader of a game's artwork takes some of them, and then both agree.
+                if lace == 0 && (depth == 8 || kind == 3) { assert kiln.art.texture_png(file, "a.png")?.pixels == wanted }
+            }
+        }
+    }
+    assert seed == 180
+}
+
+priv fn painting_answer(bytes: [u8]) -> str {
+    try { let (image, _) = kiln.art.painting_open(bytes, "Painting")?; "${image.width}x${image.height}" } catch { kiln.base.Invalid { message } => message }
+}
+
+test "a painting that can't be read says why" {
+    let made = painting_case(5, 9, 9, 6, 16, 1)
+    let file = painting_file(made, 1, [])
+    assert painting_answer(file) == "9x9"
+    assert painting_answer(kiln.fixtures.texture_wrap([]).view_of()[..8]) == "Painting is not a PNG"
+    assert painting_answer(std.bytes.of_str("RIFF1234")).starts_with("Painting")
+    assert painting_answer([]) == "Painting must be a PNG or WebP"
+    assert painting_answer([0xffu8, 0xd8, 0xff, 0xe0]) == "Painting is a JPEG. Save the painting as a PNG or WebP"
+    assert painting_answer(file.view_of()[..20]) == "Painting is not a PNG"
+    let torn = file.clone()
+    torn[60] = torn[60] ^ 1
+    assert painting_answer(torn) == "Painting is damaged"
+    // The rows of one pass are missing, or a filter doesn't exist.
+    assert painting_answer(kiln.fixtures.texture_file(2, 2, 16, 0, [], [0u8, 1, 2, 3, 4])) == "Painting has the wrong number of pixels"
+    assert painting_answer(kiln.fixtures.texture_file(1, 1, 16, 0, [], [5u8, 1, 2])) == "Painting is damaged"
+    assert painting_answer(kiln.fixtures.texture_file(1, 1, 4, 2, [], [0u8, 1, 2])) == "Painting is damaged"
+    assert painting_answer(kiln.fixtures.texture_file(2, 1, 2, 3, [kiln.fixtures.texture_chunk("PLTE", [1u8, 2, 3])], [0u8, 16])) ==
+        "Painting uses a color outside its palette"
+    let sides = "Painting must have from 1 to 16384 pixels on each side and at most 100 million"
+    assert painting_answer(kiln.fixtures.texture_file(16385, 1, 8, 0, [], [0u8])) == sides
+    assert painting_answer(kiln.fixtures.texture_file(16000, 16000, 8, 0, [], [0u8])) == sides
+    assert painting_answer(kiln.fixtures.texture_file(0, 4, 8, 0, [], [0u8])) == sides
+}
+
+test "a 16-bit painting and one beyond the pages of a game make the same plate as their plain versions" {
+    let deep = kiln.fixtures.texture_file(1, 1, 16, 6, [], [0u8, 75, 75, 115, 115, 155, 155, 255, 255])
+    let plain = kiln.fixtures.texture_file(1, 1, 8, 6, [], [0u8, 75, 115, 155, 255])
+    assert kiln.art.painting_words(kiln.art.painting_open(deep, "a")?, 32, 32, 76.0)? == kiln.art.painting_words(kiln.art.painting_open(plain, "a")?, 32, 32, 76.0)?
+    // One color stays one color at any size.
+    let row: Vec<u8> = [0]
+    for _ in 0..5000 { row.push_bytes([75u8, 115, 155]) }
+    let wide = kiln.fixtures.texture_file(5000, 1, 8, 2, [], row)
+    assert kiln.art.painting_words(kiln.art.painting_open(wide, "a")?, 32, 32, 76.0)? == kiln.art.painting_words(kiln.art.painting_open(plain, "a")?, 32, 32, 76.0)?
+}
+
+// The digests come from the first version, which drew paintings with the canvas of a browser.
+test "plates of PNG and WebP paintings keep their words at full and reduced sizes" {
+    let home = provide { std.sys.Host } { std.sys.Fs.resolve(".")? }
+    for (file, w, h, digest) in [
+        ("examples/foxfire/assets/bough.png", 172u64, 90u64, "dda6ec918bb185fbc409ccb44fe680018c7c137171fc0df2585bff099d5d7895"),
+        ("examples/foxfire/assets/bough.png", 320, 180, "aaede6b224d7df376110c8bdec90194a1a7c44ba5c641c4dd5908fda6604e58d"),
+        ("examples/riftfall/assets/chambers/1.webp", 480, 270, "079b81a7fd7a154da4366ca3af98c036a02e387fef772946eb62203b5e8d1773"),
+        ("tests/fixtures/sprites/favicon.png", 128, 128, "d257aabd055a8b53113bb29066f6d1bc0cd4a127935a73c3709374ba5f5051f0"),
+    ] {
+        let bytes = provide { std.sys.Host } { std.sys.Fs.read("$home/$file")? }
+        assert painting_digest(kiln.art.painting_words(kiln.art.painting_open(bytes, file)?, w, h, 76.0)?) == digest
+    }
+}
+
+test "a plate keeps the words of its painting and wrong options write nothing" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/work")?
+        let painting = kiln.fixtures.texture_file(1, 1, 8, 6, [], [0u8, 75, 115, 155, 255])
+        std.sys.Fs.write("/work/sky.png", painting)?
+        assert plate_command("/work", ["sky.png", "sky.mrl", "--size", "33x20", "--quality=60"])? == "/work/sky.mrl"
+        let words = kiln.art.painting_words(kiln.art.painting_open(painting, "sky.png")?, 33, 20, 60.0)?
+        let packed = std.sys.Fs.read("/work/sky.mrl")?
+        assert std.compress.deflate.inflate_zlib(packed, std.compress.deflate.Options { max_out: 1 << 20 })? == words
+        let refused: Vec<(Vec<str>, str)> = [
+            (["sky.png"], "Name a painting and its plate. See ./rend plate --help"),
+            (["sky.png", "b.png"], "The name of a plate ends in .mrl"),
+            (["sky.png", "b.mrl", "--size", "960"], "--size needs WIDTHxHEIGHT, up to 4096x4096"),
+            (["sky.png", "b.mrl", "--size", "4097x1"], "--size needs WIDTHxHEIGHT, up to 4096x4096"),
+            (["sky.png", "b.mrl", "--size", "1x0"], "--size needs WIDTHxHEIGHT, up to 4096x4096"),
+            (["sky.png", "b.mrl", "--quality", "6"], "--quality needs a whole number from 7 to 100"),
+            (["sky.png", "b.mrl", "--quality", "7.5"], "--quality needs a whole number from 7 to 100"),
+            (["sky.png", "b.mrl", "--tint"], "plate has no --tint option. See ./rend plate --help"),
+        ]
+        for (args, why) in refused {
+            let said = try { plate_command("/work", args)? } catch { kiln.base.Invalid { message } => message }
+            assert said == why
+        }
+        let lost = try { plate_command("/work", ["no.png", "b.mrl"])? } catch { kiln.base.Invalid { message } => message }
+        assert lost.contains("/work/no.png")
+        assert !kiln.host.exists("/work/b.mrl")
+        assert plate_command("/work", ["--help"])? == PLATE_USAGE
+    }
+}
+
+// The digests come from the first encoder, which was written in JavaScript.
+test "mural words keep their coefficients, zero runs and edges" {
+    for (w, h, settings, digest) in [
+        (1u64, 1u64, [100.0f64, 100.0, 0.0, 0.0], "6a904bdd2e02a20d3d07fe4e8cb1a5b036149a79c55b2b9e20dab9b6bae7cf34"),
+        (33, 15, [32.0, 32.0, 0.0, 0.0], "621c8e60bffe204a34d50b9f9a4982c63ac285a70b67a14038ad8f95cdc064f6"),
+        (201, 100, [74.5, 41.0, 0.16, 0.23], "c8b7c910214a9eef269711923d995c900d0df681b4d4dd562d9743a60c96774c"),
+        (480, 270, [82.0, 82.0, 0.0, 0.0], "462dea603ef7694b68961ff6cb1b32de568d6b00bc167654eadcd9760a8df5ee"),
+    ] {
+        let src = std.bytes.Bytes.new()
+        src.push_u32_le(w.to_u32())
+        src.push_u32_le(h.to_u32())
+        for n in settings { src.push_u64_le(n.to_bits()) }
+        for i in 0..w * h { src.push_bytes([(i * 13 % 256).to_u8(), (i % 83 * 3).to_u8(), (i * i % 256).to_u8(), 127u8]) }
+        assert painting_digest(kiln.art.mural_encode(src.view_of())?) == digest
+    }
+    let refused = try { let _ = kiln.art.mural_encode(Vec.filled<u8>(44, 0u8))?; "" } catch { kiln.base.Invalid { message } => message }
+    assert refused == "Invalid mural dimensions"
+}
+
+priv fn painting_icon(bytes: [u8]) -> str {
+    try { let _ = kiln.art.icon_rgb(bytes)?; "" } catch { kiln.base.Invalid { message } => message }
+}
+
+test "an icon keeps its colors over the backing and a game without one gets the letter" {
+    let picture = kiln.art.Texture { width: 64, height: 64, pixels: [] }
+    let data: Vec<u8> = [((i / 127 + i * 23) % 256).to_u8() for i in 0..64 * 64 * 4]
+    for i in 0..64 * 64 { picture.pixels.push(std.bytes.load_u32_le(data, 4 * i)) }
+    let png = kiln.art.png_file(picture)?
+    assert painting_digest(kiln.art.icon_rgb(png)?) == "bd9c1e100ae7435dc87006dab1ba165e94124571c7df2df135e13ece2386773a"
+    assert painting_digest(kiln.art.icon_rgb([])?) == "9bd9792480e71c449ea2e3b617e3f4c8accf36b2af1e2dc77bc37d91b1191d26"
+    assert painting_icon(png.view_of()[..30]) == "Icon is not a PNG"
+    assert painting_icon(kiln.art.png_file(kiln.art.Texture { width: 2, height: 1, pixels: [0u32, 0] })?) == "Expected a square PNG icon up to 1024 pixels"
+}

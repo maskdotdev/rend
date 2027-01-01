@@ -20,7 +20,7 @@ priv fn siege_shown(root: str, page: str, name: str, save: str, bytes: [u8])
     needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { kiln.base.Invalid } {
     if save == "" {
         let file = siege_kept(root, SIEGE_SIZES[1], page, std.text.from_utf8_lossy(bytes))?
-        let _ = app_run(if player_mac() { "open" } else { "xdg-open" }, [file], root)?
+        let _ = kiln.build.app_run(if kiln.build.player_mac() { "open" } else { "xdg-open" }, [file], root)?
         return
     }
     siege_save(save, bytes)?
@@ -165,13 +165,13 @@ priv fn siege_site(root: str, size: SiegeSize, mut parts: Map<str, str>, name: s
 /// Packs bytes as well as we can, as "brotli", "zlib" or "deflate". The program checks its own work before it answers.
 priv fn siege_squeezed(root: str, kind: str, bytes: [u8]) -> Vec<u8>
     needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { kiln.base.Invalid } {
-    let exe = kernel_built(root, Kernel { home: "squeeze", title: "The packer", files: kernel_packages(root, ["tools/squeeze"])?,
+    let exe = kiln.build.kernel_built(root, kiln.build.Kernel { home: "squeeze", title: "The packer", files: kiln.build.kernel_packages(root, ["tools/squeeze"])?,
         entry: "squeeze.main", target: "program", args: [], output: "squeeze" })?
     kiln.host.make_folder("$root/.rend/siege")?
     let dir = rift_draft("$root/.rend/siege/squeeze")?
     defer { kiln.host.remove(dir) ?? () }
     kiln.host.publish("$dir/in", bytes)?
-    let _ = app_run(exe, [kind.clone(), "$dir/in", "$dir/out"], root)?
+    let _ = kiln.build.app_run(exe, [kind.clone(), "$dir/in", "$dir/out"], root)?
     kiln.host.read_bytes("$dir/out")?
 }
 
@@ -248,7 +248,7 @@ priv fn siege_tactics(root: str, cwd: str, args: [str])
     needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { kiln.base.Invalid } {
     if args.len() != 1 { fail kiln.base.Invalid { message: "Usage: ./rend siege tactics PAGE < TABLE" } }
     let save = rift_free(cwd, args[0])?
-    let given = player_settings() catch { kiln.base.Invalid { .. } => fail kiln.base.Invalid { message: "The placement table is not JSON" } }
+    let given = kiln.build.player_settings() catch { kiln.base.Invalid { .. } => fail kiln.base.Invalid { message: "The placement table is not JSON" } }
     let table = siege_table(given)?
     let parts = siege_parts(root, SIEGE_SIZES[2], "tactics")?
     parts.insert("table", table.encode().replace("<", "\\u003c"))
@@ -259,8 +259,8 @@ priv fn siege_tactics(root: str, cwd: str, args: [str])
 /// The checkpoint and the measured choices. Nothing else of the table belongs in the page.
 priv fn siege_table(data: std.json.Value) -> std.json.Value fails { kiln.base.Invalid } {
     let all = kiln.base.text(data, "spell") == "all"
-    let fields: Vec<std.json.Value> = if all { player_items(data, "fields") } else { [data.clone()] }
-    if stage_number(data, "fighters", 0) != 100000 || fields.len() != (if all { 3u64 } else { 1 }) {
+    let fields: Vec<std.json.Value> = if all { kiln.build.player_items(data, "fields") } else { [data.clone()] }
+    if kiln.build.stage_number(data, "fighters", 0) != 100000 || fields.len() != (if all { 3u64 } else { 1 }) {
         fail kiln.base.Invalid { message: "Expected a complete Grand Siege placement table" }
     }
     let kept = std.buf.new<std.json.Value>()

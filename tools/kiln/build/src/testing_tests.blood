@@ -1,0 +1,55 @@
+namespace kiln.build
+
+priv const TEST_AT: str = "/repo/.rend/tests/ant"
+
+priv fn test_ant() -> str needs { std.sys.Fs } {
+    try { test_stage("/repo", Found { name: "ant", home: "examples/ant" }, stage_project(r#","save":{"schema":7}"#))? } catch {
+        kiln.base.Invalid { message } => message
+    }
+}
+
+test "testing: a game keeps its tests and its own manifest" {
+    provide { std.sys.MemFs } {
+        kiln.fixtures.put_games()?
+        kiln.fixtures.put_file("/repo/examples/ant/src/ant_tests.blood", "namespace ant\ntest \"walks\" {}\n")?
+        kiln.fixtures.put_file("/repo/examples/ant/session.blood", "adapter")?
+        kiln.fixtures.put_file("/repo/engine/src/lib_tests.blood", "namespace rend\n")?
+        kiln.fixtures.put_file("/repo/engine/src/play.blood", "SAVE_SCHEMA: u32 = 0")?
+        kiln.fixtures.put_file("/repo/package.lock", "Lock {}")?
+        assert test_ant() == TEST_AT
+        assert kiln.host.read_text("$TEST_AT/examples/ant/package.blood")? == kiln.host.read_text("/repo/examples/ant/package.blood")?
+        assert kiln.host.read_text("$TEST_AT/examples/ant/src/ant_tests.blood")?.contains("walks")
+        assert kiln.host.read_text("$TEST_AT/examples/ant/src/session.blood")? == "adapter"
+        assert kiln.host.read_text("$TEST_AT/engine/package.blood")? == "Package { name: \"rend\", caps: [], deps: [] }\n"
+        assert !kiln.host.exists("$TEST_AT/engine/src/lib_tests.blood")
+        assert kiln.host.read_text("$TEST_AT/engine/src/play.blood")? == "SAVE_SCHEMA: u32 = 7"
+        assert kiln.host.read_text("$TEST_AT/workspace.blood")? == "Workspace { members: [\"examples/ant\",\"engine\"] }\n"
+        assert kiln.host.read_text("$TEST_AT/package.lock")? == "Lock {}"
+    }
+}
+
+test "testing: an edit reaches the workspace and the compiler's cache stays" {
+    provide { std.sys.MemFs } {
+        kiln.fixtures.put_games()?
+        kiln.fixtures.put_file("/repo/examples/ant/src/old_tests.blood", "namespace ant\n")?
+        assert test_ant() == TEST_AT
+        kiln.fixtures.put_file("$TEST_AT/.blood/store", "cache")?
+        std.sys.Fs.remove("/repo/examples/ant/src/old_tests.blood")?
+        kiln.fixtures.put_file("/repo/examples/ant/src/ant.blood", "namespace ant\nconst LEGS: u32 = 6\n")?
+        assert test_ant() == TEST_AT
+        assert !kiln.host.exists("$TEST_AT/examples/ant/src/old_tests.blood")
+        assert kiln.host.read_text("$TEST_AT/examples/ant/src/ant.blood")?.contains("LEGS")
+        assert kiln.host.read_text("$TEST_AT/.blood/store")? == "cache"
+    }
+}
+
+test "testing: a link never leads the workspace into another folder" {
+    provide { std.sys.MemFs } {
+        kiln.fixtures.put_games()?
+        kiln.fixtures.put_file("/kept/notes.blood", "mine")?
+        std.sys.Fs.make_dir_all("/repo/.rend/tests")?
+        std.sys.Fs.symlink("/kept", TEST_AT)?
+        assert test_ant() == "The game's test workspace must be a private directory without symlinks"
+        assert kiln.host.read_text("/kept/notes.blood")? == "mine"
+    }
+}

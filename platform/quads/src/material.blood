@@ -2,7 +2,7 @@ namespace quads
 
 // The CPU cannot know the shader of a game, so by itself this renderer refuses its materials. For ./rend replay --frame the
 // build puts another file in this place, which it makes from quads.frag and the game's own shader. See
-// tools/export/projects/src/shade_quads.blood.
+// tools/kiln/build/src/shade_quads.blood.
 
 const MATERIALS: bool = false
 const VALUES: u64 = 0 // how many boxes at the start hold the numbers of the picture instead

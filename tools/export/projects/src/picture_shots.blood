@@ -197,7 +197,7 @@ priv fn ShotDesk.drawn(mut d: ShotDesk) needs { std.sys.Fs, std.sys.Env, std.sys
 }
 
 priv fn ShotDesk.cell_of(d: ShotDesk, shot: PictureShot, keys: u32) -> SheetCell {
-    SheetCell { tick: shot.tick, part: shot.part, whole: shot.whole, keys: if keys == 0 { "" } else { key_names(d.project, keys) }, picture: shot.frame.clone() }
+    SheetCell { tick: shot.tick, part: shot.part, whole: shot.whole, keys: if keys == 0 { "" } else { kiln.build.key_names(d.project, keys) }, picture: shot.frame.clone() }
 }
 
 priv fn shots_leave(move d: ShotDesk, fine: bool) needs { std.sys.Fs, std.sys.Process } {
@@ -258,8 +258,8 @@ priv fn shots_write(file: str, bytes: [u8]) needs { std.sys.Fs } fails { kiln.ba
 /// ./rend replay GAME FILE --frame FILE.png
 priv fn shots_frame(root: str, q: Query) -> std.json.Value
     needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { kiln.base.Invalid } {
-    let dir = if q.given.lookup("rules") is .Some(rules) { runs_earlier(root, q.project, rules)? } else { player_checked(root, q.project, "web", "press")? }
-    let tape = kiln.base.tape_open(tape_format(q.project), kiln.host.read_bytes(q.file)?)?
+    let dir = if q.given.lookup("rules") is .Some(rules) { runs_earlier(root, q.project, rules)? } else { kiln.build.player_checked(root, q.project, "web", "press")? }
+    let tape = kiln.base.tape_open(kiln.build.tape_format(q.project), kiln.host.read_bytes(q.file)?)?
     let length = tape.length.to_u64()
     let at = if q.given.lookup("at") is .Some(text) { play_whole(text, "at", 0, length.saturating_sub(1))? } else { length }
     let shots: Vec<PictureShot> = []
@@ -296,9 +296,9 @@ priv fn shots_sheet(root: str, cwd: str, q: Query, compiler: str) -> str
     let asked = shots_close(given)?
     let close = asked.clone() ?? CloseUp { video: false, between: 1, slow: 1, view: .None }
     if close.video && (given.contains("when") || given.contains("count")) { fail kiln.base.Invalid { message: "A video shows one stretch. Choose it with --at FROM-TO" } }
-    let dir = if given.lookup("rules") is .Some(rules) { runs_earlier(root, project, rules)? } else { player_checked(root, project, "web", "press")? }
+    let dir = if given.lookup("rules") is .Some(rules) { runs_earlier(root, project, rules)? } else { kiln.build.player_checked(root, project, "web", "press")? }
     let builds: Vec<ShotBuild> = [shots_build(dir, !given.contains("rules"))?]
-    let tape = kiln.base.tape_open(tape_format(project), kiln.host.read_bytes(q.file)?)?
+    let tape = kiln.base.tape_open(kiln.build.tape_format(project), kiln.host.read_bytes(q.file)?)?
     let length = tape.length.to_u64()
     let count = play_number(given, "count", 0, 1, SHEET_MOST)?
     let note = ""
@@ -403,7 +403,7 @@ priv fn shots_page(project: std.json.Value, tape: kiln.base.Recording, end: Pict
         let versions: Vec<SheetCell> = []
         for shot in row {
             let keys = if shot.press is .Some(press) { press.keys } else { 0 }
-            let cell = SheetCell { tick: shot.tick, part: shot.part, whole: shot.whole, keys: if keys == 0 && closer { "" } else { key_names(project, keys) },
+            let cell = SheetCell { tick: shot.tick, part: shot.part, whole: shot.whole, keys: if keys == 0 && closer { "" } else { kiln.build.key_names(project, keys) },
                 ended: if shot.press.is_none() && shot.part == 0 { shot.outcome.clone() } else { "" },
                 facts: ["${metrics[i]} ${shot.metrics[i]}" for i in 0..shot.metrics.len()], picture: shot.frame.clone() }
             versions.push(cell)

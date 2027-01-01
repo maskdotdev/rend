@@ -8,7 +8,7 @@ namespace projects
 priv fn parted_word(text: str) -> str {
     let bytes: [u8] = text
     for byte in bytes {
-        if !path_word(byte) && byte != '.' && byte != '/' && byte != '-' { return "'${text.replace("'", "'\\''")}'" }
+        if !kiln.build.path_word(byte) && byte != '.' && byte != '/' && byte != '-' { return "'${text.replace("'", "'\\''")}'" }
     }
     text.clone()
 }
@@ -148,8 +148,8 @@ priv fn parted_snapshot(exe: str, project: std.json.Value, message: str) -> str 
     let start = message.find("Word ") ?? return message.clone()
     if start + 5 >= at || !kiln.base.flag(project, "typed") { return message.clone() }
     let word = std.num.parse_u64(message[start + 5..at]) ?? return message.clone()
-    let fields: Result<Vec<Lens>, kiln.base.Invalid> = try {
-        read_lenses(typed_layouts(kiln.host.read_text("${recorded_dir(exe)}/game.h")?), "${kiln.base.text(project, "name")}_World", 0)?.fields
+    let fields: Result<Vec<kiln.build.Lens>, kiln.base.Invalid> = try {
+        kiln.build.read_lenses(kiln.build.typed_layouts(kiln.host.read_text("${recorded_dir(exe)}/game.h")?), "${kiln.base.text(project, "name")}_World", 0)?.fields
     }
     match fields {
         .Ok(all) => {
@@ -185,7 +185,7 @@ priv fn parted_files(project: std.json.Value, one: [u8], two: [u8]) -> str {
     if word < header.len() { out.push(", in ${header[word]}"); return out }
     // Everything before this place is the same in both, so either one tells how far the inputs had come.
     let length = parted_read(one, 3) & 0x7fffffff
-    let shift = recording_shift(project)
+    let shift = kiln.build.recording_shift(project)
     let tick = 0u32
     let place = 6u64
     while place + 1 < word && tick < length {

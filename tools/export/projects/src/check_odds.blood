@@ -144,7 +144,7 @@ priv fn check_profiles(mut s: CheckState, runs: [CheckRun])
     if alike { s.parts[CHECK_ODDS].unchecked.push("These players always end the same way, so a small change could hide.") }
     let each: Vec<str> = []
     for player in players { each.push("${player.policy} played ${check_plural(player.runs, "seed")}") }
-    s.parts[CHECK_ODDS].tried.push("${std.text.join(each, " and ")} under ${values.len() + 1 - s.refused.len()} of ${typed_commas(mask + 1)} profiles, always the same seeds.")
+    s.parts[CHECK_ODDS].tried.push("${std.text.join(each, " and ")} under ${values.len() + 1 - s.refused.len()} of ${kiln.build.typed_commas(mask + 1)} profiles, always the same seeds.")
     if still > 0 { s.parts[CHECK_ODDS].tried.push("${check_plural(still, "profile")} changed no result and no length.") }
     for bits in kiln.base.keys(odds) { s.parts[CHECK_ODDS].notes.push("export.json describes bits $bits. \"${kiln.base.text(odds, bits)}\"") }
     // Profiles are played in the order of `values`, which settles a tie.
@@ -192,7 +192,7 @@ priv fn check_compared(known: [CheckAgainst], secret: [CheckAgainst], n: u64) ->
         for one in list {
             let out = std.json.object()
             out.push("value", std.json.Value.from_u64(one.value))
-            out.push("wins", draw_list([std.json.Value.from_u64(one.before), std.json.Value.from_u64(one.after)]))
+            out.push("wins", kiln.build.draw_list([std.json.Value.from_u64(one.before), std.json.Value.from_u64(one.after)]))
             out.push("changed", std.json.Value.from_u64(one.flipped.len()))
             out.push("longer", std.json.Value.from_u64(one.longer))
             out.push("of", std.json.Value.from_u64(n))

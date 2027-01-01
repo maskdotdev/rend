@@ -5,12 +5,12 @@ namespace projects
 priv fn pace_bot(job: PaceJob) -> kiln.base.Recording
     needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock } fails { kiln.base.Invalid } {
     let compiler = std.os.env("REND_BLOOD") ?? fail kiln.base.Invalid { message: "Use ./rend pace to select the compiler" }
-    let exe = build_worker(job.root, job.project, compiler, true)?
+    let exe = kiln.build.build_worker(job.root, job.project, compiler, true)?
     let dir = export_scratch(job.root, "paint")?
     defer { let _ = try kiln.host.remove(dir) }
     let ask = PlayOptions { project: job.project.clone(), seed: 1, policy: 0, ticks: 3600, count: 0, jobs: 1, inputs: "", save: "", against: "", watch: false, json: false }
     let _ = record_run(job.root, exe, ask, "-", "$dir/tape")?
-    kiln.base.tape_open(tape_format(job.project), kiln.host.read_bytes("$dir/tape")?)?
+    kiln.base.tape_open(kiln.build.tape_format(job.project), kiln.host.read_bytes("$dir/tape")?)?
 }
 
 /// A change to the clock alone does not move a picture.
@@ -20,8 +20,8 @@ priv fn pace_moves(end: [u8], middle: [u8]) -> bool {
 
 priv fn pace_survey(job: PaceJob) -> std.json.Value
     needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { kiln.base.Invalid } {
-    if !single_quads(job.project) { return .Null }
-    let tape = if job.tape.is_empty() { pace_bot(job)? } else { kiln.base.tape_open(tape_format(job.project), job.tape)? }
+    if !kiln.build.single_quads(job.project) { return .Null }
+    let tape = if job.tape.is_empty() { pace_bot(job)? } else { kiln.base.tape_open(kiln.build.tape_format(job.project), job.tape)? }
     let run = witness_run(job.root, job.project, tape)?
     let sums = Vec.filled(256, 0.0f64)
     let rests = 0u64
@@ -35,14 +35,14 @@ priv fn pace_survey(job: PaceJob) -> std.json.Value
         if plain && picture_outlined(end) { plain = false }
         let middle = picture_drawn(run.module, mut run.reel.seat, run.reel.view, PICTURE_FULL / 2)?
         if !pace_moves(end, middle) { rests += 1 }
-        else if module_word(run.reel.seat.machine.memory, run.reel.seat.room.answer.at, 0) & PICTURE_SMOOTH == 0 { jumps += 1 }
+        else if kiln.build.module_word(run.reel.seat.machine.memory, run.reel.seat.room.answer.at, 0) & PICTURE_SMOOTH == 0 { jumps += 1 }
     }
     let painted = paint_told(sums, moments.len())
     let parts = kiln.base.field(painted, "parts")
     let rows: Vec<std.json.Value> = []
     for key in kiln.base.keys(parts) { rows.push(kiln.base.list_value([kiln.base.string_value(key), kiln.base.field(parts, key)])) }
     let out = std.json.object()
-    add(mut out, painted, "times")
+    kiln.build.copy_field(mut out, painted, "times")
     out.push("parts", kiln.base.list_value(move rows))
     out.push("jumps", kiln.base.number_value(jumps.to_f64() / moments.len().to_f64()))
     out.push("rests", kiln.base.number_value(rests.to_f64() / moments.len().to_f64()))

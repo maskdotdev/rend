@@ -117,7 +117,7 @@ priv fn updates_outcome(done: Outcome) -> std.json.Value {
 
 priv fn updates_offer(release: Release) -> Vec<(str, std.json.Value)> {
     [("sequence", std.json.Value.from_u64(release.sequence)), ("action", kiln.base.string_value(if release.withdraw { "withdraw" } else { "update" })),
-        ("targets", core_list([one.0.clone() for one in release.targets])), ("expires", std.json.Value.from_u64(release.expires)),
+        ("targets", kiln.build.core_list([one.0.clone() for one in release.targets])), ("expires", std.json.Value.from_u64(release.expires)),
         ("digest", kiln.base.string_value(release.digest))]
 }
 
@@ -238,8 +238,8 @@ priv fn updates_refused(reason: str) -> std.json.Value {
 priv fn updates_sign(root: str, cwd: str, ask: UpdatesAsk, project: std.json.Value, publisher: str, name: str) -> Release
     needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { kiln.base.Invalid } {
     let outputs: Vec<(str, str)> = []
-    if ask.targets.is_empty() || ask.targets.contains("web") { outputs.push(("web", if ask.page == "" { html_build(root, project, updates_object([]))? } else { kiln.base.path_resolve(cwd, ask.page) })) }
-    if ask.targets.contains("macos") { outputs.push(("macos", app_build(root, project, updates_object([("updates", .Bool { value: true })]))?)) }
+    if ask.targets.is_empty() || ask.targets.contains("web") { outputs.push(("web", if ask.page == "" { kiln.build.html_build(root, project, updates_object([]))? } else { kiln.base.path_resolve(cwd, ask.page) })) }
+    if ask.targets.contains("macos") { outputs.push(("macos", kiln.build.app_build(root, project, updates_object([("updates", .Bool { value: true })]))?)) }
     publisher_sign(publisher, name, release_contract(project), outputs, publisher_now() + PUBLISHER_WEEK)?
 }
 
@@ -248,8 +248,8 @@ priv fn updates_run(root: str, cwd: str, ask: UpdatesAsk)
     -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio, std.sys.Random, std.sys.Signals } fails { kiln.base.Invalid, Unshown } {
     // A read-only lab may outlive its example. Verify it before looking for game sources.
     if ask.dir != "" && ota_archive(kiln.base.path_resolve(cwd, ask.dir), ask)? { return 0 }
-    let found = find_game(root, cwd, ask.game)?
-    let project = resolve_game(root, found, renderer_for(root, found), false, true)?.project
+    let found = kiln.build.find_game(root, cwd, ask.game)?
+    let project = kiln.build.resolve_game(root, found, kiln.build.renderer_for(root, found), false, true)?.project
     let dir = if ask.dir == "" { "$root/.rend/updates/${found.name}" } else { kiln.base.path_resolve(cwd, ask.dir) }
     if ask.dir == "" && ota_archive(dir, ask)? { return 0 }
     let publisher = "$dir/publisher"
@@ -261,7 +261,7 @@ priv fn updates_run(root: str, cwd: str, ask: UpdatesAsk)
             return 0
         }
     }
-    if !kiln.host.exists("$publisher/public.key") { fail kiln.base.Invalid { message: "Start with ./rend ota game create ${called(root, found)?}" } }
+    if !kiln.host.exists("$publisher/public.key") { fail kiln.base.Invalid { message: "Start with ./rend ota game create ${kiln.build.called(root, found)?}" } }
     if preparing && !kiln.host.exists("$publisher/feed/$STORE_STATE") {
         let _ = updates_sign(root, cwd, ask, project, publisher, found.name)?
     }

@@ -54,7 +54,7 @@ priv fn light_atlas(png: [u8]) -> Vec<u8> fails { kiln.base.Invalid } {
 
 /// Checks how a PNG is put together and returns its packed pixels.
 priv fn light_layout(png: [u8]) -> Vec<u8> fails { kiln.base.Invalid } {
-    if png.len() > PACKET_LIMIT { fail light_wrong("is over 16 MiB") }
+    if png.len() > kiln.build.PACKET_LIMIT { fail light_wrong("is over 16 MiB") }
     if png.len() < 8 || std.bytes.load_u64_be(png, 0) != 0x89504e470d0a1a0a { fail light_wrong("is not a PNG") }
     let packed: Vec<u8> = []
     let last = ""
@@ -122,14 +122,14 @@ priv fn light_limits(config: str, text: str) -> std.json.Value fails { kiln.base
         let most = limit.1
         export_need(kiln.base.has(limits, key), "$config is missing $key")?
         let value = light_bytes(kiln.base.field(limits, key)) ?? fail kiln.base.Invalid { message: "$config needs $key as a positive whole number of bytes" }
-        export_need(value <= most, "$config sets $key to ${typed_commas(value)}. The light player allows at most ${typed_commas(most)} bytes.")?
+        export_need(value <= most, "$config sets $key to ${kiln.build.typed_commas(value)}. The light player allows at most ${kiln.build.typed_commas(most)} bytes.")?
     }
     // Every value is a number by now, so only names are quoted.
     export_need(text.split("\"").len() - 1 == LIGHT_LIMITS.len() * 2, "$config repeats a setting")?
     export_need(kiln.base.whole(limits, "activeLimitBytes") <= kiln.base.whole(limits, "peakLimitBytes"),
         "$config allows more active than peak memory. Raise peakLimitBytes or lower activeLimitBytes.")?
     export_need(kiln.base.whole(limits, "poolLimitBytes") > LIGHT_STACK,
-        "$config needs poolLimitBytes above the ${typed_commas(LIGHT_STACK)} byte interpreter stack inside the pool")?
+        "$config needs poolLimitBytes above the ${kiln.build.typed_commas(LIGHT_STACK)} byte interpreter stack inside the pool")?
     limits
 }
 
@@ -155,9 +155,9 @@ priv fn light_files(files: std.json.Value) -> u64 fails { kiln.base.Invalid } {
         for k in 0..hash.len() { if !export_hex(hash.byte(k)) { hex = false } }
         export_need(hex, "$name needs a SHA-256 hash")?
         if name == "atlas.r8" {
-            export_need(bytes == LIGHT_ATLAS, "atlas.r8 is ${typed_commas(bytes)} bytes. The light player needs exactly ${typed_commas(LIGHT_ATLAS)}.")?
+            export_need(bytes == LIGHT_ATLAS, "atlas.r8 is ${kiln.build.typed_commas(bytes)} bytes. The light player needs exactly ${kiln.build.typed_commas(LIGHT_ATLAS)}.")?
         } else {
-            export_need(bytes <= LIGHT_MODULE, "game.wasm is ${typed_commas(bytes)} bytes. The light player allows at most ${typed_commas(LIGHT_MODULE)}.")?
+            export_need(bytes <= LIGHT_MODULE, "game.wasm is ${kiln.build.typed_commas(bytes)} bytes. The light player allows at most ${kiln.build.typed_commas(LIGHT_MODULE)}.")?
             module = bytes
         }
     }
@@ -175,8 +175,8 @@ priv fn light_memory(config: str, limits: std.json.Value, files: std.json.Value)
     for one in sizes { named += one.1; buffers.push(one.0, std.json.Value.from_u64(one.1)) }
     let most = kiln.base.whole(limits, "namedLimitBytes")
     if named > most {
-        let items = std.text.join(["${one.0} ${typed_commas(one.1)}" for one in sizes], ", ")
-        fail kiln.base.Invalid { message: "The game needs ${typed_commas(named)} bytes, ${typed_commas(named - most)} over namedLimitBytes in $config ($items)" }
+        let items = std.text.join(["${one.0} ${kiln.build.typed_commas(one.1)}" for one in sizes], ", ")
+        fail kiln.base.Invalid { message: "The game needs ${kiln.build.typed_commas(named)} bytes, ${kiln.build.typed_commas(named - most)} over namedLimitBytes in $config ($items)" }
     }
     let out = std.json.object()
     out.push("namedBytes", std.json.Value.from_u64(named))

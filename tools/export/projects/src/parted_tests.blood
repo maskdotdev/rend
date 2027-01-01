@@ -67,7 +67,7 @@ test "parted: values name the side that failed first" {
 }
 
 test "parted: equal numbers with other bits are not called the same" {
-    let lens = [Lens { path: "n", kind: "int32_t", at: 0 }, Lens { path: "f", kind: "float", at: 4 }]
+    let lens = [kiln.build.Lens { path: "n", kind: "int32_t", at: 0 }, kiln.build.Lens { path: "f", kind: "float", at: 4 }]
     let s = against_start(lens, lens, .None, true)?
     against_see(mut s, parted_game(), 0, [1, 0], [1, 0], [0, 0], [0, 0])
     against_see(mut s, parted_game(), 1, [1, 0], [1, 0x80000000], [], [])

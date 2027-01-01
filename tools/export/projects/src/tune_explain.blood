@@ -139,7 +139,7 @@ priv fn tune_brief(value: f64) -> str {
     let text = kiln.base.show(kiln.base.number_value(tune_round(size, if size >= 100.0 { 0 } else if size >= 10.0 { 1 } else { 2 })))
     // Only a number this size is written with thousands. It is whole, and too large for u64 only with an exponent.
     if size < 999.5 || size >= 18446744073709551616.0 { return "$sign$text" }
-    "$sign${typed_commas(std.num.parse_u64(text) ?? 0)}"
+    "$sign${kiln.build.typed_commas(std.num.parse_u64(text) ?? 0)}"
 }
 
-priv fn tune_count(n: u64, one: str) -> str { "${typed_commas(n)} $one${if n == 1 { "" } else { "s" }}" }
+priv fn tune_count(n: u64, one: str) -> str { "${kiln.build.typed_commas(n)} $one${if n == 1 { "" } else { "s" }}" }

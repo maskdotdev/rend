@@ -33,20 +33,20 @@ priv fn share_list(projects: [std.json.Value]) -> str {
 
 priv fn share_link(project: std.json.Value) -> str {
     let name = kiln.base.text(project, "name")
-    "<a href=\"/$name/\"><b>${html_escape(kiln.base.text(project, "display"))}</b><p>${html_escape(kiln.base.text(project, "description"))}</p></a>"
+    "<a href=\"/$name/\"><b>${kiln.build.html_escape(kiln.base.text(project, "display"))}</b><p>${kiln.build.html_escape(kiln.base.text(project, "description"))}</p></a>"
 }
 
 /// Builds the page of one game in a process of its own, so that no game can end the server. It prints the project, the
 /// name of its rules and where the page is.
 priv fn share_page(root: str, name: str, home: str) -> str
     needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { kiln.base.Invalid } {
-    let found = Found { name: name.clone(), home: home.clone() }
-    let project = resolve_game(root, found, renderer_for(root, found), false, true)?.project.clone()
-    let rules = runs_last(player_checked(root, project, "web", "press")?)
+    let found = kiln.build.Found { name: name.clone(), home: home.clone() }
+    let project = kiln.build.resolve_game(root, found, kiln.build.renderer_for(root, found), false, true)?.project.clone()
+    let rules = runs_last(kiln.build.player_checked(root, project, "web", "press")?)
     let options = std.json.object()
     options.push("playtest", .Bool { value: true })
-    let page = html_build(root, project, (move options).finish())?
-    if runs_last(player_checked(root, project, "web", "press")?) != rules { fail kiln.base.Invalid { message: "$name changed during the build. Open the page again" } }
+    let page = kiln.build.html_build(root, project, (move options).finish())?
+    if runs_last(kiln.build.player_checked(root, project, "web", "press")?) != rules { fail kiln.base.Invalid { message: "$name changed during the build. Open the page again" } }
     let out = std.json.object()
     out.push("project", project)
     out.push("rules", kiln.base.string_value(rules))

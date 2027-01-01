@@ -56,7 +56,7 @@ priv fn tune_game(root: str, project: std.json.Value, compiler: str, goals: [str
     let fresh = seed + TUNE_ANSWER_APART
 
     std.sys.Stdio.eprintln("Playing the current rules.")
-    let exe = build_worker(root, project, compiler, false)?
+    let exe = kiln.build.build_worker(root, project, compiler, false)?
     let now = Map.new<str, Vec<std.json.Value>>()
     let rules: std.json.Value = .Null
     for policy in players {
@@ -75,7 +75,7 @@ priv fn tune_game(root: str, project: std.json.Value, compiler: str, goals: [str
     head.push("game", kiln.base.string_value(name))
     head.push("rules", rules)
     head.push("seed", std.json.Value.from_u64(seed))
-    head.push("goals", core_list(texts))
+    head.push("goals", kiln.build.core_list(texts))
     head.push("knobs", ranges)
     let about = std.json.object()
     about.push("seed", std.json.Value.from_u64(fresh))
@@ -86,12 +86,12 @@ priv fn tune_game(root: str, project: std.json.Value, compiler: str, goals: [str
     head.push("current", results.finish())
     if current.miss == 0.0 {
         head.push("status", kiln.base.string_value("met"))
-        head.push("answers", core_list([]))
-        head.push("notes", core_list([]))
+        head.push("answers", kiln.build.core_list([]))
+        head.push("notes", kiln.build.core_list([]))
         return tune_answer_finish(move head, move laps)
     }
 
-    let key = draw_list([rules.clone(), core_list(texts), ranges, std.json.Value.from_u64(seed)]).encode()
+    let key = kiln.build.draw_list([rules.clone(), kiln.build.core_list(texts), ranges, std.json.Value.from_u64(seed)]).encode()
     let parent = ".rend/tune/$name"
     let task = TuneTask {
         root: root.clone(), project: project.clone(), compiler: compiler.clone(), name: name.clone(),
@@ -129,7 +129,7 @@ priv fn tune_game(root: str, project: std.json.Value, compiler: str, goals: [str
         tune_answer_lap(mut laps, "check")
     }
     head.push("answers", .List { items: move answers })
-    head.push("notes", core_list(s.notes))
+    head.push("notes", kiln.build.core_list(s.notes))
     if !closest.is_null() { head.push("closest", closest) }
     head.push("settings", std.json.Value.from_u64(s.spots.len()))
     head.push("tried", tune_answer_tried(s))
@@ -192,7 +192,7 @@ priv fn tune_answer_table(task: TuneTask, patch: str) -> str
     }
     let text = tune_patch(task.root, task.project, task.knobs, values, true)?
     assess_write(patch, text)?
-    let exe = try { build_worker(task.root, assess_patch(task.project, patch), task.compiler, false)? } catch {
+    let exe = try { kiln.build.build_worker(task.root, assess_patch(task.project, patch), task.compiler, false)? } catch {
         kiln.base.Invalid { message } => {
             if !message.starts_with("Blood build failed") { fail kiln.base.Invalid { message } }
             let lines: Vec<str> = []
@@ -381,7 +381,7 @@ priv fn tune_answer_one(task: TuneTask, spot: TuneSpot, number: u64, now: Map<st
     assess_write(file, tune_patch(task.root, task.project, task.knobs, spot.values, false)?)?
     let changed = assess_patch(task.project, file)
     let recording = tune_answer_record(task, spot, number, changed)?
-    let exe = build_worker(task.root, changed, task.compiler, false)?
+    let exe = kiln.build.build_worker(task.root, changed, task.compiler, false)?
     let rules: std.json.Value = .Null
     let moved = std.json.object()
     for policy in task.everyone {
@@ -408,7 +408,7 @@ priv fn tune_answer_one(task: TuneTask, spot: TuneSpot, number: u64, now: Map<st
             if !kiln.base.among(unchecked, reason) { unchecked.push(reason.clone()) }
         }
     }
-    if !unchecked.is_empty() { out.push("unchecked", core_list(unchecked)) }
+    if !unchecked.is_empty() { out.push("unchecked", kiln.build.core_list(unchecked)) }
     out.push("values", tune_answer_values(task.knobs, spot.values))
     out.push("rules", rules)
     if spot.proof is .Some(proof) {
@@ -437,7 +437,7 @@ priv fn tune_answer_record(task: TuneTask, spot: TuneSpot, number: u64, changed:
     let file = "${task.folder}/$number-$outcome.$extension"
     let save = "${task.root}/$file.${std.sys.Process.pid()}-${std.sys.Clock.now()}"
     defer { std.sys.Fs.remove(save) ?? () }
-    let exe = build_worker(task.root, changed, task.compiler, true)?
+    let exe = kiln.build.build_worker(task.root, changed, task.compiler, true)?
     let options = PlayOptions {
         project: changed.clone(), seed, policy: index, ticks: TUNE_SEARCH_TICKS, count: 0, jobs: 1,
         inputs: "", save: save.clone(), against: "", watch: false, json: false,

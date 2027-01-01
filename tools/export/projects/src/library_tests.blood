@@ -71,7 +71,7 @@ test "album: every file has the colors of its formula" {
 priv fn album_asked(more: str, pages: u64 = 1) -> str needs { std.sys.Fs } {
     let atlas = std.text.join(["\"a.png\"" for _ in 0..pages], ",")
     let raw = std.json.Value.parse("{\"renderer\":\"quads\",\"presentation\":{\"atlas\":[$atlas]},\"library\":{$more}}") ?? .Null
-    try { library_settings(raw, true, "game", "/work", "games/x")?.encode() } catch { kiln.base.Invalid { message } => message }
+    try { kiln.build.library_settings(raw, true, "game", "/work", "games/x")?.encode() } catch { kiln.base.Invalid { message } => message }
 }
 
 /// The constants for a folder with these files, or why there are none. Each has the first bytes of a picture of 4 by 3.
@@ -83,7 +83,7 @@ priv fn album_named(names: str) -> str needs { std.sys.Fs } fails { std.sys.IoEr
         std.sys.Fs.write_atomic(file, png)?
     }
     let project = std.json.Value.parse(r#"{"library":{"folder":"games/x/art","memoryMiB":64}}"#) ?? .Null
-    let said = try { library_constants(library_pictures("/work", project)?)? } catch { kiln.base.Invalid { message } => message }
+    let said = try { kiln.build.library_constants(kiln.build.library_pictures("/work", project)?)? } catch { kiln.base.Invalid { message } => message }
     std.sys.Fs.remove_tree("/work/games/x/art")?
     said
 }
@@ -104,8 +104,8 @@ test "album: the settings of a library have limits and usual values" {
 test "album: a page needs room for two layers, whose sides follow the largest pictures" {
     for (width, height, memory, least) in [(1024u64, 1024u64, 11u64, 0u64), (1024, 1024, 10, 11), (1025, 90, 21, 22), (90, 1025, 22, 0), (2048, 1025, 42, 43), (1025, 1025, 43, 0)] {
         let project = std.json.Value.parse("{\"library\":{\"memoryMiB\":$memory}}")?
-        let one = LibraryPicture { file: "a.png", name: "a", id: 1, width, height }
-        let said = try { library_fits(project, [one])?; "" } catch { kiln.base.Invalid { message } => message }
+        let one = kiln.build.LibraryPicture { file: "a.png", name: "a", id: 1, width, height }
+        let said = try { kiln.build.library_fits(project, [one])?; "" } catch { kiln.base.Invalid { message } => message }
         assert said == if least == 0 { "" } else { "library.memoryMiB is $memory and has to be at least $least for the largest of its pictures" }
     }
 }
@@ -113,7 +113,7 @@ test "album: a page needs room for two layers, whose sides follow the largest pi
 test "album: every picture gets a constant and its number from its name" {
     provide { std.sys.MemFs } {
         // The numbers are those of the published test values of FNV-1a.
-        assert library_id("") == 0x811c9dc5 && library_id("a") == 0xe40c292c && library_id("foobar") == 0xbf9cf968
+        assert kiln.build.library_id("") == 0x811c9dc5 && kiln.build.library_id("a") == 0xe40c292c && kiln.build.library_id("foobar") == 0xbf9cf968
         let text = album_named("a.png|b/Big Cat-2.png|b/run_10.png|b/run_9.png|notes.txt|.hidden.png|walk_00.png|walk_01.png")?
         assert text.contains("pub const A: rend.Picture = rend.Picture { id: ${0xe40c292cu32}, width: 4, height: 3 }\n")
         assert text.contains("pub const B_BIG_CAT_2: ") && text.contains("pub const B_RUN_10: ") && !text.contains("NOTES") && !text.contains("HIDDEN")
@@ -131,9 +131,9 @@ test "album: a game without a library is built from the same files as before" {
     provide { std.sys.Host } {
         let root = std.sys.Fs.resolve(".")?
         for (name, home, named) in [("scroll", "tests/games/scroll", false), ("album", ALBUM, true)] {
-            let project = resolve_game(root, Found { name: name.clone(), home: home.clone() }, .None, false, true)?.project.clone()
+            let project = kiln.build.resolve_game(root, kiln.build.Found { name: name.clone(), home: home.clone() }, .None, false, true)?.project.clone()
             let files = Map.new<str, str>()
-            let _ = stage_game(root, project, source_plan(root, Found { name: name.clone(), home: home.clone() }, "game")?, false, mut files)?
+            let _ = kiln.build.stage_game(root, project, kiln.build.source_plan(root, kiln.build.Found { name: name.clone(), home: home.clone() }, "game")?, false, mut files)?
             assert files.contains("engine/src/library.blood") == named && files.contains("engine/src/art.blood") == named
             if named { assert (files.lookup("engine/src/art.blood") ?? "").contains("STAMPS_PLAIN: [rend.Picture; 36]") }
         }
@@ -151,7 +151,7 @@ priv fn album_shown(p: Pond, all: [Vec<(u32, u64)>], room: u64) -> Vec<Vec<u8>>
         // The painter has all four levels of the 127 by 123 stamp, padded to 128 by 128.
         let charged = 0u64
         for one in e.library[0].kept {
-            if one.id == library_id("stamps/plain_01") { charged = one.texels }
+            if one.id == kiln.build.library_id("stamps/plain_01") { charged = one.texels }
         }
         assert charged == 128 * 128 + 64 * 64 + 32 * 32 + 16 * 16
         e.library[0].room = room

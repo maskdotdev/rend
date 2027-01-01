@@ -20,7 +20,7 @@ struct Pond { root: str, project: std.json.Value, bytes: Vec<u8>, module: kiln.w
 /// Builds the pier, optionally omitting a drawing call or extending a run for replay.
 priv fn pond_build(root: str, without: str = "", course: bool = false) -> Pond needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { kiln.base.Invalid } {
     let file = "tests/games/pier/src/pier.blood"
-    let project = resolve_game(root, Found { name: "pier", home: "tests/games/pier" }, .None, false, true)?.project.clone()
+    let project = kiln.build.resolve_game(root, kiln.build.Found { name: "pier", home: "tests/games/pier" }, .None, false, true)?.project.clone()
     if without != "" || course {
         let rules = kiln.host.read_text("$root/$file")?
         if course {
@@ -34,9 +34,9 @@ priv fn pond_build(root: str, without: str = "", course: bool = false) -> Pond n
         edits.push(file, .Str { value: rules })
         project = kiln.base.with_field(project, "edits", edits.finish())
     }
-    let dir = player_checked(root, project, "web", "press")?
+    let dir = kiln.build.player_checked(root, project, "web", "press")?
     let bytes = kiln.host.read_bytes("$dir/game.wasm")?
-    Pond { root: root.clone(), project: html_sized(project, dir)?, bytes, module: kiln.wasm.read(bytes)? }
+    Pond { root: root.clone(), project: kiln.build.html_sized(project, dir)?, bytes, module: kiln.wasm.read(bytes)? }
 }
 
 /// A run that begins on a stage of this size. Without one the stage is the game's own.
@@ -62,7 +62,7 @@ fn Pond.press(p: Pond, mut reel: PictureReel, bot: u64 = 0) -> u32 fails { kiln.
 }
 
 /// The kinds of the quads in a list.
-priv fn pond_kinds(list: [u8]) -> Vec<u64> { [module_word(list, 0, 47 + 8 * i) & 255 for i in 0..module_word(list, 0, 32)] }
+priv fn pond_kinds(list: [u8]) -> Vec<u64> { [kiln.build.module_word(list, 0, 47 + 8 * i) & 255 for i in 0..kiln.build.module_word(list, 0, 32)] }
 
 priv fn pond_rules(p: Pond) fails { kiln.base.Invalid } {
     let plain = 1u64 << 40
@@ -217,7 +217,7 @@ priv fn pond_apart(a: [u8], b: [u8], width: u64) -> PondApart {
 /// Plays the pier in a page until the middle of a tick, while the float dips.
 priv fn chrome_pond(mut c: kiln.host.Chrome, p: Pond, size: [u64], zoom: u64 = 1) -> str
     needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { kiln.base.Invalid } {
-    let tab = kiln.fixtures.visit(mut c, "file://${html_build(p.root, p.project, std.json.object().finish())?}?seed=3&test", size, true, false, zoom)?
+    let tab = kiln.fixtures.visit(mut c, "file://${kiln.build.html_build(p.root, p.project, std.json.object().finish())?}?seed=3&test", size, true, false, zoom)?
     let _ = c.ask(tab, "(advance(102), advance(1, 1000 / 120))")?
     // Advancing the test clock does not deliver the browser's first ResizeObserver
     // callback. Present its size without advancing the float or the water.
@@ -287,7 +287,7 @@ test "pond: a page shows on every tier what the painter draws" {
 /// The recording of a whole run of this bot, at most two minutes long, and its ticks.
 fn Pond.played(p: Pond, bot: u64, size: [u64]) -> (Vec<u8>, u64) fails { kiln.base.Invalid } {
     let seed = bot + 1
-    let format = tape_format(p.project)
+    let format = kiln.build.tape_format(p.project)
     let opening = pond_tape(size)
     opening.seed = seed.to_u32()
     let reel = picture_reel(p.module, p.bytes, p.project, [], opening, true)?
@@ -308,7 +308,7 @@ priv fn pond_course(p: Pond, bot: u64, mut c: kiln.host.Chrome)
     let options = std.json.object()
     options.push("tape", kiln.base.string_value(kiln.base.base64(tape)))
     let width = kiln.base.whole(p.project, "width")
-    let tab = kiln.fixtures.visit(mut c, "file://${html_build(p.root, p.project, options.finish())?}?test", [width, kiln.base.whole(p.project, "height")], true)?
+    let tab = kiln.fixtures.visit(mut c, "file://${kiln.build.html_build(p.root, p.project, options.finish())?}?test", [width, kiln.base.whole(p.project, "height")], true)?
     let at = 0u64
     let ticks: Vec<u64> = []
     let lists: Vec<Vec<u8>> = []
@@ -357,8 +357,8 @@ rend_in_turn .rend/quads/plain.lock build_quads \"$1\" \"$2\""
 
 priv fn pond_gl(root: str) -> str needs { std.sys.Process } fails { kiln.base.Invalid } {
     let build = "$root/.rend/quads/plain"
-    let sdl = app_run("/bin/sh", ["-c", ". ./tools/lib/portable.sh; rend_sdl_source"], root)?.trim()
-    let _ = app_run("/bin/sh", ["-c", POND_GL.clone(), "sh", build.clone(), sdl], root)?
+    let sdl = kiln.build.app_run("/bin/sh", ["-c", ". ./tools/lib/portable.sh; rend_sdl_source"], root)?.trim()
+    let _ = kiln.build.app_run("/bin/sh", ["-c", POND_GL.clone(), "sh", build.clone(), sdl], root)?
     build
 }
 
@@ -366,15 +366,15 @@ priv fn pond_gl(root: str) -> str needs { std.sys.Process } fails { kiln.base.In
 
 /// Builds tests/pixels/metal.m in `dir` with the renderer of the Mac player and the game's own shaders.
 priv fn pond_metal(p: Pond, dir: str) needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { kiln.base.Invalid } {
-    let art = packet_prefix(kiln.host.read_bytes(art_build(p.root, p.project)?)?)?
+    let art = kiln.build.packet_prefix(kiln.host.read_bytes(kiln.build.art_build(p.root, p.project)?)?)?
     let presentation = kiln.base.field(p.project, "presentation")
-    let files = packet_files(p.root, kiln.base.with_field(p.project, "presentation", kiln.base.with_field(presentation, "atlas", .Null)), "")?
-    kiln.host.write_text("$dir/project.h", app_header(p.project)?)?
+    let files = kiln.build.packet_files(p.root, kiln.base.with_field(p.project, "presentation", kiln.base.with_field(presentation, "atlas", .Null)), "")?
+    kiln.host.write_text("$dir/project.h", kiln.build.app_header(p.project)?)?
     // Use the same header and optional compiled library as app_make.
-    let shaders = app_shaders(art, files)?
-    let library = app_quads(p.root, shaders.0, shaders.1, dir, app_compiler(p.root)?)?
+    let shaders = kiln.build.app_shaders(art, files)?
+    let library = kiln.build.app_quads(p.root, shaders.0, shaders.1, dir, kiln.build.app_compiler(p.root)?)?
     kiln.host.publish("$dir/art", art)?
-    let mac = "${p.root}/$APP_MAC"
+    let mac = "${p.root}/${kiln.build.APP_MAC}"
     let args: Vec<str> = ["clang", "-std=gnu11", "-O2", "-fobjc-arc", "-Wall", "-Wextra", "-Werror", "-mmacosx-version-min=15.0", "-DREND_PACKED",
         "-I", dir.clone(), "-I", mac.clone(), "${p.root}/tests/pixels/metal.m", "$mac/pixel_quads.m", "$mac/image.c"]
     if kiln.base.truthy(kiln.base.field(presentation, "clips")) || kiln.base.truthy(kiln.base.field(presentation, "values")) { args.push("-DREND_CLIPS") }
@@ -382,14 +382,14 @@ priv fn pond_metal(p: Pond, dir: str) needs { std.sys.Fs, std.sys.Env, std.sys.P
     for word in library { args.push(word.clone()) }
     for name in ["Foundation", "Metal", "QuartzCore", "ImageIO", "CoreGraphics"] { args.push("-framework"); args.push(name.clone()) }
     for arg in ["-lz", "-o", "$dir/metal"] { args.push(arg.clone()) }
-    let _ = app_run("xcrun", args, p.root)?
+    let _ = kiln.build.app_run("xcrun", args, p.root)?
 }
 
 /// Draws one list at this many times the size of its stage.
 priv fn pond_mac(root: str, dir: str, list: [u8], size: [u64], zoom: u64) -> Vec<u8> needs { std.sys.Fs, std.sys.Process } fails { kiln.base.Invalid } {
     kiln.host.publish("$dir/list", list)?
     // Metal's own checks stop the program at any wrong call.
-    let _ = app_run("/usr/bin/env", ["MTL_DEBUG_LAYER=1", "$dir/metal", "$dir/art", "$dir/list", "${size[0] * zoom}", "${size[1] * zoom}", "$dir/bgra"], root)?
+    let _ = kiln.build.app_run("/usr/bin/env", ["MTL_DEBUG_LAYER=1", "$dir/metal", "$dir/art", "$dir/list", "${size[0] * zoom}", "${size[1] * zoom}", "$dir/bgra"], root)?
     let out = kiln.host.read_bytes("$dir/bgra")?
     for i in 0..out.len() / 4 { let blue = out[4 * i]; out[4 * i] = out[4 * i + 2]; out[4 * i + 2] = blue }
     out

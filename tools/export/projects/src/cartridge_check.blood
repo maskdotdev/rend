@@ -53,7 +53,7 @@ priv fn cart_web(project: std.json.Value, version: u64, data: [u8], hash: str) -
     let (start, end) = cart_span(page, "game")?
     let said = std.json.Value.parse(page[start..end]) ?? .Null
     let title = "<title>${kiln.base.text(project, "title")}</title>"
-    let ours = export_count(page, "<title>") == 1 && export_count(page, title) == 1 && export_same(kiln.base.field(said, "id"), kiln.base.field(project, "id")) &&
+    let ours = kiln.build.html_count(page, "<title>") == 1 && kiln.build.html_count(page, title) == 1 && export_same(kiln.base.field(said, "id"), kiln.base.field(project, "id")) &&
         kiln.base.whole(said, "version") == version
     for name in ["arcade", "sprites"] { if !export_same(kiln.base.field(said, name), .Bool { value: cart_flag(project, name) }) { ours = false } }
     export_need(ours, "the page does not match the project or version")?
@@ -74,10 +74,10 @@ priv fn cart_web(project: std.json.Value, version: u64, data: [u8], hash: str) -
 /// The place of the text in the only script of a page with this id.
 priv fn cart_span(page: str, name: str) -> (u64, u64) fails { kiln.base.Invalid } {
     let opening = cart_script(name)
-    let count = export_count(page, opening)
-    export_need(count == 1 && export_count(page, "id=\"$name\"") == 1, "expected one $opening and no other $name id, found $count")?
-    let from = export_find(page, opening, 0) + opening.len()
-    let to = export_find(page, "</script>", from)
+    let count = kiln.build.html_count(page, opening)
+    export_need(count == 1 && kiln.build.html_count(page, "id=\"$name\"") == 1, "expected one $opening and no other $name id, found $count")?
+    let from = kiln.build.html_find(page, opening, 0) + opening.len()
+    let to = kiln.build.html_find(page, "</script>", from)
     export_need(to < page.len(), "$name script is not closed")?
     (from, to)
 }

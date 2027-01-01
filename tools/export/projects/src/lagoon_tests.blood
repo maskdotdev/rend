@@ -88,7 +88,7 @@ priv const LAGOON_SIDE: u64 = 128 // texels of a piece
 
 /// Everything the painter makes, as the atlas of a game without painted pieces: the color of a piece and then its distance.
 priv fn lagoon_atlas(root: str, project: std.json.Value) -> kiln.art.Texture needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { kiln.base.Invalid } {
-    let bytes = kiln.host.read_bytes(kernel_built(root, kernel_pieces(root, project)?)?)?
+    let bytes = kiln.host.read_bytes(kiln.build.kernel_built(root, kiln.build.kernel_pieces(root, project)?)?)?
     let m = kiln.wasm.read(bytes)?
     let tile = kiln.host.read_bytes("$root/$LAGOON_TILE")?
     let side = LAGOON_SIDE.to_u32()
@@ -115,16 +115,16 @@ priv fn lagoon_atlas(root: str, project: std.json.Value) -> kiln.art.Texture nee
 /// The same picture for a game whose ground lies in the atlas. The table behind the quads says which piece each one shows.
 priv fn lagoon_flat(list: [u8]) -> Vec<u8> {
     let out = list.to_vec()
-    let count = module_word(list, 0, 32)
+    let count = kiln.build.module_word(list, 0, 32)
     let side = LAGOON_SIDE.to_u32()
-    let rows = POND_WHOLE + 8 * (count + (module_word(list, 0, 38) + 1) / 2)
+    let rows = POND_WHOLE + 8 * (count + (kiln.build.module_word(list, 0, 38) + 1) / 2)
     for i in 0..count {
         let at = POND_WHOLE + 8 * i
-        let effect = module_word(list, 0, at + 6).to_u32()
+        let effect = kiln.build.module_word(list, 0, at + 6).to_u32()
         if effect >> 20 & 15 != 14 { continue }
-        let row = module_word(list, 0, at + 3)
-        let place = module_word(list, 0, rows + 4 * row + 1).to_u32()
-        let own = module_word(list, 0, at + 7) & 255 >= 128
+        let row = kiln.build.module_word(list, 0, at + 3)
+        let place = kiln.build.module_word(list, 0, rows + 4 * row + 1).to_u32()
+        let own = kiln.build.module_word(list, 0, at + 7) & 255 >= 128
         std.bytes.store_u32_le_slice(mut out, 4 * (at + 3), place % 8 * 2 * side | place / 8 * side << 16)
         std.bytes.store_u32_le_slice(mut out, 4 * (at + 4), if own { 2 * side } else { side } | side << 16)
         std.bytes.store_u32_le_slice(mut out, 4 * (at + 6), effect & ~0xf00000)
@@ -140,7 +140,7 @@ priv fn lagoon_night(root: str, project: std.json.Value) -> std.json.Value needs
     let home = "tests/games/lagoon"
     let asked = kiln.host.read_text("$root/$home/export.json")?
     let wanted = std.json.Value.parse(asked.replace("\"reach\": 48", "\"reach\": 48, \"look\": \"night.frag\"").replace("\"atlas\":", "\"values\": true, \"atlas\":")) ?? .Null
-    let given = presentations(wanted, "g.json", Location { root: root.clone(), home: home.clone() }, "quads")?.selected.clone()
+    let given = kiln.build.presentations(wanted, "g.json", kiln.build.Location { root: root.clone(), home: home.clone() }, "quads")?.selected.clone()
     let out = project.clone()
     for key in kiln.base.keys(given) { out = kiln.base.with_field(out, key, kiln.base.field(given, key)) }
     let pictures = std.json.Value.parse(r#"["@tests/games/quilt/grain.png","@tests/games/quilt/weave.png"]"#) ?? .Null
@@ -156,12 +156,12 @@ priv fn lagoon_night(root: str, project: std.json.Value) -> std.json.Value needs
 
 /// With `night` the game has a look of its own, pictures that repeat and numbers for each picture.
 priv fn lagoon_build(root: str, dir: str, night: bool = false) -> Lagoon needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { kiln.base.Invalid } {
-    let project = resolve_game(root, Found { name: "lagoon", home: "tests/games/lagoon" }, .None, false, true)?.project.clone()
+    let project = kiln.build.resolve_game(root, kiln.build.Found { name: "lagoon", home: "tests/games/lagoon" }, .None, false, true)?.project.clone()
     if night { project = lagoon_night(root, project)? }
-    let url = "file://${html_build(root, project, std.json.object().finish())?}?seed=3&test"
-    let made = player_checked(root, project, "web", "press")?
+    let url = "file://${kiln.build.html_build(root, project, std.json.object().finish())?}?seed=3&test"
+    let made = kiln.build.player_checked(root, project, "web", "press")?
     let bytes = kiln.host.read_bytes("$made/game.wasm")?
-    let game = Pond { root: root.clone(), project: html_sized(project, made)?, module: kiln.wasm.read(bytes)?, bytes }
+    let game = Pond { root: root.clone(), project: kiln.build.html_sized(project, made)?, module: kiln.wasm.read(bytes)?, bytes }
     kiln.host.publish("$dir/atlas.png", kiln.art.png_file(lagoon_atlas(root, project)?)?)?
     // The cove has the same stage and the same reach.
     let flat = cove_build(root)?
@@ -177,11 +177,11 @@ priv fn lagoon_wanted(l: Lagoon, world: [u8], tier: u64, seen: [u8]) -> Vec<u8> 
     for at in [reel.seat.room.world.at, reel.seat.room.before.at] { reel.seat.machine.memory.copy_from_slice(at, world, 0, world.len()) }
     let list = picture_drawn(l.game.module, mut reel.seat, reel.view, 256 | tier << 16)?
     if pond_kinds(seen) != pond_kinds(list) { fail kiln.base.Invalid { message: "The page is at another moment" } }
-    for i in 0..module_word(list, 0, 32) {
+    for i in 0..kiln.build.module_word(list, 0, 32) {
         let at = POND_WHOLE + 8 * i
-        for word in 0..3u64 { if module_word(seen, 0, at + word) != module_word(list, 0, at + word) { fail kiln.base.Invalid { message: "The page shows another place" } } }
-        if module_word(list, 0, at + 7) & 255 < 128 { continue }
-        let (own, page) = (module_word(list, 0, at + 5), module_word(seen, 0, at + 5))
+        for word in 0..3u64 { if kiln.build.module_word(seen, 0, at + word) != kiln.build.module_word(list, 0, at + word) { fail kiln.base.Invalid { message: "The page shows another place" } } }
+        if kiln.build.module_word(list, 0, at + 7) & 255 < 128 { continue }
+        let (own, page) = (kiln.build.module_word(list, 0, at + 5), kiln.build.module_word(seen, 0, at + 5))
         if own >> 11 != page >> 11 || (own % 2048 + 2049 - page % 2048) % 2048 > 2 { fail kiln.base.Invalid { message: "The water of the page is at step ${page % 2048} and not ${own % 2048}" } }
         std.bytes.store_u32_le_slice(mut list, 4 * (at + 5), page.to_u32())
     }
@@ -198,7 +198,7 @@ priv fn lagoon_replayed(l: Lagoon) needs { std.sys.Fs, std.sys.Env, std.sys.Proc
         for _ in 0..ticks { l.game.tick(mut reel, 1)? }
         for tier in 0..3u64 {
             let list = picture_drawn(l.game.module, mut reel.seat, reel.view, 256 | tier << 16)?
-            assert module_word(list, 0, 39) != 0
+            assert kiln.build.module_word(list, 0, 39) != 0
             flat.push(lagoon_flat(list))
             pieces.push(move list)
         }

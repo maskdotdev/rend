@@ -1,0 +1,226 @@
+// Plays a packaged module for the check of an export. The probe in platform/native/macos/probe.c does the same with
+// an app, and both have to stay the same: every policy plays every seed, followed by a run of random input, and seed 1
+// also draws. The lines read "policy seed tick hash".
+namespace kiln.build
+
+// The length of a run, how often it leaves a line and how long random input holds its keys.
+pub const MODULE_TICKS: u64 = 1200
+pub const MODULE_MARK: u64 = 240
+pub const MODULE_HOLD: u64 = 8
+
+/// A run of words in the memory of the module.
+@derive(Copy) pub struct ModulePart { at: u64, words: u64 }
+
+/// What the runs of one game share.
+pub struct ModuleGame {
+    policies: u64, keys: u64, width: u64, height: u64,
+    words: u64, span: u64, source: u64, version: u64, frame: u64,
+    history: u64, presented: bool,
+    // Pictures that arrive: how many places the world has, their kind and where the messages to a world end.
+    places: u64, kind: u64, inbox: u64,
+    agent: u64, open: u64, advance: u64, profile: u64, draw: u64,
+}
+
+/// The memory of one player. `world`, `past`, `before` and `answer` start every run with zeros.
+pub struct ModuleRoom { world: ModulePart, past: ModulePart, before: ModulePart, answer: ModulePart, art: ModulePart, wall: ModulePart, pixels: ModulePart }
+
+/// The marks of one run, or why it stopped.
+priv struct ModuleRun { job: u64, lines: Vec<str>, wrong: str }
+
+@inline(always) pub fn module_fold(hash: u32, word: u32) -> u32 { (hash ^ word).wrapping_mul(16777619) }
+
+pub fn module_fold_words(hash: u32, memory: [u8], at: u64, words: u64) -> u32 {
+    let sum = hash
+    for i in 0..words { sum = module_fold(sum, std.bytes.load_u32_le(memory, at + 4 * i)) }
+    sum
+}
+
+/// Finds a function that every game exports.
+pub fn module_export(m: kiln.wasm.Module, name: str) -> u64 fails { kiln.base.Invalid } {
+    kiln.wasm.function(m, name) ?? fail kiln.base.Invalid { message: "game.wasm does not export $name" }
+}
+
+/// Opens the module with its buffers and its artwork.
+pub fn module_open(m: kiln.wasm.Module, bytes: [u8], project: std.json.Value, art: [u8]) -> (kiln.wasm.Machine, ModuleGame, ModuleRoom) fails { kiln.base.Invalid } {
+    let machine = kiln.wasm.open(m, bytes)?
+    let _ = kiln.wasm.call(m, mut machine, "__wasm_call_ctors", [])?
+    let typed = kiln.base.flag(project, "typed")
+    let width = kiln.base.whole(project, "width")
+    let height = kiln.base.whole(project, "height")
+    let words = if kiln.base.field(project, "words").as_u64() is .Some(known) { known } else { kiln.wasm.call(m, mut machine, "rend_size", [])? / 4 }
+    let pictures = kiln.base.field(project, "pictures")
+    let game = ModuleGame {
+        policies: kiln.base.field(project, "policies").len(), keys: kiln.base.whole(project, "keys"), width, height,
+        // A struct counts as one element. Its run waits for a press unless a script plays it.
+        words, span: if typed { 1 } else { words }, source: if typed { 3 } else { 0 },
+        version: kiln.base.field(kiln.base.field(project, "tape"), "magic").len(), frame: kiln.base.whole(project, "frameSpan"),
+        history: kiln.base.whole(project, "history"), presented: !core_empty(kiln.base.field(project, "presentation")),
+        places: kiln.base.whole(pictures, "places"), kind: kiln.base.whole(pictures, "kind"), inbox: 34 + kiln.base.whole(kiln.base.field(project, "messages"), "words"),
+        agent: module_export(m, "rend_agent")?, open: module_export(m, "rend_open")?, advance: module_export(m, "rend_advance")?,
+        profile: module_export(m, "rend_profile")?, draw: module_export(m, "rend_draw")?,
+    }
+    let area = width * height
+    let sizes = [words, game.history, words, 16, art.len() / 4, if kiln.base.flag(project, "backdrop") { area } else { 0 }, kiln.base.field(project, "frameWords").as_u64() ?? area]
+    let parts: Vec<ModulePart> = []
+    for size in sizes {
+        let at = kiln.wasm.call(m, mut machine, "blood_alloc", [std.num.max(size, 1) * 4, 16])? & 0xffff_ffff
+        if at == 0 || at % 16 != 0 || at + 4 * size > machine.memory.len() { fail kiln.base.Invalid { message: "game.wasm could not allocate its buffers" } }
+        parts.push(ModulePart { at, words: size })
+    }
+    let room = ModuleRoom { world: parts[0], past: parts[1], before: parts[2], answer: parts[3], art: parts[4], wall: parts[5], pixels: parts[6] }
+    machine.memory.copy_from_slice(room.art.at, art, 0, art.len())
+    if kiln.wasm.call(m, mut machine, "rend_prepare", [room.art.at, room.art.words, room.wall.at, room.wall.words])? != 1 {
+        fail kiln.base.Invalid { message: "rend_prepare refused seed 1, policy 0, tick 0" }
+    }
+    (machine, game, room)
+}
+
+/// Tells a world which of the pictures that it asked for have arrived. The first tick marks a request as new, and
+/// only one that is still pending on the next tick can arrive.
+pub fn module_arrivals(mut memory: [u8], past: ModulePart, game: ModuleGame) {
+    let places = past.at + 4 * (past.words - game.places)
+    let inbox = past.at + 4 * game.inbox
+    let n = 2u64
+    for i in 0..game.places {
+        let place = std.bytes.load_u32_le(memory, places + 4 * i)
+        if place >> 30 != 2 { continue }
+        std.bytes.store_u32_le_slice(mut memory, inbox + 4 * n, i.to_u32())
+        std.bytes.store_u32_le_slice(mut memory, inbox + 4 * n + 4, place & 0x3fff_ffff)
+        n = n + 2
+    }
+    if n > 2 {
+        std.bytes.store_u32_le_slice(mut memory, inbox, game.kind.to_u32())
+        std.bytes.store_u32_le_slice(mut memory, inbox + 4, (n - 2).to_u32())
+    }
+    std.bytes.store_u32_le_slice(mut memory, past.at + 128, if n > 2 { n.to_u32() } else { 0 })
+}
+
+@inline(always) pub fn module_word(memory: [u8], at: u64, i: u64) -> u64 { std.bytes.load_u32_le(memory, at + 4 * i).to_u64() }
+
+/// How many words of a frame hold something.
+pub fn module_used(memory: [u8], frame: ModulePart) -> u64 {
+    let many = module_word(memory, frame.at, 32)
+    if module_word(memory, frame.at, 0) != 5 { return 40 + 12 * many }
+    let quads = many + module_word(memory, frame.at, 33)
+    let boxes = module_word(memory, frame.at, 38)
+    let rows = module_word(memory, frame.at, 39)
+    // The painted pieces begin on a whole place behind the clip boxes.
+    if rows == 0 { 40 + 8 * quads + 4 * boxes } else { 40 + 8 * (quads + (boxes + 1) / 2) + 4 * rows }
+}
+
+/// One run. Its lines join `lines`.
+priv fn module_run(m: kiln.wasm.Module, mut machine: kiln.wasm.Machine, game: ModuleGame, room: ModuleRoom, policy: u64, seed: u64, mut lines: Vec<str>) fails { kiln.base.Invalid } {
+    for part in [room.world, room.past, room.before, room.answer] { std.slice.fill(mut machine.memory[part.at..part.at + 4 * part.words], 0) }
+    let world = room.world.at
+    let past = room.past
+    let answer = room.answer.at
+    if kiln.wasm.play(m, mut machine, game.open, [seed, 0, game.version, 0, world, game.span, past.at, past.words, room.before.at, game.span, answer, 16])? != 1 {
+        fail kiln.base.Invalid { message: "rend_open refused seed $seed" }
+    }
+    let hash = 2166136261u32
+    let random = seed.wrapping_mul(8191).wrapping_add(policy).to_u32()
+    if random == 0 { random = 1 }
+    let keys = 0u64
+    let x = 0u64
+    let y = 0u64
+    for tick in 1..MODULE_TICKS + 1 {
+        if policy < game.policies { keys = kiln.wasm.play(m, mut machine, game.agent, [world, game.span, policy, past.at, past.words])? }
+        else if tick % MODULE_HOLD == 1 {
+            random = random ^ (random << 13)
+            random = random ^ (random >> 17)
+            random = random ^ (random << 5)
+            keys = random.to_u64() & game.keys
+            x = random.to_u64() % game.width
+            y = (random >> 8).to_u64() % game.height
+        }
+        if game.places > 0 { module_arrivals(mut machine.memory, past, game) }
+        if kiln.wasm.play(m, mut machine, game.advance, [keys, x, y, game.source, world, game.span, past.at, past.words, room.before.at, game.span, answer, 16])? != 1 {
+            fail kiln.base.Invalid { message: "rend_advance refused seed $seed, policy $policy, tick $tick" }
+        }
+        let pressed = module_word(machine.memory, answer, 1)
+        let kept = (module_word(machine.memory, answer, 0) & 512) == 0 || module_word(machine.memory, answer, 4) + game.words <= game.history
+        if pressed != (pressed & game.keys) || !kept {
+            fail kiln.base.Invalid { message: "rend_advance returned invalid keys or a state outside its history at tick $tick" }
+        }
+        hash = module_fold_words(hash, machine.memory, answer, 8)
+        if tick % MODULE_MARK != 0 { continue }
+        for part in [room.world, past] { hash = module_fold_words(hash, machine.memory, part.at, part.words) }
+        hash = module_fold(hash, kiln.wasm.play(m, mut machine, game.profile, [world, game.span])?.to_u32())
+        if seed == 1 {
+            let size = if game.frame > 0 { game.frame } else { room.pixels.words }
+            if kiln.wasm.play(m, mut machine, game.draw, [world, game.span, past.at, past.words, room.before.at, game.span,
+                room.art.at, room.art.words, room.wall.at, room.wall.words, 256, room.pixels.at, size, answer, 16])? != 1 {
+                fail kiln.base.Invalid { message: "rend_draw refused seed $seed, policy $policy, tick $tick" }
+            }
+            if game.presented {
+                let used = module_used(machine.memory, room.pixels)
+                if module_word(machine.memory, room.pixels.at, 32) == 0 || used > room.pixels.words { fail kiln.base.Invalid { message: "Invalid packet count" } }
+                hash = module_fold_words(hash, machine.memory, room.pixels.at, used)
+            } else {
+                for i in 0..room.pixels.words {
+                    let pixel = std.bytes.load_u32_le(machine.memory, room.pixels.at + 4 * i)
+                    hash = module_fold(hash, (pixel & 255) << 16 | pixel & 0xff00 | pixel >> 16 & 255)
+                }
+            }
+        }
+        lines.push("$policy $seed $tick $hash")
+    }
+}
+
+/// Plays a game and gives back its lines, first the version of its rules. Every lane has a machine of its own.
+pub fn module_play(project: std.json.Value, bytes: [u8], art: [u8], seeds: u64, most: u64) -> Vec<str> needs { std.tasks.Tasks } fails { kiln.base.Invalid } {
+    let m = kiln.wasm.read(bytes)?
+    let first = module_open(m, bytes, project, art)?
+    let jobs = (first.1.policies + 1) * seeds
+    let lanes = [i for i in 0..std.num.max(1, std.num.min(jobs, most))]
+    let next = std.sync.Atomic.new(0u64)
+    let done = std.tasks.par_map_dynamic(lanes, 1, { _ => module_lane(m, bytes, project, art, seeds, jobs, next) })
+    let runs: Vec<Option<Vec<str>>> = [.None for _ in 0..jobs]
+    let wrong: Option<(u64, str)> = .None
+    for lane in done {
+        for one in lane {
+            if one.wrong == "" { runs[one.job] = .Some(one.lines.clone()); continue }
+            let earlier = if wrong is .Some(old) { one.job < old.0 } else { true }
+            if earlier { wrong = .Some((one.job, one.wrong.clone())) }
+        }
+    }
+    if wrong is .Some(one) { fail kiln.base.Invalid { message: one.1.clone() } }
+    let lines: Vec<str> = ["version ${first.1.version}"]
+    for one in runs { if one is .Some(found) { lines.append_cloned(found) } }
+    lines
+}
+
+/// Plays one run after the other until none is left.
+priv fn module_lane(m: kiln.wasm.Module, bytes: [u8], project: std.json.Value, art: [u8], seeds: u64, jobs: u64, next: std.sync.Atomic<u64>) -> Vec<ModuleRun> {
+    let done: Vec<ModuleRun> = []
+    let job = jobs
+    try {
+        let opened = module_open(m, bytes, project, art)?
+        loop {
+            job = next.fetch_add(1, .Relaxed)
+            if job >= jobs { break }
+            let lines: Vec<str> = []
+            module_run(m, mut opened.0, opened.1, opened.2, job / seeds, job % seeds + 1, mut lines)?
+            done.push(ModuleRun { job, lines, wrong: "" })
+        }
+    } catch { kiln.base.Invalid { message } => done.push(ModuleRun { job: std.num.min(job, jobs), lines: [], wrong: message }) }
+    done
+}
+
+/// What a private command sends: the settings and the module with their lengths before them, then the artwork.
+pub fn module_replay(input: [u8], seeds: u64, most: u64) -> str needs { std.tasks.Tasks } fails { kiln.base.Invalid } {
+    let at = 0u64
+    let settings = module_section(input, mut at)?
+    let bytes = module_section(input, mut at)?
+    let project = std.json.Value.parse_bytes(input[settings.0..settings.1]) ?? fail kiln.base.Invalid { message: "The settings are not JSON" }
+    std.text.join(module_play(project, input[bytes.0..bytes.1], input[at..], seeds, most)?, "\n")
+}
+
+priv fn module_section(input: [u8], mut at: u64) -> (u64, u64) fails { kiln.base.Invalid } {
+    if at + 4 > input.len() { fail kiln.base.Invalid { message: "The request ends too early" } }
+    let from = at + 4
+    let to = from + std.bytes.load_u32_le(input, at).to_u64()
+    if to > input.len() { fail kiln.base.Invalid { message: "The request ends too early" } }
+    at = to
+    (from, to)
+}

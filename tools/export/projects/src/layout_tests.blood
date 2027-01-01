@@ -35,9 +35,9 @@ test "layout: a row of a server says where its count and its place in the order 
 
 test "layout: the compact form stands for the same numbers as the long one" {
     for (header, facts) in [(kiln.fixtures.lens_header(), std.json.Value.Null), (kiln.fixtures.served_header(), kiln.fixtures.served_facts())] {
-        let types = typed_layouts(header)
-        let known = Map.new<str, Lens>()
-        for f in read_lenses(types, "g_World", 0, facts)?.fields { known.insert(f.path.clone(), f.clone()) }
+        let types = kiln.build.typed_layouts(header)
+        let known = Map.new<str, kiln.build.Lens>()
+        for f in kiln.build.read_lenses(types, "g_World", 0, facts)?.fields { known.insert(f.path.clone(), f.clone()) }
         let met = 0u64
         for one in layout_compact(types, "g_World", facts)? {
             let all = 1u64

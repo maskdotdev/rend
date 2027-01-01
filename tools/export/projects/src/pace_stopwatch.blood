@@ -6,7 +6,7 @@ priv const PACE_INCOMPLETE: str = "The measurement is incomplete"
 
 priv fn pace_measured(folder: str, id: str) -> std.json.Value needs { std.sys.Fs } fails { kiln.base.Invalid } {
     let folders: Vec<str> = []
-    if path_is_dir(folder) { folders.push(folder.clone()) }
+    if kiln.build.path_is_dir(folder) { folders.push(folder.clone()) }
     while !folders.is_empty() {
         let place = folders.pop() ?? break
         for entry in kiln.host.list(place)? {
@@ -36,7 +36,7 @@ priv fn pace_duration(data: std.json.Value, columns: u64) -> f64 fails { kiln.ba
     let bad = kiln.base.Invalid { message: PACE_INCOMPLETE }
     let .Some(rows) = data.get_view("rows") else { fail bad }
     if !rows.is_array() || rows.len() == 0 || !pace_values(kiln.base.field(data, "size"), 2, 2) ||
-        core_integer(kiln.base.field(data, "ticks")).is_none() || kiln.base.field(data, "refresh").as_f64().is_none() ||
+        kiln.build.core_integer(kiln.base.field(data, "ticks")).is_none() || kiln.base.field(data, "refresh").as_f64().is_none() ||
         kiln.base.field(data, "hidden").as_bool().is_none() { fail bad }
     let total = 0.0
     for i in 0..rows.len() {
@@ -78,7 +78,7 @@ priv fn pace_stopwatch(bytes: [u8], folder: str, ask: PaceOptions) -> std.json.V
     if !pace_values(loads, loads.len(), loads.len()) { fail kiln.base.Invalid { message: PACE_INCOMPLETE } }
     let receipt = pace_measured(folder, id)?
     if kiln.base.text(receipt, "content") != content { fail kiln.base.Invalid { message: "The measurement and its package name different content" } }
-    let seconds = core_integer(kiln.base.field(kiln.base.field(receipt, "pace"), "seconds")) ?? 0
+    let seconds = kiln.build.core_integer(kiln.base.field(kiln.base.field(receipt, "pace"), "seconds")) ?? 0
     let target = kiln.base.text(receipt, "target")
     if seconds == 0 || target == "" || !proof_digest(kiln.base.text(receipt, "sha256")) { fail kiln.base.Invalid { message: "The package receipt is incomplete" } }
     if duration < seconds.to_f64() * 0.99 { fail kiln.base.Invalid { message: "It lasted ${report_fixed(duration, 1)} of $seconds seconds" } }
@@ -88,12 +88,12 @@ priv fn pace_stopwatch(bytes: [u8], folder: str, ask: PaceOptions) -> std.json.V
     host.push("local", .Bool { value: false })
     host.push("model", kiln.base.string_value(if ask.device != "" { ask.device.clone() } else { kiln.base.text(data, "model") }))
     host.push("os", kiln.base.string_value(if ask.os != "" { ask.os.clone() } else { kiln.base.text(data, "os") }))
-    add(mut host, data, "cores")
+    kiln.build.copy_field(mut host, data, "cores")
     host.push("physical", .Bool { value: ask.hardware == "physical" })
     let out = std.json.object()
-    add(mut out, receipt, "target")
+    kiln.build.copy_field(mut out, receipt, "target")
     out.push("build", kiln.base.field(receipt, "sha256"))
-    for key in ["content", "size", "refresh", "ticks", "hidden", "gpu", "startup", "rows", "samples"] { add(mut out, data, key) }
+    for key in ["content", "size", "refresh", "ticks", "hidden", "gpu", "startup", "rows", "samples"] { kiln.build.copy_field(mut out, data, key) }
     out.push("loads", loads)
     out.push("footprint", kiln.base.number_value(last))
     out.push("peak", kiln.base.number_value(peak))

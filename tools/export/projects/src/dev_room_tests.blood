@@ -471,7 +471,7 @@ priv fn dev_copy(root: str, name: str, room: str = "orchard") -> str needs { std
     dev_below("$root/tests/games/orchard", mut seen, mut files)
     for file in files {
         let to = file.path.replace("$root/tests/games/orchard", "$root/$home")
-        if path_is_dir(file.path) { kiln.host.make_folder(to)?; continue }
+        if kiln.build.path_is_dir(file.path) { kiln.host.make_folder(to)?; continue }
         kiln.host.write_text(to, kiln.host.read_text(file.path)?.replace("orchard_window", name).replace("orchard", room))?
     }
     home
@@ -527,7 +527,7 @@ priv fn dev_mixed(mut c: kiln.host.Chrome, mut dev: kiln.host.Talk, root: str, n
         if turn == 1 { break }
         kiln.host.write_text("$shared/place", "{{40, 90}, {480, 270}}")?
         let rules = "$root/$home/room/src/orchard.blood"
-        kiln.host.write_text(rules, single_change(kiln.host.read_text(rules)?, "const COOL: u32 = 30", "const COOL: u32 = 31")?)?
+        kiln.host.write_text(rules, kiln.build.single_change(kiln.host.read_text(rules)?, "const COOL: u32 = 30", "const COOL: u32 = 31")?)?
         let told = kiln.fixtures.json(dev_says(mut dev, "\"target\":\"native\"")?)
         kiln.fixtures.want("the next app", "${kiln.base.flag(told, "ok")} ${kiln.base.flag(told, "closed")}", "true false")?
         kiln.fixtures.want("its place", kiln.host.read_text("$shared/place")?, "{{40, 90}, {480, 270}}")?
@@ -645,7 +645,7 @@ test "dev room: what a page recorded in a room plays without it, from every piec
         let name = "orchardreel${std.sys.Process.pid()}"
         let home = dev_copy(root, name)?
         let settings = kiln.host.read_text("$root/$home/export.json")?
-        kiln.host.write_text("$root/$home/export.json", single_change(settings, "\"tape\": { ", "\"tape\": { \"pieces\": 10, ")?)?
+        kiln.host.write_text("$root/$home/export.json", kiln.build.single_change(settings, "\"tape\": { ", "\"tape\": { \"pieces\": 10, ")?)?
         let dev = kiln.host.talk(root, "$root/rend", ["dev", "./$home", "--players", "2", "--delay", "40", "--seed", "5", "--no-open", "--json"], "The preview")?
         let said = match try { kiln.host.chrome_open()? } {
             .Err(kiln.base.Invalid { message }) => { dev_waits(mut dev); message },
@@ -768,7 +768,7 @@ priv fn dev_with_bots(mut c: kiln.host.Chrome, mut dev: kiln.host.Talk, root: st
             if done.status != 0 { fail kiln.base.Invalid { message: done.err.clone() } }
         } else if turn == 1 {
             let rules = "$root/$home/room/src/orchard.blood"
-            kiln.host.write_text(rules, single_change(kiln.host.read_text(rules)?, "const LONG: u32 = 108000", "const LONG: u32 = 420")?)?
+            kiln.host.write_text(rules, kiln.build.single_change(kiln.host.read_text(rules)?, "const LONG: u32 = 108000", "const LONG: u32 = 420")?)?
             let _ = dev_says(mut dev, "has new rules")?
         } else {
             let _ = dev_says(mut dev, "ended its match")?
@@ -832,7 +832,7 @@ test "dev room: bots play beside one window, come back after an edit and end wit
         }
         if said == "" {
             let rules = "$root/$home/room/src/orchard.blood"
-            kiln.host.write_text(rules, single_change(kiln.host.read_text(rules)?, "pub seed: u64", "pub extra: u64 = 0, pub seed: u64")?)?
+            kiln.host.write_text(rules, kiln.build.single_change(kiln.host.read_text(rules)?, "pub seed: u64", "pub extra: u64 = 0, pub seed: u64")?)?
             let refused = kiln.host.run("$root/rend", ["dev", "./$home", "--players", "1", "--from", file.clone(), "--at", "300", "--no-open"], root)?
             if refused.status == 0 || !refused.err.contains("Cannot resume the recording") || !refused.err.contains("bytes long") {
                 said = "Expected a refusal about the size of the room, got ${refused.out}${refused.err}"

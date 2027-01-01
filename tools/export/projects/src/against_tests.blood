@@ -1,6 +1,6 @@
 namespace projects
 
-priv fn against_lens(path: str, kind: str, at: u64) -> Lens { Lens { path: path.clone(), kind: kind.clone(), at } }
+priv fn against_lens(path: str, kind: str, at: u64) -> kiln.build.Lens { kiln.build.Lens { path: path.clone(), kind: kind.clone(), at } }
 
 priv fn against_project() -> std.json.Value {
     std.json.Value.parse(r#"{"name":"g","controls":{"left":1,"right":2}}"#) ?? .Null
@@ -87,7 +87,7 @@ test "against: a pattern compares only its fields" {
 }
 
 test "against: lists stop at 24 fields" {
-    let fields: Vec<Lens> = []
+    let fields: Vec<kiln.build.Lens> = []
     let zeros: Vec<u32> = []
     let ones: Vec<u32> = []
     let last: Vec<u32> = []
@@ -168,8 +168,8 @@ test "against: a side carries the end of its run" {
 }
 
 test "against: a row that left the list still tells two worlds apart" {
-    let fields = read_lenses(typed_layouts(kiln.fixtures.served_header()), "g_World", 0, kiln.fixtures.served_facts())?.fields
-    let memory = read_lenses(typed_layouts(kiln.fixtures.served_header()), "g_World", 0)?.fields
+    let fields = kiln.build.read_lenses(kiln.build.typed_layouts(kiln.fixtures.served_header()), "g_World", 0, kiln.fixtures.served_facts())?.fields
+    let memory = kiln.build.read_lenses(kiln.build.typed_layouts(kiln.fixtures.served_header()), "g_World", 0)?.fields
     let s = against_start(fields, fields, .None, true, memory)?
     assert s.named == fields.len() && s.pairs.len() == s.named + memory.len()
     let a = kiln.fixtures.served_words(2, 2, 0)

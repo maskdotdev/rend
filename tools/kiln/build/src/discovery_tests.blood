@@ -1,0 +1,296 @@
+namespace kiln.build
+
+priv fn path_find_message(cwd: str, asked: str) -> str needs { std.sys.Fs } {
+    try { "found ${find_game("/repo", cwd, asked)?.home}" } catch { kiln.base.Invalid { message } => message }
+}
+
+priv fn path_discover_message() -> str needs { std.sys.Fs } {
+    try { std.text.join(discover("/repo")?, " ") } catch { kiln.base.Invalid { message } => message }
+}
+
+priv fn path_parse_message(text: str) -> str {
+    try {
+        path_package("p", "game", true, path_parse("p", "Package", text)?)?
+        "fine"
+    } catch { kiln.base.Invalid { message } => message }
+}
+
+test "path: names, measurements and folders find a game" {
+    provide { std.sys.MemFs } {
+        kiln.fixtures.put_games()?
+        assert path_find_message("/repo", "moth") == "found examples/moth"
+        assert path_find_message("/repo", "swarm") == "found benchmarks/swarm"
+        assert path_find_message("/repo", "missing") == "found examples/missing"
+        assert path_find_message("/repo/examples/moth", ".") == "found examples/moth"
+        assert path_find_message("/repo/examples/moth/src", "..") == "found examples/moth"
+        assert path_find_message("/repo/examples", "./moth/") == "found examples/moth"
+        for name in ["Moth", "", "1moth", "...", "mo-th", "moth "] {
+            assert path_find_message("/repo", name) == "Use the name of a game under examples/ or the path of a game's folder"
+        }
+        assert path_find_message("/tmp", "a/../b") == "There is no game at /tmp/b. Use the name of a game under examples/ or a folder with package.blood and export.json"
+    }
+}
+
+test "path: a game elsewhere is called by its folder" {
+    provide { std.sys.MemFs } {
+        kiln.fixtures.put_games()?
+        kiln.fixtures.put_file("/my games/it's/package.blood", "Package { name: \"wasp\", caps: [] }")?
+        let odd = find_game("/repo", "/my games", "./it's")?
+        assert odd.name == "wasp" && odd.home == "../my games/it's"
+        assert called("/repo", odd)? == "'/my games/it'\\''s'"
+        kiln.fixtures.put_file("/games/bee-2/package.blood", "Package { name: \"bee\", caps: [] }")?
+        assert called("/repo", find_game("/repo", "/", "/games/bee-2")?)? == "/games/bee-2"
+        assert called("/repo", find_game("/repo", "/repo", "examples/moth")?)? == "moth"
+        assert called("/repo", find_game("/repo", "/repo", "swarm")?)? == "swarm"
+        std.sys.Fs.symlink("/games/bee-2", "/hive")?
+        assert path_find_message("/", "./hive") == "found ../games/bee-2"
+    }
+}
+
+test "path: a folder needs a name of its own" {
+    provide { std.sys.MemFs } {
+        kiln.fixtures.put_games()?
+        kiln.fixtures.put_file("/x/moth/package.blood", "Package { name: \"moth\", caps: [] }")?
+        assert path_find_message("/x", "./moth") == "/x/moth/package.blood has the name of examples/moth. Rename one"
+        kiln.fixtures.put_file("/x/loud/package.blood", "Package { name: \"Loud\" }")?
+        assert path_find_message("/x", "./loud") == "/x/loud/package.blood needs a lowercase name"
+        kiln.fixtures.put_file("/x/none/package.blood", "Package { caps: [] }")?
+        assert path_find_message("/x", "./none") == "/x/none/package.blood needs a lowercase name"
+        kiln.fixtures.put_file("/x/torn/package.blood", "Package { name: \"torn\"")?
+        assert path_find_message("/x", "./torn") == "../x/torn/package.blood is not a valid Package near 'the end'"
+    }
+}
+
+test "path: manifests keep their diagnostics" {
+    assert path_parse_message("Package { name: \"game\", caps: [], version: \"1\" } // done") == "fine"
+    assert path_parse_message("Package {\n name: \"game\"\n caps: []\n deps: [Dep { name: \"a\", source: .Path { path: \"../a\" } }]\n}") == "fine"
+    assert path_parse_message("Package { name: \"game\", caps: [], caps: [] }") == "p is not a valid Package near 'caps'"
+    assert path_parse_message("Package { name: ; }") == "p is not a valid Package near ';'"
+    assert path_parse_message("Workspace { }") == "p is not a valid Package near '}'"
+    assert path_parse_message("") == "p is not a valid Package near 'the end'"
+    assert path_parse_message("Package { caps: [] }") == "p must name its package 'game', not 'undefined'"
+    assert path_parse_message("Package { name: [a, b] }") == "p must name its package 'game', not 'a,b'"
+    assert path_parse_message("Package { name: \"game\" }") == "p must set caps: []. Games get no capabilities"
+    assert path_parse_message("Package { name: \"game\", caps: [.Fs] }") == "p must set caps: []. Games get no capabilities"
+    assert path_parse_message("Package { name: \"game\", caps: [], ffi: Ffi { symbols: [\"rend_frame\", \"rend_step\"] } }") == "p sets 'ffi', which games do not support"
+    assert path_parse_message("Package { name: \"game\", caps: [], entry: \"game.frame\", ffi: Ffi { symbols: [\"rend_frame\", \"rend_step\"] } }") == "fine"
+    assert path_parse_message("Package { name: \"game\", caps: [], entry: \"game.frame\", ffi: Ffi { symbols: [\"rend_step\", \"rend_frame\"] } }") == "p sets 'ffi', which games do not support"
+    assert path_parse_message("Package { name: \"game\", caps: [], deps: Dep }") == "p needs a list of deps"
+}
+
+priv fn path_dep_message(dep: str) -> str { path_parse_message("Package { name: \"game\", caps: [], deps: [$dep] }") }
+
+test "path: dependencies keep their diagnostics" {
+    assert path_dep_message("Dep { }") == "p needs a name for every Dep"
+    assert path_dep_message("\"rend\"") == "p needs a name for every Dep"
+    assert path_dep_message("Dep { name: \"game\" }") == "p depends on itself"
+    assert path_dep_message("Dep { name: \"a\", caps: [.Fs] }") == "p must not grant 'a' capabilities or native code"
+    assert path_dep_message("Dep { name: \"a\", ffi: 1 }") == "p must not grant 'a' capabilities or native code"
+    assert path_dep_message("Dep { name: \"a\", source: .Blood }") == "p depends on 'a', which is not in this repository"
+    assert path_dep_message("Dep { name: \"a\", source: .Git { path: \"a\" } }") == "p depends on 'a', which is not in this repository"
+    assert path_dep_message("Dep { name: \"a\", caps: [], source: \"\" }") == "fine"
+}
+
+test "path: only packages of this repository use what comes with the compiler" {
+    let text = "Package { name: \"kit\", caps: [], deps: [Dep { name: \"brotli\", source: .Blood }] }"
+    let ours = path_package("p", "kit", false, path_parse("p", "Package", text)?, true)?
+    assert ours.deps.len() == 1 && ours.deps[0].bundled
+    assert path_dep_message("Dep { name: \"brotli\", source: .Blood }") == "p depends on 'brotli', which is not in this repository"
+    for (home, own, fine) in [("engine", "examples/moth", true), ("examples/moth", "examples/moth", false), ("../x/kit", "../x", false)] {
+        provide { std.sys.MemFs } {
+            kiln.fixtures.put_file(kiln.base.path_resolve("/repo", "$home/package.blood"), text)?
+            let said = try { path_open("/repo", Found { name: "kit", home: home.clone() }, own)?; "" } catch { kiln.base.Invalid { message } => message }
+            assert said == (if fine { "" } else { "$home/package.blood depends on 'brotli', which is not in this repository" })
+        }
+    }
+}
+
+test "path: a member is found by the first name in its manifest" {
+    assert path_first_name("Package { name: \"a\", x: Dep { name: \"b\" } }") == .Some("a")
+    assert path_first_name("rename: \"a\" name: b name:\n \"c\"") == .Some("c")
+    assert path_first_name("Package { caps: [] }") is .None
+}
+
+test "path: a member's name is never that of a comment or a dependency" {
+    assert path_first_name("// name: \"old\"\nPackage { deps: [Dep { name: \"rend\" }], name: \"kit\" }") == .Some("kit")
+    assert path_first_name("Package { about: \"name: }\", ffi: Ffi { name: \"c\" }, name: // name: \"old\"\n \"kit\" }") == .Some("kit")
+    assert path_first_name("// name: \"old\"\nPackage { deps: [Dep { name: \"rend\" }] }") is .None
+    provide { std.sys.MemFs } {
+        kiln.fixtures.put_games()?
+        kiln.fixtures.put_file("/repo/examples/kit/package.blood", "// name: \"old\"\nPackage { deps: [Dep { name: \"rend\" }], caps: [], name: \"kit\" }")?
+        assert path_discover_message() == "ant moth"
+        // The first member here has the engine's name only in its dependencies.
+        kiln.fixtures.put_file("/repo/workspace.blood", "Workspace { members: [\"examples/kit\", \"engine\"] }")?
+        assert path_discover_message() == "ant moth"
+    }
+}
+
+test "path: every string that a manifest can have leaves the name behind it alone" {
+    // The pinned compiler accepts each of these as a version.
+    for version in ["\"1\\\\0\"", "\"1\\\"0\"", "\"1\\\\}}\"", "\"1\n0\"", "\"a//b\"", "\"\"", "(\"1\")", "r\"1\\\"", "r#\"1\"0\"#", "r#\"\"\"#", "r##\"1\"#0\"##",
+        "\"\"\"\n  a \"b\" }\n  \"\"\"", "\"\"\"\n  a \\\"\"\" b\n  \"\"\"", "r#\"\"\"\n  a \"\"\" b\n  \"\"\"#"] {
+        assert path_first_name("Package { version: $version, deps: [Dep { name: \"rend\" }], name: \"kit\" }") == .Some("kit")
+    }
+    for name in ["r\"kit\"", "r#\"kit\"#", "(\"kit\")", "((\"kit\"))"] { assert path_first_name("Package { caps: [], name: $name }") == .Some("kit") }
+    assert path_first_name("(Package { name: \"kit\", caps: [] })") == .Some("kit")
+    // A game's manifest says exactly what the compiler reads, so a string with escapes is refused and never guessed.
+    assert path_parse_message("Package { name: r#\"game\"#, caps: [], version: r\"1\\\" }") == "fine"
+    assert path_parse_message("Package { name: \"game\", caps: [], version: \"1\\\\0\" }") == "p is not a valid Package near '\"1\\\\0\"'"
+}
+
+test "path: a broken member has no name and hides no other" {
+    let broken = ["Package { x: } Dep { name: \"rend\" }, name: \"kit\" }", "Package { x: }} Dep { name: \"rend\" }, name: \"kit\" }",
+        "Package { x: ] Dep { name: \"rend\" }, name: \"kit\" }", "Dep { name: \"rend\" } Package { name: \"kit\" }", "Package { caps: [] } name: \"rend\"", "Package { name: rend }"]
+    for text in broken {
+        assert path_first_name(text) is .None
+        provide { std.sys.MemFs } {
+            kiln.fixtures.put_games()?
+            kiln.fixtures.put_file("/repo/libs/broken/package.blood", text)?
+            kiln.fixtures.put_file("/repo/workspace.blood", "Workspace { members: [\"libs/broken\", \"engine\", \"examples/kit\"] }")?
+            assert path_discover_message() == "ant moth"
+        }
+    }
+}
+
+test "path: a name is a string" {
+    assert path_parse_message("Package { name: game, caps: [] }") == "p is not a valid Package near 'game'"
+    assert path_parse_message("Package { name: .game, caps: [] }") == "p is not a valid Package near '.game'"
+    assert path_dep_message("Dep { name: a }") == "p is not a valid Package near 'a'"
+}
+
+test "path: discovery lists games and accepts their libraries" {
+    provide { std.sys.MemFs } {
+        kiln.fixtures.put_games()?
+        assert path_discover_message() == "ant moth"
+        kiln.fixtures.put_file("/repo/examples/Bad/export.json", "{}")?
+        assert path_discover_message() == "Use the name of a game under examples/ or the path of a game's folder"
+    }
+}
+
+test "path: a folder that is a game or an orphan needs export.json" {
+    let wanted = "examples/kit needs export.json and a game session. See docs/games.md."
+    for change in ["entry", "session.blood", "session.json", "paint"] {
+        provide { std.sys.MemFs } {
+            kiln.fixtures.put_games()?
+            match change {
+                "entry" => kiln.fixtures.put_file("/repo/examples/kit/package.blood", "Package { name: \"kit\", caps: [], entry : \"kit.run\" }")?,
+                "paint" => kiln.fixtures.put_file("/repo/examples/kit/src/more/draw.blood", "namespace kit\r\npub fn paint(x: u32) {}\n")?,
+                _ => kiln.fixtures.put_file("/repo/examples/kit/$change", "")?,
+            }
+            assert path_discover_message() == wanted
+        }
+    }
+    provide { std.sys.MemFs } {
+        kiln.fixtures.put_games()?
+        kiln.fixtures.put_file("/repo/examples/orphan/package.blood", "Package { name: \"orphan\", caps: [] }")?
+        assert path_discover_message() == "examples/orphan needs export.json and a game session. See docs/games.md."
+        // Tests and private exports are not part of a library.
+        std.sys.Fs.remove_tree("/repo/examples/orphan")?
+        kiln.fixtures.put_file("/repo/examples/kit/src/kit_tests.blood", "pub fn paint(")?
+        kiln.fixtures.put_file("/repo/examples/kit/src/exports.blood", "pub fn paint(")?
+        assert path_discover_message() == "ant moth"
+    }
+}
+
+test "path: discovery refuses broken packages" {
+    provide { std.sys.MemFs } {
+        kiln.fixtures.put_games()?
+        kiln.fixtures.put_file("/repo/workspace.blood", "Workspace { members: [\"engine\"] }")?
+        assert path_discover_message() == "examples/moth/package.blood depends on 'kit', which is not in workspace.blood"
+    }
+    provide { std.sys.MemFs } {
+        kiln.fixtures.put_games()?
+        kiln.fixtures.put_file("/repo/examples/kit/package.blood", "Package { name: \"kit\", caps: [], deps: [Dep { name: \"rend\", source: .Path { path: \"../ant\" } }] }")?
+        assert path_discover_message() == "examples/kit and another package disagree about 'rend': examples/ant or engine"
+    }
+    provide { std.sys.MemFs } {
+        kiln.fixtures.put_games()?
+        kiln.fixtures.put_file("/away/package.blood", "Package { name: \"kit\", caps: [] }")?
+        kiln.fixtures.put_file("/repo/examples/moth/package.blood", "Package { name: \"moth\", caps: [], deps: [Dep { name: \"kit\", source: .Path { path: \"../../../away\" } }] }")?
+        assert path_discover_message() == "../away/package.blood must be in this repository or the game's folder, without links"
+    }
+    provide { std.sys.MemFs } {
+        kiln.fixtures.put_games()?
+        kiln.fixtures.put_file("/repo/examples/ant/session.blood", "")?
+        assert path_discover_message() == "ant moth"
+        kiln.fixtures.put_file("/repo/examples/ant/src/session.blood", "")?
+        assert path_discover_message() == "Choose one of examples/ant/session.blood and examples/ant/src/session.blood"
+    }
+    provide { std.sys.MemFs } {
+        kiln.fixtures.put_games()?
+        std.sys.Fs.remove_tree("/repo/examples/ant/src")?
+        assert path_discover_message() == "There is no examples/ant/src"
+    }
+}
+
+test "path: sources never go through a link" {
+    provide { std.sys.MemFs } {
+        kiln.fixtures.put_games()?
+        kiln.fixtures.put_file("/away/more.blood", "")?
+        std.sys.Fs.symlink("/away/more.blood", "/repo/examples/ant/src/more.blood")?
+        assert path_discover_message() == "examples/ant/src/more.blood must be in this repository or the game's folder, without links"
+        std.sys.Fs.remove("/repo/examples/ant/src/more.blood")?
+        std.sys.Fs.symlink("/away", "/repo/examples/ant/src/deep")?
+        assert path_discover_message() == "examples/ant/src/deep/more.blood must be in this repository or the game's folder, without links"
+    }
+}
+
+test "path: relative ways count from the repository" {
+    assert kiln.base.path_relative("/a/b", "/a/b") == ""
+    assert kiln.base.path_relative("/a/b", "/a/bc/d") == "../bc/d"
+    assert kiln.base.path_relative("/a/b", "/a/b/c") == "c"
+    assert kiln.base.path_resolve("/a/b", "../../../x/./y/") == "/x/y"
+    assert kiln.base.path_join("", "package.blood") == "package.blood"
+}
+
+test "source plans isolate the game's tests, worker tests and cartridge adapter" {
+    provide { std.sys.MemFs } {
+        kiln.fixtures.put_games()?
+        let game = Found { name: "ant", home: "examples/ant" }
+        kiln.fixtures.put_file("/repo/examples/ant/src/spec.blood", "test")?
+        kiln.fixtures.put_file("/repo/examples/ant/src/exports.blood", "never")?
+        kiln.fixtures.put_file("/repo/examples/ant/session.blood", "adapter")?
+        kiln.fixtures.put_file("/repo/engine/src/lib_tests.blood", "never")?
+        kiln.fixtures.put_file("/repo/tools/pixels/worker/src/press.blood", "bot")?
+        kiln.fixtures.put_file("/repo/tools/pixels/worker/src/press_tests.blood", "test")?
+        let build = source_plan("/repo", game, "game")?
+        let packages = kiln.base.field(build, "packages")
+        let first = packages.at(0) ?? .Null
+        assert kiln.base.field(first, "cartridge").as_bool() == .Some(true)
+        assert kiln.base.field(first, "deps").encode() == r#"[{"name":"rend"}]"#
+        assert kiln.base.field(first, "paths").encode() == r#"["examples/ant/src/ant.blood"]"#
+        assert kiln.base.field(build, "adapter").as_bool() == .Some(true)
+        assert !kiln.base.has(build, "worker")
+        let tests = kiln.base.field(source_plan("/repo", game, "tests")?, "packages")
+        assert kiln.base.field(tests.at(0) ?? .Null, "paths").len() == 2
+        assert kiln.base.field(tests.at(1) ?? .Null, "paths").len() == 1
+        assert !source_plan("/repo", game, "worker")?.encode().contains("tests.blood")
+        let worker = source_plan("/repo", game, "worker-tests")?
+        assert kiln.base.field(worker, "worker").len() == 2
+        assert kiln.base.field(worker, "packages").encode() == packages.encode()
+    }
+}
+
+test "a painter may use what lies in the folder of its game and nothing beyond" {
+    provide { std.sys.MemFs } {
+        kiln.fixtures.put_games()?
+        kiln.fixtures.put_file("/away/world/painter/src/painter.blood", "paint")?
+        kiln.fixtures.put_file("/away/world/ground/package.blood", "Package { name: \"ground\", caps: [], deps: [] }")?
+        kiln.fixtures.put_file("/away/world/ground/src/ground.blood", "ground")?
+        kiln.fixtures.put_file("/away/other/package.blood", "Package { name: \"other\", caps: [], deps: [] }")?
+        kiln.fixtures.put_file("/away/other/src/other.blood", "other")?
+        let painter = Found { name: "painter", home: "../away/world/painter" }
+        let own = "../away/world"
+        for (dep, wanted) in [("ground", ""), ("other", "../away/other/package.blood must be in this repository or the game's folder, without links")] {
+            let way = if dep == "ground" { "../ground" } else { "../../other" }
+            kiln.fixtures.put_file("/away/world/painter/package.blood", "Package { name: \"painter\", caps: [], deps: [Dep { name: \"$dep\", source: .Path { path: \"$way\" } }] }")?
+            let said = try { source_plan("/repo", painter, "game", .Some(own.clone()))?.encode() } catch { kiln.base.Invalid { message } => message }
+            if wanted == "" { assert said.contains("\"../away/world/ground/src/ground.blood\"") } else { assert said == wanted }
+        }
+        // By itself it has no game around it.
+        kiln.fixtures.put_file("/away/world/painter/package.blood", "Package { name: \"painter\", caps: [], deps: [Dep { name: \"ground\", source: .Path { path: \"../ground\" } }] }")?
+        let alone = try { source_plan("/repo", painter, "game")?.encode() } catch { kiln.base.Invalid { message } => message }
+        assert alone.contains("must be in this repository or the game's folder")
+        assert stage_path("/repo", "world", own, "../away/world/ground/src/ground.blood") == "games/world/ground/src/ground.blood"
+    }
+}

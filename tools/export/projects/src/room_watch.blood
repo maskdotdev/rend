@@ -6,21 +6,21 @@ priv fn room_watch_built(root: str, project: std.json.Value) -> str
     needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { kiln.base.Invalid } {
     let room = kiln.base.field(project, "room")
     let package = kiln.base.text(room, "name")
-    let settings = room_read(root, kiln.base.text(room, "home"), package)?
+    let settings = kiln.build.room_read(root, kiln.base.text(room, "home"), package)?
     let state = "$package.${settings.room}"
     let name = kiln.base.text(project, "name")
-    let plan = source_plan(root, Found { name: name.clone(), home: kiln.base.text(project, "home") }, "game")?
+    let plan = kiln.build.source_plan(root, kiln.build.Found { name: name.clone(), home: kiln.base.text(project, "home") }, "game")?
     let files = Map.new<str, str>()
-    let members = stage_game(root, project, plan, false, mut files)?
-    reels_files(root, [], mut files)?
-    members.push(REELS_HOME.clone())
+    let members = kiln.build.stage_game(root, project, plan, false, mut files)?
+    kiln.build.reels_files(root, [], mut files)?
+    members.push(kiln.build.REELS_HOME.clone())
     members.push("entry")
-    files.insert("workspace.blood", stage_workspace(members))
+    files.insert("workspace.blood", kiln.build.stage_workspace(members))
     files.insert("entry/package.blood", "Package { name: \"room_entry\", entry: \"room_entry.main\", ffi: Ffi { symbols: [\"memcpy\"] }, deps: [Dep { name: \"rend\" }, Dep { name: \"rooms\" }, Dep { name: \"reels\" }, Dep { name: \"$package\" }, Dep { name: \"$name\" }] }\n")
     files.insert("entry/src/state.blood", room_memory(state))
-    let text = typed_entry(kiln.host.read_text("$root/tools/room/watch.blood.in")?, project)
-    files.insert("entry/src/watch.blood", text.replace("@PACKAGE@", package).replace("@STATE@", state).replace("@SHAPE@", reels_shape(project)).replace("@REST@", "${reels_rest(project)}").replace("@ROOM@", "${reels_room(project)}"))
-    kernel_built(root, Kernel { home: "rooms/$package/watch/$name", title: "The window of ${settings.title}", files: move files, entry: "room_entry.main", target: "program", args: [], output: "watch" })?
+    let text = kiln.build.typed_entry(kiln.host.read_text("$root/tools/room/watch.blood.in")?, project)
+    files.insert("entry/src/watch.blood", text.replace("@PACKAGE@", package).replace("@STATE@", state).replace("@SHAPE@", kiln.build.reels_shape(project)).replace("@REST@", "${kiln.build.reels_rest(project)}").replace("@ROOM@", "${kiln.build.reels_room(project)}"))
+    kiln.build.kernel_built(root, kiln.build.Kernel { home: "rooms/$package/watch/$name", title: "The window of ${settings.title}", files: move files, entry: "room_entry.main", target: "program", args: [], output: "watch" })?
 }
 
 priv fn room_watch(root: str, cwd: str, args: [str]) -> (str, u8)
@@ -55,11 +55,11 @@ priv fn room_watch(root: str, cwd: str, args: [str]) -> (str, u8)
     if game == "" { fail kiln.base.Invalid { message: "Which game has the window? See ./rend room --help" } }
     let file = play_file(given, "watch", cwd)?
     if !kiln.host.exists(file) || !room_taped(file) { fail kiln.base.Invalid { message: "--watch needs a room recording. There is none at $file" } }
-    let found = find_game(root, cwd, game)?
-    let project = resolve_game(root, found, renderer_for(root, found), false, true)?.project
+    let found = kiln.build.find_game(root, cwd, game)?
+    let project = kiln.build.resolve_game(root, found, kiln.build.renderer_for(root, found), false, true)?.project
     let room = kiln.base.field(project, "room")
-    if core_empty(room) { fail kiln.base.Invalid { message: "$game needs a window that joins a room. See docs/rooms.md" } }
-    let seats = room_read(root, kiln.base.text(room, "home"), kiln.base.text(room, "name"))?.seats
+    if kiln.build.core_empty(room) { fail kiln.base.Invalid { message: "$game needs a window that joins a room. See docs/rooms.md" } }
+    let seats = kiln.build.room_read(root, kiln.base.text(room, "home"), kiln.base.text(room, "name"))?.seats
     let seat = play_number(given, "seat", 0, 0, seats - 1)?
     let ext = kiln.base.text(kiln.base.field(project, "tape"), "extension")
     let save = play_file(given, "save", cwd)?

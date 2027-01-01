@@ -1,0 +1,410 @@
+// The settings and the program behind painted pieces, see docs/drawing.md. The painter is a package in the folder of a game. It
+// is compiled by itself, so nothing of it is in the game's own module.
+namespace kiln.build
+
+pub const PIECES_HOME: str = "platform/pieces"
+priv const PIECES_TARGET: str = "painting"
+/// Two units belong to the pieces and what lies beside them. The rest of the 16 are the light, the background and the pages.
+priv const PIECES_PAGES: u64 = 12
+
+priv fn pieces_settings(raw: std.json.Value, typed: bool, config: str, root: str, home: str) -> std.json.Value needs { std.sys.Fs } fails { kiln.base.Invalid } {
+    let p = kiln.base.field(raw, "pieces")
+    if !typed || kiln.base.field(raw, "renderer").as_str() != .Some("quads") { fail kiln.base.Invalid { message: "$config needs a typed world and the quads renderer for pieces" } }
+    core_record(p, "pieces setting", ["painter", "side", "painters", "memoryMiB", "filesMiB", "stateMiB", "beside", "files", "tiles", "tilesMiB", "placeBits", "blocks", "covers"], config)?
+    let painter = kiln.base.field(p, "painter").as_str() ?? ""
+    let folder = source_path(home, painter)
+    if painter == "" || painter.starts_with("@") || path_outside(kiln.base.path_relative(home, folder)) || !kiln.host.exists(kiln.base.path_join(root, "$folder/package.blood")) {
+        fail kiln.base.Invalid { message: "$config needs pieces.painter to name a folder of the game with a package.blood" }
+    }
+    let beside = draw_switch(p, "beside", config, "pieces.beside")?
+    let side = pieces_number(p, "side", 512, 64, 2048, config)?
+    if side % 8 != 0 { fail kiln.base.Invalid { message: "$config needs a multiple of 8 for pieces.side" } }
+    let atlas = kiln.base.field(kiln.base.field(raw, "presentation"), "atlas")
+    let pages = if atlas.is_array() { atlas.len() } else { 1u64 } + (kiln.base.field(kiln.base.field(raw, "pictures"), "places").as_u64() ?? 0)
+    let most = if beside { PIECES_PAGES - 1 } else { PIECES_PAGES }
+    if pages > most { fail kiln.base.Invalid { message: "$config has $pages atlas pages and picture places, and pieces leave room for $most" } }
+    let out = std.json.object()
+    out.push("painter", kiln.base.string_value(folder))
+    out.push("side", std.json.Value.from_u64(side))
+    out.push("painters", std.json.Value.from_u64(pieces_number(p, "painters", 2, 1, 4, config)?))
+    let memory = pieces_number(p, "memoryMiB", 64, 1, 512, config)?
+    // One to show, one to replace it with. No card has to know blocks, so they do not count here.
+    let cell = side * side * if beside { 5 } else { 4 }
+    if (memory << 20) / cell < 2 { fail kiln.base.Invalid { message: "$config needs pieces.memoryMiB for at least two pieces of $side by $side" } }
+    out.push("memoryMiB", std.json.Value.from_u64(memory))
+    out.push("filesMiB", std.json.Value.from_u64(pieces_number(p, "filesMiB", 16, 1, 256, config)?))
+    out.push("stateMiB", std.json.Value.from_u64(pieces_number(p, "stateMiB", 16, 1, 256, config)?))
+    if beside { out.push("beside", .Bool { value: true }) }
+    if draw_switch(p, "blocks", config, "pieces.blocks")? { out.push("blocks", .Bool { value: true }) }
+    if draw_switch(p, "covers", config, "pieces.covers")? { out.push("covers", .Bool { value: true }) }
+    let place = pieces_number(p, "placeBits", 0, 0, 32, config)?
+    if place != 0 { out.push("placeBits", std.json.Value.from_u64(place)) }
+    let files = std.buf.new<std.json.Value>()
+    let bad = "$config needs pieces.files to list files of the game, numbered from 1"
+    if kiln.base.has(p, "files") {
+        let .List { items } = kiln.base.field(p, "files") else { fail kiln.base.Invalid { message: bad.clone() } }
+        if items.len() > 1024 { fail kiln.base.Invalid { message: bad.clone() } }
+        for item in items.view_of() {
+            let file = item.as_str() ?? ""
+            if file == "" || file.starts_with("@") || !local_file(root, home, file) { fail kiln.base.Invalid { message: bad.clone() } }
+            files.push(kiln.base.string_value(source_path(home, file)))
+        }
+    }
+    out.push("files", .List { items: move files })
+    let tiles = pieces_tiles(p, config)?
+    if tiles.len() != 0 {
+        out.push("tiles", kiln.base.list_value(move tiles))
+        out.push("tilesMiB", std.json.Value.from_u64(pieces_number(p, "tilesMiB", 32, 1, 256, config)?))
+    } else if kiln.base.has(p, "tilesMiB") { fail kiln.base.Invalid { message: "$config needs pieces.tiles for pieces.tilesMiB" } }
+    out.finish()
+}
+
+/// Where the tiles of each source lie, as an address with the numbers of the tile in it.
+pub fn pieces_tiles(p: std.json.Value, config: str) -> Vec<std.json.Value> fails { kiln.base.Invalid } {
+    let tiles: Vec<std.json.Value> = []
+    if !kiln.base.has(p, "tiles") { return tiles }
+    let bad = "$config needs pieces.tiles to list up to 16 addresses such as { \"address\": \"tiles/{z}/{x}/{y}\" }"
+    let .List { items } = kiln.base.field(p, "tiles") else { fail kiln.base.Invalid { message: bad.clone() } }
+    if items.len() == 0 || items.len() > 16 { fail kiln.base.Invalid { message: bad.clone() } }
+    for item in items.view_of() {
+        core_record(item, "source of tiles", ["address", "mostKiB"], config)?
+        let address = kiln.base.field(item, "address").as_str() ?? ""
+        let bare = address.clone()
+        for name in ["{z}", "{x}", "{y}"] { if !address.contains(name) { fail kiln.base.Invalid { message: bad.clone() } }; bare = bare.replace(name, "") }
+        let far = bare.starts_with("https://") || bare.starts_with("http://")
+        if bare.contains("{") || bare.contains("}") || bare.starts_with("//") || bare.contains(":") && !far { fail kiln.base.Invalid { message: bad.clone() } }
+        let one = std.json.object()
+        one.push("address", kiln.base.string_value(address))
+        one.push("mostKiB", std.json.Value.from_u64(pieces_number(item, "mostKiB", 1024, 1, 16384, config)?))
+        tiles.push(one.finish())
+    }
+    tiles
+}
+
+pub fn pieces_tiled(project: std.json.Value) -> bool { !core_empty(kiln.base.field(kiln.base.field(project, "pieces"), "tiles")) }
+
+/// Why a player that is no page cannot fetch the tiles of this game, or nothing. No page stands around it, so an address has to
+/// be whole, and phones refuse one that anybody on the way could change.
+pub fn pieces_abroad(project: std.json.Value, who: str) -> str {
+    let tiles = kiln.base.field(kiln.base.field(project, "pieces"), "tiles")
+    for i in 0..tiles.len() {
+        let address = kiln.base.text(kiln.base.item(tiles, i), "address")
+        let own = address.starts_with("http://127.0.0.1:") || address.starts_with("http://127.0.0.1/") || address.starts_with("http://localhost:") || address.starts_with("http://localhost/")
+        let plain = true
+        for i in 0..address.len() { let b = address.byte(i); if b <= ' ' || b > '~' { plain = false } }
+        if !plain || !own && !address.starts_with("https://") {
+            return "$who needs an address in pieces.tiles that begins with https:// and has only ASCII letters, and not '$address'. Give the whole address, or use --target web."
+        }
+    }
+    ""
+}
+
+/// The desk's exports. One that brings tiles has more to keep, which a game without them does not carry.
+priv fn pieces_desk(project: std.json.Value) -> str {
+    let tiles = kiln.base.field(kiln.base.field(project, "pieces"), "tiles")
+    let place = kiln.base.field(kiln.base.field(project, "pieces"), "placeBits").as_u64() ?? 0
+    let side = kiln.base.field(kiln.base.field(project, "pieces"), "side").as_u64() ?? 0
+    let desk = PIECES_DESK.replace("open(cells, painters, packed)", "open(cells, painters, packed, $side, $place)")
+    if pieces_cover(project) { desk = "$desk$PIECES_COVERS" }
+    if core_empty(tiles) { return desk }
+    let most = std.text.join(["${kiln.base.field(kiln.base.item(tiles, i), "mostKiB").as_u64() ?? 0}u32" for i in 0..tiles.len()], ", ")
+    let limit = (kiln.base.field(kiln.base.field(project, "pieces"), "tilesMiB").as_u64() ?? 0) << 10
+    let text = desk.replace("pieces.Desk", "pieces.TiledDesk").replace("d[0]", "d[0].desk")
+    let text = text.replace("d[0].desk.open(cells, painters, packed, $side, $place)", "d[0].open(cells, painters, packed, $side, $place, [$most], $limit)")
+        .replace("d[0].desk.state.budget(", "d[0].budget(").replace("pieces.next<World>(r, mut d[0].desk,", "pieces.next_tiled<World>(r, mut d[0],")
+    "$text$PIECES_TILED"
+}
+
+pub fn pieces_cover(project: std.json.Value) -> bool { kiln.base.truthy(kiln.base.field(kiln.base.field(project, "pieces"), "covers")) }
+
+/// A host that does not call it draws everything.
+priv const PIECES_COVERS: str = r#"
+@export("rend_desk_cover")
+pub fn rend_desk_cover(d: [pieces.Desk], mut list: [u32], across: u32, down: u32) -> u32 { d[0].state.cover(mut list, across, down) }
+"#
+
+priv const PIECES_TILED: str = r#"
+@export("rend_desk_list")
+pub fn rend_desk_list() -> u32 { std.mem.size_of<pieces.Desk>().to_u32() }
+
+@export("rend_desk_arrived")
+pub fn rend_desk_arrived(mut d: [pieces.TiledDesk], ticket: u32, size: u32, how: u32, now: u32) { d[0].tiles.arrived(mut d[0].desk.state, ticket, size, how, now) }
+
+@export("rend_desk_misses")
+pub fn rend_desk_misses(mut d: [pieces.TiledDesk], ticket: u32, which: u32) { d[0].desk.state.misses(ticket, which) }
+
+@export("rend_desk_loading")
+pub fn rend_desk_loading(d: [pieces.TiledDesk]) -> u32 { d[0].tiles.coming() }
+
+@export("rend_desk_held")
+pub fn rend_desk_held(d: [pieces.TiledDesk]) -> u32 { d[0].tiles.bytes() }
+"#
+
+priv fn pieces_number(p: std.json.Value, name: str, usual: u64, least: u64, most: u64, config: str) -> u64 fails { kiln.base.Invalid } {
+    if kiln.base.has(p, name) { core_whole(kiln.base.field(p, name), "pieces.$name", least, most, config)? } else { usual }
+}
+
+/// Adds the package that decides what is painted, loaded and shown when. The game's own package depends on it. The parts for
+/// pieces read the orders of a game, which one without pieces does not have.
+priv fn player_pieces_files(root: str, project: std.json.Value, mut files: Map<str, str>) needs { std.sys.Fs } fails { kiln.base.Invalid } {
+    let names: Vec<str> = ["package", "src/pace"]
+    if player_pieces(project) { for name in ["src/policy", "src/session", "src/tiles"] { names.push(name.clone()) } }
+    if pieces_cover(project) { names.push("src/covers") }
+    if library_of(project) { names.push("src/library") }
+    for file in names { files.insert("$PIECES_HOME/$file.blood", kiln.host.read_text("$root/$PIECES_HOME/$file.blood")?) }
+}
+
+/// What a host calls for both.
+priv fn player_desks(project: std.json.Value) -> str {
+    "${if player_pieces(project) { pieces_desk(project) } else { "" }}${if library_of(project) { LIBRARY_DESK.clone() } else { "" }}"
+}
+
+priv const LIBRARY_DESK: str = r#"
+@export("rend_library_size")
+pub fn rend_library_size() -> u32 { std.mem.size_of<pieces.Library>().to_u32() }
+
+@export("rend_library_open")
+pub fn rend_library_open(mut l: [pieces.Library], table: [u32], memory_kib: u32, blocks: u32, most: u32) -> u32 { l[0].open(table, memory_kib, blocks != 0, most) }
+
+@export("rend_library_side")
+pub fn rend_library_side(l: [pieces.Library], down: u32) -> u32 { l[0].side(down != 0) }
+
+@export("rend_library_settle")
+pub fn rend_library_settle(r: [World], mut l: [pieces.Library], mut list: [u32], width: u32, height: u32, now: u32) -> u32 { if pieces.show<World>(r, mut l[0], mut list, width, height, now) { 1 } else { 0 } }
+
+@export("rend_library_budget")
+pub fn rend_library_budget(mut l: [pieces.Library], busy: u32, gap: u32, most: u32) { l[0].budget(busy, gap, most) }
+
+@export("rend_library_next")
+pub fn rend_library_next(mut l: [pieces.Library], now: u32, busy: u32) -> u32 { l[0].next(now, busy) }
+
+@export("rend_library_arrived")
+pub fn rend_library_arrived(mut l: [pieces.Library], ticket: u32, rows: u32) -> u32 { if l[0].arrived(ticket, rows) { 1 } else { 0 } }
+
+@export("rend_library_decode")
+pub fn rend_library_decode(mut l: [pieces.Library]) -> u32 { l[0].decode() }
+
+@export("rend_library_failed")
+pub fn rend_library_failed(mut l: [pieces.Library], ticket: u32, now: u32) { l[0].failed(ticket, now) }
+
+@export("rend_library_lost")
+pub fn rend_library_lost(mut l: [pieces.Library], layers: u32) { l[0].lost(layers) }
+
+@export("rend_library_missing")
+pub fn rend_library_missing(l: [pieces.Library]) -> u32 { l[0].missing() }
+
+@export("rend_library_unsharp")
+pub fn rend_library_unsharp(l: [pieces.Library]) -> u32 { l[0].unsharp() }
+
+@export("rend_library_used")
+pub fn rend_library_used(l: [pieces.Library]) -> u32 { l[0].used() }
+"#
+
+pub fn player_pieces(project: std.json.Value) -> bool { !core_empty(kiln.base.field(project, "pieces")) }
+
+/// What a host calls for them.
+priv const PIECES_DESK: str = r#"
+@export("rend_desk_size")
+pub fn rend_desk_size() -> u32 { std.mem.size_of<pieces.Desk>().to_u32() }
+
+@export("rend_desk_open")
+pub fn rend_desk_open(mut d: [pieces.Desk], cells: u32, painters: u32, packed: u32) -> u32 { d[0].open(cells, painters, packed) }
+
+@export("rend_desk_settle")
+pub fn rend_desk_settle(r: [World], mut d: [pieces.Desk], mut list: [u32], now: u32) -> u32 { pieces.settle<World>(r, mut d[0], mut list, now) }
+
+@export("rend_desk_budget")
+pub fn rend_desk_budget(mut d: [pieces.Desk], busy: u32, gap: u32, most: u32) { d[0].state.budget(busy, gap, most) }
+
+@export("rend_desk_next")
+pub fn rend_desk_next(r: [World], mut d: [pieces.Desk], now: u32, busy: u32) -> u32 { pieces.next<World>(r, mut d[0], now, busy) }
+
+@export("rend_desk_painted")
+pub fn rend_desk_painted(mut d: [pieces.Desk], ticket: u32, rows: u32, soft: u32) -> u32 { if d[0].state.painted(ticket, rows, soft != 0) { 1 } else { 0 } }
+
+@export("rend_desk_ended")
+pub fn rend_desk_ended(mut d: [pieces.Desk], worker: u32, ticket: u32, failed: u32, now: u32) { d[0].ended(worker, ticket, failed != 0, now) }
+
+@export("rend_desk_lost")
+pub fn rend_desk_lost(mut d: [pieces.Desk], cells: u32, packed: u32) { d[0].state.lost(cells, packed) }
+
+@export("rend_desk_empty")
+pub fn rend_desk_empty(d: [pieces.Desk]) -> u32 { d[0].state.empty() }
+
+@export("rend_desk_unfinished")
+pub fn rend_desk_unfinished(d: [pieces.Desk]) -> u32 { d[0].state.unfinished() }
+
+@export("rend_desk_used")
+pub fn rend_desk_used(d: [pieces.Desk]) -> u32 { d[0].state.used() }
+"#
+
+/// The painter is a program of its own, which can use packages that the game does not.
+pub fn pieces_painter(root: str, project: std.json.Value) -> Found needs { std.sys.Fs } fails { kiln.base.Invalid } {
+    let home = kiln.base.text(kiln.base.field(project, "pieces"), "painter")
+    Found { name: path_main(root, home, kiln.base.text(project, "home"))?.name.clone(), home: home.clone() }
+}
+
+/// What a player's workers paint with: a module for the "web" or a library that a "native" player or that of a device links beside
+/// its game.
+pub fn kernel_pieces(root: str, project: std.json.Value, target: str = "web") -> Kernel needs { std.sys.Fs } fails { kiln.base.Invalid } {
+    let painter = pieces_painter(root, project)?
+    let (name, home) = (painter.name.clone(), painter.home.clone())
+    let plan = source_plan(root, painter, "game", .Some(kiln.base.text(project, "home")))?
+    // The painter reads the same engine as its game, so both agree on every struct between them.
+    let files = Map.new<str, str>()
+    let members = stage_game(root, project, plan, false, mut files)?
+    let names: Vec<str> = []
+    for package in player_items(plan, "packages") { names.push(kiln.base.text(package, "name")) }
+    if !kiln.base.among(names, "rend") { fail kiln.base.Invalid { message: "$home/package.blood needs Dep { name: \"rend\" }" } }
+    if kiln.base.among(names, PIECES_TARGET) || kiln.base.among(names, "pieces") { fail kiln.base.Invalid { message: "The package names pieces and painting belong to the engine" } }
+    files.insert("$PIECES_HOME/package.blood", kiln.host.read_text("$root/$PIECES_HOME/package.blood")?)
+    for file in ["painting", "shelf"] { files.insert("$PIECES_HOME/src/$file.blood", kiln.host.read_text("$root/$PIECES_HOME/src/$file.blood")?) }
+    if target != "web" { files.insert("$PIECES_HOME/src/traps.blood", kiln.host.read_text("$root/$PIECES_HOME/src/traps.blood")?) }
+    let uses: Vec<str> = [name.clone(), "rend", "pieces"]
+    if kiln.base.truthy(kiln.base.field(kiln.base.field(project, "pieces"), "blocks")) { uses.push("kiln.codec") }
+    files.insert("painting/package.blood", player_manifest(PIECES_TARGET, uses, ", entry: \"painting.rend_painter_new\", ffi: Ffi { symbols: [\"rend_*\"] }"))
+    let blocks = kiln.base.truthy(kiln.base.field(kiln.base.field(project, "pieces"), "blocks"))
+    let tiles = pieces_tiled(project)
+    files.insert("painting/src/painting.blood", std.text.join([pieces_text(name), if tiles { PIECES_MISSES.replace("@NAME@", name) } else { "" }, if blocks { PIECES_BLOCKS.clone() } else { "" },
+        if target == "web" { "" } else { pieces_native(name, kiln.base.field(project, "pieces")) }, if tiles && target != "web" { PIECES_UNPACK.clone() } else { "" }], ""))
+    if blocks { members.push(code_beside(root, "kiln.codec", mut files)?) }
+    members.push(PIECES_HOME.clone())
+    members.push("painting")
+    let at = members[0].clone()
+    let stage = PlayerStage { files, members, at, deps: [] }
+    player_away(mut stage)
+    stage.files.insert("workspace.blood", stage_workspace(stage.members))
+    let (title, entry) = ("The painter of ${kiln.base.text(project, "title")}", "painting.rend_painter_new")
+    if target == "web" { return Kernel { home: "${kiln.base.text(project, "name")}/painter", title, files: stage.files, entry, target: target.clone(), args: [], output: "painter.wasm" } }
+    let (args, output) = kernel_beside(target, "painter")
+    Kernel { home: "${kiln.base.text(project, "name")}/painter-$target", title, files: stage.files, entry, target: target.clone(), args, output, prefix: "painter" }
+}
+
+/// The files of the project that a painter can ask for, the one with number 1 first.
+priv fn pieces_files(root: str, project: std.json.Value) -> Vec<str> {
+    [kiln.base.path_resolve(root, file) for file in kiln.base.strings(kiln.base.field(kiln.base.field(project, "pieces"), "files"))]
+}
+
+/// All of them in one file that a player maps: how many there are, where each begins and its length, and from the next multiple
+/// of 16 the files themselves.
+pub fn pieces_packed(root: str, project: std.json.Value) -> Vec<u8> needs { std.sys.Fs } fails { kiln.base.Invalid } {
+    let files = pieces_files(root, project)
+    let head = std.bytes.Bytes.new()
+    let body = std.bytes.Bytes.new()
+    head.push_u32_le(files.len().to_u32())
+    for file in files {
+        let bytes = kiln.host.read_bytes(file)?
+        while body.len() % 16 != 0 { body.push_byte(0) }
+        if body.len() + bytes.len() > 1u64 << 31 { fail kiln.base.Invalid { message: "The files of pieces.files are too large together" } }
+        head.push_u32_le(body.len().to_u32())
+        head.push_u32_le(bytes.len().to_u32())
+        body.push_bytes(bytes)
+    }
+    while head.len() % 16 != 0 { head.push_byte(0) }
+    head.push_bytes((move body).into_vec())
+    (move head).into_vec()
+}
+
+/// The painter lies in a box that the host only has a number for, inside a list so that taking it out moves next to nothing.
+priv const PIECES_TEXT: str = r#"namespace painting
+
+@export("rend_painter_new")
+pub fn rend_painter_new() -> u64 {
+    let all: Vec<@NAME@.Painter> = [@NAME@.Painter.begin()]
+    match std.hot.try_box_new<Vec<@NAME@.Painter>>(move all) { .Ok { value } => value, .Err { error: _ } => 0 }
+}
+
+@export("rend_order_size")
+pub fn rend_order_size() -> u32 { std.mem.size_of<rend.Order>().to_u32() }
+
+@export("rend_shelf_size")
+pub fn rend_shelf_size() -> u32 { std.mem.size_of<pieces.Shelf>().to_u32() }
+
+@export("rend_shelf_place")
+pub fn rend_shelf_place(mut s: [pieces.Shelf], wanted: [u32], sizes: [u32], mut room: [u8], mut table: [u32]) -> u32 { s[0].place(wanted, sizes, mut room, mut table) }
+
+@export("rend_more")
+pub fn rend_more(box: u64, orders: [rend.Order], stage: u32, table: [u32], bytes: [u8], spans: [u32], tiled: [u8], mut out: [u32]) -> u32 {
+    let .Some(all) = std.hot.try_box_take<Vec<@NAME@.Painter>>(box) else { return pieces.REFUSED_FILES }
+    let got = pieces.more<@NAME@.Painter>(mut all[0], orders[0], stage, table, bytes, spans, tiled, mut out)
+    let _ = std.hot.try_box_put<Vec<@NAME@.Painter>>(box, move all)
+    got
+}
+
+@export("rend_paint")
+pub fn rend_paint(box: u64, orders: [rend.Order], stage: u32, from: u32, to: u32, table: [u32], bytes: [u8], spans: [u32], tiled: [u8], mut out: [u32], mut beside: [u8]) -> u32 {
+    let .Some(all) = std.hot.try_box_take<Vec<@NAME@.Painter>>(box) else { return pieces.REFUSED }
+    let got = pieces.paint<@NAME@.Painter>(mut all[0], orders[0], stage, from, to, table, bytes, spans, tiled, mut out, mut beside)
+    let _ = std.hot.try_box_put<Vec<@NAME@.Painter>>(box, move all)
+    got
+}
+"#
+
+/// A program has all files in its memory, so nothing has to be fetched or moved. `places` has where each one begins and its length.
+/// Blood counts what a thread asked for and never what it gave back. All that a painter keeps was asked for since it began, so it
+/// cannot keep more than that. Working space that goes after each job counts as well. What `begin` asked for does not, as in a page,
+/// because a new painter asks for the same. After a trap it does.
+priv const PIECES_GATHER: str = r#"
+@export("rend_gather")
+pub fn rend_gather(box: u64, orders: [rend.Order], stage: u32, places: [u32], bytes: [u8], spans: [u32], tiled: [u8], mut table: [u32]) -> u32 {
+    let .Some(all) = std.hot.try_box_take<Vec<@NAME@.Painter>>(box) else { return pieces.REFUSED_FILES }
+    let got = pieces.gather<@NAME@.Painter>(mut all[0], orders[0], stage, places, bytes, spans, tiled, @FILES@, mut table)
+    let _ = std.hot.try_box_put<Vec<@NAME@.Painter>>(box, move all)
+    got
+}
+
+@export("rend_painter_drop")
+pub fn rend_painter_drop(box: u64) { let _ = std.hot.try_box_drop<Vec<@NAME@.Painter>>(box) }
+
+@export("rend_painter_heap")
+pub fn rend_painter_heap() -> u64 { std.perf.heap_bytes() }
+
+@export("rend_painter_full")
+pub fn rend_painter_full(began: u64) -> bool { std.perf.heap_bytes() - began > @STATE@ }
+
+@export("rend_painter_bar")
+pub fn rend_painter_bar(traps: [pieces.Traps], orders: [rend.Order], stage: u32) -> u32 { traps[0].bar(orders[0].asked(), stage) }
+
+@export("rend_painter_trapped")
+pub fn rend_painter_trapped(mut traps: [pieces.Traps], orders: [rend.Order], stage: u32, before: u64) -> u32 {
+    traps[0].add(orders[0].asked(), stage, std.perf.heap_bytes() - before, @LOST@)
+}
+"#
+
+priv fn pieces_native(name: str, settings: std.json.Value) -> str {
+    PIECES_GATHER.replace("@NAME@", name).replace("@FILES@", "${kiln.base.whole(settings, "filesMiB") << 20}")
+        .replace("@STATE@", "${kiln.base.whole(settings, "stateMiB") << 20}").replace("@LOST@", "${kiln.base.whole(settings, "stateMiB") << 22}")
+}
+
+/// What a server packed without saying so. It answers with the length, 0xfffffffe for more than `out` holds and 0xffffffff for
+/// damage.
+priv const PIECES_UNPACK: str = r#"
+@export("rend_unpack")
+pub fn rend_unpack(packed: [u8], mut out: [u8]) -> u32 {
+    let plain: Vec<u8> = []
+    let _ = std.compress.gzip.decompress_into(packed, out.len(), mut plain) catch { std.compress.gzip.Error.OutputTooLarge => return 0xfffffffe, _ => return 0xffffffff }
+    let _ = std.slice.copy_from(mut out, plain)
+    plain.len().to_u32()
+}
+"#
+
+/// Only tiles can be missing.
+priv const PIECES_MISSES: str = r#"
+@export("rend_misses")
+pub fn rend_misses(box: u64, orders: [rend.Order], table: [u32], bytes: [u8], spans: [u32], tiled: [u8]) -> u32 {
+    let .Some(all) = std.hot.try_box_take<Vec<@NAME@.Painter>>(box) else { return 0xffffffff }
+    let got = pieces.misses<@NAME@.Painter>(mut all[0], orders[0], table, bytes, spans, tiled)
+    let _ = std.hot.try_box_put<Vec<@NAME@.Painter>>(box, move all)
+    got
+}
+"#
+
+/// Packs what `rend_paint` just wrote, the colors in their place and what lies beside them into `packed`.
+priv const PIECES_BLOCKS: str = r#"
+@export("rend_pack")
+pub fn rend_pack(mut out: [u32], beside: [u8], mut packed: [u32], width: u32, rows: u32, color: u32, soft: u32) -> u32 {
+    if color != 0 && kiln.codec.piece_blocks(mut out, width, rows, color) == 0 || soft != 0 && kiln.codec.beside_blocks(beside, width, rows, soft, mut packed) == 0 { 0 } else { 1 }
+}
+"#
+
+priv fn pieces_text(name: str) -> str { PIECES_TEXT.replace("@NAME@", name) }

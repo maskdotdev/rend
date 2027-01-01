@@ -412,7 +412,7 @@ test "light: a damaged or unsupported picture is refused with its reason" {
     let twice = data.clone()
     twice.push_bytes(data)
     let huge = good.clone()
-    huge.push_bytes(Vec.filled(PACKET_LIMIT, 0u8))
+    huge.push_bytes(Vec.filled(kiln.build.PACKET_LIMIT, 0u8))
     let cases: [(Vec<u8>, str); 33] = [
         ([], "is not a PNG"), (light_flip(good, 0), "is not a PNG"), (huge, "is over 16 MiB"),
         (good[..8].to_vec(), "is cut short. Save it again."), (good[..good.len() - 1].to_vec(), "is cut short. Save it again."),
@@ -509,7 +509,7 @@ test "light: a game can lower each ceiling and raise none" {
         if key == "peakLimitBytes" { lower = lower.replace("\"activeLimitBytes\":10485760", "\"activeLimitBytes\":10485759") }
         assert light_told(lower, light_pair("9952", "132096")).contains("\"$key\":${most - 1}")
         assert light_told(light_set(key, "${most + 1}"), light_pair("9952", "132096")) ==
-            "m.json sets $key to ${typed_commas(most + 1)}. The light player allows at most ${typed_commas(most)} bytes."
+            "m.json sets $key to ${kiln.build.typed_commas(most + 1)}. The light player allows at most ${kiln.build.typed_commas(most)} bytes."
         for value in ["0", "-1", "1.5", "\"1024\"", "null", "true", "[1024]", "{}", "1e99"] {
             assert light_told(light_set(key, value), light_pair("9952", "132096")) == "m.json needs $key as a positive whole number of bytes"
         }

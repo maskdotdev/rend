@@ -32,7 +32,7 @@ priv fn course_module(project: std.json.Value, bytes: [u8]) -> CourseModule fail
     let m = kiln.wasm.read(bytes)?
     let machine = kiln.wasm.open(m, bytes)?
     let _ = kiln.wasm.call(m, mut machine, "__wasm_call_ctors", [])?
-    let calls = [module_export(m, COURSE_CALLS[0])?, module_export(m, COURSE_CALLS[1])?, module_export(m, COURSE_CALLS[2])?, module_export(m, COURSE_CALLS[3])?]
+    let calls = [kiln.build.module_export(m, COURSE_CALLS[0])?, kiln.build.module_export(m, COURSE_CALLS[1])?, kiln.build.module_export(m, COURSE_CALLS[2])?, kiln.build.module_export(m, COURSE_CALLS[3])?]
     CourseModule { m, machine, calls, list: kiln.base.truthy(kiln.base.field(project, "frameSpan")), plain: kiln.base.field(kiln.base.field(project, "presentation"), "outlines").as_bool() == .Some(false) }
 }
 
@@ -43,7 +43,7 @@ priv fn CourseModule.call(mut g: CourseModule, what: u32, given: [u32]) -> u32 f
     }
     if what != COURSE_DRAW || !g.list { return said.to_u32() }
     let frame = given[11].to_u64()
-    if said != 1 { fail kiln.base.Invalid { message: picture_refused(module_word(g.machine.memory, frame, 2)) } }
+    if said != 1 { fail kiln.base.Invalid { message: picture_refused(kiln.build.module_word(g.machine.memory, frame, 2)) } }
     if g.plain && picture_outlined(g.machine.memory[frame..]) {
         fail kiln.base.Invalid { message: "World.draw gave a sprite an outline. Take outlines out of presentation to show it." }
     }
@@ -124,9 +124,9 @@ priv fn course_make(project: std.json.Value, bytes: [u8], ticks: u64) -> CourseM
     let m = kiln.wasm.read(bytes)?
     let seat = runs_seat(m, bytes, project, [], true, true)?
     let said = picture_room(m, mut seat.machine, 3)?
-    let press = module_export(m, "rend_press")?
+    let press = kiln.build.module_export(m, "rend_press")?
     let policies = kiln.base.field(project, "policies").len()
-    let agent = if policies > 0 { module_export(m, "rend_agent")? } else { 0 }
+    let agent = if policies > 0 { kiln.build.module_export(m, "rend_agent")? } else { 0 }
     let numbers: Vec<u64> = [i for i in 0..policies]
     if policies > 0 { numbers.push(COURSE_STUMBLE) }
     numbers.push(COURSE_RANDOM + 1)
@@ -153,9 +153,9 @@ priv fn course_make(project: std.json.Value, bytes: [u8], ticks: u64) -> CourseM
             if over > 0 || runs_outcome(m, mut seat)? != "running" { over += 1 }
             let now = kiln.base.Press { keys: 0, x: 0, y: 0, start: 0, end: 0 }
             if (own != .Some(policy)) && runs_call(m, mut seat.machine, "rend_press", press, [policy, leg.seed.to_u64(), tick, given[0], given[1], given[2], said.at, 3])? & 0xffff_ffff != 0 {
-                now.keys = module_word(seat.machine.memory, said.at, 0).to_u32()
-                now.x = module_word(seat.machine.memory, said.at, 1).to_u32()
-                now.y = module_word(seat.machine.memory, said.at, 2).to_u32()
+                now.keys = kiln.build.module_word(seat.machine.memory, said.at, 0).to_u32()
+                now.x = kiln.build.module_word(seat.machine.memory, said.at, 1).to_u32()
+                now.y = kiln.build.module_word(seat.machine.memory, said.at, 2).to_u32()
             } else if own is .Some(one) {
                 now.keys = runs_call(m, mut seat.machine, "rend_agent", agent, [r.world.at, seat.game.span, one, r.past.at, r.past.words])?.to_u32()
             }
@@ -171,10 +171,10 @@ priv fn course_make(project: std.json.Value, bytes: [u8], ticks: u64) -> CourseM
 
 /// Adds a recording as a leg.
 priv fn course_record(mut made: CourseMade, project: std.json.Value, file: str, bytes: [u8]) fails { kiln.base.Invalid } {
-    let tape = kiln.base.tape_open(tape_format(project), kiln.base.tape_whole(tape_format(project), bytes)?)?
+    let tape = kiln.base.tape_open(kiln.build.tape_format(project), kiln.base.tape_whole(kiln.build.tape_format(project), bytes)?)?
     let leg = CourseLeg { seed: tape.seed, profile: tape.profile, version: tape.version, every: COURSE_EVERY }
     let first = kiln.base.field(project, "initial")
-    leg.opening = if tape.until > tape.first { tape.data[tape.first..tape.until].to_vec() } else { [typed_at(first, i).to_u32() for i in 0..first.len()] }
+    leg.opening = if tape.until > tape.first { tape.data[tape.first..tape.until].to_vec() } else { [kiln.build.typed_at(first, i).to_u32() for i in 0..first.len()] }
     for tick in 0..tape.length {
         let press = tape.input(tick)
         if press.end > press.start { leg.mail.push(CourseMail { tick, words: tape.data[press.start..press.end].to_vec() }) }

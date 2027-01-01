@@ -9,7 +9,7 @@ struct PieceGame { project: std.json.Value, bytes: Vec<u8>, module: kiln.wasm.Mo
 /// The museum, with some lines of its files changed, or the mosaic with the tiles of a server.
 priv fn pieces_game(root: str, changes: [(str, str, str)] = [], server: str = "", blocks: bool = false, library: str = "", side: u64 = 0) -> PieceGame needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { kiln.base.Invalid } {
     let name = if server == "" { "museum" } else { "mosaic" }
-    let project = resolve_game(root, Found { name: name.clone(), home: "tests/games/$name" }, .None, false, true)?.project.clone()
+    let project = kiln.build.resolve_game(root, kiln.build.Found { name: name.clone(), home: "tests/games/$name" }, .None, false, true)?.project.clone()
     if server != "" { project = kiln.base.with_field(project, "pieces", std.json.Value.parse(kiln.base.field(project, "pieces").encode().replace("stones/", "$server/stones/")) ?? .Null) }
     if blocks { project = kiln.base.with_field(project, "pieces", kiln.base.with_field(kiln.base.field(project, "pieces"), "blocks", .Bool { value: true })) }
     if side != 0 { project = kiln.base.with_field(project, "pieces", kiln.base.with_field(kiln.base.field(project, "pieces"), "side", std.json.Value.from_u64(side))) }
@@ -26,10 +26,10 @@ priv fn pieces_game(root: str, changes: [(str, str, str)] = [], server: str = ""
     let edits = std.json.object()
     for path in texts.keys() { edits.push(path, kiln.base.string_value(texts.lookup(path) ?? "")) }
     if changes.len() != 0 { project = kiln.base.with_field(project, "edits", edits.finish()) }
-    let url = "file://${html_build(root, project, std.json.object().finish())?}?seed=5&test"
-    let dir = player_checked(root, project, "web", "press")?
+    let url = "file://${kiln.build.html_build(root, project, std.json.object().finish())?}?seed=5&test"
+    let dir = kiln.build.player_checked(root, project, "web", "press")?
     let bytes = kiln.host.read_bytes("$dir/game.wasm")?
-    PieceGame { project: html_sized(project, dir)?, module: kiln.wasm.read(bytes)?, bytes, url }
+    PieceGame { project: kiln.build.html_sized(project, dir)?, module: kiln.wasm.read(bytes)?, bytes, url }
 }
 
 /// The hash of the world after these keys, played without a page and without a painter.
@@ -45,7 +45,7 @@ fn PieceGame.world(g: PieceGame, keys: [(u32, u64)]) -> u32 fails { kiln.base.In
 
 priv fn pieces_world(mut c: kiln.host.Chrome, tab: str) -> u32 needs { std.sys.Process } fails { kiln.base.Invalid } {
     let words = chrome_words(mut c, tab, "rendTest.snapshot()")?
-    module_fold_words(2166136261, words, 0, words.len() / 4)
+    kiln.build.module_fold_words(2166136261, words, 0, words.len() / 4)
 }
 
 /// Let the painters work without moving the game. An idle desk can start the next

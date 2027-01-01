@@ -38,8 +38,8 @@ priv fn dummy_app(dir: str, text: str, id: str, files: [(str, str)]) -> str need
     kiln.host.write_text("$bundle/Contents/Info.plist", DUMMY_PLIST.replace("ID", id))?
     for file in files { kiln.host.write_text("$bundle/Contents/Resources/${file.0}", file.1)? }
     kiln.host.write_text("$dir/build/lamp.c", DUMMY_SOURCE.replace("TEXT", text).replace("HASH", lab_shown(text)))?
-    let _ = app_run("/usr/bin/xcrun", ["clang", "-arch", "arm64", "$dir/build/lamp.c", "-o", "$bundle/Contents/MacOS/Lamp"], "/")?
-    let _ = app_run("/usr/bin/codesign", ["--force", "--sign", "-", "--timestamp=none", bundle.clone()], "/")?
+    let _ = kiln.build.app_run("/usr/bin/xcrun", ["clang", "-arch", "arm64", "$dir/build/lamp.c", "-o", "$bundle/Contents/MacOS/Lamp"], "/")?
+    let _ = kiln.build.app_run("/usr/bin/codesign", ["--force", "--sign", "-", "--timestamp=none", bundle.clone()], "/")?
     bundle
 }
 
@@ -87,7 +87,7 @@ test "trial app: a signed app installs whole, runs from its folder and rolls bac
         let _ = dummy_sign(dir, dummy_app(dir, "two", DUMMY_ID, [])?)?
         let two = lab_try(mut it, feed) { ask => dummy_try(ask) }
         assert "${lab_word(two)} ${two.reason}" == "updated 2/2 3 " && two.presented == lab_shown("two")
-        let _ = app_run("/usr/bin/codesign", ["--verify", "--strict", "--deep", two.path.clone()], "/")?
+        let _ = kiln.build.app_run("/usr/bin/codesign", ["--verify", "--strict", "--deep", two.path.clone()], "/")?
 
         {
             let ask = TrialAsk { path: two.path.clone(), sequence: 2, revision: "", contract: release_contract(release_lamp()), save: .Some(3) }
@@ -96,7 +96,7 @@ test "trial app: a signed app installs whole, runs from its folder and rolls bac
             assert !app_closed(mut p) && receipt.presented == lab_shown("two") && receipt.path == two.path && app_save(p)? == .Some(3)
             kiln.host.write_text("${p.dir}/receipt.json", "{\"save\":4}")?
             assert app_save(p)? == .Some(4)
-            let _ = app_run("/bin/kill", ["-9", "${p.child.pid()}"], "/")?
+            let _ = kiln.build.app_run("/bin/kill", ["-9", "${p.child.pid()}"], "/")?
             assert app_ended(mut p, kiln.host.SERVE_SECOND).is_some() && app_closed(mut p) && app_save(p)? == .Some(4)
         }
 
@@ -163,7 +163,7 @@ test "trial app: a new pack leaves the rest alone, and a damaged file comes from
         assert "${lab_word(done)} ${done.reason}" == "updated 2/2 7 " && kiln.host.read_text("${done.path}/Contents/Resources/game.rpk")? == "second"
 
         let held = "${done.path}/Contents/Resources/Game.icns"
-        let _ = app_run("/bin/chmod", ["644", held.clone()], "/")?
+        let _ = kiln.build.app_run("/bin/chmod", ["644", held.clone()], "/")?
         kiln.host.write_text(held, "ICON")?
         let _ = dummy_sign(dir, dummy_app(dir, "one", DUMMY_ID, [("game.rpk", "third"), ("Game.icns", "icon")])?)?
         let _ = kiln.host.rename("$dir/icon", icon)?

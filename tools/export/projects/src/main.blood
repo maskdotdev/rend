@@ -3,16 +3,16 @@ namespace projects
 priv const USAGE: str = "Usage: ./rend games [--json]\n       ./rend games GAME --json"
 
 priv fn games(root: str, cwd: str, args: [str]) -> str needs { std.sys.Fs } fails { kiln.base.Invalid } {
-    if args.len() == 0 { return catalog(root, false, false)? }
+    if args.len() == 0 { return kiln.build.catalog(root, false, false)? }
     if args.len() == 1 {
         if args[0] == "--help" || args[0] == "-h" { return USAGE }
-        if args[0] == "--json" { return catalog(root, false, true)? }
+        if args[0] == "--json" { return kiln.build.catalog(root, false, true)? }
     }
     if args.len() == 2 && (args[0] == "--json" || args[1] == "--json") {
         let asked = if args[0] == "--json" { args[1].clone() } else { args[0].clone() }
         if !asked.starts_with("-") {
-            let found = find_game(root, cwd, asked)?
-            return report(root, found, resolve_game(root, found, .None, false, false)?)?.encode()
+            let found = kiln.build.find_game(root, cwd, asked)?
+            return kiln.build.catalog_entry(root, found, kiln.build.resolve_game(root, found, .None, false, false)?)?.encode()
         }
     }
     fail kiln.base.Invalid { message: USAGE }
@@ -34,77 +34,77 @@ priv fn dispatch(args: [str]) -> str needs { std.sys.Fs, std.sys.Stdio, std.sys.
         let usage = "Usage: ./rend render GAME [--stream] < packets.bin > frames.rgba\nRead up to 64 whole sprite or stage frames, in little-endian words. With --stream prefix each batch with its one-byte frame count."
         if args.len() != 4 && !(args.len() == 5 && args[4] == "--stream") { fail kiln.base.Invalid { message: usage } }
         if args[3] == "--help" || args[3] == "-h" { return usage }
-        let found = find_game(root, cwd, args[3])?
-        let game = resolve_game(root, found, renderer_for(root, found), false, true)?.project
-        if !single_packets(game) || !single_draws(game) { fail kiln.base.Invalid { message: "Native frame input needs a sprite or stage presentation with optional PNG textures" } }
+        let found = kiln.build.find_game(root, cwd, args[3])?
+        let game = kiln.build.resolve_game(root, found, kiln.build.renderer_for(root, found), false, true)?.project
+        if !kiln.build.single_packets(game) || !kiln.build.single_draws(game) { fail kiln.base.Invalid { message: "Native frame input needs a sprite or stage presentation with optional PNG textures" } }
         let compiler = std.os.env("REND_BLOOD") ?? fail kiln.base.Invalid { message: "Use ./rend to select the compiler" }
-        return build_worker(root, kiln.base.with_field(game, "measure", .Bool { value: true }), compiler, true)?
+        return kiln.build.build_worker(root, kiln.base.with_field(game, "measure", .Bool { value: true }), compiler, true)?
     }
-    if op == "test" { return test_workspace(root, cwd, args[3..])? }
-    if op == "art" { return art_command(root, args[3..])? }
-    if op == "pack" { return packet_command(root, cwd, args[3..])? }
-    if op == "plate" { return plate_command(cwd, args[3..])? }
+    if op == "test" { return kiln.build.test_workspace(root, cwd, args[3..])? }
+    if op == "art" { return kiln.build.art_command(root, args[3..])? }
+    if op == "pack" { return kiln.build.packet_command(root, cwd, args[3..])? }
+    if op == "plate" { return kiln.build.plate_command(cwd, args[3..])? }
     if op == "games" { return games(root, cwd, args[3..])? }
-    if op == "select" { return selection(root, cwd, args[3..])? }
-    if op == "staged" && args.len() == 4 { return stage_answer(root, player_settings()?, args[3])? }
-    if op == "catalog" { return catalog(root, true, true)? }
+    if op == "select" { return kiln.build.chosen_renderer(root, cwd, args[3..])? }
+    if op == "staged" && args.len() == 4 { return kiln.build.stage_answer(root, kiln.build.player_settings()?, args[3])? }
+    if op == "catalog" { return kiln.build.catalog(root, true, true)? }
     // The launcher and the hosts in JavaScript send the text of a failure and print what comes back.
     if (op == "diagnose" || op == "diagnose-sources") && args.len() == 5 {
         let input = std.sys.Stdio.read_all_bytes(16 * 1024 * 1024) ?? fail kiln.base.Invalid { message: "Cannot read the failure" }
         let text = std.text.from_utf8_lossy(input.view_of())
         if op == "diagnose-sources" {
-            let own = diagnose_sources(root, Found { name: args[3].clone(), home: args[4].clone() }, text)
+            let own = kiln.build.diagnose_sources(root, kiln.build.Found { name: args[3].clone(), home: args[4].clone() }, text)
             return if own.ends_with("\n") { own[0..own.len() - 1].clone() } else { own } // The end of a line is added again.
         }
-        let found = diagnose(root, cwd, args[3], args[4], text)
-        return "{\"report\":${diagnose_json(found)},\"text\":${kiln.base.string_value(diagnose_text(found)).encode()}}"
+        let found = kiln.build.diagnose(root, cwd, args[3], args[4], text)
+        return "{\"report\":${kiln.build.diagnose_json(found)},\"text\":${kiln.base.string_value(kiln.build.diagnose_text(found)).encode()}}"
     }
     if op == "player-build" && args.len() == 5 {
-        return player_checked(root, player_settings()?, args[3], args[4])?
+        return kiln.build.player_checked(root, kiln.build.player_settings()?, args[3], args[4])?
     }
     if op == "player-compile" && args.len() == 7 {
-        let job = player_job(root, player_settings()?, args[3], args[4])
-        player_compile(job, player_files(job)?, player_tools(root, job.target)?, kiln.base.path_resolve(args[1], args[5]), kiln.base.path_resolve(args[1], args[6]))?
+        let job = kiln.build.player_job(root, kiln.build.player_settings()?, args[3], args[4])
+        kiln.build.player_compile(job, kiln.build.player_files(job)?, kiln.build.player_tools(root, job.target)?, kiln.base.path_resolve(args[1], args[5]), kiln.base.path_resolve(args[1], args[6]))?
         return ""
     }
-    if op == "page-build" && args.len() == 3 { return html_command(root)? }
+    if op == "page-build" && args.len() == 3 { return kiln.build.html_command(root)? }
     if kiln.base.among(["page-export", "page-check"], op) { return export_request(root, cwd, op, args[3..])? }
     if op == "cartridge-page" { return cart_request(root, cwd, args[3..])? }
-    if op == "light-budget" && args.len() == 4 { return light_budget(kiln.base.path_resolve(root, args[3]), player_settings()?)?.encode() }
+    if op == "light-budget" && args.len() == 4 { return light_budget(kiln.base.path_resolve(root, args[3]), kiln.build.player_settings()?)?.encode() }
     if op == "share-page" && args.len() == 5 { return share_page(root, args[3], args[4])? }
     if op == "dev-build" && args.len() == 8 { return dev_build(root, args[3], args[4], args[5], args[6], args[7])? }
     if op == "h3" && args.len() == 3 { return hall_h3(root)? }
     if op == "quic" && args.len() == 3 { return room_quic(root)? }
     if op == "match" && args.len() == 4 { return room_lab_built(root, room_game_in(root, args[3], args[3])?)? }
-    if op == "content" && args.len() == 3 { return content_digest(root, player_settings()?)? }
+    if op == "content" && args.len() == 3 { return kiln.build.content_digest(root, kiln.build.player_settings()?)? }
     if op == "computer" && args.len() == 3 { return kiln.host.computer_here().encode() }
     if op == "revision" && args.len() == 3 { return kiln.host.computer_revision(root).encode() }
-    if op == "page-tape" && args.len() == 3 { return html_tape(player_settings()?, kiln.host.read_text(kiln.base.path_join(root, HTML_TAPE))?)? }
-    if op == "session-header" && args.len() == 3 { return portable_headed(args[0], player_settings()?)? }
-    if op == "app-header" && args.len() == 3 { return app_header(player_settings()?)? }
-    if op == "page-pictures" && args.len() == 3 { return html_picture_paths(root, player_settings()?)?.encode() }
-    if op == "art-build" && args.len() == 3 { return art_build(root, player_settings()?)? }
-    if op == "draw-frame" && args.len() >= 5 && args.len() % 2 == 1 { return frame_command(root, cwd, player_settings()?, args[3..])? }
-    if op == "art-icon" && args.len() == 3 { return art_icon(root, player_settings()?)? }
+    if op == "page-tape" && args.len() == 3 { return kiln.build.html_tape(kiln.build.player_settings()?, kiln.host.read_text(kiln.base.path_join(root, kiln.build.HTML_TAPE))?)? }
+    if op == "session-header" && args.len() == 3 { return portable_headed(args[0], kiln.build.player_settings()?)? }
+    if op == "app-header" && args.len() == 3 { return kiln.build.app_header(kiln.build.player_settings()?)? }
+    if op == "page-pictures" && args.len() == 3 { return kiln.build.html_picture_paths(root, kiln.build.player_settings()?)?.encode() }
+    if op == "art-build" && args.len() == 3 { return kiln.build.art_build(root, kiln.build.player_settings()?)? }
+    if op == "draw-frame" && args.len() >= 5 && args.len() % 2 == 1 { return frame_command(root, cwd, kiln.build.player_settings()?, args[3..])? }
+    if op == "art-icon" && args.len() == 3 { return kiln.build.art_icon(root, kiln.build.player_settings()?)? }
     if op == "app-build" && args.len() == 3 {
-        let asked = player_settings()?
-        return app_build(root, kiln.base.field(asked, "project"), kiln.base.field(asked, "options"))?
+        let asked = kiln.build.player_settings()?
+        return kiln.build.app_build(root, kiln.base.field(asked, "project"), kiln.base.field(asked, "options"))?
     }
-    if op == "metal-shaders" && args.len() == 3 { return kiln.shade.metal_request(player_settings()?)? }
-    if op == "metal-library" && args.len() == 4 { return app_quads_request(root, kiln.base.path_resolve(args[1], args[3]), player_settings()?)? }
-    if op == "art-kernel" && args.len() == 5 { return kernel_command(root, args[3..])? }
+    if op == "metal-shaders" && args.len() == 3 { return kiln.shade.metal_request(kiln.build.player_settings()?)? }
+    if op == "metal-library" && args.len() == 4 { return kiln.build.app_quads_request(root, kiln.base.path_resolve(args[1], args[3]), kiln.build.player_settings()?)? }
+    if op == "art-kernel" && args.len() == 5 { return kiln.build.kernel_command(root, args[3..])? }
     let settings = (op == "settings" || op == "presentation") && args.len() == 6
     if settings || (op == "targets" && args.len() == 4) {
         let input = std.sys.Stdio.read_all_bytes(16 * 1024 * 1024) ?? fail kiln.base.Invalid { message: "Cannot read project settings" }
         let raw = std.json.Value.parse_bytes(input.view_of()) ?? fail kiln.base.Invalid { message: "Invalid project JSON" }
-        if op == "targets" { return targets(raw, args[3] == "portable" || args[3] == "sdl").encode() }
+        if op == "targets" { return kiln.build.catalog_targets(raw, args[3] == "portable" || args[3] == "sdl").encode() }
         let project = kiln.base.canonical(raw)
         let home = kiln.base.path_relative(root, args[4])
-        if op == "presentation" { return presentations(project, args[3], Location { root, home }, args[5])?.selected.encode() }
-        return normalized(project, args[3], Location { root, home }, args[5])?.project.encode()
+        if op == "presentation" { return kiln.build.presentations(project, args[3], kiln.build.Location { root, home }, args[5])?.selected.encode() }
+        return kiln.build.resolve_settings(project, args[3], kiln.build.Location { root, home }, args[5])?.project.encode()
     }
     if args.len() < 4 { fail kiln.base.Invalid { message: USAGE } }
-    let found = find_game(root, cwd, args[3])?
+    let found = kiln.build.find_game(root, cwd, args[3])?
     if op == "find" {
         let out = std.json.object()
         out.push("name", kiln.base.string_value(found.name))
@@ -112,8 +112,8 @@ priv fn dispatch(args: [str]) -> str needs { std.sys.Fs, std.sys.Stdio, std.sys.
         return out.finish().encode()
     }
     if op != "game" && op != "project" { fail kiln.base.Invalid { message: USAGE } }
-    let override: Option<str> = if args.len() == 5 { .Some(args[4].clone()) } else { renderer_for(root, found) }
-    resolve_game(root, found, override, op == "project", true)?.project.encode()
+    let override: Option<str> = if args.len() == 5 { .Some(args[4].clone()) } else { kiln.build.renderer_for(root, found) }
+    kiln.build.resolve_game(root, found, override, op == "project", true)?.project.encode()
 }
 
 priv fn run(args: [str]) -> u8
@@ -132,13 +132,13 @@ priv fn run(args: [str]) -> u8
         }
         if args.len() == 5 && args[2] == "module-play" {
             let input = std.sys.Stdio.read_all_bytes(64 << 20)?
-            let text = module_replay(input, kiln.base.loose_number(args[3]), kiln.base.loose_number(args[4]))?
+            let text = kiln.build.module_replay(input, kiln.base.loose_number(args[3]), kiln.base.loose_number(args[4]))?
             std.sys.Stdio.write_out(text)?
             return 0
         }
         if args.len() > 3 && args[2] == "page-convert" {
             let input = std.sys.Stdio.read_all_bytes(32 << 20)?
-            std.sys.Stdio.write_out(pages_convert(args[0], args[3..], input)?)?
+            std.sys.Stdio.write_out(kiln.build.pages_convert(args[0], args[3..], input)?)?
             return 0
         }
         if args.len() == 3 && args[2] == "portable-art" {
@@ -159,7 +159,7 @@ priv fn run(args: [str]) -> u8
             return 0
         }
         if args.len() == 3 && args[2] == "pack-packets" {
-            std.sys.Stdio.write_out(packet_pack(args[0], player_settings()?, [], "")?)?
+            std.sys.Stdio.write_out(kiln.build.packet_pack(args[0], kiln.build.player_settings()?, [], "")?)?
             return 0
         }
         if args.len() >= 3 && args[2] == "room" {
@@ -175,7 +175,7 @@ priv fn run(args: [str]) -> u8
         }
         if args.len() >= 3 && kiln.base.among(["new", "check", "tune", "proof", "fork", "replay", "inspect"], args[2]) {
             let result = if args[2] == "new" { starter(args[0], args[1], args[3..])? }
-                else if kiln.base.among(["fork", "replay", "inspect"], args[2]) { recording_command(args[0], args[1], args[2], diagnose_args(args)[3..])? }
+                else if kiln.base.among(["fork", "replay", "inspect"], args[2]) { recording_command(args[0], args[1], args[2], kiln.build.diagnose_args(args)[3..])? }
                 else if args[2] == "proof" { proof_command(args[0], args[1], args[3..])? }
                 else { assessment_command(args[0], args[1], args[2], args[3..])? }
             std.sys.Stdio.write_out("${result.0}${if result.0.ends_with("\n") { "" } else { "\n" }}")?
@@ -199,21 +199,21 @@ priv fn run(args: [str]) -> u8
             std.sys.Stdio.write_out("${live_line(args[0], args[1], args[3..])?}\n")?
             return 0
         }
-        let text = dispatch(diagnose_args(args))?
+        let text = dispatch(kiln.build.diagnose_args(args))?
         std.sys.Stdio.write_out("${text}\n")?
         0
     } catch {
         kiln.base.Invalid { message } => {
-            if args.len() < 3 || !kiln.base.among(DIAGNOSE_COMMANDS, args[2]) {
+            if args.len() < 3 || !kiln.base.among(kiln.build.DIAGNOSE_COMMANDS, args[2]) {
                 std.sys.Stdio.eprintln(message)
                 return 1
             }
-            let asked = if args[2] == "dev" || args[2] == "live" { preview_asked(args[2], args[3..]) } else { diagnose_asked(args[3..]) }
-            let found = diagnose(args[0], args[1], args[2], asked, message)
-            if kiln.base.among(args, "--json") { std.sys.Stdio.write_out("${diagnose_json(found)}\n") ?? return 2 }
-            std.sys.Stdio.eprintln("rend: ${diagnose_text(found)}")
+            let asked = if args[2] == "dev" || args[2] == "live" { preview_asked(args[2], args[3..]) } else { kiln.build.diagnose_asked(args[3..]) }
+            let found = kiln.build.diagnose(args[0], args[1], args[2], asked, message)
+            if kiln.base.among(args, "--json") { std.sys.Stdio.write_out("${kiln.build.diagnose_json(found)}\n") ?? return 2 }
+            std.sys.Stdio.eprintln("rend: ${kiln.build.diagnose_text(found)}")
             1
         },
-        std.sys.IoError { kind, path } => path_stopped(kind, path),
+        std.sys.IoError { kind, path } => kiln.build.path_stopped(kind, path),
     }
 }

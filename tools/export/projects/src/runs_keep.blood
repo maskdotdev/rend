@@ -66,7 +66,7 @@ priv fn runs_part(visit: str, from: u64, to: u64) -> i64 { (std.num.parse_u64(vi
 priv fn runs_sent(what: str) -> kiln.base.Invalid { kiln.base.Invalid { message: "The page sent $what" } }
 
 priv fn runs_count(value: std.json.Value, max: u64, what: str) -> u64 fails { kiln.base.Invalid } {
-    let n = core_integer(value) ?? fail runs_sent("no $what")
+    let n = kiln.build.core_integer(value) ?? fail runs_sent("no $what")
     if n > max { fail runs_sent("no $what") }
     n
 }
@@ -83,7 +83,7 @@ priv fn runs_text(value: std.json.Value, max: u64, what: str) -> str fails { kil
 priv fn runs_word(value: std.json.Value, key: str) -> str { kiln.base.field(value, key).as_str() ?? "" }
 
 /// How long the text of a recording can be.
-priv fn runs_letters(project: std.json.Value) -> u64 { 4 * ((tape_room(project, false) + 2) / 3) }
+priv fn runs_letters(project: std.json.Value) -> u64 { 4 * ((kiln.build.tape_room(project, false) + 2) / 3) }
 
 /// Checks what a page sent. Returns the note and the bytes of its recording.
 priv fn runs_check(project: std.json.Value, sent: std.json.Value) -> (RunNote, Vec<u8>) fails { kiln.base.Invalid } {
@@ -100,7 +100,7 @@ priv fn runs_check(project: std.json.Value, sent: std.json.Value) -> (RunNote, V
     let bytes = std.enc.base64_decode_vec(std.bytes.of_str(text), .Standard) ?? fail runs_sent("no recording")
     // The page of a playtest records in one piece, so nobody can send a file that takes long to search.
     if kiln.base.tape_pieced(bytes) { fail runs_sent("no recording") }
-    let inputs = kiln.base.tape_open(tape_format(project), bytes)?.length.to_u64()
+    let inputs = kiln.base.tape_open(kiln.build.tape_format(project), bytes)?.length.to_u64()
     let run = runs_count(kiln.base.field(sent, "run"), RUNS_MOST, "run")?
     let copy = runs_count(kiln.base.field(sent, "copy"), 1000000000, "copy")?
     let began = runs_count(kiln.base.field(sent, "began"), 30 * RUNS_DAY, "beginning")?
@@ -128,7 +128,7 @@ priv fn runs_check(project: std.json.Value, sent: std.json.Value) -> (RunNote, V
 priv fn runs_keep(project: std.json.Value, sent: std.json.Value, to: str) -> Option<RunNote> needs { std.sys.Fs } fails { kiln.base.Invalid } {
     let (note, bytes) = runs_check(project, sent)?
     let file = "$to/${note.visit}-${note.run}"
-    if build_kept_text("$file.json")? is .Some(old) {
+    if kiln.build.build_kept_text("$file.json")? is .Some(old) {
         let known = std.json.Value.parse(old) ?? fail kiln.base.Invalid { message: "Cannot read $file.json" }
         if kiln.base.whole(known, "copy") >= note.copy { return .None }
     }
@@ -149,7 +149,7 @@ priv fn runs_encode(project: std.json.Value, note: RunNote) -> str {
     out.push("run", std.json.Value.from_u64(note.run))
     out.push("copy", std.json.Value.from_u64(note.copy))
     out.push("rules", kiln.base.string_value(note.rules))
-    out.push("metrics", core_list(note.metrics))
+    out.push("metrics", kiln.build.core_list(note.metrics))
     out.push("player", kiln.base.string_value(note.player))
     out.push("inputs", std.json.Value.from_u64(note.inputs))
     out.push("over", .Bool { value: note.over })
@@ -196,7 +196,7 @@ priv fn runs_notes(project: std.json.Value, from: str) -> Vec<RunNote> needs { s
 
 priv fn runs_note(raw: std.json.Value, file: str) -> RunNote {
     let marks: Vec<RunMark> = []
-    for one in player_items(raw, "marks") {
+    for one in kiln.build.player_items(raw, "marks") {
         marks.push(RunMark { at: kiln.base.whole(one, "at"), says: kiln.base.text(one, "says"), practice: kiln.base.flag(one, "practice"), text: runs_maybe(one, "text") })
     }
     let screen = kiln.base.field(raw, "screen")

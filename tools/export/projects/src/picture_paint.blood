@@ -41,7 +41,7 @@ priv fn picture_message(kind: u32, words: u64, rest: [u64]) -> Vec<u8> {
 
 /// Whether machine code should play this recording. Messages and every other way of drawing go through the module.
 priv fn picture_heavy(project: std.json.Value, tape: kiln.base.Recording, pictures: u64) -> bool {
-    kiln.base.text(project, "renderer") == "pixels" && !kiln.base.flag(project, "typed") && core_empty(kiln.base.field(project, "messages")) &&
+    kiln.base.text(project, "renderer") == "pixels" && !kiln.base.flag(project, "typed") && kiln.build.core_empty(kiln.base.field(project, "messages")) &&
         kiln.base.whole(project, "words") * tape.length.to_u64() + kiln.base.whole(project, "width") * kiln.base.whole(project, "height") * pictures >= PAINT_SLOW
 }
 
@@ -50,7 +50,7 @@ priv fn picture_heavy(project: std.json.Value, tape: kiln.base.Recording, pictur
 priv fn picture_native(root: str, project: std.json.Value, art: [u8], tape: kiln.base.Recording, moments: [u64], pace: PicturePace, xs: [u64], ys: [u64],
     take: |move PictureShot| -> () from { take } fails E) -> PictureEnd
     needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { kiln.base.Invalid, E } {
-    let host = kiln.host.talk(root, kernel_built(root, kernel_view(root, project)?)?, [], "The view")?
+    let host = kiln.host.talk(root, kiln.build.kernel_built(root, kiln.build.kernel_view(root, project)?)?, [], "The view")?
     errdefer picture_stop(move host)
     let end = picture_watch(mut host, project, art, tape, moments, pace, xs, ys, take)?
     kiln.host.talk_end(move host)
@@ -86,7 +86,7 @@ priv fn picture_watch(mut host: kiln.host.Talk, project: std.json.Value, art: [u
     host.child.close_stdin()
     loop {
         let head = host.take(4 * (6 + names))?
-        let at: Vec<u64> = [module_word(head, 0, i) for i in 0..6 + names]
+        let at: Vec<u64> = [kiln.build.module_word(head, 0, i) for i in 0..6 + names]
         let metrics: Vec<u32> = [at[6 + i].to_u32() for i in 0..names]
         let outcome = ["running", "win", "loss"][std.num.min(at[5], 2)].clone()
         if at[0] != 1 {
@@ -127,7 +127,7 @@ pub struct Easel {
 priv struct EaselAsk { width: u64, height: u64, x: u64, y: u64, w: u64, h: u64, used: u64 }
 
 priv fn easel_new(root: str, project: std.json.Value, view: Option<PicturePiece>) -> Easel {
-    Easel { root: root.clone(), project: project.clone(), view, quads: single_quads(project), shown: !core_empty(kiln.base.field(project, "presentation")) }
+    Easel { root: root.clone(), project: project.clone(), view, quads: kiln.build.single_quads(project), shown: !kiln.build.core_empty(kiln.base.field(project, "presentation")) }
 }
 
 /// One whose pictures have only the pixels where these columns and rows of the stage meet, row by row.
@@ -204,7 +204,7 @@ priv fn easel_develop(mut e: Easel, move frames: Vec<Vec<u8>>) -> Vec<Vec<u8>>
             e.fresh(frames[i])?
         }
         let used = asks[i].used
-        if e.quads && module_word(frames[i], 0, 39) != 0 {
+        if e.quads && kiln.build.module_word(frames[i], 0, 39) != 0 {
             if e.crowded(frames[i], used)? {
                 e.answers(asks[asked..i], mut out)?
                 asked = i
@@ -235,10 +235,10 @@ priv fn Easel.ask(e: Easel, frame: [u8], width: u64, height: u64) -> EaselAsk fa
     // Check all lists before changing any pictures. Orders can follow the list, so only its count tells where to stop.
     let used = frame.len()
     if e.quads {
-        if used < 160 || module_word(frame, 0, 0) != 5 || module_word(frame, 0, 36) == 0 || module_word(frame, 0, 37) == 0 {
+        if used < 160 || kiln.build.module_word(frame, 0, 0) != 5 || kiln.build.module_word(frame, 0, 36) == 0 || kiln.build.module_word(frame, 0, 37) == 0 {
             fail kiln.base.Invalid { message: "Incomplete quad list" }
         }
-        let words = module_used(frame, ModulePart { at: 0, words: used / 4 })
+        let words = kiln.build.module_used(frame, kiln.build.ModulePart { at: 0, words: used / 4 })
         if words > used / 4 { fail kiln.base.Invalid { message: "Incomplete quad list" } }
         used = 4 * words
     }
@@ -248,8 +248,8 @@ priv fn Easel.ask(e: Easel, frame: [u8], width: u64, height: u64) -> EaselAsk fa
         return EaselAsk { width, height, x: v.x, y: v.y, w: v.w, h: v.h, used }
     }
     // The stage of a game that follows the screen has the size that the list says.
-    let across = module_word(frame, 0, 36)
-    let down = module_word(frame, 0, 37)
+    let across = kiln.build.module_word(frame, 0, 36)
+    let down = kiln.build.module_word(frame, 0, 37)
     picture_holds(v, across, down, PAINT_DRAWN)?
     EaselAsk { width: across * v.zoom, height: down * v.zoom, x: v.x * v.zoom, y: v.y * v.zoom, w: v.w * v.zoom, h: v.h * v.zoom, used }
 }
@@ -267,8 +267,8 @@ priv fn Easel.answers(mut e: Easel, asks: [EaselAsk], mut out: Vec<Vec<u8>>) nee
 
 priv fn Easel.answer(mut e: Easel, size: u64) -> Vec<u8> needs { std.sys.Process } fails { kiln.base.Invalid } {
     let head = e.hosts[0].take(8)?
-    let fine = module_word(head, 0, 0) == 1
-    let length = module_word(head, 0, 1)
+    let fine = kiln.build.module_word(head, 0, 0) == 1
+    let length = kiln.build.module_word(head, 0, 1)
     let bytes = e.hosts[0].take(length)?.to_vec()
     if !fine { fail kiln.base.Invalid { message: std.text.from_utf8_lossy(bytes).clone() } }
     if length != size { fail kiln.base.Invalid { message: "The renderer produced the wrong picture size" } }
@@ -278,11 +278,11 @@ priv fn Easel.answer(mut e: Easel, size: u64) -> Vec<u8> needs { std.sys.Process
 /// Starts the painter and gives it the pictures of the game.
 pub fn Easel.open(mut e: Easel) needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { kiln.base.Invalid } {
     // Whatever is wrong with the files of a game shows here.
-    let block = packet_prefix(kiln.host.read_bytes(art_build(e.root, e.project)?)?)?
-    let painter = kernel_painter(e.root, e.project, block)?
-    e.hosts.push_linear(move kiln.host.talk(e.root, kernel_built(e.root, painter)?, [], "The painter")?)
+    let block = kiln.build.packet_prefix(kiln.host.read_bytes(kiln.build.art_build(e.root, e.project)?)?)?
+    let painter = kiln.build.kernel_painter(e.root, e.project, block)?
+    e.hosts.push_linear(move kiln.host.talk(e.root, kiln.build.kernel_built(e.root, painter)?, [], "The painter")?)
     e.pages(block)?
-    if library_of(e.project) { e.library.push(library_desk(e.root, e.project)?) }
+    if kiln.build.library_of(e.project) { e.library.push(library_desk(e.root, e.project)?) }
     if e.xs.is_empty() { return }
     let marks: Vec<u32> = [x.to_u32() for x in e.xs]
     for y in e.ys { marks.push(y.to_u32()) }
@@ -291,10 +291,10 @@ pub fn Easel.open(mut e: Easel) needs { std.sys.Fs, std.sys.Env, std.sys.Process
 }
 
 priv fn Easel.pages(mut e: Easel, block: [u8]) needs { std.sys.Process } fails { kiln.base.Invalid } {
-    let at = pages_atlas(block)?
-    let pages = pages_list(block[at.from..at.to])?
+    let at = kiln.build.pages_atlas(block)?
+    let pages = kiln.build.pages_list(block[at.from..at.to])?
     for i in 0..pages.len() { e.texture(PAINT_PAGE, i, kiln.art.atlas_page(pages[i])?)? }
-    let repeats = packet_repeats(block[at.to..at.end])?
+    let repeats = kiln.build.packet_repeats(block[at.to..at.end])?
     for i in 0..repeats.images.len() {
         let colors = kiln.art.atlas_page(repeats.images[i])?
         e.say(picture_message(PAINT_REPEAT, colors.pixels.len(), [i, colors.width]))?
@@ -323,16 +323,16 @@ priv fn Easel.background(mut e: Easel, index: u64) needs { std.sys.Process } fai
 
 /// Whether a list needs other pictures than the painter has.
 priv fn Easel.stale(e: Easel, list: [u8]) -> bool {
-    let wall = module_word(list, 0, 17) & 0xffff
+    let wall = kiln.build.module_word(list, 0, 17) & 0xffff
     if wall < e.backs.len() && !e.backs[wall].is_empty() { return true }
-    for i in 0..e.files.len() { if e.files[i] != module_word(list, 0, 18 + e.first + i) { return true } }
+    for i in 0..e.files.len() { if e.files[i] != kiln.build.module_word(list, 0, 18 + e.first + i) { return true } }
     false
 }
 
 priv fn Easel.fresh(mut e: Easel, list: [u8]) needs { std.sys.Fs, std.sys.Process } fails { kiln.base.Invalid } {
-    e.background(module_word(list, 0, 17) & 0xffff)?
+    e.background(kiln.build.module_word(list, 0, 17) & 0xffff)?
     for i in 0..e.files.len() {
-        let id = module_word(list, 0, 18 + e.first + i)
+        let id = kiln.build.module_word(list, 0, 18 + e.first + i)
         if e.files[i] == id { continue }
         e.files[i] = id
         if id == 0 { e.say(picture_message(PAINT_PAGE, 0, [e.first + i]))?; continue }

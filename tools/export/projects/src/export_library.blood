@@ -3,7 +3,7 @@
 namespace projects
 
 /// What a page says about its library, in the order of its table. The `file` of a picture is its path beside the page.
-priv struct ExportLibrary { pictures: Vec<LibraryPicture>, colors: Vec<u32> }
+priv struct ExportLibrary { pictures: Vec<kiln.build.LibraryPicture>, colors: Vec<u32> }
 
 /// The settings that a page hands to its player. `from` and `to` enclose those of the library in the program.
 priv struct ExportSettings { all: std.json.Value, from: u64, to: u64 }
@@ -38,7 +38,7 @@ priv fn ExportLiteral.string(mut r: ExportLiteral) -> str fails { kiln.base.Inva
 priv fn ExportLiteral.name(mut r: ExportLiteral) -> str fails { kiln.base.Invalid } {
     if r.at < r.text.len() && r.text.byte(r.at) == 34 { return r.string()? }
     let from = r.at
-    while r.at < r.text.len() && export_word(r.text.byte(r.at)) { r.at += 1 }
+    while r.at < r.text.len() && kiln.build.html_word(r.text.byte(r.at)) { r.at += 1 }
     if r.at == from { fail export_unread() }
     r.text[from..r.at].clone()
 }
@@ -89,8 +89,8 @@ priv fn ExportLiteral.value(mut r: ExportLiteral, depth: u64) -> std.json.Value 
 /// They begin with the name and the title of the game, so no text of a game can pass for them.
 priv fn export_settings(program: str, project: std.json.Value) -> ExportSettings fails { kiln.base.Invalid } {
     let start = "={name:${kiln.base.field(project, "name").encode()},title:${kiln.base.field(project, "title").encode()},"
-    if export_count(program, start) != 1 { fail export_unread() }
-    export_settings_at(program, export_find(program, start, 0) + 1)?
+    if kiln.build.html_count(program, start) != 1 { fail export_unread() }
+    export_settings_at(program, kiln.build.html_find(program, start, 0) + 1)?
 }
 
 priv fn export_settings_at(program: str, start: u64) -> ExportSettings fails { kiln.base.Invalid } {
@@ -111,11 +111,11 @@ priv fn export_library(project: std.json.Value, settings: std.json.Value) -> Exp
     let strips = if kiln.base.has(library, "strips") { kiln.base.field(library, "strips") } else { kiln.base.field(kiln.base.field(settings, "pictures"), "strips") }
     let packed = kiln.base.unbase64(strips.as_str() ?? "") ?? []
     export_need(!packed.is_empty(), "the page has no decoder for its library")?
-    export_need(export_inflate(packed, EXPORT_MODULE)?.used == packed.len(), "unexpected data after the decoder of the library")?
+    export_need(kiln.build.html_inflate(packed, EXPORT_MODULE)?.used == packed.len(), "unexpected data after the decoder of the library")?
 
     let table = kiln.base.unbase64(kiln.base.field(library, "table").as_str() ?? "") ?? fail kiln.base.Invalid { message: "the table of the library is damaged" }
     let count = table.len() / 12
-    export_need(count > 0 && count <= LIBRARY_MOST && table.len() % 12 == 0, "the table of the library is damaged")?
+    export_need(count > 0 && count <= kiln.build.LIBRARY_MOST && table.len() % 12 == 0, "the table of the library is damaged")?
     let paths = kiln.base.field(library, "paths")
     export_need(paths.is_array() && paths.len() == count, "the library has $count pictures and another number of paths")?
     let out = ExportLibrary { pictures: [], colors: [] }
@@ -128,13 +128,13 @@ priv fn export_library(project: std.json.Value, settings: std.json.Value) -> Exp
         let size = kiln.base.u32_at(table, 12 * i + 4)
         let width = size & 65535
         let height = size >> 16
-        export_need(width > 0 && height > 0 && width <= LIBRARY_SIDE && height <= LIBRARY_SIDE, "picture $id of the library has invalid sides")?
+        export_need(width > 0 && height > 0 && width <= kiln.build.LIBRARY_SIDE && height <= kiln.build.LIBRARY_SIDE, "picture $id of the library has invalid sides")?
         let file = kiln.base.item(paths, i).as_str() ?? ""
         export_need(export_asked(file, ["png", "webp"]) == [file.clone()], "invalid path of picture $id of the library")?
-        out.pictures.push(LibraryPicture { file, name: "", id: id.to_u32(), width, height })
+        out.pictures.push(kiln.build.LibraryPicture { file, name: "", id: id.to_u32(), width, height })
         out.colors.push(kiln.base.u32_at(table, 12 * i + 8).to_u32())
     }
-    library_fits(project, out.pictures)?
+    kiln.build.library_fits(project, out.pictures)?
     out
 }
 
@@ -145,12 +145,12 @@ priv fn export_library_files(library: ExportLibrary, folder: str) needs { std.sy
         let one = library.pictures[i]
         if !known.contains(one.file) {
             let bytes = kiln.host.read_bytes("$folder/${one.file}")?
-            let sides = pages_header(bytes, one.file.ends_with(".png")) ?? fail kiln.base.Invalid { message: "${one.file} is not a still PNG or WebP" }
+            let sides = kiln.build.pages_header(bytes, one.file.ends_with(".png")) ?? fail kiln.base.Invalid { message: "${one.file} is not a still PNG or WebP" }
             // The header says how much there is to unpack, so nothing larger than the table allows gets that far.
             export_need(sides == (one.width, one.height), "${one.file} has another size than the library says")?
             let shown = try { kiln.art.atlas_page(bytes)? } catch { kiln.base.Invalid { .. } => fail kiln.base.Invalid { message: "${one.file} is damaged" } }
             export_need((shown.width, shown.height) == sides, "${one.file} is damaged")?
-            known.insert(one.file.clone(), (shown.width, shown.height, library_average(shown.pixels)))
+            known.insert(one.file.clone(), (shown.width, shown.height, kiln.build.library_average(shown.pixels)))
         }
         let found = known.lookup(one.file) ?? (0u64, 0u64, 0u32)
         export_need((found.0, found.1) == (one.width, one.height), "${one.file} has another size than the library says")?
@@ -159,8 +159,8 @@ priv fn export_library_files(library: ExportLibrary, folder: str) needs { std.sy
 }
 
 /// A finished page cannot say which pictures it should have had. While it is made, the folder of the game can.
-priv fn export_library_source(root: str, project: std.json.Value, made: [LibraryPicture]) needs { std.sys.Fs } fails { kiln.base.Invalid } {
-    let wanted = library_pictures(root, project)?
+priv fn export_library_source(root: str, project: std.json.Value, made: [kiln.build.LibraryPicture]) needs { std.sys.Fs } fails { kiln.base.Invalid } {
+    let wanted = kiln.build.library_pictures(root, project)?
     wanted.sort_by_key(|one| one.id)
     export_need(wanted.len() == made.len(), "the page has ${made.len()} of ${wanted.len()} pictures of the library")?
     for i in 0..wanted.len() {

@@ -112,7 +112,7 @@ priv fn device_open(job: DeviceJob, device: str) -> DeviceProgram
             DeviceProgram { command: "$dir/course.exe", args: [module, "course.bin", "art.bin"], cwd: dir, on: device_here(), limit: DEVICE_HOUR }
         },
         "windows" => {
-            let dir = device_link(job, "windows-x64", ["${native_mingw(root, "x86_64")?}-clang"], [])?
+            let dir = device_link(job, "windows-x64", ["${kiln.build.native_mingw(root, "x86_64")?}-clang"], [])?
             if !device_wsl() { fail DeviceSkip { message: "it was built, but only Windows can run it" } }
             // Windows loads a program faster, and more surely, from its own disk.
             let stage = device_windows_folder("rend-course-")?
@@ -130,7 +130,7 @@ priv fn device_open(job: DeviceJob, device: str) -> DeviceProgram
             program
         },
         "ios-simulator" => {
-            if !player_mac() { fail DeviceSkip { message: "only a Mac can build it" } }
+            if !kiln.build.player_mac() { fail DeviceSkip { message: "only a Mac can build it" } }
             let app = device_iphone(job, true, .None)?
             let id = device_apple_id(job.name)
             let phone = try { device_simulator()? } catch { DeviceSkip { message } => fail DeviceSkip { message: "it was built, but not started. $message" } }
@@ -139,7 +139,7 @@ priv fn device_open(job: DeviceJob, device: str) -> DeviceProgram
                 undo: [["xcrun", "simctl", "uninstall", phone.clone(), id.clone()]] }
         },
         _ => {
-            if !player_mac() { fail DeviceSkip { message: "only a Mac can build it" } }
+            if !kiln.build.player_mac() { fail DeviceSkip { message: "only a Mac can build it" } }
             let unsigned = device_iphone(job, false, .None)?
             let phones = device_iphones()?
             if phones.is_empty() { fail DeviceSkip { message: "it was built, but no iPhone is connected" } }
@@ -216,8 +216,8 @@ priv fn device_difference(job: DeviceJob, tick: u32, here: [u32], there: [u32]) 
     while word < here.len() && here[word] == there[word] { word += 1 }
     if word == here.len() { return .None }
     if kiln.base.flag(job.project, "typed") {
-        let types = typed_layouts(kiln.host.read_text("${job.folder}/game.h")?)
-        for lens in read_lenses(types, "${job.name}_World", 0, kiln.base.field(job.project, "facts"))?.fields {
+        let types = kiln.build.typed_layouts(kiln.host.read_text("${job.folder}/game.h")?)
+        for lens in kiln.build.read_lenses(types, "${job.name}_World", 0, kiln.base.field(job.project, "facts"))?.fields {
             if !lens.same(here, there) { return .Some(DeviceFirst { tick, field: lens.path.clone(), word: .None, here: lens.value(here), there: lens.value(there) }) }
         }
     }

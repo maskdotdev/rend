@@ -5,8 +5,8 @@ namespace projects
 
 /// Puts a build of this game where the player looks for the revision `name`.
 priv fn exchange_revision(root: str, dir: str, name: str, project: std.json.Value) needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { kiln.base.Invalid } {
-    dev_link(root, "${player_checked(root, project, "native", "")?}/game.a", "$dir/$name.dylib")?
-    kiln.host.publish("$dir/$name.art", dev_art(art_build(root, project)?)?)?
+    dev_link(root, "${kiln.build.player_checked(root, project, "native", "")?}/game.a", "$dir/$name.dylib")?
+    kiln.host.publish("$dir/$name.art", dev_art(kiln.build.art_build(root, project)?)?)?
 }
 
 priv fn exchange_museum(root: str, dir: str) needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { kiln.base.Invalid } {
@@ -47,7 +47,7 @@ priv fn exchange_wall(root: str, dir: str, mut s: kiln.host.Serve) needs { std.s
     if !well { fail kiln.base.Invalid { message: "The player failed after its last step" } }
     if told[0].empty != 6 { fail kiln.base.Invalid { message: "${told[0].empty} pieces were empty without a server" } }
     for i in 1..told.len() {
-        let x = module_word(told[i].world, 0, 1)
+        let x = kiln.build.module_word(told[i].world, 0, 1)
         let by = pond_apart(stone_wall("day", x, 0), told[i].picture, PIECES_WIDE[0])
         std.sys.Stdio.eprintln("step $i at $x: ${told[i].used} on the card, ${told[i].worst} empty at worst, ${by.off} pixels are wrong")
         if by.off != 0 { fail kiln.base.Invalid { message: "Step $i: ${by.off} pixels of the wall are wrong" } }

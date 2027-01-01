@@ -63,7 +63,7 @@ priv fn flow_home(root: str, name: str) -> str needs { std.sys.Fs } fails { kiln
 priv fn flow_open(root: str, name: str, home: str, art: str, count: u64) -> std.json.Value needs { std.sys.Fs } fails { kiln.base.Invalid } {
     kiln.host.write_text("$home/package.blood", "Package { name: \"$name\", caps: [], deps: [Dep { name: \"rend\" }] }\n")?
     for i in 0..count { kiln.host.publish("$home/${FLOW_FILES[i]}", kiln.host.read_bytes("$art/${FLOW_FILES[i]}")?)? }
-    resolve_game(root, Found { name: name.clone(), home: ".rend/qa/$name" }, .None, false, true)?.project.clone()
+    kiln.build.resolve_game(root, kiln.build.Found { name: name.clone(), home: ".rend/qa/$name" }, .None, false, true)?.project.clone()
 }
 
 /// The walk in tests/pixels/route. With `heard` the world also mixes facts of a server into its state, so their order against
@@ -129,7 +129,7 @@ priv fn flow_foxfire(root: str, name: str, budget: u64) -> std.json.Value needs 
 priv fn flow_built(root: str, project: std.json.Value, to: str, tape: [u8] = []) needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { kiln.base.Invalid } {
     let options = std.json.object()
     if !tape.is_empty() { options.push("tape", kiln.base.string_value(kiln.base.base64(tape))) }
-    kiln.host.publish(to, kiln.host.read_bytes(html_build(root, project, (move options).finish())?)?)?
+    kiln.host.publish(to, kiln.host.read_bytes(kiln.build.html_build(root, project, (move options).finish())?)?)?
 }
 
 // ---- Runs without a page ----
@@ -142,10 +142,10 @@ pub struct FlowWorld { project: std.json.Value, module: kiln.wasm.Module, seat: 
 priv struct FlowPicture { place: u32, file: u32 }
 
 priv fn flow_world(root: str, project: std.json.Value) -> FlowWorld needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { kiln.base.Invalid } {
-    let dir = player_checked(root, project, "web", "")?
+    let dir = kiln.build.player_checked(root, project, "web", "")?
     let bytes = kiln.host.read_bytes("$dir/game.wasm")?
     let module = kiln.wasm.read(bytes)?
-    let sized = html_sized(project, dir)?
+    let sized = kiln.build.html_sized(project, dir)?
     let seat = runs_seat(module, bytes, sized, [], false)?
     FlowWorld { project: sized, module, seat }
 }
@@ -205,7 +205,7 @@ pub fn FlowWorld.heard(w: FlowWorld, batch: [u32]) -> (Vec<FlowPicture>, u64) {
 
 /// The first twenty seconds of the pilot, with every arrival as soon as a world without a page can take it.
 priv fn flow_pilot(mut w: FlowWorld) -> Vec<u8> fails { kiln.base.Invalid } {
-    let format = tape_format(w.project)
+    let format = kiln.build.tape_format(w.project)
     let tape = kiln.base.tape_note(format, [])
     w.reset(3)?
     for _ in 0..1200 {

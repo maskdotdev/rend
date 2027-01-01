@@ -26,13 +26,13 @@ priv fn paint_span(from: f64, to: f64, middle: f64, size: f64) -> f64 {
 
 /// Adds how many times a list paints its stage, by kind of quad.
 priv fn paint_add(list: [u8], mut sums: Vec<f64>) {
-    let width = module_word(list, 0, 36).to_f64()
-    let height = module_word(list, 0, 37).to_f64()
-    let count = module_word(list, 0, 32)
-    let boxes = PAINT_FIRST + (count + module_word(list, 0, 33)) * PAINT_WORDS
+    let width = kiln.build.module_word(list, 0, 36).to_f64()
+    let height = kiln.build.module_word(list, 0, 37).to_f64()
+    let count = kiln.build.module_word(list, 0, 32)
+    let boxes = PAINT_FIRST + (count + kiln.build.module_word(list, 0, 33)) * PAINT_WORDS
     for i in 0..count {
         let at = 4 * (PAINT_FIRST + i * PAINT_WORDS)
-        let word = [module_word(list, at, n) for n in 0..PAINT_WORDS]
+        let word = [kiln.build.module_word(list, at, n) for n in 0..PAINT_WORDS]
         let w = (word[2] & 0xffff | word[0] >> 24 << 16).to_f64() / 128.0
         let h = (word[2] >> 16 | word[1] >> 24 << 16).to_f64() / 128.0
         let area = w * h
@@ -41,7 +41,7 @@ priv fn paint_add(list: [u8], mut sums: Vec<f64>) {
             let edge: [f64; 4] = [0.0, 0.0, width, height]
             let clip = word[6] >> 24
             if clip > 0 { for n in 0..4u64 {
-                let own = paint_edge(module_word(list, 4 * (boxes + 4 * (clip - 1)), n))
+                let own = paint_edge(kiln.build.module_word(list, 4 * (boxes + 4 * (clip - 1)), n))
                 edge[n] = if n < 2 { std.num.max(edge[n], own) } else { std.num.min(edge[n], own) }
             } }
             area = paint_span(edge[0], edge[2], paint_place(word[0]), w) * paint_span(edge[1], edge[3], paint_place(word[1]), h)
@@ -53,9 +53,9 @@ priv fn paint_add(list: [u8], mut sums: Vec<f64>) {
 /// `times` is the average over moments all over the recording, and `parts` names what adds up to it, the most first.
 priv fn paint_report(root: str, project: std.json.Value, file: str) -> std.json.Value
     needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { kiln.base.Invalid } {
-    if !single_quads(project) { fail kiln.base.Invalid { message: "--paint needs a game with \"renderer\": \"quads\"" } }
-    let bytes = kiln.host.read_bytes("${player_checked(root, project, "web", "press")?}/game.wasm")?
-    let tape = kiln.base.tape_open(tape_format(project), kiln.host.read_bytes(file)?)?
+    if !kiln.build.single_quads(project) { fail kiln.base.Invalid { message: "--paint needs a game with \"renderer\": \"quads\"" } }
+    let bytes = kiln.host.read_bytes("${kiln.build.player_checked(root, project, "web", "press")?}/game.wasm")?
+    let tape = kiln.base.tape_open(kiln.build.tape_format(project), kiln.host.read_bytes(file)?)?
     let moments = [at for at in sheet_spread(tape.length.to_u64(), PAINT_MOMENTS) if at > 0]
     let m = kiln.wasm.read(bytes)?
     let reel = picture_reel(m, bytes, project, picture_art(root, project)?, tape, false)?

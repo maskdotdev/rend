@@ -52,7 +52,7 @@ priv fn opening_pixels() -> Vec<u8> {
 
 /// Changes one place of a text, or says that it is no longer there.
 priv fn opening_edit(text: str, old: str, new: str) -> str fails { kiln.base.Invalid } {
-    if export_count(text, old) != 1 { fail opening_wrong("Walk is written in another way now. It has no single $old") }
+    if kiln.build.html_count(text, old) != 1 { fail opening_wrong("Walk is written in another way now. It has no single $old") }
     text.replace(old, new)
 }
 

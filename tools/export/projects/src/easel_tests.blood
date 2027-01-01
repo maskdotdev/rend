@@ -2,10 +2,10 @@
 namespace projects
 
 priv fn easel_pond(root: str, name: str) -> Pond needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { kiln.base.Invalid } {
-    let project = resolve_game(root, Found { name: name.clone(), home: "tests/games/$name" }, .None, false, true)?.project.clone()
-    let dir = player_checked(root, project, "web", "press")?
+    let project = kiln.build.resolve_game(root, kiln.build.Found { name: name.clone(), home: "tests/games/$name" }, .None, false, true)?.project.clone()
+    let dir = kiln.build.player_checked(root, project, "web", "press")?
     let bytes = kiln.host.read_bytes("$dir/game.wasm")?
-    Pond { root: root.clone(), project: html_sized(project, dir)?, module: kiln.wasm.read(bytes)?, bytes }
+    Pond { root: root.clone(), project: kiln.build.html_sized(project, dir)?, module: kiln.wasm.read(bytes)?, bytes }
 }
 
 /// The list after these keys, each for so many ticks, with the orders of its pieces.
@@ -26,14 +26,14 @@ priv fn easel_only(p: Pond, list: [u8]) -> Vec<u8> needs { std.sys.Fs, std.sys.E
 priv fn easel_rows(list: [u8], project: std.json.Value) -> (Vec<[u32; 4]>, u64) fails { kiln.base.Invalid } {
     let keys: Vec<[u32; 4]> = []
     let words = 0u64
-    for row in piece_listed(list, 4 * module_used(list, ModulePart { at: 0, words: list.len() / 4 }))? { keys.push(row.key); words += piece_words(project, row.key) }
+    for row in piece_listed(list, 4 * kiln.build.module_used(list, kiln.build.ModulePart { at: 0, words: list.len() / 4 }))? { keys.push(row.key); words += piece_words(project, row.key) }
     (keys, words)
 }
 
 /// The same list with this word of every order changed.
 priv fn easel_ordered(list: [u8], word: u64, value: u32) -> Vec<u8> fails { kiln.base.Invalid } {
     let out = list.to_vec()
-    for row in piece_listed(list, 4 * module_used(list, ModulePart { at: 0, words: list.len() / 4 }))? { std.bytes.store_u32_le_slice(mut out, row.from + 4 * word, value) }
+    for row in piece_listed(list, 4 * kiln.build.module_used(list, kiln.build.ModulePart { at: 0, words: list.len() / 4 }))? { std.bytes.store_u32_le_slice(mut out, row.from + 4 * word, value) }
     out
 }
 
@@ -59,7 +59,7 @@ test "pieces: a picture of a recording has every piece whole, however few the pa
             easel_leave(move e, made is .Ok(_))
             let seen = made?
             for (at, from) in [(0u64, 0u64), (1, 1), (2, 0), (3, 3), (4, 0), (5, 1), (6, 2)] { assert seen[at] == alone[from] }
-            assert kept == (if room == 1 { 1 } else { 3 }) * module_word(lit, 0, 39)
+            assert kept == (if room == 1 { 1 } else { 3 }) * kiln.build.module_word(lit, 0, 39)
         }
     }
 }
@@ -122,7 +122,7 @@ test "pieces: a picture says when a painter fails and what a recording cannot ha
     provide { std.sys.Host } {
         let root = std.sys.Fs.resolve(".")?
         let p = easel_pond(root, "mosaic")?
-        assert piece_bare(p.project).contains("as if none had ever arrived") && !single_draws(p.project)
+        assert piece_bare(p.project).contains("as if none had ever arrived") && !kiln.build.single_draws(p.project)
         assert piece_bare(kiln.base.field(easel_pond(root, "museum")?.project, "none")) == ""
         let list = easel_list(p, [(5, 50)])?
         // Every tile is missing, so the whole wall is plaster between joints.
@@ -132,8 +132,8 @@ test "pieces: a picture says when a painter fails and what a recording cannot ha
             let joint = (x + 300) % 32 == 0 || (y + 300) % 32 == 0
             assert seen[at..at + 4] == (if joint { [16u8, 20, 24, 255] } else { [216u8, 210, 200, 255] })
         } }
-        let used = 4 * module_used(list, ModulePart { at: 0, words: list.len() / 4 })
-        let long = list[..used + 4 * module_word(list, 0, 39)].to_vec()
+        let used = 4 * kiln.build.module_used(list, kiln.build.ModulePart { at: 0, words: list.len() / 4 })
+        let long = list[..used + 4 * kiln.build.module_word(list, 0, 39)].to_vec()
         std.slice.fill(mut long[used..], 0)
         // A whole order that the painter itself refuses because its finished wall needs at least one tile.
         let bare = easel_ordered(easel_ordered(list, 14, 0)?, 15, 0)?

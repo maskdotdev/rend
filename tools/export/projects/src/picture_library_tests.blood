@@ -1,9 +1,9 @@
 namespace projects
 
 test "album: the replay budget includes padding and all smaller copies" {
-    let d = LibraryDesk { files: Map.new<u32, LibraryPicture>(), lists: 2, room: 85 * 3 }
-    let small = LibraryPicture { file: "a.png", name: "a", id: 1, width: 1, height: 1 }
-    let wide = LibraryPicture { file: "b.png", name: "b", id: 2, width: 9, height: 8 }
+    let d = LibraryDesk { files: Map.new<u32, kiln.build.LibraryPicture>(), lists: 2, room: 85 * 3 }
+    let small = kiln.build.LibraryPicture { file: "a.png", name: "a", id: 1, width: 1, height: 1 }
+    let wide = kiln.build.LibraryPicture { file: "b.png", name: "b", id: 2, width: 9, height: 8 }
     assert library_texels(small) == 85 && library_texels(wide) == 170
     let both = [small.clone(), wide]
     assert d.over(both) == 0

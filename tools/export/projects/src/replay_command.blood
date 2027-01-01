@@ -148,11 +148,11 @@ priv fn recording_query(root: str, cwd: str, op: str, args: [str]) -> Query need
         given.insert(name.clone(), path)
     }
     let save = (given.lookup("save") ?? "").clone()
-    let found = find_game(root, cwd, files[0])?
-    let own = resolve_game(root, found, renderer_for(root, found), false, true)?.project
+    let found = kiln.build.find_game(root, cwd, files[0])?
+    let own = kiln.build.resolve_game(root, found, kiln.build.renderer_for(root, found), false, true)?.project
     let project = play_project(own, .None, play_file(given, "patch", cwd)?)?
-    if many { return Query { project, game: called(root, found)?, file: "", shown: "", given, scripts, mode: op.clone(), save, many: files[1..].to_vec() } }
-    if layout { return Query { project, game: called(root, found)?, file: "", shown: "", given, scripts, mode: "layout", save } }
+    if many { return Query { project, game: kiln.build.called(root, found)?, file: "", shown: "", given, scripts, mode: op.clone(), save, many: files[1..].to_vec() } }
+    if layout { return Query { project, game: kiln.build.called(root, found)?, file: "", shown: "", given, scripts, mode: "layout", save } }
     let mode = if scripts.is_empty() { op.clone() } else { "practice" }
     let players = false
     if mode == "replay" {
@@ -193,7 +193,7 @@ priv fn recording_query(root: str, cwd: str, op: str, args: [str]) -> Query need
         if !given.contains("keys") && !given.contains("point") { fail kiln.base.Invalid { message: "Choose the new input with --keys or --point" } }
     }
     let part = if given.lookup("piece") is .Some(text) { recording_piece(text)?; " --piece $text" } else { "" }
-    Query { project, game: called(root, found)?, file: kiln.base.path_resolve(cwd, files[1]), shown: files[1].clone(), given, scripts, mode, save, players, part }
+    Query { project, game: kiln.build.called(root, found)?, file: kiln.base.path_resolve(cwd, files[1]), shown: files[1].clone(), given, scripts, mode, save, players, part }
 }
 
 /// What to print and the exit code.

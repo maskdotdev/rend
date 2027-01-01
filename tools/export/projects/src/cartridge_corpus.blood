@@ -101,7 +101,7 @@ priv fn cart_word(play: CartPlay, name: str) -> u64 {
 /// FNV-1a over whole words, like the hash of a frame.
 priv fn cart_digest(words: [u32]) -> u32 {
     let hash = 2166136261u32
-    for word in words { hash = module_fold(hash, word) }
+    for word in words { hash = kiln.build.module_fold(hash, word) }
     hash
 }
 
@@ -125,7 +125,7 @@ priv fn cart_act(mut play: CartPlay, operation: u32, ticks: u32, x: u32, y: u32,
     header[32] = 0
     cart_step(mut play, header)?
     for i in 0..CART_KEPT { play.state[i] = header[i] }
-    play.hash = module_fold(play.hash, cart_hash(play.drawn))
+    play.hash = kiln.build.module_fold(play.hash, cart_hash(play.drawn))
     play.log.push(CartAct { request, header })
 }
 

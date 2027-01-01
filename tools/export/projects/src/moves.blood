@@ -9,8 +9,8 @@ pub struct Repeated { pub seed: u32, pub length: u32, pub stopped: str }
 
 priv fn moves_kit(root: str, home: str) -> SampleKit
     needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock, std.sys.Stdio } fails { kiln.base.Invalid } {
-    let found = find_game(root, root, home)?
-    let project = resolve_game(root, found, renderer_for(root, found), false, true)?.project
+    let found = kiln.build.find_game(root, root, home)?
+    let project = kiln.build.resolve_game(root, found, kiln.build.renderer_for(root, found), false, true)?.project
     let (kit, _) = sample_kit(root, project)?
     kit
 }
@@ -57,7 +57,7 @@ pub fn moves_presses(root: str, home: str, asks: [Asked]) -> Vec<[u32; 4]>
         let order: [u64; 8] = [a.player.to_u64(), a.seed.to_u64(), a.tick.to_u64(), a.keys.to_u64(), a.width.to_u64(), a.height.to_u64(), at, 3]
         let words: [u32; 4] = [0; 4]
         if runs_call(kit.module, mut seat.machine, "rend_press", kit.press, order)? & 0xffff_ffff != 0 {
-            words = [1, module_word(seat.machine.memory, at, 0).to_u32(), module_word(seat.machine.memory, at, 1).to_u32(), module_word(seat.machine.memory, at, 2).to_u32()]
+            words = [1, kiln.build.module_word(seat.machine.memory, at, 0).to_u32(), kiln.build.module_word(seat.machine.memory, at, 1).to_u32(), kiln.build.module_word(seat.machine.memory, at, 2).to_u32()]
         }
         out.push(words)
     }

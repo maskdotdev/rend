@@ -201,7 +201,7 @@ priv fn cart_kept(input: [u32], out: [u32]) fails { kiln.base.Invalid } {
 
 /// FNV-1a over the words of a frame that hold something, like every other host.
 priv fn cart_hash(cart: Cart) -> u32 {
-    module_fold_words(2166136261, cart.machine.memory, cart.output, CART_DRAWS + CART_DRAW * cart.out[32].to_u64())
+    kiln.build.module_fold_words(2166136261, cart.machine.memory, cart.output, CART_DRAWS + CART_DRAW * cart.out[32].to_u64())
 }
 
 /// Plays a few calls of a new module, with a restored state and without drawing.

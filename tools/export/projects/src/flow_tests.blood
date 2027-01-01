@@ -309,7 +309,7 @@ priv struct FlowRun { hash: u32, order: Vec<(u64, FlowPicture)>, together: u64 }
 
 /// Plays a recording. Every arrival has to answer a request that still waits, once.
 priv fn flow_follow(mut w: FlowWorld, bytes: [u8]) -> FlowRun fails { kiln.base.Invalid } {
-    let tape = kiln.base.tape_open(tape_format(w.project), bytes)?
+    let tape = kiln.base.tape_open(kiln.build.tape_format(w.project), bytes)?
     let first: Vec<u32> = [word for word in tape.data[tape.first..tape.until]]
     w.reset(tape.seed, first)?
     let run = FlowRun { hash: 0, order: [], together: 0 }
@@ -335,7 +335,7 @@ priv fn flow_follow(mut w: FlowWorld, bytes: [u8]) -> FlowRun fails { kiln.base.
 
 /// 540 ticks in which a slow and a fast server take turns. Every arrival shares its tick with a new fact.
 priv fn flow_heard(mut w: FlowWorld) -> Vec<u8> fails { kiln.base.Invalid } {
-    let format = tape_format(w.project)
+    let format = kiln.build.tape_format(w.project)
     let tape = kiln.base.tape_note(format, [])
     let asked = Map.new<str, u64>()
     w.reset(1)?
