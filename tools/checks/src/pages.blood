@@ -57,7 +57,9 @@ priv fn picked(world: [u32], places: [u64]) -> Vec<u32> { [world[i] for i in pla
 pub fn Browser.module(mut c: Browser, b: Bench, file: str, names: str) needs { std.sys.Clock, std.sys.Fs } fails { Wrong } {
     let code = read("${b.root}/platform/web/$file")?
     need(!code.starts_with("import ") && !code.contains("\nimport "), "$file needs other modules")?
-    let _ = c.look("(()=>{${code.replace("\nexport ", "\n")}\nObject.assign(window,{$names})})(),0")?
+    // A classic script cannot read import.meta. Without the settings of a build its names are undefined, as in Node.
+    let plain = code.replace("\nexport ", "\n").replace("import.meta.", "({}).")
+    let _ = c.look("(()=>{$plain\nObject.assign(window,{$names})})(),0")?
 }
 
 /// Where an element is: left, top, width and height. It has to be there and to be seen.

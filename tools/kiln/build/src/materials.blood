@@ -82,12 +82,12 @@ priv fn material_names(name: str, path: str, text: str) -> bool fails { kiln.bas
     let found = false
     for i in 0..tokens.len() {
         let t = tokens[i].text.clone()
-        if tokens[i].mark == .Sign {
+        if tokens[i].mark is .Sign {
             if t == "(" || t == "{" || t == "[" { depth += 1 } else if t == ")" || t == "}" || t == "]" { depth -= 1 }
             else if depth == 0 && t == "=" { value = true } else if depth == 0 && (t == ";" || t == ",") { value = false }
             continue
         }
-        if depth != 0 || value || tokens[i].mark != .Name || i + 1 >= tokens.len() || tokens[i + 1].mark != .Sign { continue }
+        if depth != 0 || value || !(tokens[i].mark is .Name) || i + 1 >= tokens.len() || !(tokens[i + 1].mark is .Sign) { continue }
         let after = tokens[i + 1].text.clone()
         // In `const float[2] names` the name comes later.
         let kind = after == "[" && kiln.base.among(["float", "int", "uint", "bool", "vec2", "vec3", "vec4"], t)
