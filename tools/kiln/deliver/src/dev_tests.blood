@@ -188,6 +188,7 @@ test "dev: some settings need a restart" {
     assert dev_changed("Moth", "Moth") == "" && dev_changed("\"glow\":1", "\"glow\":2") == ""
     assert dev_changed("\"a\"", "\"b\"") == "the fields of World changed, and an old world would be read wrongly. Restart for a new run"
     assert dev_changed("\"keys\":3", "\"keys\":7,\"typing\":{}") == "export.json changed keys, typing. Restart to use it"
+    assert dev_changed("\"keys\":3", "\"keys\":3,\"axes\":true") == "export.json changed axes. Restart to use it"
     assert dev_changed("false", "true") == "export.json changed largeAtlas. Restart to use it"
     assert dev_changed("\"glow\":1", "\"detail\":true") == "export.json changed detail. Restart to use it"
     assert dev_changed("\"keys\":3", "\"keys\":3,\"library\":{\"revision\":\"b\"},\"pieces\":{\"code\":\"c\"}") == "export.json changed pieces, library. Restart to use it"

@@ -24,7 +24,7 @@ priv const RELEASE_KEYS: [str; 8] = ["format", "title", "channel", "sequence", "
 priv const RELEASE_FILE_KEYS: [str; 4] = ["path", "size", "sha256", "executable"]
 priv const RELEASE_CONTRACT: [str; 10] = ["abi", "id", "title", "width", "height", "save", "keys", "bindings", "controls", "capabilities"]
 priv const RELEASE_CONTROLS: [str; 9] = ["primary", "secondary", "point", "blur", "confirm", "left", "right", "up", "down"]
-priv const RELEASE_FEATURES: [str; 9] = ["art", "audio", "backdrop", "demo", "history", "messages", "pad", "save", "touch"]
+priv const RELEASE_FEATURES: [str; 10] = ["art", "audio", "axes", "backdrop", "demo", "history", "messages", "pad", "save", "touch"]
 /// What stands before the 32 bytes of an Ed25519 key in PKCS #8, and the same key in the PEM file that Node and OpenSSL write.
 priv const RELEASE_PKCS8: [u8; 16] = [48, 46, 2, 1, 0, 48, 5, 6, 3, 43, 101, 112, 4, 34, 4, 32]
 priv const RELEASE_PEM_START: str = "-----BEGIN PRIVATE KEY-----\n"

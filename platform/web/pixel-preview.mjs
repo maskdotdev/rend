@@ -7,7 +7,7 @@ const RESTART = 128;
 const SCRIPT = 3; // an input source that a typed world never waits for
 
 // Settings a player is built with. Changing one needs a new page or app.
-const BUILT = ["renderer", "frameWords", "id", "title", "display", "width", "height", "words", "history", "keys", "bindings", "keyboard", "controls",
+const BUILT = ["renderer", "frameWords", "id", "title", "display", "width", "height", "words", "history", "keys", "bindings", "keyboard", "axes", "controls",
   "typed", "messages", "screen", "pictures", "audio", "save", "art", "sounds", "music", "vibration", "settings", "buttons", "reader", "typing", "demo", "pad", "touch", "backdrop", "tape", "pieces", "library"];
 
 export function changed(before, after) {

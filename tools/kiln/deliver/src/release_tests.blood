@@ -143,6 +143,9 @@ test "release: only what an installation keeps for life is in the contract" {
     let turned = kiln.base.with_field(release_lamp(), "bindings", std.json.Value.parse(r#"{"KeyA":1,"Space":1,"Enter":2}"#)?)
     assert release_contract(kiln.base.with_field(turned, "words", std.json.Value.from_u64(9))).encode() == contract.encode()
     // A key with a word of its own is a binding too. It differs from the same key in the other word.
+    let sticks = release_contract(kiln.base.with_field(release_lamp(), "axes", .Bool { value: true }))
+    assert kiln.base.field(sticks, "capabilities").encode() == r#"["axes","demo","pad","save"]"#
+    assert release_contract(kiln.base.with_field(release_lamp(), "axes", .Bool { value: false })).encode() == contract.encode()
     let apart = release_contract(kiln.base.with_field(release_lamp(), "keyboard", kiln.fixtures.json(r#"{"KeyW":2,"KeyB":1}"#)))
     assert kiln.base.field(apart, "bindings").encode() == r#"{"Enter":2,"KeyA":1,"Space":1,"KeyB":{"keyboard":1},"KeyW":{"keyboard":2}}"#
     assert kiln.base.keys(apart) == RELEASE_CONTRACT
