@@ -405,6 +405,10 @@ priv fn room_lab(root: str) needs { std.sys.Fs, std.sys.Env, std.sys.Process, st
     let full = b.report(args)?
     need(yes(full, "holds")? && full.encode().contains("No space left"), "A match whose disk is full does not go on without its recording:\n${full.encode()}")?
     say("A match whose disk is full goes on, and its recording has ended.")
+    let _ = b.report(args)?
+    let builds = std.sys.Fs.list("${b.root}/.rend/pixels/rooms/orchard/lab") ?? []
+    need(builds.len() == 1, "The second match in the lab compiled the same game again: ${builds.len()} builds")?
+    say("The next match in the lab plays the program of the one before.")
     edited("${b.root}/tools/room/live/src/server.blood", "    s.host.tape.stop()\n", "    die()\n")?
     let ended = ran("${b.root}/rend", args, b.home, b.env)?
     need(ended.code != 0, "Nobody notices when a full disk ends the match:\n${ended.out}${ended.err}")?

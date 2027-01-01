@@ -80,9 +80,12 @@ priv fn room_lab_built(root: str, g: RoomGame) -> str
     if room_docker(root, ["image", "inspect", image.clone()])?.status != 0 { std.sys.Stdio.eprintln("Building the lab. The first time takes a few minutes") }
     let made = room_docker(root, ["build", "-q", "-t", image.clone(), "-f", ROOM_LAB.clone(), "tools"])?
     if made.status != 0 { fail Invalid { message: "The lab could not be built\n${made.err}".trim().clone() } }
+    // Docker gives an image a new id each time, also when nothing in it changed. Its layers stay the same.
+    let layers = room_docker(root, ["image", "inspect", "-f", "{{json .RootFS.Layers}}", image.clone()])?
+    if layers.status != 0 { fail Invalid { message: "The lab could not be read\n${layers.err}".trim().clone() } }
     let home = std.os.env("HOME") ?? ""
     let packages = "$home/.cache/blood/v1/pkgs"
-    let rows: Vec<str> = [made.out.trim().clone()]
+    let rows: Vec<str> = [image.clone(), layers.out.trim().clone()]
     for name in build_names(files) { rows.push(name.clone()); rows.push(files.lookup(name) ?? "") }
     let key = kept_hash(rows)
     let title = "The room of ${g.settings.title}"
