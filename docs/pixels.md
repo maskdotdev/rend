@@ -269,6 +269,8 @@ Give both sides one bit for "either Shift", or a bit each to tell them apart. Th
 - **It stays out of shortcuts.** While Ctrl, Alt or the system key is down, no new key reaches a game that binds Shift or V, in any player. A key that was down before stays down, except behind Command on the Mac.
 - **On the Mac a click with Shift plays.** Without the binding it moves the window. The bars and the [window buttons](#window-buttons) still do.
 
+A typed world that runs out of bits can give its keys [a word of their own](worlds.md#bind-more-keys-than-a-mask-holds). Shift and V behave the same there.
+
 A game that binds V gets another way to save. V itself then only plays, and the paste shortcut of the platform is never a press.
 
 | Player | How to save a recording |

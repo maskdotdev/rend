@@ -63,7 +63,11 @@ bool rend_deliver(void *state, uint32_t kind, const uint32_t *words, uint32_t co
 
 #ifdef REND_SERVER
 // The session's part of the history, after the batch. See engine/src/server.blood.
+#ifdef REND_KEYBOARD
+enum { TURN = INBOX + TAPE_BATCH + 2, ASKED, ASKS, KNOWN = ASKS + REND_ASKS }; // engine/src/keyboard.blood keeps two words before it.
+#else
 enum { TURN = INBOX + TAPE_BATCH, ASKED, ASKS, KNOWN = ASKS + REND_ASKS };
+#endif
 _Static_assert(HISTORY == TURN + REND_SERVER, "wrong message buffers");
 static RendAsked on_ask;
 static uint32_t runs; // Each one numbers its requests anew.
@@ -151,8 +155,13 @@ static uint32_t messages_take(uint32_t keys) {
     if (pending_words) memcpy(history + INBOX, pending, pending_words * sizeof *pending);
     uint32_t n = pending_words;
 #ifdef REND_FACTS
+#ifdef REND_KEYBOARD
+    const bool fresh = board[BOARD_FRESH] != 0;
+#else
+    enum { fresh = 0 };
+#endif
     // A run that is over takes nothing, and one that waits goes on only with a new press.
-    if (!(flags & (WON | LOST)) && (!(flags & WAITING) || (keys & ~(out[HELD] | REND_POINT | REND_BLUR)))) n = add_facts(n);
+    if (!(flags & (WON | LOST)) && (!(flags & WAITING) || (keys & ~(out[HELD] | REND_POINT | REND_BLUR)) || fresh)) n = add_facts(n);
 #else
     (void)keys;
 #endif

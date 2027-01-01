@@ -168,7 +168,8 @@ priv fn live_step(project: std.json.Value, ask: std.json.Value) -> std.json.Valu
     let given = kiln.base.text(ask, "count")
     let count = kiln.play.play_whole(if given == "" { "1" } else { given }, "ticks", 1, 600)?
     let stage = kiln.play.script_stage(project)
-    let mask = if kiln.base.has(ask, "keys") { kiln.play.script_keys(stage, kiln.base.text(ask, "keys"))? } else { 0 }
+    let held = if kiln.base.has(ask, "keys") { kiln.play.script_keys(stage, kiln.base.text(ask, "keys"))? } else { kiln.play.ScriptHeld {} }
+    let mask = held.keys
     let place = (0u64, 0u64)
     if kiln.base.has(ask, "point") { place = kiln.play.script_point(stage, kiln.base.text(ask, "point"))?; mask |= stage.point }
     let out = std.json.object()
@@ -176,6 +177,7 @@ priv fn live_step(project: std.json.Value, ask: std.json.Value) -> std.json.Valu
     let input = std.buf.new<std.json.Value>()
     for n in [mask, place.0, place.1] { input.push(kiln.base.canonical_number(std.json.Value.from_f64(n.to_f64()))) }
     out.push("input", .List { items: input })
+    if stage.keyboard { out.push("keyboard", kiln.base.canonical_number(std.json.Value.from_f64(held.keyboard.to_f64()))) }
     (move out).finish()
 }
 

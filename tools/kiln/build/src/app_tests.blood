@@ -67,6 +67,19 @@ test "only a game that asks for them has fingers, a wheel or a stage that follow
     assert wheel == "$plain#define REND_HANDS {320, 180, 0, 0, 0, 0, 1, 0}\n"
 }
 
+test "only a game that asks for them has the sticks of a controller" {
+    let plain = try { app_header(kiln.fixtures.moth("{}"))? } catch { kiln.base.Invalid { message } => message.clone() }
+    let steered = try { app_header(kiln.fixtures.moth(r#"{"axes":true}"#))? } catch { kiln.base.Invalid { message } => message.clone() }
+    assert steered == "$plain#define REND_AXES 1\n" && !plain.contains("AXES")
+}
+
+test "only a game that asks for them has keys in a word of their own" {
+    let plain = try { app_header(kiln.fixtures.moth("{}"))? } catch { kiln.base.Invalid { message } => message.clone() }
+    let apart = try { app_header(kiln.fixtures.moth(r#"{"keyboard":{"KeyQ":1,"ShiftLeft":1073741824}}"#))? } catch { kiln.base.Invalid { message } => message.clone() }
+    assert apart.contains("#define REND_KEYBOARD {[12] = 1u, [56] = 1073741824u}\n") && apart.contains("#define REND_SHIFT 1\n") && !plain.contains("KEYBOARD")
+    assert apart.replace("#define REND_KEYBOARD {[12] = 1u, [56] = 1073741824u}\n", "").replace("#define REND_SHIFT 1\n", "") == plain
+}
+
 test "a Mac app that cannot exist is refused" {
     let cases: Vec<(str, str, str)> = [
         ("{}", "{}", "version 1"), ("{}", r#"{"version":99999999}"#, "version 99999999"),

@@ -62,7 +62,7 @@ priv fn Browser.unsaved(mut c: Browser, what: str) needs { std.sys.Clock } fails
 }
 
 /// The recording that the page's own button saves.
-priv fn Browser.kept(mut c: Browser, by: str) -> Vec<u8> needs { std.sys.Clock, std.sys.Fs } fails { Wrong } {
+pub fn Browser.kept(mut c: Browser, by: str) -> Vec<u8> needs { std.sys.Clock, std.sys.Fs } fails { Wrong } {
     if by == "mouse" {
         let box = c.box("#save")?
         c.click((box[0] + box[2] / 2.0).to_u64(), (box[1] + box[3] / 2.0).to_u64())?
@@ -85,7 +85,7 @@ priv fn Browser.points(mut c: Browser, kind: str) needs { std.sys.Clock } fails 
 }
 
 /// Sends the same event as a keyboard that repeats a held key.
-priv fn Browser.repeats(mut c: Browser, code: str) needs { std.sys.Clock } fails { Wrong } {
+pub fn Browser.repeats(mut c: Browser, code: str) needs { std.sys.Clock } fails { Wrong } {
     let _ = c.look("(document.body.dispatchEvent(new KeyboardEvent('keydown',{code:'$code',shiftKey:true,repeat:true,bubbles:true})),0)")?
 }
 

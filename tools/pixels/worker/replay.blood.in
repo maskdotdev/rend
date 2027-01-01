@@ -42,14 +42,14 @@ fn replay_step(mut run: @PREFIX@RendRun, t: kiln.base.Recording, p: kiln.base.Pr
     if !run.advance(p.keys, p.x, p.y) { fail Refused { message: refused(run.notes, "The game refused rend_advance") } }
 }
 
-fn press_json(t: kiln.base.Recording, p: kiln.base.Press) -> str {
+fn press_json(p: kiln.base.Press, batch: [u32]) -> str {
     let out = "[${p.keys},${p.x},${p.y}"
-    if p.end != p.start {
+    if !batch.is_empty() {
         // Preserve the JSON representation of the player's Uint32Array.
         out.push(",{")
-        for i in p.start..p.end {
-            if i != p.start { out.push(",") }
-            out.push("\"${i - p.start}\":${t.data[i]}")
+        for i in 0..batch.len() {
+            if i != 0 { out.push(",") }
+            out.push("\"$i\":${batch[i]}")
         }
         out.push("}")
     }

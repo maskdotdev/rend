@@ -34,14 +34,9 @@ pub fn reels_shape(project: std.json.Value) -> str {
     "reels.Shape { magic: ${format.magics[format.magics.len() - 1]}, down: ${format.down}, run: ${format.run}, ticks: ${60 * reels_seconds(project)}, most: $most }"
 }
 
-/// Words at the end of the history that a run goes on from: what a server was asked and where pictures are.
-pub fn reels_rest(project: std.json.Value) -> u64 {
-    kiln.base.whole(kiln.base.field(kiln.base.field(project, "messages"), "server"), "part") + kiln.base.whole(kiln.base.field(project, "pictures"), "places")
-}
-
 /// The functions of the module. The world comes as words here, because that is what a recording keeps of it.
 priv fn reels_text(project: std.json.Value) -> str {
-    let rest = reels_rest(project)
+    let rest = history_rest(project)
     let state = "r, h[h.len - $rest..], o"
     let size = "REND_REELS.least(std.mem.size_of<World>() / 4 + $rest + rend.play.OUTPUT) + ${reels_room(project)}"
     let begin = "if number == 0 { reels.begin(mut m, REND_REELS, seed, profile, $state) } else { reels.next(mut m, REND_REELS, $state) }"

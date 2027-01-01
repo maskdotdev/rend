@@ -422,6 +422,62 @@ Before `step`, the session calls `wheel` once for all the scrolling since the la
 
 A wheel never presses a key. Turns while waiting, paused or hidden are forgotten. The web, SDL and native Mac players record turns. In the Mac player a line of a wheel counts as 40 points of its window, as in the browsers of a Mac, and both a pinch on the trackpad and Ctrl make a pinch.
 
+## Steer and aim with a controller
+
+Without this, a controller reaches a game as keys: its buttons through [`pad`](#what-each-function-does) and its left stick as up to two of four directions. Add `"axes": true` to `export.json` for a typed world with any renderer to hear how far both sticks are pushed and both triggers are pulled.
+
+```blood
+fn axes(mut w: Self, a: rend.play.Axes) { w.sticks = a }
+
+fn step(mut w: Self, input: rend.play.Input) {
+    w.x += w.sticks.left_x * 3 / rend.play.AXES_FULL
+    if w.sticks.right_trigger > 60 { w.fire(w.sticks.right_x, w.sticks.right_y) }
+}
+```
+
+Keep the struct in the world, as `sticks: rend.play.Axes = rend.play.Axes {}`. The session calls `axes` before `step` with all six values whenever one of them changes. There is no call while nothing changes, and a new run begins with everything at rest, so it needs no call then either.
+
+- `left_x`, `left_y`, `right_x` and `right_y` go from -127 to 127, positive to the right and down. `left_trigger` and `right_trigger` go from 0 to 127. All six are `i32`.
+- **Nothing is cut off around the middle.** A worn stick at rest can say 10 or more, and a stick pushed into a corner can say more than 127 in total. Choose your own dead zone and curve in the rules, where a recording keeps them.
+- **The keys stay as they are.** The left stick still presses the directions in `controls`, and triggers still press what `pad` gives for buttons 6 and 7. Give no direction to `controls`, or return 0 from `pad`, for whatever the game reads from `axes` alone.
+- **Axes are no press.** Only keys start a waiting run or take over a replay or a demo. The left stick still does both through its directions, and nothing else that is pushed or pulled does so through `axes`. The first tick after a press hears how the sticks are then.
+- **Nobody steers while nobody can.** The sticks rest while another window has the focus, while somebody types into a [text field](#let-someone-type) and once the controller is gone. A run that goes on meanwhile hears so in its next tick. Afterwards it hears of a stick that is still pushed.
+- **Whoever takes over a recording** or tries again from a [checkpoint](#take-over-a-loss-in-a-player) starts with the world as it was. The next live tick says how their own sticks are, or that they rest. A policy that goes on with a recording, in a fork or in `./rend inspect --why`, and a script of [`--practice`](#practice-a-moment) leave them at rest too.
+- With several controllers the stick that is pushed furthest counts, and the trigger that is pulled furthest.
+
+The web player hears of controllers with the browser's standard layout, and the native Mac player of those that macOS gives a full layout. The SDL player uses the first one that SDL knows. Some controllers have triggers that are only on or off. A bot returns only keys, so a demo, `./rend playtest` and the samples of `./rend check` leave the sticks at rest. Give a [script](games.md#play-inspect-and-change-one-input) `axes` to test them, and let a bot reach the same moves through keys if it has to play well.
+
+A recording takes 24 bytes for each tick in which something changed, at most 4.94 MiB an hour. A stick that trembles between two steps changes nothing.
+
+## Bind more keys than a mask holds
+
+Pointer, touch, controller, reader and keyboard share the 31 bits of `keys`. A game with many keys runs out of them. Give the keys of the keyboard a word of their own in `export.json`, for a typed world with any renderer:
+
+```json
+"keys": 15, "bindings": { "Space": 1 }, "controls": { "primary": 1, "secondary": 2, "point": 8 },
+"keyboard": { "KeyQ": 1, "KeyW": 2, "Digit1": 4, "ShiftLeft": 8, "ShiftRight": 8 }
+```
+
+```blood
+fn keyboard(mut w: Self, keys: u32) { w.held = keys }
+
+fn step(mut w: Self, input: rend.play.Input) {
+    if input.keys & 1 != 0 && w.held & 8 != 0 { w.pick_all(input.x, input.y) }
+}
+```
+
+Keep the word in the world. The session calls `keyboard` before `step` with every key that is down, whenever that changes. A new run begins with none down, so it needs no call then.
+
+- **Each key has one bit**, from 1 to 1,073,741,824, which makes 31 in all. They have nothing to do with the bits of `keys`. Two keys may share one. A key stands in `bindings` or in `keyboard` and never in both, so a game can move them one by one.
+- **Every press is heard.** A key that goes down and up between two ticks is down for one. A held key that is pressed again is up for one tick first. That tick lifts no other key, and a click or a controller's button at the same moment never lifts one here.
+- **These are presses like any other.** They start a waiting run, ask for the next one and take over a replay. Shift [leaves a replay running](pixels.md#use-shift-and-v), and the rest of that section holds here too.
+- **Nothing sticks.** Losing the focus, typing into a [text field](#let-someone-type) or a lost release lets go of the keys. The next tick that counts says so.
+- **Whoever takes over a recording** lets go of what it held. The key that takes over counts as their first press. At a [checkpoint](#take-over-a-loss-in-a-player) the player's own keys count with the first press, and the recorded ones do not.
+
+Scripts and commands name these keys like the others, as in `--keys KeyQ+Space`. A number stands for bits of `keys` alone. A fork with `--keys` changes both words for that one input. The recorded keys come back with the next input. A policy that goes on instead holds none, also where `./rend inspect --why` looks for what lost a run, and a script of [`--practice`](#practice-a-moment) holds only its own.
+
+A bot returns only `keys`, so a demo, `./rend playtest` and the samples of `./rend check` never press this keyboard. Let a bot reach the same moves through `keys` if it has to play well, and test the rest with a [script](games.md#play-inspect-and-change-one-input). The setting does not go together with [larger saves](save-trial.md) yet, like every other message. A recording takes 20 bytes for each tick in which a key changed, at most 4.12 MiB an hour.
+
 ## Hear from a server
 
 Whatever comes from outside enters the world with the input of a tick, and the player records it there. Anyone can play the run again with the server gone.
@@ -1048,6 +1104,8 @@ The offline page carries every piece. All of them count toward `downloadLimit`. 
 
 - **`fingers`** gives the [current touches](#follow-several-fingers) and releases before a tick.
 - **`wheel`** gives the [scroll and pinch distances](#turn-the-mouse-wheel) before a tick.
+- **`axes`** gives the [sticks and triggers of a controller](#steer-and-aim-with-a-controller) before a tick when they change.
+- **`keyboard`** gives the [keys with a word of their own](#bind-more-keys-than-a-mask-holds) before a tick when one of them changes.
 - **`resize`** gives the [stage size and safe area](#follow-the-screen) after reset and on each change.
 - **`agent`** returns the keys a policy holds next. They go through `step` like a player's. It can read the world and write only its 32 `notes`. The host clears them when a run opens, and so a branch starts without the plans of its parent. A replay runs no bot, so a plan stored in the world would make it end differently. The first policy also plays the demo.
 - **`observe`** writes the metrics in the order of `export.json` and returns their number.
@@ -1091,7 +1149,7 @@ The portable player and the native Mac player share [one interface in C](../plat
 
 In the portable player, use the state from `SDL_AppInit` on the player thread. The Mac player has one session, ignores `state` and takes all of these on its main thread. There a call that breaks a rule ends the player with an alert. A recording that is full stops growing and play goes on. With 32 KiB of messages a second that takes about four minutes.
 
-For a host calling Blood directly, let W be `messages.words` and Q be `messages.queue`. Give even a script the full history of `34 + W + Q * (2 + W)` words. Add 8 words for `screen`, `2 + fingers` for a finger list, 6 for `wheel` and `5 + ceil(typing.bytes / 4)` for `typing`. Take W and Q as zero without an adapter queue. For P picture places add `2 + 2 * P` words for the message and P more at the very end for the requests. The first 32 still belong to the bot. For `requests` and `facts` see [below](#compare-facts-with-a-world).
+For a host calling Blood directly, let W be `messages.words` and Q be `messages.queue`. Give even a script the full history of `34 + W + Q * (2 + W)` words. Add 8 words for `screen`, `2 + fingers` for a finger list, 6 for `wheel`, 4 for `axes`, 3 for `keyboard` and `5 + ceil(typing.bytes / 4)` for `typing`. Take W and Q as zero without an adapter queue. For P picture places add `2 + 2 * P` words for the message and P more at the very end for the requests. With `keyboard` the session keeps 2 more behind the messages, before the part of `requests` and `facts`. The first 32 still belong to the bot. For `requests` and `facts` see [below](#compare-facts-with-a-world).
 
 | Word | Contents |
 | --- | --- |
@@ -1129,5 +1187,9 @@ For `rend_route` put the width and height of the last list in the high 16 bits o
 For `fingers`, send `[2, count, ...points]` once on each change. Each point packs x in bits 0 to 11, y in 12 to 23, id in 24 to 27 and phase in 28 to 29 (0 landed, 1 down, 2 left, 3 canceled). Leave the top two bits clear. Include every previously down id exactly once and land any new id. A release frees its number for the next tick. Two fingers moving every tick cost 24 bytes a tick in the tail, about 4.94 MiB an hour.
 
 For `wheel`, send `[5, 2, place, distance]` for one turn or `[5, 4, place, distance, place, distance]` for a scroll followed by a pinch. Pack x in bits 0 to 11, y in 12 to 23 and pinch in bit 24. Leave higher bits clear. Pack across in the low 16 bits and down in the high 16, both signed, from -32767 to 32767. At least one must be nonzero.
+
+For `axes`, send `[8, 2, sticks, triggers]` when something changed. Pack left x, left y, right x and right y as signed bytes from -127 to 127, low byte first, then the left and right trigger from 0 to 127 in the low two bytes of the next word. Leave the rest clear. A host gets this message from the game itself: [axes.blood](../engine/src/axes.blood) says when to call `rend_axes_pad`, `rend_axes_take` and `rend_axes_heard`, which only such a game exports.
+
+For `keyboard`, send `[9, 1, keys]` when a key changed, with the bits of the setting alone. A host gets this message from the game itself through `rend_keyboard`, which only such a game exports. [keyboard.blood](../engine/src/keyboard.blood) says what to keep for it. `rend_cancel` with the same words forgets the presses that no tick has heard.
 
 With no messages the file stays unchanged. Otherwise bit 31 of the tick count marks a tail after the usual input runs. Each entry holds a zero-based tick, the batch length in words and the packed batch. List only occupied ticks, once each in increasing order. The last word counts all words of the tail except itself, at most 2,097,152 (8 MiB). All words are little endian. The file checksum covers the tail too. The final world hash still checks the result of playing it.

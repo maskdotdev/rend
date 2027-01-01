@@ -1,0 +1,75 @@
+namespace rend.keyboard_verification
+
+// A host and a session whose history ends with the two words of the keyboard. A tick that counts takes the message, and one that
+// waits only looks at it, as in rend.play.
+struct Desk { h: [u32; 40] = [0; 40], k: [u32; 5] = [0; 5] }
+
+fn Desk.press(mut d: Desk, keys: u32) { d.k[1] |= keys }
+
+/// The message of a tick, or nothing. `counts` says whether the run took it.
+fn Desk.tick(mut d: Desk, held: u32, counts: bool) -> Option<u32> {
+    let n = rend.play.keyboard_take(held, d.h, mut d.k)
+    if n == 0 { return .None }
+    assert n == 3 && d.k[2] == 9 && d.k[3] == 1
+    d.h[38] = d.k[4]
+    if counts { d.h[39] = d.k[4] }
+    .Some(d.k[4])
+}
+
+test "keyboard: a message comes only with a change" {
+    let d = Desk {}
+    assert d.tick(0, true) == .None
+    d.press(5)
+    assert d.tick(5, true) == .Some(5) && d.k[0] == 5
+    assert d.tick(5, true) == .None && d.k[0] == 0
+    d.press(8)
+    assert d.tick(13, true) == .Some(13) && d.k[0] == 8
+    assert d.tick(9, true) == .Some(9) && d.k[0] == 0
+    assert d.tick(0, true) == .Some(0) && d.tick(0, true) == .None
+}
+
+test "keyboard: all 31 keys go down and up at once" {
+    let d = Desk {}
+    d.press(0x7fffffff)
+    assert d.tick(0x7fffffff, true) == .Some(0x7fffffff)
+    assert d.tick(0, true) == .Some(0)
+}
+
+test "keyboard: a press between two ticks is down for one" {
+    let d = Desk {}
+    d.press(4)
+    assert d.tick(0, true) == .Some(4)
+    assert d.tick(0, true) == .Some(0)
+    assert d.tick(0, true) == .None
+}
+
+test "keyboard: a second press of a held key lifts that one alone" {
+    let d = Desk {}
+    d.press(7)
+    let _ = d.tick(7, true)
+    d.press(2)
+    assert d.tick(7, true) == .Some(5)
+    assert d.tick(7, true) == .Some(7) && d.k[0] == 2
+    assert d.tick(7, true) == .None
+}
+
+test "keyboard: a run that waits offers each change once and tells what it missed" {
+    let d = Desk {}
+    d.press(1)
+    let _ = d.tick(1, true)
+    // The run waits and the key goes up. The world still knows it as down, so each tick offers that it is up.
+    assert d.tick(0, false) == .Some(0) && d.k[0] == 0
+    assert d.tick(0, false) == .Some(0) && d.k[0] == 0
+    // The same key again is a new press although the world has it down.
+    d.press(1)
+    assert d.tick(1, false) == .Some(1) && d.k[0] == 1
+    assert d.tick(1, false) == .None
+    assert d.tick(0, true) == .Some(0) && d.tick(0, true) == .None
+}
+
+test "keyboard: what was pressed is forgotten like any other press" {
+    let d = Desk {}
+    d.press(3)
+    rend.pacing.cancel(0, false, mut d.k)
+    assert d.tick(0, true) == .None
+}

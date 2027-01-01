@@ -1,6 +1,6 @@
 namespace kiln.play
 
-priv const SCRIPT_GAME: str = r#"{"width":390,"height":844,"keys":13,"bindings":{"Space":1,"KeyA":4},"controls":{"primary":1,"secondary":0,"point":8},"screen":{"min":[300,300],"max":[1024,2048]},"fingers":2,"wheel":true,"typing":{"fields":2,"bytes":16,"kind":3,"words":7}}"#
+priv const SCRIPT_GAME: str = r#"{"width":390,"height":844,"keys":13,"bindings":{"Space":1,"KeyA":4},"controls":{"primary":1,"secondary":0,"point":8},"screen":{"min":[300,300],"max":[1024,2048]},"fingers":2,"wheel":true,"axes":true,"typing":{"fields":2,"bytes":16,"kind":3,"words":7}}"#
 priv const SCRIPT_PLAIN: str = r#"{"width":320,"height":200,"keys":1,"bindings":{},"controls":{}}"#
 
 // The words of a script separated by spaces, or why it was refused.
@@ -59,6 +59,39 @@ test "a wheel turn and typed text happen on the first tick, after fingers" {
         assert scripted(r#"[{"keys":"none","typed":{"field":4294967295,"text":"","state":"left"}}]"#)? == "1 0 0 0 5 3 3 4294967295 2 0"
         assert scripted(r#"[{"keys":"none","typed":{"field":1,"text":"a"},"wheel":{"x":0,"y":0,"across":1,"down":0,"pinch":false},"fingers":[[0,0,0]]}]"#)?
             == "1 0 0 0 13 2 1 0 5 2 0 1 3 4 1 0 1 97"
+    }
+}
+
+test "both sticks and triggers of a step last until another says otherwise" {
+    provide { std.sys.MemFs } {
+        assert scripted(r#"[{"keys":"KeyA","axes":{"left":[-127,1],"right":[0,127],"triggers":[3,127]},"ticks":3},{"keys":0,"axes":{"right":[-1,0]}},{"keys":0,"axes":{}}]"#)?
+            == "1 4 0 0 4 8 2 2130706817 32515 2 4 0 0 0 1 0 0 0 4 8 2 16711680 0 1 0 0 0 4 8 2 0 0"
+        assert scripted_for(SCRIPT_PLAIN, r#"[{"keys":0,"axes":{}}]"#)? == "Add axes to export.json before using axes in --inputs."
+        for bad in ["null", "[]", r#"{"left":[1]}"#, r#"{"left":[1,2,3]}"#, r#"{"left":3}"#, r#"{"left":[128,0]}"#, r#"{"right":[0,-128]}"#, r#"{"right":[0,0.5]}"#,
+            r#"{"triggers":[-1,0]}"#, r#"{"triggers":[0,128]}"#, r#"{"left":[0,null]}"#, r#"{"middle":[0,0]}"#] {
+            assert scripted(r#"[{"keys":0,"axes":N}]"#.replace("N", bad))?.starts_with("Give axes left and right as [x, y]")
+        }
+    }
+}
+
+test "a key of the keyboard goes into its own word when that changes" {
+    provide { std.sys.MemFs } {
+        let game = r#"{"width":320,"height":200,"keys":3,"bindings":{"Space":1},"controls":{"primary":1},"axes":true,"keyboard":{"KeyQ":1,"KeyW":2}}"#
+        // Steps of ticks, keys, x, y and the words of messages. The same keys in the next step stay down without a word.
+        assert scripted_for(game, r#"[{"keys":"Space"},{"keys":"KeyQ+Space","ticks":3},{"keys":"KeyQ"},{"keys":"KeyW","axes":{}},{"keys":3}]"#)?
+            == "1 1 0 0 0 1 1 0 0 3 9 1 1 2 1 0 0 0 1 0 0 0 0 1 0 0 0 3 9 1 2 1 3 0 0 3 9 1 0"
+        let stage = script_stage(kiln.fixtures.json(game))
+        assert script_keys(stage, "KeyW+primary+KeyQ")? == ScriptHeld { keys: 1, keyboard: 3 } && script_keys(stage, "none")? == ScriptHeld {}
+        // A practice goes on from keys that only the recording knows, so its first step always says them.
+        let bytes = script_steps(stage, r#"[{"keys":"none"}]"#, false)?
+        assert bytes.len() == 32 && std.bytes.load_u32_le(bytes, 20) == 9
+        // The sticks go the same way: told when they change, and always at the beginning of a practice that names them.
+        assert scripted_for(game, r#"[{"keys":0,"axes":{}},{"keys":0,"axes":{"left":[1,0]}},{"keys":0,"axes":{"left":[1,0]}},{"keys":0,"axes":{}}]"#)?
+            == "1 0 0 0 0 1 0 0 0 4 8 2 1 0 1 0 0 0 0 1 0 0 0 4 8 2 0 0"
+        assert script_steps(stage, r#"[{"keys":"none","axes":{}}]"#, false)?.len() == 48
+        // A mask beside names, as --why prints bits that have no name.
+        assert script_keys(stage, "2+KeyQ")? == ScriptHeld { keys: 2, keyboard: 1 }
+        assert (try { script_keys(stage, "4+KeyQ")?; "" } catch { kiln.base.Invalid { message } => message }).contains("from 0 to 3")
     }
 }
 

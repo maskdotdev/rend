@@ -203,7 +203,6 @@ enum { A, B, X, Y, LEFT_SHOULDER, RIGHT_SHOULDER, LEFT_TRIGGER, RIGHT_TRIGGER, O
        STICK_LEFT = PAD_STICK, STICK_RIGHT, STICK_UP, STICK_DOWN };
 enum { ACROSS = 1 << PAD_LEFT | 1 << PAD_RIGHT | 1 << STICK_LEFT | 1 << STICK_RIGHT,
        ALONG = 1 << PAD_UP | 1 << PAD_DOWN | 1 << STICK_UP | 1 << STICK_DOWN };
-enum { PADS = 4 };
 
 // Published by pad_queue, read by pixel_pad.
 static _Atomic uint32_t held; // everything down now, on any pad
@@ -213,6 +212,34 @@ static _Atomic uint32_t taps; // everything newly pressed since the last poll
 static dispatch_queue_t pad_queue;
 static GCController *pads[PADS]; // nil when the slot is free
 static uint32_t pad_held[PADS];
+
+#ifdef REND_AXES
+// Published by pad_queue, read by pixel_pad_axes. Both halves of a stick change together.
+static _Atomic uint64_t pad_sticks[PADS];
+static _Atomic uint32_t pad_triggers[PADS];
+
+// What is no number rests, as in a page.
+static uint64_t pad_half(float value) { return isfinite(value) ? (uint16_t)(int16_t)(fminf(fmaxf(value, -1), 1) * 32767) : 0; }
+
+// On pad_queue. GameController counts up, and the game down. Pass nil for a pad that is gone.
+static void update_axes(int slot, GCExtendedGamepad *g) {
+    GCControllerDirectionPad *l = g.leftThumbstick, *r = g.rightThumbstick;
+    atomic_store_explicit(&pad_sticks[slot], pad_half(l.xAxis.value) | pad_half(-l.yAxis.value) << 16 |
+                          pad_half(r.xAxis.value) << 32 | pad_half(-r.yAxis.value) << 48, memory_order_relaxed);
+    atomic_store_explicit(&pad_triggers[slot], (uint32_t)(pad_half(g.leftTrigger.value) | pad_half(g.rightTrigger.value) << 16),
+                          memory_order_relaxed);
+}
+
+bool pixel_pad_axes(int slot, int32_t axes[6]) {
+    const uint64_t sticks = atomic_load_explicit(&pad_sticks[slot], memory_order_relaxed);
+    const uint32_t triggers = atomic_load_explicit(&pad_triggers[slot], memory_order_relaxed);
+    for (int i = 0; i < 4; i++) axes[i] = (int16_t)(sticks >> 16 * i);
+    for (int i = 0; i < 2; i++) axes[4 + i] = (int16_t)(triggers >> 16 * i);
+    return sticks | triggers;
+}
+#else
+static inline void update_axes(int slot, GCExtendedGamepad *g) { (void)slot; (void)g; }
+#endif
 
 static uint32_t pad_bits(GCExtendedGamepad *g) {
     uint32_t bits = 0;
@@ -268,8 +295,12 @@ static void attach_pad(GCController *pad) {
         pads[slot] = pad;
         g.valueChangedHandler = ^(GCExtendedGamepad *changed, GCControllerElement *element) {
             (void)element;
-            if (pads[slot]) update_pad(slot, pad_bits(changed));
+            // A block of the pad before can still wait here when another one has its slot.
+            if (!pads[slot] || changed.controller != pads[slot]) return;
+            update_axes(slot, changed);
+            update_pad(slot, pad_bits(changed));
         };
+        update_axes(slot, g);
         update_pad(slot, pad_bits(g));
     });
 }
@@ -280,6 +311,7 @@ static void detach_pad(GCController *pad) {
         if (slot < 0) return;
         pad.extendedGamepad.valueChangedHandler = nil;
         pads[slot] = nil;
+        update_axes(slot, nil);
         update_pad(slot, 0);
     });
 }

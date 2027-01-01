@@ -14,11 +14,16 @@ _Static_assert(TAPE_WORLD_WORDS == SESSION_WORDS && SESSION_WORDS > 0, "the reco
 #define SESSION_PLACES 0
 #endif
 enum { NOTES = 32, REQUEST = NOTES + 2, INBOX = REQUEST + TAPE_MESSAGE_WORDS };
+#ifdef REND_KEYBOARD // engine/src/keyboard.blood keeps two words behind the inbox
+enum { KEPT = INBOX + TAPE_BATCH + 2 };
+#else
+enum { KEPT = INBOX + TAPE_BATCH };
+#endif
 #ifdef SESSION_SERVER // after the inbox and before the picture places, as engine/src/server.blood lays it out
-enum { TURN = INBOX + TAPE_BATCH, ASKED, ASKS, FACTS = ASKS + SESSION_ASKS };
+enum { TURN = KEPT, ASKED, ASKS, FACTS = ASKS + SESSION_ASKS };
 _Static_assert(SESSION_HISTORY == TURN + SESSION_SERVER + SESSION_PLACES, "wrong message buffers");
 #else
-_Static_assert(SESSION_HISTORY == INBOX + TAPE_BATCH + SESSION_PLACES, "wrong message buffers");
+_Static_assert(SESSION_HISTORY == KEPT + SESSION_PLACES, "wrong message buffers");
 #endif
 #endif
 #ifdef SESSION_FACTS
@@ -71,9 +76,25 @@ typedef struct {
 } Turn;
 #endif
 
+#ifdef REND_AXES
+enum { AXES = 9, AXES_KNOWN = 3, AXES_MESSAGE = 5 }; // What engine/src/axes.blood keeps for a host, and where.
+#endif
+
+#ifdef REND_KEYBOARD
+static const uint32_t apart[SDL_SCANCODE_COUNT] = SESSION_KEYBOARD; // The keys with a word of their own.
+enum { BOARD_FRESH, BOARD_MESSAGE = 2, BOARD_KEYS = 4, BOARD }; // What engine/src/keyboard.blood leaves for a host. Presses are at TAPS.
+#endif
+
 typedef struct {
     Game *game;
     Slice run, history, previous, output, wall, frame, art, pace;
+#ifdef REND_AXES
+    Slice axes;
+    bool away; // Another window has the focus.
+#endif
+#ifdef REND_KEYBOARD
+    Slice board;
+#endif
 #ifdef REND_OPENING
     Slice clears;
     bool presented;
@@ -222,6 +243,12 @@ static bool load_game(Player *p) {
 #ifdef REND_OPENING
         BUFFER(clears, CLEAR_WORDS) &&
 #endif
+#ifdef REND_AXES
+        BUFFER(axes, AXES) &&
+#endif
+#ifdef REND_KEYBOARD
+        BUFFER(board, BOARD) &&
+#endif
         BUFFER(run, SESSION_WORDS) && BUFFER(history, SESSION_HISTORY) &&
         BUFFER(previous, SESSION_WORDS) && BUFFER(output, OUTPUTS) && BUFFER(pace, PACE) &&
         BUFFER(wall, wall) && BUFFER(frame, SESSION_FRAME_WORDS) &&
@@ -369,6 +396,9 @@ static int ready(Player *p) {
 #endif
 
 static bool restart(Player *p) {
+#ifdef REND_AXES
+    memset(vm_view(p->game, p->axes) + AXES_KNOWN, 0, (AXES_MESSAGE - AXES_KNOWN) * sizeof(uint32_t));
+#endif
 #ifdef TAPE_WHEEL
     memset(p->turns, 0, sizeof p->turns);
 #endif
@@ -474,6 +504,9 @@ static void release(Player *p, bool leaving) {
     memset(p->fingers, 0, sizeof p->fingers);
     if (leaving) memset(p->down, 0, sizeof p->down);
     CALL(VM_CANCEL, SESSION_BLUR, leaving && p->source == PLAYER && (p->out[FLAGS] & CANCEL), PART(p->pace));
+#ifdef REND_KEYBOARD
+    CALL(VM_CANCEL, 0, 0, PART(p->board));
+#endif
 }
 
 static void tap(Player *p, uint32_t keys) {
@@ -576,13 +609,56 @@ static uint32_t queue_wheel(Player *p, uint32_t *data) {
 }
 #endif
 
+#ifdef REND_AXES
+// Looks at the controller right before a live tick. While it rests and the world knows so, this never enters the game.
+static uint32_t queue_axes(Player *p, uint32_t at) {
+    uint32_t now[6] = {0}, pushed = 0;
+    if (p->controller && !p->away) for (int i = 0; i < 6; ++i) // Sticks, then triggers.
+        pushed |= now[i] = (uint32_t)(int32_t)SDL_GetGamepadAxis(p->controller, (SDL_GamepadAxis)i);
+    uint32_t *a = vm_view(p->game, p->axes);
+    memset(a, 0, AXES_KNOWN * sizeof *a);
+    if (!(pushed | a[AXES_KNOWN] | a[AXES_KNOWN + 1])) return 0;
+    if (pushed) CALL(VM_AXES_PAD, now[0], now[1], now[2], now[3], now[4], now[5], PART(p->axes));
+    const uint32_t news = CALL(VM_AXES_TAKE, PART(p->axes));
+    memcpy(vm_view(p->game, p->history) + at, vm_view(p->game, p->axes) + AXES_MESSAGE, news * sizeof *a);
+    return news;
+}
+#endif
+
+#ifdef REND_KEYBOARD
+static void tap_apart(Player *p, uint32_t keys) {
+    if (!p->error[0]) vm_view(p->game, p->board)[TAPS] |= keys;
+}
+
+// Leaves what is new about these keys as a message in the board and returns its length.
+static uint32_t take_board(Player *p, uint32_t held) {
+    const uint32_t *kept = vm_view(p->game, p->history) + KEPT - 2;
+    uint32_t *board = vm_view(p->game, p->board);
+    // Nobody pressed a key, and the last tick and the world know what is down. Then this never enters the game.
+    if (!board[TAPS] && held == kept[0] && held == kept[1]) {
+        board[BOARD_FRESH] = 0;
+        board[BOARD_KEYS] = held;
+        return 0;
+    }
+    return CALL(VM_KEYBOARD, held, PART(p->history), PART(p->board));
+}
+#endif
+
 static bool step(Player *p) {
     uint32_t x = p->x, y = p->y, keys = 0;
+#ifdef REND_KEYBOARD
+    uint32_t typed = 0; // these keys, then the length of the message about them
+#endif
     if (p->source == RECORDING) {
         if (!tape_next(&p->watch, &keys, &x, &y)) return problem(p, "Incomplete recording");
     } else if (p->source == PLAYER) {
         uint32_t held = p->pad | (p->mouse ? SESSION_PRIMARY : 0);
+#ifdef REND_KEYBOARD
+        for (size_t i = 0; i < SDL_SCANCODE_COUNT; i++) if (p->down[i]) held |= bindings[i], typed |= apart[i];
+        typed = take_board(p, typed);
+#else
         for (size_t i = 0; i < SDL_SCANCODE_COUNT; i++) if (p->down[i]) held |= bindings[i];
+#endif
         for (size_t i = 0; i < REND_COUNT(p->fingers); i++) held |= p->fingers[i].keys;
         keys = CALL(VM_KEYS, held, p->out[HELD], SESSION_POINT, PART(p->pace));
     }
@@ -603,13 +679,28 @@ static bool step(Player *p) {
 #ifdef TAPE_WHEEL
     if (p->source == PLAYER) n += queue_wheel(p, h + INBOX + n);
 #endif
+#ifdef REND_AXES
+    if (p->source == PLAYER) {
+        n += queue_axes(p, INBOX + n);
+        h = vm_view(p->game, p->history);
+    }
+#endif
+#ifdef REND_KEYBOARD
+    memcpy(h + INBOX + n, vm_view(p->game, p->board) + BOARD_MESSAGE, typed * sizeof *h);
+    n += typed;
+#endif
 #ifdef REND_STREAM
     if (p->source != RECORDING) n += pictures_arrivals(p->pictures, wanted(p), h + INBOX + n);
 #endif
 #ifdef SESSION_FACTS
     enum { WAITS = 1024, OVER = 16384 | 32768 }; // A run that is over takes nothing, and one that waits goes on only with a new press.
+#ifdef REND_KEYBOARD
+    const uint32_t fresh = vm_view(p->game, p->board)[BOARD_FRESH];
+#else
+    enum { fresh = 0 };
+#endif
     if (p->source == PLAYER && !(p->out[FLAGS] & OVER) &&
-        (!(p->out[FLAGS] & WAITS) || (keys & ~(p->out[HELD] | SESSION_POINT | SESSION_BLUR)))) {
+        (!(p->out[FLAGS] & WAITS) || (keys & ~(p->out[HELD] | SESSION_POINT | SESSION_BLUR)) || fresh)) {
         n = queue_facts(p, n);
         h = vm_view(p->game, p->history);
     }
@@ -632,6 +723,9 @@ static bool step(Player *p) {
         if (again && !p->fixed_seed) p->seed = SDL_rand_bits();
         if (!restart(p)) return false;
         if (again) tap(p, keys);
+#ifdef REND_KEYBOARD
+        if (again) tap_apart(p, vm_view(p->game, p->board)[BOARD_KEYS]);
+#endif
         return true;
     }
 #ifdef TAPE_MESSAGE_WORDS
@@ -643,6 +737,12 @@ static bool step(Player *p) {
 #endif
 #ifdef TAPE_FINGERS
         consumed_contacts(p, h + INBOX, n);
+#endif
+#ifdef REND_AXES
+        if (n) {
+            CALL(VM_AXES_HEARD, p->history.at + INBOX * (uint32_t)sizeof *h, n, PART(p->axes));
+            h = vm_view(p->game, p->history);
+        }
 #endif
         if (p->source == PLAYER) {
             p->used = p->count = 0;
@@ -1173,7 +1273,12 @@ SDL_AppResult SDL_AppEvent(void *state, SDL_Event *event) {
         case SDL_EVENT_WINDOW_EXPOSED: p->dirty = true; break;
         case SDL_EVENT_WINDOW_DISPLAY_CHANGED:
         case SDL_EVENT_DISPLAY_CURRENT_MODE_CHANGED: follow_display(p); break;
+#ifdef REND_AXES
+        case SDL_EVENT_WINDOW_FOCUS_GAINED: p->away = false; break;
+        case SDL_EVENT_WINDOW_FOCUS_LOST: p->away = true; leave(p); break;
+#else
         case SDL_EVENT_WINDOW_FOCUS_LOST: leave(p); break;
+#endif
         case SDL_EVENT_WILL_ENTER_BACKGROUND:
         case SDL_EVENT_WINDOW_MINIMIZED: p->suspended = true; leave(p); break;
         case SDL_EVENT_DID_ENTER_FOREGROUND:
@@ -1223,9 +1328,17 @@ SDL_AppResult SDL_AppEvent(void *state, SDL_Event *event) {
 #else
             enum { kept = 0 };
 #endif
+#ifdef REND_KEYBOARD
+            // A key of the keyboard takes over and counts, as in a page. Shift and shortcuts never come here.
+#define TAKE_OVER() if (event->key.down && apart[code]) takeover(p)
+#else
+#define TAKE_OVER() (void)0
+#endif
 #if defined(SESSION_SHIFT) || defined(SESSION_SAVER)
             if (shortcut(p, &event->key)) break;
+            TAKE_OVER();
 #else
+            TAKE_OVER();
             if (event->key.down && code == SDL_SCANCODE_V && !p->until_end) recording(p);
             else
 #endif
@@ -1233,6 +1346,13 @@ SDL_AppResult SDL_AppEvent(void *state, SDL_Event *event) {
             else if (p->source == PLAYER) {
                 p->down[code] = event->key.down;
                 if (event->key.down) tap(p, bindings[code] & ~kept);
+#ifdef REND_KEYBOARD
+#ifdef SESSION_SHIFT
+                if (event->key.down) tap_apart(p, apart[code] & ~(p->down[other] ? apart[other] : 0));
+#else
+                if (event->key.down) tap_apart(p, apart[code]);
+#endif
+#endif
             }
             break;
         }

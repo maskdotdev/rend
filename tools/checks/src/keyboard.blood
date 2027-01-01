@@ -1,0 +1,439 @@
+// ./tools/checks/run keyboard [--browser] [--portable]
+// Plays 31 keys of an organ beside the pointer, a controller and its sticks. They have to reach the rules in a word of their own, in
+// which no press anywhere else lifts a key, and the same gesture has to leave the same recording whoever plays it: a script, a page
+// or the portable player.
+namespace checks
+
+/// The gesture that everybody plays: a key, a chord with the pointer's bit, the same key again, a quick tap, and a key that stays down.
+priv const ORGAN_STEPS: str = r#"[{"keys":"KeyA"},{"keys":"KeyA+KeyB+Space","ticks":2},{"keys":"KeyB+Space"},{"keys":"KeyA+KeyB","ticks":2},{"keys":"KeyA+KeyB+ShiftLeft"},{"keys":"KeyA+KeyB"},{"keys":"none","ticks":3},{"keys":"KeyC","ticks":2}]"#
+
+priv fn keyboard(root: str, browser: bool, portable: bool)
+    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.tasks.Tasks } fails { Wrong } {
+    let b = bench_open(root, "keyboard", browser)?
+    defer bench_close(b)
+    b.home = b.outside.clone()
+    let place = b.fixture("organ")?
+    for value in ["1", "true", "null", "[]"] { b.never(place, [("keyboard", value.clone())], "keyboard")? }
+    b.never(place, [("keyboard", "{}")], "1 to 128 keys")?
+    b.never(place, [("keyboard", r#"{ "Shift": 1 }"#)], "not a key every player can bind")?
+    for value in ["0", "3", "2147483648", "1.5", "\"1\""] { b.never(place, [("keyboard", "{ \"KeyA\": $value }")], "one bit for KeyA")? }
+    b.never(place, [("keyboard", r#"{ "Space": 1 }"#)], "in bindings and in keyboard")?
+    b.never(place, [("words", "2")], "typed world for")?
+    let off = b.with(place, [("axes", "false")])?
+    let game = b.with(place, [])?
+    same("${count(off, "history")?} ${count(game, "history")?}", "39 43", "The words beside the world")?
+
+    let bytes = keyboard_script(mut b, place, game)?
+    keyboard_rules(b, game)?
+    keyboard_branches(mut b)?
+    keyboard_mac(b, game)?
+    say("Settings, all 31 keys, refusals, a script, forks, practice, policies, the search for what lost a run, replay and the keys of the Mac player without a Mac passed.")
+    if portable {
+        keyboard_portable(b, game, bytes)?
+        say("The same gesture in the portable player passed as machine code and in the interpreter.")
+    }
+    if browser {
+        let online = b.with(place, [("messages", r#"{ "words": 1, "queue": 1, "continuous": true }"#)])?
+        let typed = b.with(b.fixture("guestbook")?, [("keyboard", r#"{ "KeyQ": 1, "ShiftLeft": 1073741824 }"#)])?
+        let pages = [b.page(game, "")?, b.page(online, "")?, b.page(typed, "")?, b.page(game, with_tape(bytes))?]
+        keyboard_page(b, "chromium", pages, game, typed, bytes)?
+        keyboard_page(b, "webkit", pages, game, typed, bytes)?
+        keyboard_rematch(b, game)?
+        keyboard_preview(b, place, game)?
+        keyboard_pieces(mut b)?
+        keyboard_sides(b, place)?
+        say("The same gesture in Chromium and WebKit passed, also with a pointer, a controller, text, without the focus, in tries from a loss, in steps of a preview and in recordings in pieces.")
+    }
+}
+
+priv fn mails(game: std.json.Value, bytes: [u8]) -> Vec<Vec<u32>> fails { Wrong } { [one.mail.clone() for one in tape_read(game, bytes)?.ticks] }
+
+/// The messages of the recorded run with other keys at one input.
+priv fn organ_fork(b: Bench, place: str, game: std.json.Value, at: str, keys: str, save: str) -> Vec<Vec<u32>>
+    needs { std.sys.Fs, std.sys.Process, std.sys.Random } fails { Wrong } {
+    let _ = b.report(["fork", place.clone(), "run", "--at", at.clone(), "--keys", keys.clone(), "--recorded", "--save", save.clone()])?
+    mails(game, bytes_of(b.kept(save))?)?
+}
+
+/// A script names keys of either word alike. A fork puts its own keys in place of one input and the recording goes on as it was.
+priv fn keyboard_script(mut b: Bench, place: str, game: std.json.Value) -> Vec<u8> needs { std.sys.Fs, std.sys.Process, std.sys.Random } fails { Wrong } {
+    write(b.kept("steps"), ORGAN_STEPS)?
+    let run = b.report(["playtest", place.clone(), "--inputs", "steps", "--seed", "7", "--save", "run"])?
+    same(metrics_of(run)?, "calls 8 struck 5 down 4", "The metrics of the script")?
+    same(count(b.report(["replay", place.clone(), "run"])?, "hash")?, count(run, "hash")?, "The end of its replay")?
+    let bytes = bytes_of(b.kept("run"))?
+    let shift: u32 = 1 << 29
+    let whole: Vec<Vec<u32>> = [[9, 1, 1], [9, 1, 3], [], [9, 1, 2], [9, 1, 3], [], [9, 1, 3 | shift], [9, 1, 3], [9, 1, 0], [], [], [9, 1, 4], []]
+    same(mails(game, bytes)?, whole.clone(), "The messages of the script")?
+    same([one.keys for one in tape_read(game, bytes)?.ticks], [0u32, 1, 1, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0], "The ordinary keys of the script")?
+
+    same(organ_fork(b, place, game, "1", "KeyA+KeyB+Space", "same")?, whole.clone(), "A fork that changes nothing")?
+    let other = whole.clone()
+    other[1] = [9, 1, 8]
+    other[2] = [9, 1, 3]
+    same(organ_fork(b, place, game, "1", "KeyD", "other")?, other, "A fork with another key")?
+    let calm = whole.clone()
+    calm[2] = [9, 1, 0]
+    calm[3] = [9, 1, 2]
+    same(organ_fork(b, place, game, "2", "none", "calm")?, calm, "A fork that lets go for one input")?
+
+    // A policy holds no key of the keyboard.
+    let bot = b.fixture("organ")?
+    b.set(bot, [("policies", r#"["idle"]"#)])?
+    let _ = b.report(["fork", bot.clone(), "run", "--at", "1", "--keys", "KeyD", "--policy", "idle", "--ticks", "5", "--save", "bot"])?
+    let played: Vec<Vec<u32>> = [[9, 1, 1], [9, 1, 8], [9, 1, 0], [], []]
+    same(mails(game, bytes_of(b.kept("bot"))?)?, played, "A fork that a policy goes on with")?
+
+    write(b.kept("more"), r#"[{"keys":"KeyE","ticks":2},{"keys":"none"}]"#)?
+    let _ = b.report(["replay", place.clone(), "run", "--at", "2", "--practice", "more", "--save", "tried"])?
+    let tried: Vec<Vec<u32>> = [[9, 1, 1], [9, 1, 3], [9, 1, 16], [], [9, 1, 0]]
+    same(mails(game, bytes_of(b.kept("tried"))?)?, tried, "A practice from the chord")?
+    let seen = b.report(["inspect", place.clone(), "run", "--at", "1", "--json"])?
+    same(text(seen, "at.input.keyboard")?, "KeyA+KeyB", "The names of the keys in inspect")?
+    b.refuses(["fork", place.clone(), "run", "--at", "1", "--keys", "KeyÄ", "--recorded"], "Unknown key")?
+    bytes
+}
+
+/// What the world hears and what it refuses.
+priv fn keyboard_rules(b: Bench, game: std.json.Value) needs { std.sys.Fs, std.sys.Process, std.sys.Random } fails { Wrong } {
+    let world = b.machine(game)?
+    match try { world.reset(7, [9, 1, 1])? } {
+        .Ok(_) => fail Wrong { message: "A recording began with a key" },
+        .Err(Wrong { message }) => need(message.contains("refused"), message)?,
+    }
+    world.reset(7, [])?
+    let tape = tape_new(game, 7)?
+    let heard: Vec<Vec<u32>> = [[9, 1, 0x7fffffff], [8, 2, 127, 0, 9, 1, 5], []]
+    for mail in heard {
+        world.tick(5, 3, 4, mail)?
+        tape.add(5, 3, 4, mail)?
+    }
+    same(world.state(), [3, 5, 2, 0, 5, 31, 3, 127, 0, 0, 0, 0, 0, 5], "The world after every key")?
+    world.replay(tape_read(game, tape.encode(world.state()))?)?
+    let bad: Vec<Vec<u32>> = [[9, 0], [9, 2, 1, 0], [9, 1, 0x80000000], [9, 1, 1, 9, 1, 2], [10, 1, 1]]
+    for one in bad { world.refuses(one)? }
+    let forged = tape_new(game, 7)?
+    forged.add(0, 0, 0, [9, 1, 0x80000000])?
+    match try { world.replay(tape_read(game, forged.encode(world.state()))?)? } {
+        .Ok(_) => fail Wrong { message: "A recording with a key that nobody binds was played" },
+        .Err(Wrong { message }) => need(message.contains("refused"), message)?,
+    }
+}
+
+/// An organ with a bot that touches nothing. A run is lost in its 20th tick with KeyA down or the left stick pushed, and won in its 40th.
+priv fn organ_trial(mut b: Bench) -> str needs { std.sys.Fs, std.sys.Process, std.sys.Random } fails { Wrong } {
+    let place = b.fixture("organ")?
+    b.set(place, [("policies", r#"["idle"]"#)])?
+    let file = "$place/src/organ.blood"
+    let rules = std.text.from_utf8_lossy(bytes_of(file)?)
+    let end = "if input.keys & 2 != 0 { w.over = 2 }"
+    need(rules.contains(end), "The organ no longer ends as this check expects")?
+    write(file, rules.replace(end, "if w.tick == 20 && (w.down & 1 != 0 || w.sticks.left_x > 60) { w.over = 2 } else if w.tick == 40 { w.over = 1 }"))?
+    place
+}
+
+/// Where somebody else goes on with a run, nothing of the keys and sticks that it held reaches them unasked, and the world hears
+/// only of what changes.
+priv fn keyboard_branches(mut b: Bench) needs { std.sys.Fs, std.sys.Process, std.sys.Random } fails { Wrong } {
+    let place = organ_trial(mut b)?
+    let game = b.project(place)?
+    write(b.kept("held"), r#"[{"keys":"Space","ticks":2},{"keys":"KeyA","axes":{"left":[127,0]},"ticks":18}]"#)?
+    let lost = b.report(["playtest", place.clone(), "--inputs", "held", "--save", "held.org"])?
+    same(text(lost, "outcome")?, "loss", "A run with a key and a stick down")?
+    let none: Vec<u32> = []
+    let both: Vec<u32> = [8, 2, 0, 0, 9, 1, 0]
+
+    // A practice that changes nothing tells nothing, and one from the input with the press does not get it.
+    write(b.kept("calm"), r#"[{"keys":"Space","ticks":2}]"#)?
+    for (at, before, save) in [("1", 1u64, "calm1"), ("2", 2, "calm2")] {
+        let _ = b.report(["replay", place.clone(), "held.org", "--at", at.clone(), "--practice", "calm", "--save", save.clone()])?
+        let got = mails(game, bytes_of(b.kept(save))?)?
+        same(got[before..].to_vec(), [none.clone(), none.clone()], "A practice from input $at without a key")?
+    }
+    // From the middle of both it lets go of them, and what the script holds ends with the policy.
+    let _ = b.report(["replay", place.clone(), "held.org", "--at", "5", "--practice", "calm", "--save", "calm5"])?
+    same(mails(game, bytes_of(b.kept("calm5"))?)?[5..].to_vec(), [both.clone(), none.clone()], "A practice from a held key and stick")?
+    write(b.kept("own"), r#"[{"keys":"KeyB","axes":{"right":[0,9]}},{"keys":"KeyB","axes":{"right":[0,9]}}]"#)?
+    let won = b.report(["replay", place.clone(), "held.org", "--at", "5", "--practice", "own", "--policy", "idle", "--save", "own5"])?
+    same(text(won, "tries.0.outcome")?, "win", "A policy behind a practice")?
+    let own: Vec<Vec<u32>> = [[8, 2, 9 << 24, 0, 9, 1, 2], [], [8, 2, 0, 0, 9, 1, 0], []]
+    same(mails(game, bytes_of(b.kept("own5"))?)?[5..9].to_vec(), own, "What a policy takes over from a practice")?
+
+    // The same with a fork, which keeps the input it replaces and says what it put there.
+    let fork = b.report(["fork", place.clone(), "held.org", "--at", "5", "--keys", "KeyA", "--policy", "idle", "--save", "bot5"])?
+    same(text(fork, "outcome")?, "win", "A policy that takes over a held key and stick")?
+    same(mails(game, bytes_of(b.kept("bot5"))?)?[5..8].to_vec(), [none.clone(), both.clone(), none.clone()], "What a policy takes over")?
+    same(at(fork, "at.replacement")?.encode(), "[0,0,0]", "A replacement that changes nothing")?
+    let other = b.report(["fork", place.clone(), "held.org", "--at", "2", "--keys", "KeyD+Space", "--recorded", "--save", "other2"])?
+    same(at(other, "at.replacement")?.encode(), r#"[1,0,0,{"0":8,"1":2,"2":127,"3":0,"4":9,"5":1,"6":8}]"#, "What a fork says it put there")?
+    same(mails(game, bytes_of(b.kept("other2"))?)?[2], [8u32, 2, 127, 0, 9, 1, 8], "What it recorded there")?
+    let quiet = b.report(["fork", place.clone(), "held.org", "--at", "2", "--keys", "none", "--recorded"])?
+    same(at(quiet, "at.replacement")?.encode(), r#"[0,0,0,{"0":8,"1":2,"2":127,"3":0}]"#, "A fork without the recorded press")?
+
+    // Whoever looks for what lost a run hands over the same way. The policy wins from right before the end, so that is what it says,
+    // and its own command repeats the win.
+    for (name, steps) in [("key", r#"[{"keys":"KeyA","ticks":20}]"#), ("stick", r#"[{"keys":"none","axes":{"left":[127,0]},"ticks":20}]"#)] {
+        write(b.kept(name), steps)?
+        let _ = b.report(["playtest", place.clone(), "--inputs", name.clone(), "--save", "$name.org"])?
+        let why = b.report(["inspect", place.clone(), "$name.org", "--why", "--policy", "idle", "--json"])?
+        same(at(why, "why.open.at")?.encode(), "19", "The last moment from which a policy wins with a $name down")?
+        same(at(why, "why.change.at")?.encode(), "18", "The last change that wins with a $name down")?
+        let told = b.rend(["inspect", place.clone(), "$name.org", "--why", "--policy", "idle"])?
+        need(told.contains("--keys primary${if name == "key" { "+KeyA" } else { "" }} --policy idle"), "The command for the $name is not the change that won: $told")?
+    }
+    let proved = b.report(["fork", place.clone(), "key.org", "--at", "18", "--keys", "primary+KeyA", "--policy", "idle"])?
+    same(text(proved, "outcome")?, "win", "The command that --why prints")?
+}
+
+/// What stands between two parts of a text.
+priv fn between(text: str, from: str, to: str) -> str fails { Wrong } {
+    let rest = text.split(from)
+    need(rest.len() == 2, "pixels.m has this ${rest.len() - 1} times and not once: $from")?
+    rest[1].split(to)[0].clone()
+}
+
+/// The own text of the Mac player for a key that goes down, around the machine code of the organ. Once V belongs to the game and once
+/// only Shift does.
+priv fn keyboard_mac(b: Bench, game: std.json.Value) needs { std.sys.Fs, std.sys.Process, std.sys.Random } fails { Wrong } {
+    let source = std.text.from_utf8_lossy(bytes_of("${b.root}/platform/native/macos/pixels.m")?)
+    let keys = between(source, "- (void)keyDown:(NSEvent *)event {", "\n}\n")?
+    let hint = between(source, "    uint32_t taken = 0;", "\n        text =")?
+    let dir = b.kept("mac-${random_mark()?}")
+    write("$dir/key_down.h", "static void key_down(Event event) {$keys\n}\nstatic bool hides_keys(void) {\n    uint32_t taken = 0;$hint\n        return true;\n    return false;\n}\n")?
+    let library = b.ask(["player-build", "native", ""], game.encode())?
+    let compiler = b.rend(["tools", "native"])?.trim().clone()
+    for (name, own) in [("v", "-DREND_SAVER=1"), ("shift", "-DREND_SHIFT=1")] {
+        let keys = at(game, "keyboard")?
+        let header = try { kiln.build.app_header(kiln.base.with_field(game, "keyboard", if name == "v" { keys } else { kiln.base.without(keys, ["KeyV"]) }))? } catch {
+            kiln.base.Invalid { message } => fail Wrong { message }
+        }
+        for line in header.split("\n") { if line.starts_with("#define REND_KEYBOARD ") { write("$dir/$name.h", "$line\n")? } }
+        let args: Vec<str> = ["-std=gnu11", "-Wall", "-Wextra", "-Werror", "-O1", own.clone(), "-include", "$dir/$name.h", "-I", dir.clone(), "-I", library.clone(),
+            "-I", "${b.root}/platform/native/macos", "${b.root}/tests/games/organ_mac.c", "$library/game.a", "-lm", "-lpthread", "-o", "$dir/$name"]
+        let made = ran(compiler, args, b.root, [])?
+        need(made.code == 0, "The keys of the Mac player did not compile: ${made.err}")?
+        let played = ran("$dir/$name", [], b.root, [])?
+        need(played.code == 0, "The keys of the Mac player with $name: ${played.err}")?
+    }
+}
+
+priv fn keyboard_portable(b: Bench, game: std.json.Value, bytes: [u8]) needs { std.sys.Fs, std.sys.Process, std.sys.Random, std.tasks.Tasks } fails { Wrong } {
+    let (dir, library) = b.player_parts(game)?
+    for mode in ["native", "interpreter"] {
+        b.hosted(dir, library, mode, "tests/games/organ.c", ["-DREND_AXES", "-DREND_KEYBOARD"])?
+        b.again(dir, mode, bytes)?
+    }
+}
+
+/// The ordinary keys, those of the keyboard and how often the world heard of them.
+priv fn organ_of(world: [u32]) -> Vec<u32> { [world[1], world[4], world[2]] }
+
+/// A mouse whose second button goes down and up between two ticks.
+priv fn Browser.second(mut c: Browser) needs { std.sys.Clock } fails { Wrong } {
+    c.does("const g=document.getElementById('game'),r=g.getBoundingClientRect();for(const [type,button,buttons] of [['pointerdown',2,2],['pointerup',2,0]])g.dispatchEvent(new PointerEvent(type,{pointerType:'mouse',pointerId:1,bubbles:true,button,buttons,clientX:r.left+r.width/2,clientY:r.top+r.height/2}))")?
+}
+
+priv fn keyboard_page(b: Bench, name: str, pages: [str], game: std.json.Value, typed: std.json.Value, script: [u8])
+    needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Random } fails { Wrong } {
+    let c = stage_open(b, name, 1280, 720)?
+    defer browser_close(move c)
+    // The gesture of the script with real keys. A key of the keyboard starts the run, and its first tick hears of it.
+    c.play(pages[0], "test&seed=7")?
+    same(c.advance(2)?[0], 0, "Ticks before the start in $name")?
+    c.down("KeyA")?
+    same(organ_of(c.advance(1)?), [0u32, 1, 1], "The key that starts a run in $name")?
+    c.down("KeyB")?
+    c.down("Space")?
+    same(organ_of(c.advance(2)?), [1u32, 3, 2], "A chord over both words in $name")?
+    // The same key again lifts that key for a tick, and nothing else.
+    c.up("KeyA")?
+    c.down("KeyA")?
+    same(organ_of(c.advance(1)?), [1u32, 2, 3], "A second press in $name")?
+    c.up("Space")?
+    same(organ_of(c.advance(2)?), [0u32, 3, 4], "The tick behind it in $name")?
+    c.press("ShiftLeft")?
+    same(organ_of(c.advance(1)?), [0u32, 3 | 1 << 29, 5], "A quick tap of Shift in $name")?
+    same(organ_of(c.advance(1)?), [0u32, 3, 6], "The tick behind the tap in $name")?
+    c.up("KeyA")?
+    c.up("KeyB")?
+    let _ = c.advance(3)?
+    c.down("KeyC")?
+    let _ = c.advance(2)?
+    need(c.kept("mouse")? == script, "The same gesture leaves another recording in $name")?
+
+    // The pointer, a controller with its sticks and the keyboard at once. A mixed tap lifts the pointer's bit alone.
+    hold(mut c, "[[[0,0,1,0],[0,0],0]]")?
+    let mixed = c.advance(1)?
+    same(organ_of(mixed), [1u32, 4, 8], "A controller beside the keyboard in $name")?
+    same(mixed[9], 127, "Its stick in $name")?
+    c.press("Space")?
+    same(organ_of(c.advance(1)?), [0u32, 4, 8], "A tap on a bit that the controller holds in $name")?
+    c.second()?
+    c.repeats("KeyC")?
+    let clicked = c.advance(1)?
+    same(organ_of(clicked), [13u32, 4, 8], "The second button of a mouse in $name")?
+    same(clicked[6], 1, "How often the second button was heard in $name")?
+    hold(mut c, "[]")?
+    let lost = c.advance(1)?
+    same(organ_of(lost), [0u32, 4, 8], "A controller that is gone in $name")?
+    same(lost[9], 0, "Its stick in $name")?
+
+    // Another window takes the releases with it. The run waits, a repeat is no press, and the first tick hears of the release.
+    let _ = c.look("(window.dispatchEvent(new Event('blur')),0)")?
+    same(organ_of(c.advance(2)?), [0u32, 4, 8], "The keys while the game waits in $name")?
+    c.reads("#note", "Paused\nPress Space to go on")?
+    c.repeats("KeyC")?
+    need(c.advance(1)?[0] == lost[0] && c.holds("rendTest.waiting()")?, "A repeat went on in $name")?
+    c.up("KeyC")?
+    let _ = c.look("(window.dispatchEvent(new Event('focus')),0)")?
+    c.press("Space")?
+    same(organ_of(c.advance(1)?), [1u32, 0, 9], "The tick that goes on in $name")?
+    // The same key that was down before the pause goes on too.
+    c.down("KeyC")?
+    let _ = c.advance(1)?
+    let _ = c.look("(window.dispatchEvent(new Event('blur')),window.dispatchEvent(new Event('focus')),0)")?
+    let _ = c.advance(2)?
+    need(c.holds("rendTest.waiting()")?, "The game did not pause in $name")?
+    c.up("KeyC")?
+    c.down("KeyC")?
+    same(organ_of(c.advance(1)?)[1], 4, "The same key after a pause in $name")?
+    need(!c.holds("rendTest.waiting()")?, "The same key did not go on in $name")?
+    // A shortcut is no press.
+    c.press("Control+KeyD")?
+    let state = c.advance(1)?
+    same(state[4], 4, "A shortcut in $name")?
+    let bytes = c.kept("mouse")?
+    let world = b.machine(game)?
+    world.replay(tape_read(game, bytes)?)?
+    same(world.state(), state, "The world of the page in $name")?
+    // Another run needs a new press, which also reaches it, and begins without any key.
+    c.press("KeyX")?
+    need(c.advance(1)?[3] == 2, "The run in $name did not end")?
+    need(c.advance(40)?[3] == 2, "A key that stayed down began another run in $name")?
+    c.down("KeyE")?
+    same(c.advance(2)?[..6].to_vec(), [1u32, 0, 1, 0, 20, 2], "The next run in $name")?
+
+    // A run that never waits hears of a release at once.
+    c.play(pages[1], "test&seed=7")?
+    c.down("KeyA")?
+    same(organ_of(c.advance(2)?), [0u32, 1, 1], "A key in a run that never waits in $name")?
+    let _ = c.look("(window.dispatchEvent(new Event('blur')),0)")?
+    same(organ_of(c.advance(2)?), [0u32, 0, 2], "The keys without the focus in a run that never waits in $name")?
+
+    // Whoever types plays nothing, and a key from before is up.
+    c.play(pages[2], "test&seed=7")?
+    c.press("Space")?
+    c.down("KeyQ")?
+    let _ = c.advance(2)?
+    let _ = c.look("(document.querySelector('#fields input').focus(),0)")?
+    c.press("KeyQ")?
+    c.press("ShiftLeft")?
+    let _ = c.advance(2)?
+    let _ = c.look("(document.activeElement.blur(),0)")?
+    let said: Vec<Vec<u32>> = []
+    for one in tape_read(typed, c.saved()?)?.ticks { if one.mail.len() > 0 && one.mail[0] == 9 { said.push(one.mail[..3].to_vec()) } }
+    let wanted: Vec<Vec<u32>> = [[9, 1, 1], [9, 1, 0]]
+    same(said, wanted, "The keys beside a text field in $name")?
+
+    // A recording plays as it was. The key that takes over counts, and what the recording held is let go.
+    c.play(pages[3], "test&seed=7")?
+    same(organ_of(c.advance(4)?), [1u32, 2, 3], "The keys of a recording in $name")?
+    c.down("KeyD")?
+    same(organ_of(c.advance(1)?), [0u32, 8, 4], "The key that takes over in $name")?
+    c.play(pages[3], "test&seed=7")?
+    same(organ_of(c.advance(20)?), [0u32, 4, 8], "The end of a recording in $name")?
+    c.press("Space")?
+    same(organ_of(c.advance(1)?), [1u32, 0, 9], "An ordinary press after a recording in $name")?
+}
+
+/// Each try begins with the keys of its moment, and the first press of the player counts even on a key that the recording held.
+priv fn keyboard_rematch(b: Bench, game: std.json.Value) needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Random } fails { Wrong } {
+    let world = b.machine(game)?
+    world.reset(7, [])?
+    let tape = tape_new(game, 7)?
+    for i in 0..10u64 {
+        let keys: u32 = if i == 9 { 2 } else { 0 }
+        let mail: Vec<u32> = if i == 1 { [9, 1, 1] } else if i == 5 { [8, 2, 127, 0, 9, 1, 3] } else { [] }
+        world.tick(keys, 0, 0, mail)?
+        tape.add(keys, 0, 0, mail)?
+    }
+    let loss = with_tape(tape.encode(world.state()))
+    let c = stage_open(b, "chromium", 640, 360)?
+    defer browser_close(move c)
+    c.play(b.page(game, "{\"rematch\":true,\"at\":5,${loss[1..]}")?, "test")?
+    for (key, held, calls) in [("KeyA", 1u32, 2u32), ("KeyE", 16, 2), ("Space", 0, 2)] {
+        same(organ_of(c.advance(2)?), [0u32, 1, 1], "The keys before a try")?
+        c.press(key)?
+        let state = c.advance(1)?
+        same(organ_of(state)[1..].to_vec(), [held, calls], "The first tick of a try with $key")?
+        same(state[7], 127, "The stick that the recording heard with it")?
+        same(organ_of(c.advance(1)?)[1], 0, "The tick behind it")?
+        c.press("KeyR")?
+        same(c.advance(1)?[0], 8, "R belongs to the game here")?
+        let _ = c.look("([...document.querySelectorAll('#practice button')].find(b=>b.textContent.startsWith('Retry')).click(),0)")?
+    }
+}
+
+/// Steps of a paused preview hold keys of either word, and each change is one message, as in a script.
+priv fn keyboard_preview(b: Bench, place: str, game: std.json.Value) needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Random } fails { Wrong } {
+    let c = stage_open(b, "chromium", 640, 360)?
+    defer browser_close(move c)
+    let s = b.serve(["dev", place.clone(), "--target", "web", "--seed", "7", "--no-open", "--paused"])?
+    defer serving_leave(move s)
+    let url = s.starts("http://")?
+    c.begins = "" // the preview asks for its own pictures
+    c.reach(true)?
+    c.visit(url)?
+    let _ = screen_told(b, place, ["step", "2", "--keys", "KeyA"])?
+    let held = screen_told(b, place, ["step", "2", "--keys", "KeyA+KeyB+Space"])?
+    let _ = screen_told(b, place, ["checkpoint"])?
+    let _ = screen_told(b, place, ["branch"])?
+    let _ = screen_told(b, place, ["step", "1", "--keys", "none"])?
+    same(count(screen_told(b, place, ["return"])?, "hash")?, count(held, "hash")?, "The way back to the held keys")?
+    let _ = screen_told(b, place, ["step", "1", "--keys", "KeyB"])?
+    need(yes(screen_told(b, place, ["verify"])?, "verified")?, "The preview did not verify its keys")?
+    let _ = b.report(["live", place.clone(), "record", "--save", "stepped"])?
+    let wanted: Vec<Vec<u32>> = [[9, 1, 1], [], [9, 1, 3], [], [9, 1, 2]]
+    same(mails(game, bytes_of(b.kept("stepped"))?)?, wanted, "The messages of the steps")?
+}
+
+/// A later piece of a recording brings along what the world knew of the keyboard, or a fork of it would not go back to the held key.
+priv fn keyboard_pieces(mut b: Bench) needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Random } fails { Wrong } {
+    let long = b.fixture("organ")?
+    let settings = [("messages", r#"{ "words": 1, "queue": 1, "continuous": true }"#), ("tape", r#"{ "magic": ["ORG1"], "extension": "org", "pieces": 10 }"#)]
+    b.set(long, settings)?
+    let c = stage_open(b, "chromium", 640, 360)?
+    defer browser_close(move c)
+    c.play(b.page(b.project(long)?, "")?, "test&seed=7")?
+    c.down("KeyA")?
+    let state = c.advance(700)?
+    let bytes = c.kept("mouse")?
+    try { std.sys.Fs.write(b.kept("parts"), bytes)? } catch { e => fail file_trouble(e) }
+    let second = b.report(["replay", long.clone(), "parts", "--piece", "2-"])?
+    same(metrics_of(second)?, "calls 1 struck 1 down 1", "The metrics of the second piece alone")?
+    let split = b.report(["fork", long.clone(), "parts", "--piece", "2-", "--at", "5", "--keys", "KeyB", "--recorded", "--save", "split"])?
+    same(metrics_of(split)?, "calls 3 struck 3 down 1", "A fork of the second piece")?
+    same(state[4], 1, "The key that is still down")?
+    // Nobody knows the sticks where a later piece begins, so a policy always says that they rest.
+    b.set(long, [settings[0].clone(), settings[1].clone(), ("policies", r#"["idle"]"#)])?
+    let _ = b.report(["fork", long.clone(), "parts", "--piece", "2-", "--at", "5", "--keys", "KeyA", "--policy", "idle", "--ticks", "8", "--save", "later"])?
+    let wanted: Vec<Vec<u32>> = [[], [8, 2, 0, 0, 9, 1, 0], []]
+    let got = kiln.base.tape_open(kiln.build.tape_format(b.project(long)?), bytes_of(b.kept("later"))?) ?? fail Wrong { message: "The fork of a piece cannot be read" }
+    same([got.data[got.input(i).start..got.input(i).end].to_vec() for i in 5..8u32], wanted, "A policy that takes over a later piece")?
+}
+
+/// Each Shift in another word. Neither lifts the other, and both keep the rules of a bound Shift.
+priv fn keyboard_sides(b: Bench, place: str) needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Random } fails { Wrong } {
+    let game = b.with(place, [("bindings", r#"{ "Space": 1, "ShiftLeft": 4 }"#), ("keyboard", r#"{ "KeyA": 1, "ShiftRight": 2 }"#), ("controls", r#"{ "primary": 1 }"#)])?
+    let c = stage_open(b, "chromium", 640, 360)?
+    defer browser_close(move c)
+    c.play(b.page(game, "")?, "test&seed=7")?
+    c.press("KeyA")?
+    let _ = c.advance(2)?
+    c.down("Shift+ShiftRight")?
+    same(organ_of(c.advance(1)?)[..2].to_vec(), [0u32, 2], "The right Shift alone")?
+    c.down("Shift+ShiftLeft")?
+    same(organ_of(c.advance(1)?)[..2].to_vec(), [4u32, 2], "Both of them")?
+    c.down("KeyA")?
+    same(organ_of(c.advance(1)?)[..2].to_vec(), [0u32, 1], "A key that tells of a lost Shift")?
+}
