@@ -1,9 +1,14 @@
 /* The button to save stands in a row at the top of a stage that follows the window. Controls stay below like below a notch,
-   while the picture still fills the row. In a very low window the row takes a quarter at most. */
+   while the picture still fills the row. In a very low window the row takes a quarter of what notches leave, at most. */
 #app { --save: max(5px, env(safe-area-inset-top)) }
-#safe { top: max(env(safe-area-inset-top), min(var(--save) + 32px, 25%)) }
+#safe { top: max(env(safe-area-inset-top), min(var(--save) + 32px,
+  25% + .75 * env(safe-area-inset-top) - .25 * env(safe-area-inset-bottom))) }
 #save { position: absolute; top: var(--save); height: 32px; white-space: nowrap }
-/* The flag of a playtest shares the row. Only the bar of a practice in a narrow window still pushes the button down. */
-#app:has(#mark) #save { top: var(--save) }
-#app:has(#mark[style*=inset-left]) #save { left: calc(max(5px, env(safe-area-inset-left)) + 50px) }
-@media (min-width: 900px) { #app:has(#practice) #save { top: var(--save) } }
+#app:has(#mark, #practice) #save { top: var(--save) }
+/* The flag of a playtest shares the row. In the corner it comes first, in the middle it makes way for the button. */
+#app #mark { position: absolute }
+#app #mark:not([style*=left], [style*=right]) { left: max(50% - 22px, max(5px, env(safe-area-inset-left)) + 100px) }
+#app:has(#mark[style*=inset-top][style*=inset-left]) #save { left: calc(max(5px, env(safe-area-inset-left)) + 50px) }
+/* So does the bar of a practice in a wide window. In others it stands below. */
+#app #practice { position: absolute !important; max-width: 96% !important }
+@media (max-width: 999px) { #app #practice { top: calc(var(--save) + 36px) !important } }
