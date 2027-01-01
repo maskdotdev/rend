@@ -6,8 +6,9 @@
 // --mac with the calls of a Mac over the QUIC of its own system, which need both. --app is in window.blood.
 namespace checks
 
-/// What a safeguard is for, its file and its text, what stands there without it, and the test that has to notice.
-priv struct Guard { name: str, file: str, from: str, to: str, finds: str }
+/// What a safeguard is for, its file and its text, what stands there without it, and the test that has to notice. With
+/// `mac` only a Mac needs it, so nothing could notice elsewhere.
+priv struct Guard { name: str, file: str, from: str, to: str, finds: str, mac: bool = false }
 
 priv const ROOM_GUARDS: [Guard; 171] = [
     // Rules and bots alone.
@@ -186,8 +187,8 @@ priv const ROOM_GUARDS: [Guard; 171] = [
     Guard { name: "an apple flies over whom the thrower could not see", file: "orchard/orchard", from: " || hidden(z.past[row + i], at)", to: "", finds: "an apple flies over somebody" },
     Guard { name: "whoever hits somebody who hides hears of it", file: "orchard/orchard", from: "(!hides || w.by.to_u64() == seat)", to: "!hides", finds: "whoever hits somebody who hides" },
 
-    // Sockets.
-    Guard { name: "a player who left ends no program", file: "sockets/lines+line", from: "    std.sys.Process.ignore_sigpipe()\n", to: "", finds: "whoever talks to somebody who has just gone" },
+    // Sockets. Linux has each send say that it wants no signal, and a Mac knows no such word.
+    Guard { name: "a player who left ends no program", file: "sockets/lines+line", from: "    std.sys.Process.ignore_sigpipe()\n", to: "", finds: "whoever talks to somebody who has just gone", mac: true },
     Guard { name: "only the newest movement waits", file: "sockets/wire", from: "if channel != net.LOOSE || w.clear {", to: "if channel != 77 {", finds: "behind a slow line only the newest" },
     Guard { name: "a frame has the mask of its side", file: "sockets/wire", from: " || frame.masked == w.client", to: "", finds: "whoever sends nonsense is cut off" },
     Guard { name: "a frame is binary", file: "sockets/wire", from: "frame.opcode != http.WS_OPCODE_BINARY || ", to: "", finds: "whoever sends nonsense is cut off" },
@@ -260,12 +261,13 @@ priv fn room_guards(root: str) needs { std.sys.Fs, std.sys.Env, std.sys.Process,
         let g = ROOM_GUARDS[i].clone()
         let homes = [folder.clone() for (folder, line) in tests if line.starts_with("test \"${g.finds}")]
         need(homes.len() == 1, "\"${g.name}\" names a test that is there ${homes.len()} times: ${g.finds}")?
+        if g.mac && !whole.darwin { say("Not checked here, because only a Mac needs it: \"${g.name}\""); continue }
         jobs.push((i, homes[0].clone()))
     }
     let done = std.tasks.par_map_dynamic(jobs, 1, { job => try { room_without(whole, blood, sound, job.0, job.1)? } })
     let missed: Vec<str> = []
     for i in 0..done.len() {
-        let g = ROOM_GUARDS[i].clone()
+        let g = ROOM_GUARDS[jobs[i].0].clone()
         match done[i] {
             .Err(Wrong { message }) => fail Wrong { message: message.clone() },
             .Ok(ran) => {
@@ -276,7 +278,7 @@ priv fn room_guards(root: str) needs { std.sys.Fs, std.sys.Env, std.sys.Process,
         }
     }
     need(missed.is_empty(), "No test notices when these are missing: ${std.text.join(missed, "; ")}")?
-    say("The tests noticed all ${ROOM_GUARDS.len()} missing safeguards.")
+    say("The tests noticed all ${done.len()} missing safeguards.")
 }
 
 /// Puts two workspaces together: the packages with Orchard, and the sockets with the part of QUIC that every computer has.
