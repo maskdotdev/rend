@@ -1,0 +1,151 @@
+// ./tools/checks/run gate --server
+// Sets a packed room up on computers that are containers here, the way docs/rooms.md says: in over SSH with a key, and with a
+// certificate from the test server of Let's Encrypt. Then it has one thing after the other go wrong, each on a computer of its
+// own, and looks whether the version from before is back. At the end it takes the safeguards out of the setup, one at a
+// time, and the story that is named beside each has to notice. It needs Docker and fetches packages of Ubuntu.
+namespace checks
+
+// The setup runs as root there and starts services, so the container needs a systemd of its own.
+priv const SERVER_IMAGE: str = "FROM ubuntu:26.04\nRUN apt-get update -qq && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends systemd systemd-sysv dbus openssh-server iproute2 curl procps >/dev/null && rm -rf /var/lib/apt/lists/* /usr/sbin/policy-rc.d\nRUN mkdir -p /root/.ssh && ssh-keygen -q -t ed25519 -N '' -f /root/.ssh/mine && cp /root/.ssh/mine.pub /root/.ssh/authorized_keys\nSTOPSIGNAL SIGRTMIN+3\nCMD [\"/sbin/init\"]\n"
+priv const SERVER_ACME: str = "ghcr.io/letsencrypt/pebble@sha256:0c81f05db371f436c97fb894bd6d2ab8fc9c8e2ce40f8bef8a8e15941bcd75ef"
+priv const SERVER_ACME_SETTINGS: str = "{\"pebble\":{\"listenAddress\":\"0.0.0.0:14000\",\"managementListenAddress\":\"0.0.0.0:15000\",\"certificate\":\"test/certs/localhost/cert.pem\",\"privateKey\":\"test/certs/localhost/key.pem\",\"httpPort\":80,\"tlsPort\":443}}"
+priv const SERVER_ALL: str = "/opt/rend-room/gate /opt/rend-room/room /opt/rend-room/settings.json /etc/systemd/system/rend-room.service /usr/local/sbin/rend-invite /etc/nginx/sites-available/rend-room"
+// The version from before plays, with everybody who was invited, and nothing is left of the other one.
+priv const SERVER_SOUND: str = "sha256sum --quiet -c /root/sums; test ! -e /opt/rend-room.before; systemctl -q is-active rend-room nginx; for i in 1 2 3 4 5 6 7 8 9 10; do curl -fsSk -o /dev/null --resolve play.example.com:443:127.0.0.1 https://play.example.com/ && ss -Hltn 'sport = :7002' | grep -q . && break; sleep 0.5; test $$i != 10; done; rend-invite --list | grep -q Ada"
+priv const SERVER_SSH: str = "ssh -q -i /root/.ssh/mine -o StrictHostKeyChecking=accept-new root@127.0.0.1 rend-room/setup play.example.com"
+priv const SERVER_BACK: str = "This version is not installed. The one from before runs again."
+priv const SERVER_STAYS: str = "This version is not installed. The one from before goes on."
+
+/// What happens on one computer where the room already runs. `first` comes before the new version is unpacked in /root/rend-room and
+/// `change` spoils that version. Then `how` sets it up. `then` has to hold afterwards.
+priv struct Story { name: str, first: str = "true", change: str = "true", how: str = SERVER_SSH, fine: bool = false, says: str, also: str = "", then: str = SERVER_SOUND }
+
+priv const SERVER_STORIES: [Story; 14] = [
+    Story { name: "a new version", change: "echo new >rend-room/page/new", fine: true, says: "The room is open at https://play.example.com", then: "test -e /opt/rend-room/page/new; $SERVER_SOUND; touch /root/rend-room/page/more; rend-room/setup play.example.com" },
+    Story { name: "a program that does not start", change: "printf '#!/bin/sh\\nexit 1\\n' >rend-room/gate", says: SERVER_BACK },
+    Story { name: "a room that never listens", change: "printf '#!/bin/sh\\nexec sleep 1000\\n' >rend-room/room", says: SERVER_BACK },
+    Story { name: "settings that nginx does not take", change: "echo nonsense >>rend-room/nginx.conf", says: SERVER_BACK },
+    Story { name: "two bad setups after each other", change: "printf '#!/bin/sh\\nexit 1\\n' >rend-room/gate; sed 's/^systemctl start rend-room/kill -9 $$$$/' rend-room/setup >rend-room/dies; sh rend-room/dies play.example.com || true; test -e /opt/rend-room.before; echo nonsense >>rend-room/nginx.conf", says: SERVER_BACK },
+    Story { name: "whoever runs it is gone", how: "rend-room/setup play.example.com 2>&1 | sed '/Installing the room/q'; sleep 1", fine: true, says: "Installing the room" },
+    Story { name: "a certificate for another name", first: "mkdir tls; openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes -days 90 -subj /CN=other.example.com -keyout tls/privkey.pem -out tls/fullchain.pem 2>/dev/null", how: "rend-room/setup play.example.com --certificate /root/tls", says: "The certificate in /root/tls is not for play.example.com." },
+    Story { name: "a certificate that is over tomorrow", first: "mkdir tls; openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes -days 1 -subj /CN=play.example.com -keyout tls/privkey.pem -out tls/fullchain.pem 2>/dev/null", how: "rend-room/setup play.example.com --certificate /root/tls", says: "The certificate in /root/tls is over, or will be within a day." },
+    Story { name: "a certificate with another key", first: "mkdir tls; for i in 1 2; do openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes -days 90 -subj /CN=play.example.com -keyout tls/key$$i -out tls/fullchain.pem 2>/dev/null; done; mv tls/key1 tls/privkey.pem", how: "rend-room/setup play.example.com --certificate /root/tls", says: "do not belong together" },
+    Story { name: "a certificate that nobody trusts", first: "mkdir tls; openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes -days 90 -subj /CN=play.example.com -keyout tls/privkey.pem -out tls/fullchain.pem 2>/dev/null", how: "rend-room/setup play.example.com --certificate /root/tls", fine: true, says: "WARNING: a browser does not trust this certificate", then: "grep -q /etc/rend-room/certificate/ /etc/nginx/sites-available/rend-room; test ! -e /opt/rend-room.before" },
+    Story { name: "no answer from Let's Encrypt", first: "printf '#!/bin/sh\\nexit 1\\n' >/usr/local/bin/certbot; chmod +x /usr/local/bin/certbot", fine: true, says: "WARNING: Let's Encrypt did not renew the certificate, which is still good for now." },
+    Story { name: "no certificate at all", first: "printf '#!/bin/sh\\nexit 1\\n' >/usr/local/bin/certbot; chmod +x /usr/local/bin/certbot; cd /etc/letsencrypt/live/play.example.com; openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes -days 1 -subj /CN=play.example.com -keyout privkey.pem -out fullchain.pem 2>/dev/null", says: "There is no certificate for play.example.com.", also: SERVER_BACK },
+    Story { name: "in without a key", first: "rm /etc/ssh/sshd_config.d/10-rend-room.conf; systemctl restart ssh; ufw allow 8080/tcp >/dev/null", how: "rend-room/setup play.example.com", fine: true, says: "WARNING: SSH still takes passwords", also: "other rules too, which are not from here: allow 8080/tcp", then: "sshd -T | grep -qx 'passwordauthentication yes'; ufw show added | grep -q 8080; $SERVER_SOUND" },
+    Story { name: "an SSH that somebody else has set", first: "rm /etc/ssh/sshd_config.d/10-rend-room.conf; echo 'PasswordAuthentication yes' >/etc/ssh/sshd_config.d/01-other.conf; systemctl restart ssh", says: SERVER_STAYS, also: "Its settings are as they were.", then: "test ! -e /etc/ssh/sshd_config.d/10-rend-room.conf; $SERVER_SOUND" }
+]
+
+/// `finds` names the story.
+priv const SERVER_GUARDS: [Guard; 15] = [
+    Guard { name: "a room that does not listen is not open", file: "setup", from: " &&\n        ss -Hltn 'sport = :7002' | grep -q . && ss -Hlun 'sport = :443' | grep -q .\n", to: "\n", finds: "a room that never listens" },
+    Guard { name: "the version from before comes back", file: "setup", from: "elif back; then", to: "elif true; then", finds: "a program that does not start" },
+    Guard { name: "what did not finish is undone first", file: "setup", from: "    back || stop \"That version does not start. It is in $$before.\"\n", to: "    true\n", finds: "two bad setups after each other" },
+    Guard { name: "whoever hangs up does not leave it halfway", file: "setup", from: "trap 'exit 1' HUP INT TERM PIPE\n", to: "", finds: "whoever runs it is gone" },
+    Guard { name: "a certificate is for this name", file: "setup", from: "grep -q 'does match' || stop", to: "grep -q 'does match' || true", finds: "a certificate for another name" },
+    Guard { name: "a certificate lasts", file: "setup", from: "    lasts \"$$own\" || stop", to: "    true || stop", finds: "a certificate that is over tomorrow" },
+    Guard { name: "a certificate has its key", file: "setup", from: "-in \"$$own/privkey.pem\" 2>/dev/null)\" ] ||", to: "-in \"$$own/privkey.pem\" 2>/dev/null)\" ] || true ||", finds: "a certificate with another key" },
+    Guard { name: "a certificate that no browser trusts is named", file: "setup", from: "say \"WARNING: a browser", to: "true \"WARNING: a browser", finds: "a certificate that nobody trusts" },
+    Guard { name: "a certificate that lasts is good enough", file: "setup", from: "lasts \"$$found\" || stop", to: "stop", finds: "no answer from Let's Encrypt" },
+    Guard { name: "without a certificate nothing opens", file: "setup", from: "lasts \"$$found\" || stop", to: "true || stop", finds: "no certificate at all" },
+    Guard { name: "passwords go only after a key has worked", file: "setup", from: "elif came_with_key; then", to: "elif true; then", finds: "in without a key" },
+    Guard { name: "other rules of the firewall are named", file: "setup", from: "[ -z \"$$more\" ] || say", to: "true || say", finds: "in without a key" },
+    Guard { name: "SSH has to take the setting", file: "setup", from: "if sshd -t && keys_only && {", to: "if sshd -t && {", finds: "an SSH that somebody else has set" },
+    Guard { name: "a setting that SSH does not take goes", file: "setup", from: "            rm \"$$rules\"\n", to: "", finds: "an SSH that somebody else has set" },
+    Guard { name: "a copy is whole before it counts", file: "setup", from: "    touch \"$$before/whole\"\n", to: "", finds: "settings that nginx does not take" }
+]
+
+// Computers at once. Number i belongs to lane i % 6, and the three that wait for a room in vain are in lanes of their own.
+priv const SERVER_LANES: u64 = 6
+
+priv fn room_gate_server(root: str) needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Random, std.sys.Stdio, std.tasks.Tasks } fails { Wrong } {
+    let b = bench_open(root, "server", false)?
+    defer bench_close(b)
+    b.home = b.root.clone()
+    let mark = "rend-net-rooms-gate-${random_mark()?}"
+    let host = "$mark-host"
+    let package = b.kept("room.tar")
+    let arch = if b.shell("docker version --format '{{.Server.Arch}}'")?.trim() == "arm64" { "arm64" } else { "x86-64" }
+    let _ = b.rend(["room", "tests/games/orchard", "--pack", package.clone(), "--cpu", arch])?
+    write(b.kept("image/Dockerfile"), SERVER_IMAGE)?
+    write(b.kept("acme.json"), SERVER_ACME_SETTINGS)?
+    defer { let _ = try b.shell("docker ps -aq --filter name=$mark | xargs docker rm -f; docker network rm $mark $mark-inside; docker image rm -f $mark:ready $mark:bare") }
+    let _ = b.shell("docker build -q -t $mark:bare ${b.kept("image")} && docker network create $mark && docker network create --internal $mark-inside")?
+    let _ = b.shell("docker run -d --name $mark-acme --network $mark --network-alias acme -v ${b.kept("acme.json")}:/acme.json:ro $SERVER_ACME -config /acme.json")?
+    server_up(b, host, "$mark:bare", "--network $mark --network-alias play.example.com")?
+    let _ = b.shell("docker cp -q $package $host:/room.tar")?
+
+    // The first time nobody signs the certificate. The second time all is well, and that is the computer for every story.
+    server_does(b, host, "mkdir -p /etc/letsencrypt; printf 'server = https://acme:14000/dir\\nno-verify-ssl = true\\n' >/etc/letsencrypt/cli.ini; printf '#!/bin/sh\\nexit 1\\n' >/usr/local/bin/certbot; chmod +x /usr/local/bin/certbot; mkdir rend-room; tar x -C rend-room </room.tar")?
+    let early = server_said(b, host, SERVER_SSH)?
+    need(early.code != 0 && early.out.contains("There is no certificate for play.example.com.") && early.out.contains("The setup is not finished and the room is not open."), "A first setup without a certificate says:\n${early.out}")?
+    server_does(b, host, "rm /usr/local/bin/certbot")?
+    let first = server_said(b, host, "rm -rf rend-room; mkdir rend-room; tar x -C rend-room </room.tar; $SERVER_SSH")?
+    need(first.code == 0 && first.out.contains("The room is open at https://play.example.com") && first.out.contains("SSH takes keys only"), "The setup of the guide fails:\n${first.out}")?
+    server_does(b, host, "rend-invite Ada; sha256sum $SERVER_ALL >sums; openssl x509 -noout -issuer -in /etc/letsencrypt/live/play.example.com/fullchain.pem | grep -q Pebble; grep -q letsencrypt /etc/nginx/sites-available/rend-room; systemctl -q is-active certbot.timer; certbot renew --dry-run --no-random-sleep-on-renew; printf '#!/bin/sh\n' >/usr/local/bin/apt-get; chmod +x /usr/local/bin/apt-get; sshd -T | grep -qx 'passwordauthentication no'; $SERVER_SOUND")?
+    let _ = b.shell("docker commit $host $mark:ready && docker rm -f $host $mark-acme")?
+    say("The guide leads to an open room with a certificate that renews itself, also after a first setup that failed.")
+
+    let lanes: Vec<u64> = [i for i in 0u64..SERVER_LANES]
+    let total = SERVER_STORIES.len + SERVER_GUARDS.len
+    let setup = read("$root/tools/room/gate/host/setup")?
+    let done = std.tasks.par_map_dynamic(lanes, 1, { lane => try {
+        let wrong: Vec<str> = []
+        let i = lane
+        while i < total {
+            if i < SERVER_STORIES.len {
+                let story = SERVER_STORIES[i].clone()
+                if server_tells(b, mark, "$mark-$i", story, setup)? is .Some(why) { wrong.push("${story.name}:\n$why") }
+            } else {
+                let g = SERVER_GUARDS[i - SERVER_STORIES.len].clone()
+                need(setup.split(g.from).len() == 2, "The setup does not have this once: ${g.from}")?
+                let found = false
+                for story in SERVER_STORIES {
+                    if story.name != g.finds { continue }
+                    found = true
+                    if server_tells(b, mark, "$mark-$i", story, setup.replace(g.from, g.to))? is .None { wrong.push("No story notices when this is missing: ${g.name}") }
+                }
+                need(found, "There is no story ${g.finds}")?
+            }
+            i += SERVER_LANES
+        }
+        wrong
+    } })
+    let wrong: Vec<str> = []
+    for lane in done {
+        match lane { .Err(Wrong { message }) => fail Wrong { message: message.clone() }, .Ok(some) => for one in some { wrong.push(one.clone()) } }
+    }
+    need(wrong.is_empty(), std.text.join(wrong, "\n\n"))?
+    say("All ${SERVER_STORIES.len} stories end well, and they notice all ${SERVER_GUARDS.len} missing safeguards of the setup.")
+}
+
+/// Starts such a computer and waits until it is up.
+priv fn server_up(b: Bench, name: str, image: str, more: str) needs { std.sys.Process } fails { Wrong } {
+    let _ = b.shell("docker run -d --name $name --privileged --cgroupns private --tmpfs /run --tmpfs /tmp $more $image && for i in $$(seq 100); do docker exec $name systemctl is-system-running --wait 2>/dev/null | grep -qE 'running|degraded' && exit 0; sleep 0.2; done; exit 1")?
+}
+
+priv fn server_said(b: Bench, name: str, line: str) -> Ran needs { std.sys.Process } fails { Wrong } {
+    limited(b, 240, "docker", ["exec", "-w", "/root", name.clone(), "sh", "-ec", "exec 2>&1; $line"], [])?
+}
+
+priv fn server_does(b: Bench, name: str, line: str) needs { std.sys.Process } fails { Wrong } {
+    let done = server_said(b, name, line)?
+    need(done.code == 0, "This failed on the server: $line\n${done.out}")?
+}
+
+/// Plays one story with this setup on a computer of its own, where everything is installed already and nothing outside can be reached. Says
+/// what went wrong.
+priv fn server_tells(b: Bench, mark: str, name: str, story: Story, setup: str) -> Option<str> needs { std.sys.Fs, std.sys.Process } fails { Wrong } {
+    write(b.kept("$name/setup"), setup)?
+    server_up(b, name, "$mark:ready", "--network $mark-inside --add-host play.example.com:127.0.0.1")?
+    defer { let _ = try b.shell("docker rm -f $name") }
+    server_does(b, name, "rm -rf rend-room; (${story.first}); mkdir rend-room; tar x -C rend-room </room.tar")?
+    let _ = b.shell("docker cp -q ${b.kept("$name/setup")} $name:/root/rend-room/setup")?
+    server_does(b, name, "chmod 755 rend-room/setup; ${story.change}")?
+    let done = server_said(b, name, story.how)?
+    if (done.code == 0) != story.fine || !done.out.contains(story.says) || !done.out.contains(story.also) { return .Some("It ended with ${done.code} and said:\n${done.out}") }
+    let after = server_said(b, name, story.then)?
+    if after.code != 0 { return .Some("Afterwards this does not hold: ${story.then}\n${after.out}\nThe setup said:\n${done.out}") }
+    .None
+}

@@ -38,7 +38,8 @@ priv const USAGE: str = "Usage: ./tools/checks/run NAME [OPTIONS]
   ticker [--browser]     text in a fixed buffer, measured, drawn and read aloud without memory
   typing [--browser] [--mac]
                          text fields, keyboards, focus and what a shared page keeps to itself
-  gate                   check that a test notices each missing safeguard of the program in front of a public room
+  gate [--server]        check that a test notices each missing safeguard of the program in front of a public room. --server
+                         sets packed rooms up on computers that are containers here and breaks the setup. Needs Docker
   hands [--mac]          check that a test notices each missing rule for fingers, the wheel and the size of a window. --mac plays
                          in the Mac player, as it is and without each of its own safeguards
   pieces [--mac]         check that a test notices each missing safeguard of recordings in pieces. --mac plays in the Mac
@@ -117,6 +118,7 @@ priv fn chosen(root: str, name: str, options: [str]) -> bool
         "recorder" if options.is_empty() => recorder_faults(root)?,
         "rooms" if options.is_empty() => room_guards(root)?,
         "gate" if options.is_empty() => room_gate(root)?,
+        "gate" if options.len() == 1 && options[0] == "--server" => room_gate_server(root)?,
         "rooms" if live && alone => room_deaths(root)?,
         "rooms" if options.len() == 1 && has(options, "--lab") => room_lab(root)?,
         "rooms" if options.len() == 1 && has(options, "--preview") => room_previews(root)?,

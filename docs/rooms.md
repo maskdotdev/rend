@@ -251,7 +251,7 @@ One command packs the room, its page and everything around them. Unpacked on a r
 
 **What to rent.** One virtual server with Ubuntu 26.04, 2 cores, 2 GB of memory or more and a public IPv4 address, near the people who play. Every 1,000 km add about 10 to 15 ms there and back. It should do nothing else, because the setup takes over its firewall and its web server. `--cpu` has to be its processor, `x86-64` or `arm64`. Docker makes the package and can only do so for a processor whose programs it can run.
 
-**Before the setup.** Put your SSH key on the server when you order it. Give it a name with an A record, such as `play.example.com`, and no AAAA record, since the room does not listen on IPv6. At Cloudflare choose "DNS only", because the game goes past a proxy. If the provider has a firewall of its own, let in TCP 22, 80 and 443 and UDP 443. Set an alert for the costs.
+**Before the setup.** Put your SSH key on the server when you order it. Give it a name with an A record, such as `play.example.com`, and no AAAA record, since the room does not listen on IPv6. At Cloudflare choose "DNS only", because the game goes past a proxy. If the provider has a firewall of its own, let in TCP 80 and 443, UDP 443 and the port of SSH, which is normally TCP 22. Set an alert for the costs, and find out how to open the provider's own console, which still works when SSH does not.
 
 **Set it up.** The command prints this line with your file. Put in the address of the server and your name for it. Running it accepts the terms of Let's Encrypt, which signs the certificate.
 
@@ -259,7 +259,9 @@ One command packs the room, its page and everything around them. Unpacked on a r
 ssh root@ADDRESS 'rm -rf rend-room && mkdir rend-room && tar x -C rend-room && rend-room/setup play.example.com' < .rend/vigil.tar
 ```
 
-Do the same for a new version. Invitations, people and recordings stay, and the match that is being played ends.
+Do the same for a new version. Invitations, people and recordings stay, and the match that is being played ends. If the new version does not answer within half a minute, or something else goes wrong on the way, the one from before comes back by itself and the command says so. If the first setup fails, nothing is open yet, and the same line goes on from there once the reason is gone.
+
+The setup changes these things on the server. SSH takes keys only from then on, if you came in with a key. Otherwise it says that passwords still work. If you ever lock yourself out, delete `/etc/ssh/sshd_config.d/10-rend-room.conf` in the provider's console and run `systemctl restart ssh`. The firewall lets in SSH, the page and the game. Rules that were there before stay, and the setup lists them. The certificate renews itself, and `certbot renew --dry-run` on the server tries that without changing anything. With a certificate of your own (`setup NAME --certificate DIR`) renewing it is up to you.
 
 **Invite people.** These run on the server as root.
 
@@ -281,9 +283,9 @@ journalctl -u rend-room -f   # how it goes
 | A recording | stays on the server for 7 days, in `/var/lib/rend-room/played`. All of them together get at most 2 GiB, and then the oldest go. `./rend replay` and `./rend inspect` read them, with the version of the game that made them |
 | Updates of Ubuntu | come by themselves. If one needs it, the server starts again at 05:30 of its own clock |
 
-**What stands where.** nginx ends the encryption for the page and for WebSockets. Behind it, a small Blood program in [`tools/room/gate`](../tools/room/gate) checks invitations, serves the page, asks the room for tickets and keeps one room running. WebTransport goes past nginx, straight to the room at UDP 443, with a new certificate for every match. Programs and room run as a user without rights who can write into one folder. The server stores links and cookies only as their SHA-256, and no password, key or connection to anything else of yours has to be on it.
+**What stands where.** nginx ends the encryption for the page and for WebSockets. Behind it, a small Blood program in [`tools/room/gate`](../tools/room/gate) checks invitations, serves the page, asks the room for tickets and keeps one room running. WebTransport goes past nginx, straight to the room at UDP 443, with a new certificate for every match. Both programs run as a user of their own, who may open port 443 and keeps everything in one folder. The server stores links and cookies only as their SHA-256, and no password, key or connection to anything else of yours has to be on it.
 
-**What it is not.** It is one room for people you know. There are no accounts, and the server sees the addresses of its players as every server does, without writing them down. A provider can stop a server that somebody floods, and nothing here prevents that. The phone and desktop apps do not join it yet.
+**What it is not.** It is one room for people you know. There are no accounts. The server sees the addresses of its players as every server does. It writes down no visit, but the logs of Ubuntu name the address of whoever the firewall turned away, of SSH logins and of serious errors. A provider can stop a server that somebody floods, and nothing here prevents that. The phone and desktop apps do not join it yet.
 
 ## Try it
 
@@ -491,5 +493,6 @@ A room could go on from its last complete piece instead. Then up to a minute wou
 ./tools/checks/run rooms --mac      # the same with the calls of a Mac, whose server is in Docker
 ./tools/checks/run rooms --app      # the same with the Mac app of a room, which plays without a person
 ./tools/checks/run gate             # the same with the program in front of a public room
+./tools/checks/run gate --server    # the same with the setup of its server, on computers that are containers, in Docker
 BLOOD_TEST_TIMEOUT_MS=600000 ./rend blood test tests/commands -k "room:" --engine native
 ```

@@ -1,4 +1,5 @@
 #!/bin/sh
 # Invites people as the user of the room, who owns the list.
 cd /
+umask 077
 exec runuser -u rend-room -- /opt/rend-room/gate invite /opt/rend-room/settings.json "$@"

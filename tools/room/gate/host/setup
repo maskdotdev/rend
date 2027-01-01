@@ -1,9 +1,11 @@
 #!/bin/sh
 # Makes a rented computer with Ubuntu 26.04 the home of one room that friends reach from everywhere.
 # Run it as root on a computer that does nothing else. Run it again for a new version: invitations and recordings stay.
+# If the new version does not answer, the one from before comes back by itself.
 set -eu
 umask 022
 cd "$(dirname "$0")"
+exec </dev/null # nobody is there to answer a question
 
 usage() {
     cat >&2 <<END
@@ -17,6 +19,35 @@ END
 }
 stop() { echo "$1" >&2; exit 1; }
 say() { echo "* $1"; }
+
+# What a new version replaces. A copy of it stays until the new one has answered.
+kept="/opt/rend-room /etc/rend-room /etc/systemd/system/rend-room.service /usr/local/sbin/rend-invite /etc/nginx/sites-available/rend-room"
+before=/opt/rend-room.before
+back() {
+    systemctl stop rend-room 2>/dev/null
+    for path in $kept; do
+        rm -rf "$path"
+        [ ! -e "$before$path" ] || cp -a "$before$path" "$path" || return 1
+    done
+    systemctl daemon-reload && systemctl restart rend-room && nginx -t -q && systemctl reload-or-restart nginx && rm -rf "$before"
+}
+# However this ends, nothing stays halfway.
+busy=""
+finish() {
+    code=$1
+    trap '' EXIT HUP INT TERM PIPE
+    set +e
+    if [ "$code" != 0 ] && [ -n "$busy" ]; then
+        if [ -e /opt/rend-room/answered ]; then echo "This version is not installed. The one from before goes on." >&2
+        elif [ ! -e "$before/whole" ]; then echo "The setup is not finished and the room is not open. Once the reason is gone, run this again." >&2
+        elif back; then echo "This version is not installed. The one from before runs again." >&2
+        else echo "This version is not installed, and the one from before does not start. It is in $before. Run this again to try it once more." >&2
+        fi
+    fi
+    exit "$code"
+}
+trap 'finish $?' EXIT
+trap 'exit 1' HUP INT TERM PIPE
 
 name=""
 own=""
@@ -42,7 +73,7 @@ if [ -n "$own" ]; then
 fi
 # Its firewall and its web server become those of the room, so nothing else may live here.
 if [ ! -d /opt/rend-room ]; then
-    other=$(ss -Hltnp '( sport = :80 or sport = :443 )' | grep -v '"nginx"' || true)
+    other=$(ss -Hltunp '( sport = :80 or sport = :443 )' | grep -v '"nginx"' || true)
     [ -z "$other" ] || stop "Another program already serves the web here. Take a computer of its own for the room."
     for site in /etc/nginx/sites-enabled/* /etc/nginx/conf.d/*; do
         case "$site" in */default | */rend-room | *'*') ;; *) stop "nginx already has $site. Take a computer of its own for the room." ;; esac
@@ -50,10 +81,38 @@ if [ ! -d /opt/rend-room ]; then
 fi
 [ -n "$own" ] || getent ahostsv4 "$name" >/dev/null || stop "$name leads nowhere yet. Add an A record with the address of this computer, wait some minutes and try again."
 
+if [ -e "$before/whole" ]; then
+    say "The setup before this one did not finish, so the version from before comes back first"
+    back || stop "That version does not start. It is in $before."
+fi
+rm -rf "$before"
+busy=yes
+
 say "Installing nginx, certbot, a firewall and updates"
 export DEBIAN_FRONTEND=noninteractive
-apt-get update -qq
-apt-get install -y -qq --no-install-recommends nginx openssl ca-certificates curl ufw certbot unattended-upgrades >/dev/null
+# A computer that has just been rented is still busy with its own first updates, and only one may install at a time.
+command -v cloud-init >/dev/null && cloud-init status --wait >/dev/null 2>&1 || true
+tries=0
+until apt-get update -qq; do
+    tries=$((tries + 1))
+    [ $tries -lt 10 ] || stop "Ubuntu does not get the list of its packages. Its own words are above."
+    sleep 10
+done
+# It finishes what was interrupted, and keeps settings that somebody changed instead of asking.
+words=$(mktemp)
+{ dpkg --force-confdef --force-confold --configure -a && apt-get install -y -q -o DPkg::Lock::Timeout=300 \
+    -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold --no-install-recommends \
+    nginx openssl ca-certificates curl ufw certbot unattended-upgrades; } >"$words" 2>&1 ||
+    { tail -n 20 "$words" >&2; stop "Ubuntu could not install them. Its own words are above."; }
+rm "$words"
+
+lasts() { openssl x509 -noout -checkend 86400 -in "$1/fullchain.pem" >/dev/null 2>&1; }
+if [ -n "$own" ]; then
+    openssl x509 -noout -checkhost "$name" -in "$own/fullchain.pem" | grep -q 'does match' || stop "The certificate in $own is not for $name."
+    lasts "$own" || stop "The certificate in $own is over, or will be within a day."
+    [ "$(openssl x509 -noout -pubkey -in "$own/fullchain.pem")" = "$(openssl pkey -pubout -passin pass: -in "$own/privkey.pem" 2>/dev/null)" ] ||
+        stop "The certificate and the key in $own do not belong together."
+fi
 
 say "Security updates come by themselves, and the computer starts again for them at 05:30"
 cat > /etc/apt/apt.conf.d/52rend-room <<END
@@ -69,25 +128,44 @@ systemctl restart systemd-journald
 echo 'net.ipv4.tcp_notsent_lowat = 16384' > /etc/sysctl.d/60-rend-room.conf
 sysctl -q -p /etc/sysctl.d/60-rend-room.conf
 
-# Passwords for SSH get guessed all day. They go only if a key is there, so nobody locks themselves out.
+# Passwords for SSH get guessed all day. They go only if whoever runs this came in with a key just now, because then the
+# key is sure to work and nobody locks themselves out.
 ports=22
+keys_only() { [ "$(sshd -T | grep -cxE '(password|kbdinteractive)authentication no')" = 2 ]; }
+came_with_key() {
+    set -- ${SSH_CONNECTION:-}
+    [ $# = 4 ] && journalctl -q --no-pager -o cat --since "1 day ago" -t sshd -t sshd-session | grep -F 'Accepted publickey for ' | grep -qF " from $1 port $2 "
+}
 if command -v sshd >/dev/null; then
     mkdir -p /run/sshd
     ports=$(sshd -T | awk '$1 == "port" { print $2 }')
-    if grep -qsE '^[^#]*(ssh-|ecdsa-|sk-)' /root/.ssh/authorized_keys; then
-        printf 'PasswordAuthentication no\nKbdInteractiveAuthentication no\nPermitRootLogin prohibit-password\n' > /etc/ssh/sshd_config.d/10-rend-room.conf
-        if sshd -t; then systemctl reload ssh 2>/dev/null || true; say "SSH takes keys only"
-        else rm /etc/ssh/sshd_config.d/10-rend-room.conf; stop "The settings of SSH do not fit. They are as they were."; fi
+    rules=/etc/ssh/sshd_config.d/10-rend-room.conf
+    if keys_only; then say "SSH takes keys only"
+    elif came_with_key; then
+        printf 'PasswordAuthentication no\nKbdInteractiveAuthentication no\nPermitRootLogin prohibit-password\n' > "$rules"
+        # An sshd that is not running reads them when it starts.
+        if sshd -t && keys_only && { ! systemctl -q is-active ssh || systemctl reload ssh; }; then say "SSH takes keys only from now on"
+        else
+            rm "$rules"
+            systemctl reload ssh 2>/dev/null || true
+            stop "SSH does not take the setting that turns passwords off. Its settings are as they were."
+        fi
     else
-        say "WARNING: root has no SSH key here, so passwords stay allowed. Add a key and run this again"
+        say "WARNING: SSH still takes passwords, which strangers guess all day. Log in with a key and run this again"
     fi
 fi
 [ -z "${SSH_CONNECTION:-}" ] || ports="$ports ${SSH_CONNECTION##* }"
-say "The firewall lets in SSH ($(echo $ports)), the page and the game, and nothing else"
-for port in $ports; do ufw allow "$port/tcp" >/dev/null; done
-for rule in 80/tcp 443/tcp 443/udp; do ufw allow "$rule" >/dev/null; done
+ports=$(printf '%s\n' $ports | sort -un)
+ours="80/tcp 443/tcp 443/udp"
+for port in $ports; do ours="$port/tcp $ours"; done
+for rule in $ours; do ufw allow "$rule" >/dev/null; done
 ufw default deny incoming >/dev/null
 ufw --force enable >/dev/null
+say "The firewall lets in SSH ($(echo $ports)), the page and the game"
+# Whatever somebody else allowed stays, or this could shut them out.
+more=$(ufw show added | sed -n 's/^ufw //p')
+for rule in $ours; do more=$(echo "$more" | grep -vxF "allow $rule" || true); done
+[ -z "$more" ] || say "WARNING: the firewall has other rules too, which are not from here: $(echo "$more" | paste -sd ';')"
 
 say "Installing the room"
 id rend-room >/dev/null 2>&1 || useradd --system --user-group --home-dir /var/lib/rend-room --no-create-home --shell /usr/sbin/nologin rend-room
@@ -98,12 +176,19 @@ sed "s/@NAME@/$name/g" settings.json > /opt/rend-room.new/settings.json
 chown -R root:root /opt/rend-room.new
 chmod -R u=rwX,go=rX /opt/rend-room.new
 chmod 755 /opt/rend-room.new/room /opt/rend-room.new/gate
+# Only a version that has answered once is worth a way back.
+if [ -e /opt/rend-room/answered ]; then
+    for path in $kept; do
+        [ ! -e "$path" ] || { mkdir -p "$before${path%/*}"; cp -a "$path" "$before$path"; }
+    done
+    touch "$before/whole"
+fi
 install -m 644 rend-room.service /etc/systemd/system/rend-room.service
 install -m 755 rend-invite /usr/local/sbin/rend-invite
-systemctl daemon-reload
 systemctl stop rend-room 2>/dev/null || true
 rm -rf /opt/rend-room
 mv /opt/rend-room.new /opt/rend-room
+systemctl daemon-reload
 systemctl enable -q rend-room
 systemctl start rend-room
 
@@ -121,6 +206,7 @@ if [ -n "$own" ]; then
     install -d -m 700 /etc/rend-room/certificate
     install -m 600 "$own/fullchain.pem" "$own/privkey.pem" /etc/rend-room/certificate/
     web /etc/rend-room/certificate
+    say "Your certificate lasts until $(openssl x509 -noout -enddate -in "$own/fullchain.pem" | cut -d= -f2). Nobody renews it here. Before that, run this again with a new one"
 else
     if [ ! -f "$found/fullchain.pem" ]; then
         install -d -m 700 /etc/rend-room/first
@@ -130,23 +216,35 @@ else
     fi
     say "Asking Let's Encrypt for a certificate"
     certbot certonly -q --webroot -w /var/www/rend-room -d "$name" --non-interactive --agree-tos \
-        --register-unsafely-without-email --keep-until-expiring --deploy-hook "systemctl reload nginx" ||
-        stop "There is no certificate for $name. Look whether its A record leads to this computer, and whether the firewall of your provider lets in port 80."
+        --register-unsafely-without-email --keep-until-expiring --deploy-hook "systemctl reload nginx" || {
+        lasts "$found" || stop "There is no certificate for $name. Look whether its A record leads to this computer, and whether the firewall of your provider lets in port 80."
+        say "WARNING: Let's Encrypt did not renew the certificate, which is still good for now. Try certbot renew --dry-run"
+    }
+    # It looks twice a day whether the certificate is due.
+    systemctl enable -q --now certbot.timer
     web "$found"
 fi
 
-trust=""
-[ -z "$own" ] || trust="-k"
-for try in 1 2 3 4 5 6 7 8 9 10; do
-    if curl -fsS $trust -o /dev/null --resolve "$name:443:127.0.0.1" "https://$name/" 2>/dev/null; then
-        echo
-        echo "The room is open at https://$name"
-        echo "Invite somebody:      rend-invite Ada Ben"
-        echo "See who is invited:   rend-invite --list"
-        echo "See how it goes:      journalctl -u rend-room -f"
-        exit 0
+# The page comes from the gate through nginx. The room has to listen for WebSockets and for WebTransport.
+answers() {
+    curl -fsSk -o /dev/null --max-time 5 --resolve "$name:443:127.0.0.1" "https://$name/" 2>/dev/null &&
+        ss -Hltn 'sport = :7002' | grep -q . && ss -Hlun 'sport = :443' | grep -q .
+}
+tries=0
+until answers; do
+    tries=$((tries + 1))
+    if [ $tries = 30 ]; then
+        journalctl -u rend-room -n 20 --no-pager >&2 || true
+        stop "The room does not answer. Above are its last words."
     fi
     sleep 1
 done
-journalctl -u rend-room -n 20 --no-pager >&2 || true
-stop "The room does not answer. Above are its last words."
+curl -fsS -o /dev/null --max-time 5 --resolve "$name:443:127.0.0.1" "https://$name/" 2>/dev/null ||
+    say "WARNING: a browser does not trust this certificate, so friends get a warning instead of the page"
+touch /opt/rend-room/answered
+rm -rf "$before"
+echo
+echo "The room is open at https://$name"
+echo "Invite somebody:      rend-invite Ada Ben"
+echo "See who is invited:   rend-invite --list"
+echo "See how it goes:      journalctl -u rend-room -f"

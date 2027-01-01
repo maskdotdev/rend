@@ -1,8 +1,9 @@
 namespace room_live
 
-// Stands in for the login service, which knows the players and fetches a ticket from the room for each of them. Whoever
-// has the key of this match says who they are and gets a ticket. A public server must never have such a door: there only
-// the login service may ask, and the players ask the login service. It can also ask how the room is.
+// Where the login service fetches a ticket from the room for each player. Whoever has the key of this match says who
+// they are and gets a ticket, so the key belongs to the login service alone and the desk listens to this computer alone.
+// On a public server that service is the gate in tools/room/gate, and the players ask the gate. In a trial the players
+// stand in for it and ask here themselves. It can also ask how the room is.
 
 const DESK_MOST: u64 = 64 // callers at once
 const DESK_NS: u64 = 5_000_000_000 // that one of them may take
