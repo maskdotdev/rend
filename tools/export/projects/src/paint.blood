@@ -57,7 +57,7 @@ priv fn paint_report(root: str, project: std.json.Value, file: str) -> std.json.
     let bytes = player_bytes("${player_checked(root, project, "web", "press")?}/game.wasm")?
     let tape = kiln.base.tape_open(tape_format(project), player_bytes(file)?)?
     let moments = [at for at in sheet_spread(tape.length.to_u64(), PAINT_MOMENTS) if at > 0]
-    let m = wasm_read(bytes)?
+    let m = kiln.wasm.read(bytes)?
     let reel = picture_reel(m, bytes, project, picture_art(root, project)?, tape, false)?
     let sums = Vec.filled(256, 0.0)
     while picture_next(m, mut reel, tape, moments, PicturePace {})? is .Some(shot) { if !shot.frame.is_empty() { paint_add(shot.frame, mut sums) } }

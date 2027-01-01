@@ -85,7 +85,7 @@ priv fn runs_overview(games: [std.json.Value], home: str) -> Vec<RunsTotal> need
 }
 
 /// One build that some of the runs need, or why it is not there.
-priv struct RunsBuild { key: str, bytes: Vec<u8>, m: WasmModule, names: Vec<str>, gone: str }
+priv struct RunsBuild { key: str, bytes: Vec<u8>, m: kiln.wasm.Module, names: Vec<str>, gone: str }
 
 /// Replays the last runs under the rules that made them.
 priv fn runs_read(root: str, project: std.json.Value, asked: str, current: str, notes: [RunNote], last: u64) -> RunsReport
@@ -120,10 +120,10 @@ priv fn runs_read(root: str, project: std.json.Value, asked: str, current: str, 
 priv fn runs_build(root: str, project: std.json.Value, note: RunNote, key: str) -> RunsBuild needs { std.sys.Fs } {
     try {
         let bytes = player_bytes("${runs_earlier(root, project, note.rules)?}/game.wasm")?
-        let m = wasm_read(bytes)?
+        let m = kiln.wasm.read(bytes)?
         let names = if runs_measures(m, bytes, project, note.metrics)? { note.metrics.clone() } else { [] }
         RunsBuild { key: key.clone(), bytes, m, names, gone: "" }
-    } catch { kiln.base.Invalid { message } => RunsBuild { key: key.clone(), bytes: [], m: WasmModule {}, names: [], gone: message } }
+    } catch { kiln.base.Invalid { message } => RunsBuild { key: key.clone(), bytes: [], m: kiln.wasm.Module {}, names: [], gone: message } }
 }
 
 priv fn runs_replay(project: std.json.Value, note: RunNote, build: RunsBuild) -> RunsPlayed needs { std.sys.Fs } {

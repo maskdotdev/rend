@@ -32,7 +32,7 @@ priv fn covers_game(root: str, whole: bool, blocks: bool, ordered: bool = false)
     let url = "file://${html_build(root, project, std.json.object().finish())?}?seed=5&test"
     let dir = player_checked(root, project, "web", "press")?
     let bytes = player_bytes("$dir/game.wasm")?
-    PieceGame { project: html_sized(project, dir)?, module: wasm_read(bytes)?, bytes, url }
+    PieceGame { project: html_sized(project, dir)?, module: kiln.wasm.read(bytes)?, bytes, url }
 }
 
 priv const COVERS_HOME: str = "tests/games/atrium"

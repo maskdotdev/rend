@@ -61,7 +61,7 @@ priv fn cove_build(root: str, look: str = "") -> Pond needs { std.sys.Fs, std.sy
     }
     let dir = player_checked(root, project, "web", "press")?
     let bytes = player_bytes("$dir/game.wasm")?
-    Pond { root: root.clone(), project: html_sized(project, dir)?, bytes, module: wasm_read(bytes)? }
+    Pond { root: root.clone(), project: html_sized(project, dir)?, bytes, module: kiln.wasm.read(bytes)? }
 }
 
 /// What the patient bot sees after this many ticks, on a tier. An even seed is a night.

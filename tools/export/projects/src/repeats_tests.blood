@@ -174,7 +174,7 @@ priv fn quilt_build(root: str) -> Pond needs { std.sys.Fs, std.sys.Env, std.sys.
     let project = resolve_game(root, Found { name: "quilt", home: "tests/games/quilt" }, .None, false, true)?.project.clone()
     let dir = player_checked(root, project, "web", "press")?
     let bytes = player_bytes("$dir/game.wasm")?
-    Pond { root: root.clone(), project: html_sized(project, dir)?, bytes, module: wasm_read(bytes)? }
+    Pond { root: root.clone(), project: html_sized(project, dir)?, bytes, module: kiln.wasm.read(bytes)? }
 }
 
 /// What the patient bot has sewn after this many ticks.

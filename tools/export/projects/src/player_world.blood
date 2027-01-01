@@ -15,7 +15,7 @@ priv const PLAYER_SCRIPTED: u64 = 3
 
 /// A module with its settings and the places of its functions.
 priv struct PlayerWorld {
-    project: std.json.Value, types: Map<str, TypedLayout>, module: WasmModule, machine: WasmMachine,
+    project: std.json.Value, types: Map<str, TypedLayout>, module: kiln.wasm.Module, machine: kiln.wasm.Machine,
     size: u64, history: u64, keys: u64, open: u64, agent: u64, advance: u64, profile: u64, draw: u64,
 }
 
@@ -24,15 +24,15 @@ priv struct PlayerWorld {
 priv fn player_check(job: PlayerJob, bytes: [u8], header: str) fails { kiln.base.Invalid } {
     let project = job.project
     let (types, size) = typed_shape(project, header)?
-    let module = wasm_read(bytes)?
-    let machine = wasm_open(module, bytes)?
-    let _ = wasm_call(module, mut machine, "__wasm_call_ctors", [])?
+    let module = kiln.wasm.read(bytes)?
+    let machine = kiln.wasm.open(module, bytes)?
+    let _ = kiln.wasm.call(module, mut machine, "__wasm_call_ctors", [])?
     let history = kiln.base.whole(project, "history")
     let sides: Vec<PlayerSide> = []
     for ones in [false, true] {
         let at: Vec<u64> = []
         for count in [size, PLAYER_ANSWER * 4, history * 4] {
-            let place = wasm_call(module, mut machine, "blood_alloc", [count, 16])? & 0xffff_ffff
+            let place = kiln.wasm.call(module, mut machine, "blood_alloc", [count, 16])? & 0xffff_ffff
             if place == 0 || place + count > machine.memory.len() { fail kiln.base.Invalid { message: "${job.home}: the world does not fit in memory" } }
             at.push(place)
         }
@@ -73,10 +73,10 @@ priv fn player_wrong(world: PlayerWorld, what: str) -> kiln.base.Invalid {
 
 /// Calls a function of the game. `when` names the moment for the sentence about a trap.
 priv fn player_call(mut world: PlayerWorld, side: PlayerSide, index: u64, given: [u64], when: str) -> u64 fails { kiln.base.Invalid } {
-    wasm_play(world.module, mut world.machine, index, given) catch {
+    kiln.wasm.play(world.module, mut world.machine, index, given) catch {
         kiln.base.Invalid { message } => {
             let failed = player_wrong(world, "trap ${if side.ones { "ones" } else { "zeros" }} $when")
-            if message != wasm_reason(WASM_ENDLESS) { fail failed }
+            if message != kiln.wasm.reason(kiln.wasm.ENDLESS) { fail failed }
             fail kiln.base.Invalid { message: "${failed.message.split(" trapped in ")[0]} never came to an end. Look for a loop in World that never ends." }
         }
     }
@@ -137,7 +137,7 @@ priv fn player_first(mut world: PlayerWorld, side: PlayerSide) fails { kiln.base
     let project = world.project
     let words = kiln.base.field(project, "frameWords").as_u64() ?? kiln.base.whole(project, "width") * kiln.base.whole(project, "height")
     let span = kiln.base.field(project, "frameSpan").as_u64() ?? words
-    let frame = wasm_call(world.module, mut world.machine, "blood_alloc", [words * 4, 16])? & 0xffff_ffff
+    let frame = kiln.wasm.call(world.module, mut world.machine, "blood_alloc", [words * 4, 16])? & 0xffff_ffff
     if frame == 0 || frame + 4 * words > world.machine.memory.len() {
         fail kiln.base.Invalid { message: "${kiln.base.text(project, "home")}: the picture does not fit in memory" }
     }

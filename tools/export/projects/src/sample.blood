@@ -12,7 +12,7 @@ priv const SAMPLE_SPARSE: u64 = 60
 
 /// What all samples of one build share.
 priv struct SampleKit {
-    root: str, project: std.json.Value, module: WasmModule, bytes: Vec<u8>, art: Vec<u8>, names: Vec<str>, format: kiln.base.TapeFormat, magic: Vec<u32>,
+    root: str, project: std.json.Value, module: kiln.wasm.Module, bytes: Vec<u8>, art: Vec<u8>, names: Vec<str>, format: kiln.base.TapeFormat, magic: Vec<u32>,
     /// Whether the module can draw, and whether it draws finished pixels and not a list.
     visual: bool, pixels: bool,
     keys: u64, width: u64, height: u64, places: u64, kind: u32, press: u64, agent: u64,
@@ -229,7 +229,7 @@ priv fn sample_kit(root: str, given: std.json.Value) -> (SampleKit, str)
     let art = try { picture_art(root, project)? } catch {
         kiln.base.Invalid { message } => { reason = "Its art could not be made, so nothing was drawn. ${message.split("\n")[0]}"; [] }
     }
-    let m = wasm_read(bytes)?
+    let m = kiln.wasm.read(bytes)?
     let format = tape_format(project)
     let pictures = kiln.base.field(project, "pictures")
     let kit = SampleKit {

@@ -100,10 +100,10 @@ priv fn shots_play(root: str, project: std.json.Value, builds: [ShotBuild], tape
     take: |move Vec<PictureShot>| -> () from { take }) -> PictureEnd
     needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { kiln.base.Invalid } {
     let art = picture_art(root, project)?
-    let modules: Vec<WasmModule> = []
+    let modules: Vec<kiln.wasm.Module> = []
     let others: Vec<PictureReel> = []
     for i in 1..builds.len() {
-        modules.push(wasm_read(builds[i].bytes)?)
+        modules.push(kiln.wasm.read(builds[i].bytes)?)
         others.push(picture_reel(modules[i - 1], builds[i].bytes, project, art, tape, live)?)
     }
     let end = if builds[0].now && picture_heavy(project, tape, moments.len() * pace.between) {
@@ -113,7 +113,7 @@ priv fn shots_play(root: str, project: std.json.Value, builds: [ShotBuild], tape
             take(move row)
         })?
     } else {
-        let m = wasm_read(builds[0].bytes)?
+        let m = kiln.wasm.read(builds[0].bytes)?
         let reel = picture_reel(m, builds[0].bytes, project, art, tape, live)?
         while picture_next(m, mut reel, tape, moments, pace)? is .Some(shot) {
             let row: Vec<PictureShot> = [shot]

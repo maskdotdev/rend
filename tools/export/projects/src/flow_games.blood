@@ -135,7 +135,7 @@ priv fn flow_built(root: str, project: std.json.Value, to: str, tape: [u8] = [])
 // ---- Runs without a page ----
 
 /// The rules of a game and one world in them.
-pub struct FlowWorld { project: std.json.Value, module: WasmModule, seat: RunsSeat }
+pub struct FlowWorld { project: std.json.Value, module: kiln.wasm.Module, seat: RunsSeat }
 
 /// A picture that a world asked for, or that arrived.
 @derive(Copy, Eq)
@@ -144,7 +144,7 @@ priv struct FlowPicture { place: u32, file: u32 }
 priv fn flow_world(root: str, project: std.json.Value) -> FlowWorld needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { kiln.base.Invalid } {
     let dir = player_checked(root, project, "web", "")?
     let bytes = player_bytes("$dir/game.wasm")?
-    let module = wasm_read(bytes)?
+    let module = kiln.wasm.read(bytes)?
     let sized = html_sized(project, dir)?
     let seat = runs_seat(module, bytes, sized, [], false)?
     FlowWorld { project: sized, module, seat }
@@ -183,7 +183,7 @@ pub fn FlowWorld.told(mut w: FlowWorld, word: u32, batch: [u32]) -> Vec<u32> fai
     std.bytes.store_u32_le_slice(mut w.seat.machine.memory, at, 2) // one word more than none
     std.bytes.store_u32_le_slice(mut w.seat.machine.memory, at + 4 * count, word)
     runs_deliver(mut w.seat, batch)?
-    let _ = wasm_call(w.module, mut w.seat.machine, "rend_facts", [w.seat.room.world.at, w.seat.game.span, past.at, past.words])?
+    let _ = kiln.wasm.call(w.module, mut w.seat.machine, "rend_facts", [w.seat.room.world.at, w.seat.game.span, past.at, past.words])?
     let size = std.bytes.load_u32_le(w.seat.machine.memory, past.at + 4 * RUNS_NOTES).to_u64()
     [std.bytes.load_u32_le(w.seat.machine.memory, past.at + 4 * (w.seat.game.inbox + i)) for i in 0..size]
 }
@@ -234,7 +234,7 @@ priv fn flow_pilot(mut w: FlowWorld) -> Vec<u8> fails { kiln.base.Invalid } {
     w.reset(3)?
     for _ in 0..1200 {
         let r = w.seat.room
-        let keys = (wasm_call(w.module, mut w.seat.machine, "rend_agent", [r.world.at, w.seat.game.span, 0, r.past.at, r.past.words])? & 0xffff_ffff).to_u32()
+        let keys = (kiln.wasm.call(w.module, mut w.seat.machine, "rend_agent", [r.world.at, w.seat.game.span, 0, r.past.at, r.past.words])? & 0xffff_ffff).to_u32()
         let batch = w.arrived(w.open(true))
         w.step(keys, batch)?
         tape.add(keys, batch, 1u32 << (32 - format.run))

@@ -40,7 +40,7 @@ priv fn cart_fake(input: u64, output: u64, names: [(str, u8, u8)]) -> Vec<u8> {
     for body in [frame, place] { code.push(body.len().to_u8()); code.push_bytes(body) }
     let out: Vec<u8> = [7u8, names.len().to_u8()]
     for one in names { out.push(one.0.len().to_u8()); out.push_str(one.0); out.push(one.1); out.push(one.2) }
-    wasm_sample([[1u8, 2, 0x60, 4, 0x7f, 0x7f, 0x7f, 0x7f, 1, 0x7f, 0x60, 2, 0x7f, 0x7f, 1, 0x7f], [3u8, 2, 0, 1], [5u8, 1, 0, 3], out, code])
+    kiln.fixtures.module_of([[1u8, 2, 0x60, 4, 0x7f, 0x7f, 0x7f, 0x7f, 1, 0x7f, 0x60, 2, 0x7f, 0x7f, 1, 0x7f], [3u8, 2, 0, 1], [5u8, 1, 0, 3], out, code])
 }
 
 priv fn cart_plain() -> Vec<u8> { cart_fake(64, 1024, [("memory", 2u8, 0u8), ("rend_frame", 0, 0), ("rend_step", 0, 0), ("blood_alloc", 0, 1)]) }
@@ -444,7 +444,7 @@ priv fn light_sample(limits: Vec<u8>, name: str, size: u64) -> Vec<u8> {
     let named: Vec<u8> = [7u8, 1, name.len().to_u8()]
     named.push_str(name)
     named.push_bytes([2u8, 0])
-    let out = wasm_sample([memory, named])
+    let out = kiln.fixtures.module_of([memory, named])
     if size == 0 { return out }
     let left = size - out.len() - 4 // its id and three bytes of length
     out.push_bytes([0u8, (left & 127 | 128).to_u8(), (left >> 7 & 127 | 128).to_u8(), (left >> 14).to_u8()])
@@ -464,7 +464,7 @@ test "light: a module is small and has a memory of exactly two pages" {
     assert light_fits(light_sample([1u8, 3, 3], "memory", 0)) == "game.wasm starts with 196608 bytes of memory, expected 131072"
     assert light_fits(light_sample([1u8, 2, 2], "heap", 0)) == "game.wasm must export its memory"
     assert light_fits([1u8]).starts_with("game.wasm: This is not a WebAssembly module")
-    assert light_fits(wasm_sample([[1u8, 1, 0x60, 0, 0], [2u8, 1, 1, 97, 1, 98, 0, 0], [5u8, 1, 1, 2, 2]])).ends_with(": it imports something, and a game must not")
+    assert light_fits(kiln.fixtures.module_of([[1u8, 1, 0x60, 0, 0], [2u8, 1, 1, 97, 1, 98, 0, 0], [5u8, 1, 1, 2, 2]])).ends_with(": it imports something, and a game must not")
 }
 
 // The memory budget.

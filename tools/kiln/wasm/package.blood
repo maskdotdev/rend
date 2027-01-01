@@ -1,0 +1,1 @@
+Package { name: "kiln.wasm", caps: [], deps: [Dep { name: "kiln.base" }], test_deps: [Dep { name: "kiln.fixtures" }] }

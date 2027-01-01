@@ -127,7 +127,7 @@ priv fn run(args: [str]) -> u8
     try {
         if args.len() == 3 && args[2] == "wasm-calls" {
             let input = std.sys.Stdio.read_all_bytes(256 << 20)?
-            std.sys.Stdio.write_out(wasm_batch(input)?)?
+            std.sys.Stdio.write_out(kiln.wasm.batch(input)?)?
             return 0
         }
         if args.len() == 5 && args[2] == "module-play" {

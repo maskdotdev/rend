@@ -121,18 +121,18 @@ priv fn pages_slope() -> Texture {
     pages_paint(PAGES_WIDE, PAGES_HIGH, { x, y => (x & 255).to_u32() | (y & 255).to_u32() << 8 | 127 << 16 | if x < 4 { 0 } else { 0xff000000u32 } })
 }
 
-priv struct PagesKernel { module: WasmModule, machine: WasmMachine }
+priv struct PagesKernel { module: kiln.wasm.Module, machine: kiln.wasm.Machine }
 
 priv fn pages_kernel(root: str, kernel: Kernel) -> PagesKernel
     needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { kiln.base.Invalid } {
     let bytes = player_bytes(kernel_built(root, kernel)?)?
-    let module = wasm_read(bytes)?
-    let machine = wasm_open(module, bytes)?
-    if wasm_function(module, "__wasm_call_ctors").is_some() { let _ = wasm_call(module, mut machine, "__wasm_call_ctors", [])? }
+    let module = kiln.wasm.read(bytes)?
+    let machine = kiln.wasm.open(module, bytes)?
+    if kiln.wasm.function(module, "__wasm_call_ctors").is_some() { let _ = kiln.wasm.call(module, mut machine, "__wasm_call_ctors", [])? }
     PagesKernel { module, machine }
 }
 
-priv fn PagesKernel.call(mut k: PagesKernel, name: str, given: [u64]) -> u64 fails { kiln.base.Invalid } { wasm_call(k.module, mut k.machine, name, given)? }
+priv fn PagesKernel.call(mut k: PagesKernel, name: str, given: [u64]) -> u64 fails { kiln.base.Invalid } { kiln.wasm.call(k.module, mut k.machine, name, given)? }
 priv fn PagesKernel.room(mut k: PagesKernel, size: u64) -> u64 fails { kiln.base.Invalid } { k.call("blood_alloc", [size, 16])? & 0xffff_ffff }
 
 /// One record of a stream: its length, its checksum and what it holds. Gives back what it unpacks to.

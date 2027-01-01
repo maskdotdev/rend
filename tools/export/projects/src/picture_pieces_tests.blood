@@ -7,7 +7,7 @@ priv fn easel_pond(root: str, name: str) -> Pond needs { std.sys.Fs, std.sys.Env
     let project = resolve_game(root, Found { name: name.clone(), home: "tests/games/$name" }, .None, false, true)?.project.clone()
     let dir = player_checked(root, project, "web", "press")?
     let bytes = player_bytes("$dir/game.wasm")?
-    Pond { root: root.clone(), project: html_sized(project, dir)?, module: wasm_read(bytes)?, bytes }
+    Pond { root: root.clone(), project: html_sized(project, dir)?, module: kiln.wasm.read(bytes)?, bytes }
 }
 
 /// The list after these keys, each for so many ticks, with the orders of its pieces.

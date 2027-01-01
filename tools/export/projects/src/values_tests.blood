@@ -89,7 +89,7 @@ priv fn loupe_build(root: str, from: str = "", to: str = "", without: str = "") 
     if without != "" { project = pond_with(project, "presentation", kiln.base.without(kiln.base.field(project, "presentation"), without.split(" "))) }
     let dir = player_checked(root, project, "web", "press")?
     let bytes = player_bytes("$dir/game.wasm")?
-    Pond { root: root.clone(), project: html_sized(project, dir)?, bytes, module: wasm_read(bytes)? }
+    Pond { root: root.clone(), project: html_sized(project, dir)?, bytes, module: kiln.wasm.read(bytes)? }
 }
 
 /// What the patient bot sees after this many ticks.

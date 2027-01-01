@@ -4,7 +4,7 @@ namespace projects
 priv const PIECES_WIDE: [u64; 2] = [640, 360]
 priv const PIECES_STILL: str = "(p => p.unfinished === 0 && p.painting === 0 && p.used >= 10 ? 'still' : JSON.stringify(p))(rendPieces())"
 
-struct PieceGame { project: std.json.Value, bytes: Vec<u8>, module: WasmModule, url: str }
+struct PieceGame { project: std.json.Value, bytes: Vec<u8>, module: kiln.wasm.Module, url: str }
 
 /// The museum, with some lines of its files changed, or the mosaic with the tiles of a server.
 priv fn pieces_game(root: str, changes: [(str, str, str)] = [], server: str = "", blocks: bool = false, library: str = "", side: u64 = 0) -> PieceGame needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { kiln.base.Invalid } {
@@ -29,7 +29,7 @@ priv fn pieces_game(root: str, changes: [(str, str, str)] = [], server: str = ""
     let url = "file://${html_build(root, project, std.json.object().finish())?}?seed=5&test"
     let dir = player_checked(root, project, "web", "press")?
     let bytes = player_bytes("$dir/game.wasm")?
-    PieceGame { project: html_sized(project, dir)?, module: wasm_read(bytes)?, bytes, url }
+    PieceGame { project: html_sized(project, dir)?, module: kiln.wasm.read(bytes)?, bytes, url }
 }
 
 /// The hash of the world after these keys, played without a page and without a painter.

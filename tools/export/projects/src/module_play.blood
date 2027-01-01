@@ -36,18 +36,18 @@ priv fn module_fold_words(hash: u32, memory: [u8], at: u64, words: u64) -> u32 {
 }
 
 /// Finds a function that every game exports.
-priv fn module_export(m: WasmModule, name: str) -> u64 fails { kiln.base.Invalid } {
-    wasm_function(m, name) ?? fail kiln.base.Invalid { message: "game.wasm does not export $name" }
+priv fn module_export(m: kiln.wasm.Module, name: str) -> u64 fails { kiln.base.Invalid } {
+    kiln.wasm.function(m, name) ?? fail kiln.base.Invalid { message: "game.wasm does not export $name" }
 }
 
 /// Opens the module with its buffers and its artwork.
-priv fn module_open(m: WasmModule, bytes: [u8], project: std.json.Value, art: [u8]) -> (WasmMachine, ModuleGame, ModuleRoom) fails { kiln.base.Invalid } {
-    let machine = wasm_open(m, bytes)?
-    let _ = wasm_call(m, mut machine, "__wasm_call_ctors", [])?
+priv fn module_open(m: kiln.wasm.Module, bytes: [u8], project: std.json.Value, art: [u8]) -> (kiln.wasm.Machine, ModuleGame, ModuleRoom) fails { kiln.base.Invalid } {
+    let machine = kiln.wasm.open(m, bytes)?
+    let _ = kiln.wasm.call(m, mut machine, "__wasm_call_ctors", [])?
     let typed = kiln.base.flag(project, "typed")
     let width = kiln.base.whole(project, "width")
     let height = kiln.base.whole(project, "height")
-    let words = if kiln.base.field(project, "words").as_u64() is .Some(known) { known } else { wasm_call(m, mut machine, "rend_size", [])? / 4 }
+    let words = if kiln.base.field(project, "words").as_u64() is .Some(known) { known } else { kiln.wasm.call(m, mut machine, "rend_size", [])? / 4 }
     let pictures = kiln.base.field(project, "pictures")
     let game = ModuleGame {
         policies: kiln.base.field(project, "policies").len(), keys: kiln.base.whole(project, "keys"), width, height,
@@ -63,13 +63,13 @@ priv fn module_open(m: WasmModule, bytes: [u8], project: std.json.Value, art: [u
     let sizes = [words, game.history, words, 16, art.len() / 4, if kiln.base.flag(project, "backdrop") { area } else { 0 }, kiln.base.field(project, "frameWords").as_u64() ?? area]
     let parts: Vec<ModulePart> = []
     for size in sizes {
-        let at = wasm_call(m, mut machine, "blood_alloc", [std.num.max(size, 1) * 4, 16])? & 0xffff_ffff
+        let at = kiln.wasm.call(m, mut machine, "blood_alloc", [std.num.max(size, 1) * 4, 16])? & 0xffff_ffff
         if at == 0 || at % 16 != 0 || at + 4 * size > machine.memory.len() { fail kiln.base.Invalid { message: "game.wasm could not allocate its buffers" } }
         parts.push(ModulePart { at, words: size })
     }
     let room = ModuleRoom { world: parts[0], past: parts[1], before: parts[2], answer: parts[3], art: parts[4], wall: parts[5], pixels: parts[6] }
     machine.memory.copy_from_slice(room.art.at, art, 0, art.len())
-    if wasm_call(m, mut machine, "rend_prepare", [room.art.at, room.art.words, room.wall.at, room.wall.words])? != 1 {
+    if kiln.wasm.call(m, mut machine, "rend_prepare", [room.art.at, room.art.words, room.wall.at, room.wall.words])? != 1 {
         fail kiln.base.Invalid { message: "rend_prepare refused seed 1, policy 0, tick 0" }
     }
     (machine, game, room)
@@ -109,12 +109,12 @@ priv fn module_used(memory: [u8], frame: ModulePart) -> u64 {
 }
 
 /// One run. Its lines join `lines`.
-priv fn module_run(m: WasmModule, mut machine: WasmMachine, game: ModuleGame, room: ModuleRoom, policy: u64, seed: u64, mut lines: Vec<str>) fails { kiln.base.Invalid } {
+priv fn module_run(m: kiln.wasm.Module, mut machine: kiln.wasm.Machine, game: ModuleGame, room: ModuleRoom, policy: u64, seed: u64, mut lines: Vec<str>) fails { kiln.base.Invalid } {
     for part in [room.world, room.past, room.before, room.answer] { std.slice.fill(mut machine.memory[part.at..part.at + 4 * part.words], 0) }
     let world = room.world.at
     let past = room.past
     let answer = room.answer.at
-    if wasm_play(m, mut machine, game.open, [seed, 0, game.version, 0, world, game.span, past.at, past.words, room.before.at, game.span, answer, 16])? != 1 {
+    if kiln.wasm.play(m, mut machine, game.open, [seed, 0, game.version, 0, world, game.span, past.at, past.words, room.before.at, game.span, answer, 16])? != 1 {
         fail kiln.base.Invalid { message: "rend_open refused seed $seed" }
     }
     let hash = 2166136261u32
@@ -124,7 +124,7 @@ priv fn module_run(m: WasmModule, mut machine: WasmMachine, game: ModuleGame, ro
     let x = 0u64
     let y = 0u64
     for tick in 1..MODULE_TICKS + 1 {
-        if policy < game.policies { keys = wasm_play(m, mut machine, game.agent, [world, game.span, policy, past.at, past.words])? }
+        if policy < game.policies { keys = kiln.wasm.play(m, mut machine, game.agent, [world, game.span, policy, past.at, past.words])? }
         else if tick % MODULE_HOLD == 1 {
             random = random ^ (random << 13)
             random = random ^ (random >> 17)
@@ -134,7 +134,7 @@ priv fn module_run(m: WasmModule, mut machine: WasmMachine, game: ModuleGame, ro
             y = (random >> 8).to_u64() % game.height
         }
         if game.places > 0 { module_arrivals(mut machine.memory, past, game) }
-        if wasm_play(m, mut machine, game.advance, [keys, x, y, game.source, world, game.span, past.at, past.words, room.before.at, game.span, answer, 16])? != 1 {
+        if kiln.wasm.play(m, mut machine, game.advance, [keys, x, y, game.source, world, game.span, past.at, past.words, room.before.at, game.span, answer, 16])? != 1 {
             fail kiln.base.Invalid { message: "rend_advance refused seed $seed, policy $policy, tick $tick" }
         }
         let pressed = module_word(machine.memory, answer, 1)
@@ -145,10 +145,10 @@ priv fn module_run(m: WasmModule, mut machine: WasmMachine, game: ModuleGame, ro
         hash = module_fold_words(hash, machine.memory, answer, 8)
         if tick % MODULE_MARK != 0 { continue }
         for part in [room.world, past] { hash = module_fold_words(hash, machine.memory, part.at, part.words) }
-        hash = module_fold(hash, wasm_play(m, mut machine, game.profile, [world, game.span])?.to_u32())
+        hash = module_fold(hash, kiln.wasm.play(m, mut machine, game.profile, [world, game.span])?.to_u32())
         if seed == 1 {
             let size = if game.frame > 0 { game.frame } else { room.pixels.words }
-            if wasm_play(m, mut machine, game.draw, [world, game.span, past.at, past.words, room.before.at, game.span,
+            if kiln.wasm.play(m, mut machine, game.draw, [world, game.span, past.at, past.words, room.before.at, game.span,
                 room.art.at, room.art.words, room.wall.at, room.wall.words, 256, room.pixels.at, size, answer, 16])? != 1 {
                 fail kiln.base.Invalid { message: "rend_draw refused seed $seed, policy $policy, tick $tick" }
             }
@@ -169,7 +169,7 @@ priv fn module_run(m: WasmModule, mut machine: WasmMachine, game: ModuleGame, ro
 
 /// Plays a game and gives back its lines, first the version of its rules. Every lane has a machine of its own.
 priv fn module_play(project: std.json.Value, bytes: [u8], art: [u8], seeds: u64, most: u64) -> Vec<str> needs { std.tasks.Tasks } fails { kiln.base.Invalid } {
-    let m = wasm_read(bytes)?
+    let m = kiln.wasm.read(bytes)?
     let first = module_open(m, bytes, project, art)?
     let jobs = (first.1.policies + 1) * seeds
     let lanes = [i for i in 0..std.num.max(1, std.num.min(jobs, most))]
@@ -191,7 +191,7 @@ priv fn module_play(project: std.json.Value, bytes: [u8], art: [u8], seeds: u64,
 }
 
 /// Plays one run after the other until none is left.
-priv fn module_lane(m: WasmModule, bytes: [u8], project: std.json.Value, art: [u8], seeds: u64, jobs: u64, next: std.sync.Atomic<u64>) -> Vec<ModuleRun> {
+priv fn module_lane(m: kiln.wasm.Module, bytes: [u8], project: std.json.Value, art: [u8], seeds: u64, jobs: u64, next: std.sync.Atomic<u64>) -> Vec<ModuleRun> {
     let done: Vec<ModuleRun> = []
     let job = jobs
     try {

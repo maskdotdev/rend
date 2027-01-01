@@ -34,17 +34,17 @@ priv struct RunsPlayed {
     outcome: str = "", metrics: Vec<u32> = [], verified: bool = false, unread: str = "",
 }
 
-priv struct RunsSeat { machine: WasmMachine, game: RunsGame, room: RunsRoom }
+priv struct RunsSeat { machine: kiln.wasm.Machine, game: RunsGame, room: RunsRoom }
 
 /// Opens a module with room for a world, but without its pictures. `project` can be newer than the module. A player's
 /// module cannot always judge a run, so ask for that only where it is needed. `live` plays the whole session as in front of a
 /// player, and `seen` has room for the world before, which a picture needs.
-priv fn runs_seat(m: WasmModule, bytes: [u8], project: std.json.Value, names: [str], judge: bool = true, live: bool = false, seen: bool = false) -> RunsSeat
+priv fn runs_seat(m: kiln.wasm.Module, bytes: [u8], project: std.json.Value, names: [str], judge: bool = true, live: bool = false, seen: bool = false) -> RunsSeat
     fails { kiln.base.Invalid } {
-    let machine = wasm_open(m, bytes)?
-    let _ = wasm_call(m, mut machine, "__wasm_call_ctors", [])?
+    let machine = kiln.wasm.open(m, bytes)?
+    let _ = kiln.wasm.call(m, mut machine, "__wasm_call_ctors", [])?
     let typed = kiln.base.flag(project, "typed")
-    let words = if typed { wasm_call(m, mut machine, "rend_size", [])? / 4 } else { kiln.base.whole(project, "words") }
+    let words = if typed { kiln.wasm.call(m, mut machine, "rend_size", [])? / 4 } else { kiln.base.whole(project, "words") }
     let past = if typed || live { kiln.base.whole(project, "history") } else { 0 }
     let span = if typed { 1 } else { words }
     let messages = kiln.base.field(project, "messages")
@@ -65,7 +65,7 @@ priv fn runs_seat(m: WasmModule, bytes: [u8], project: std.json.Value, names: [s
     let parts: Vec<ModulePart> = []
     // An empty part keeps a valid address. An untyped world has a place for its history, but none is kept.
     for size in [words, past, if live || seen { words } else { 0 }, RUNS_ANSWER, names.len()] {
-        let at = wasm_call(m, mut machine, "blood_alloc", [std.num.max(size, 1) * 4, 16])? & 0xffff_ffff
+        let at = kiln.wasm.call(m, mut machine, "blood_alloc", [std.num.max(size, 1) * 4, 16])? & 0xffff_ffff
         if at == 0 || at % 16 != 0 || at + 4 * size > machine.memory.len() { fail kiln.base.Invalid { message: "game.wasm could not allocate its buffers" } }
         // Blood refuses a world whose memory holds, say, a bool of 7, even to reset it.
         std.slice.fill(mut machine.memory[at..at + 4 * size], 0)
@@ -84,13 +84,13 @@ priv fn runs_deliver(mut s: RunsSeat, batch: [u32]) fails { kiln.base.Invalid } 
 }
 
 /// Calls a function of the module. What stopped it names the function, as wasm_call does.
-priv fn runs_call(m: WasmModule, mut machine: WasmMachine, name: str, index: u64, given: [u64]) -> u64 fails { kiln.base.Invalid } {
-    wasm_play(m, mut machine, index, given) catch {
+priv fn runs_call(m: kiln.wasm.Module, mut machine: kiln.wasm.Machine, name: str, index: u64, given: [u64]) -> u64 fails { kiln.base.Invalid } {
+    kiln.wasm.play(m, mut machine, index, given) catch {
         kiln.base.Invalid { message } => fail kiln.base.Invalid { message: "The module stopped in $name: $message" }
     }
 }
 
-priv fn runs_open(m: WasmModule, mut s: RunsSeat, seed: u32, profile: u32, version: u64, initial: [u32]) fails { kiln.base.Invalid } {
+priv fn runs_open(m: kiln.wasm.Module, mut s: RunsSeat, seed: u32, profile: u32, version: u64, initial: [u32]) fails { kiln.base.Invalid } {
     runs_deliver(mut s, initial)?
     let r = s.room
     if runs_call(m, mut s.machine, "rend_open", s.game.open, [seed.to_u64(), profile.to_u64(), version, 0, r.world.at, s.game.span, r.past.at, r.past.words,
@@ -98,7 +98,7 @@ priv fn runs_open(m: WasmModule, mut s: RunsSeat, seed: u32, profile: u32, versi
 }
 
 /// Opens the module for a recording. `opening` is what the recorded session heard before its first tick.
-priv fn runs_begin(m: WasmModule, mut s: RunsSeat, tape: kiln.base.Recording, opening: [u32]) fails { kiln.base.Invalid } {
+priv fn runs_begin(m: kiln.wasm.Module, mut s: RunsSeat, tape: kiln.base.Recording, opening: [u32]) fails { kiln.base.Invalid } {
     runs_open(m, mut s, tape.seed, tape.profile, tape.version.to_u64(), opening)?
     if tape.reel.number > 1 { runs_adopt(mut s, tape.reel)? }
 }
@@ -122,7 +122,7 @@ priv fn runs_adopt(mut s: RunsSeat, reel: kiln.base.TapeReel) fails { kiln.base.
     }
 }
 
-priv fn runs_step(m: WasmModule, mut s: RunsSeat, press: kiln.base.Press, batch: [u32]) fails { kiln.base.Invalid } {
+priv fn runs_step(m: kiln.wasm.Module, mut s: RunsSeat, press: kiln.base.Press, batch: [u32]) fails { kiln.base.Invalid } {
     runs_deliver(mut s, batch)?
     let r = s.room
     if runs_call(m, mut s.machine, "rend_advance", s.game.advance, [press.keys.to_u64(), press.x.to_u64(), press.y.to_u64(), s.game.source, r.world.at, s.game.span,
@@ -137,7 +137,7 @@ priv fn runs_step(m: WasmModule, mut s: RunsSeat, press: kiln.base.Press, batch:
 /// The hash that a recording ends with.
 priv fn runs_hash(s: RunsSeat) -> u32 { module_fold_words(2166136261, s.machine.memory, s.room.world.at, s.room.world.words) }
 
-priv fn runs_outcome(m: WasmModule, mut s: RunsSeat) -> str fails { kiln.base.Invalid } {
+priv fn runs_outcome(m: kiln.wasm.Module, mut s: RunsSeat) -> str fails { kiln.base.Invalid } {
     if !s.game.judged { return "running" }
     let r = s.room
     match runs_call(m, mut s.machine, "rend_outcome", s.game.outcome, [r.world.at, s.game.span])? & 0xffff_ffff {
@@ -149,7 +149,7 @@ priv fn runs_outcome(m: WasmModule, mut s: RunsSeat) -> str fails { kiln.base.In
 }
 
 /// The game's own measurements, in the order of their names.
-priv fn runs_observe(m: WasmModule, mut s: RunsSeat) -> Vec<u32> fails { kiln.base.Invalid } {
+priv fn runs_observe(m: kiln.wasm.Module, mut s: RunsSeat) -> Vec<u32> fails { kiln.base.Invalid } {
     let count = s.game.names.len()
     if count == 0 { return [] }
     let r = s.room
@@ -160,7 +160,7 @@ priv fn runs_observe(m: WasmModule, mut s: RunsSeat) -> Vec<u32> fails { kiln.ba
 }
 
 /// Whether a build can measure what these names say. An earlier one may have had others.
-priv fn runs_measures(m: WasmModule, bytes: [u8], project: std.json.Value, names: [str]) -> bool fails { kiln.base.Invalid } {
+priv fn runs_measures(m: kiln.wasm.Module, bytes: [u8], project: std.json.Value, names: [str]) -> bool fails { kiln.base.Invalid } {
     let seat = runs_seat(m, bytes, project, names)?
     let version = seat.game.version
     let initial = seat.game.initial.clone()
@@ -197,7 +197,7 @@ priv fn runs_turn(mut t: RunsTurns, tick: u64, now: str) -> bool {
 }
 
 /// Plays a recording and lists the rounds that ended in it, since a game with a title screen holds several in one.
-priv fn runs_rounds(m: WasmModule, bytes: [u8], project: std.json.Value, names: [str], tape: kiln.base.Recording) -> RunsPlayed fails { kiln.base.Invalid } {
+priv fn runs_rounds(m: kiln.wasm.Module, bytes: [u8], project: std.json.Value, names: [str], tape: kiln.base.Recording) -> RunsPlayed fails { kiln.base.Invalid } {
     let seat = runs_seat(m, bytes, project, names)?
     // A save or the first size of the stage comes before the first tick.
     let initial = if tape.until > tape.first { [word for word in tape.data[tape.first..tape.until]] } else { seat.game.initial.clone() }

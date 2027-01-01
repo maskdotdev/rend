@@ -1,0 +1,686 @@
+// Turns the functions of a WebAssembly module into register code and checks them on the way.
+//
+// A module describes a stack machine. Moving every value over a stack would take most of the time, so here each
+// value has a fixed slot in the frame of its function, and an instruction names the slots it reads and writes. A
+// local or a constant on the stack is only a note that it is there. It is copied when it would change under us.
+//
+// The register code uses the numbers of WebAssembly where an instruction means the same. The others are:
+//   0x100 + n   instruction n behind the prefix 0xfc
+//   0x200 + n   instruction n behind the prefix 0xfd, for vectors. 0x300 + n if a second op holds more fields
+//   0x400 + n   a jump to `c` if the comparison n of `a` and `b` holds
+//   0x500       copy the slot `b` to `a`, 0x501 for a vector, 0x502 choose between two vectors
+// Comparisons are reduced to those that remain after swapping sides. Slots hold a 32-bit value with zeros above
+// it, so equality and comparisons without a sign are the same for both sizes.
+namespace kiln.wasm
+
+priv const BRANCH: u32 = 0x400
+priv const MOVE: u32 = 0x500
+priv const MOVE_WIDE: u32 = 0x501
+priv const SELECT_WIDE: u32 = 0x502
+priv const EQUAL: u32 = 0x51
+priv const DIFFERENT: u32 = 0x52
+priv const LOCALS: u64 = 50000
+// A value in code that never runs, which may be of any type.
+priv const ANY: u8 = 0xff
+
+/// A value on the stack. `slot` is where it is now, and `home` the slot that belongs to its place on the stack.
+@derive(Copy) priv struct Entry { kind: u8, slot: u32, home: u32 }
+
+priv struct Block {
+    loops: bool,
+    // The rest of it never runs. It is checked like the other code, but may take values that nobody made.
+    dead: bool = false,
+    gives: u8,
+    // How many values were on the stack before it, and the slot where its result belongs.
+    height: u64,
+    home: u32,
+    // Where a loop begins again.
+    begin: u32,
+    // The jumps to its end, and the one over the first half of an `if`.
+    exits: Vec<u64> = [],
+    other: Option<u64> = .None,
+}
+
+priv struct Work {
+    // The number of ops before this function. Jumps count from the first op of the module.
+    before: u64,
+    memories: u64,
+    ops: Vec<Op> = [],
+    kinds: Vec<u8> = [],
+    slots: Vec<u32> = [],
+    known: Map<u64, u32>,
+    pool: Vec<u64> = [],
+    constants: u32 = 0,
+    temporary: u32 = 0,
+    most: u32 = 0,
+    stack: Vec<Entry> = [],
+    blocks: Vec<Block> = [],
+    // The op that made the latest value, and how many ops there were right after it.
+    made: u64 = 0,
+    after: u64 = 0,
+    // Something may jump to this op, so what stands before it can no longer be changed.
+    fence: u64 = 0,
+}
+
+/// Decodes one function, whose body lies between `from` and `to`.
+priv fn decode(bytes: [u8], from: u64, to: u64, index: u64, mut m: Module) fails { kiln.base.Invalid } {
+    let code = bytes[0..to]
+    let at = from
+    let w = Work { before: m.ops.len(), memories: m.memories, known: Map.new<u64, u32>() }
+    let kind = m.kinds[m.functions[index].kind.to_u64()].clone()
+    let next: u32 = 0
+    for one in kind.takes { w.kinds.push(one); w.slots.push(next); next = next + width(one) }
+    let params = next
+    for _ in 0..count(code, mut at)? {
+        let many = unsigned(code, mut at)?
+        let one = type(byte(code, mut at)?)?
+        if many + w.kinds.len() > LOCALS { fail wrong("a function has too many locals") }
+        for _ in 0..many { w.kinds.push(one); w.slots.push(next); next = next + width(one) }
+    }
+    w.constants = next
+    constants(code, at, mut w)?
+    w.temporary = next + w.pool.len().to_u32()
+    w.most = w.temporary
+    w.blocks.push(Block { loops: false, gives: kind.gives, height: 0, home: w.temporary, begin: 0 })
+    while w.blocks.len() > 0 {
+        let op = byte(code, mut at)?.to_u32()
+        step(code, mut at, op, m, mut w)?
+    }
+    if at != to { fail wrong("a function goes on after its end") }
+    // Reading one op ahead stays inside the code.
+    w.ops.push(Op { op: 0, a: 0, b: 0, c: 0 })
+    let one = m.functions[index]
+    one.start = w.before.to_u32()
+    one.params = params
+    one.locals = next - params
+    one.pool = m.pool.len().to_u32()
+    one.constants = w.pool.len().to_u32()
+    one.frame = w.most
+    one.gives = width(kind.gives)
+    m.functions[index] = one
+    m.pool.append_copy(w.pool)
+    m.ops.append_copy(w.ops)
+}
+
+/// Collects the constants of a function first, because the slots behind them depend on their number.
+priv fn constants(code: [u8], from: u64, mut w: Work) fails { kiln.base.Invalid } {
+    let at = from
+    constant(mut w, 0)
+    while at < code.len() {
+        let op = byte(code, mut at)?.to_u32()
+        match op {
+            0x41 => constant(mut w, signed(code, mut at, 32)? & 0xffff_ffff),
+            0x42 => constant(mut w, signed(code, mut at, 64)?),
+            0x43 => constant(mut w, fixed(code, mut at, 4)?),
+            0x44 => constant(mut w, fixed(code, mut at, 8)?),
+            0xfd => {
+                let ahead = at
+                if unsigned(code, mut ahead)? == 12 {
+                    let low = fixed(code, mut ahead, 8)?
+                    let high = fixed(code, mut ahead, 8)?
+                    if pair(w, low, high) is .None { w.pool.push(low); w.pool.push(high) }
+                }
+                skip(code, mut at, op)?
+            }
+            _ => skip(code, mut at, op)?,
+        }
+    }
+}
+
+priv fn constant(mut w: Work, value: u64) {
+    if w.known.contains(value) { return }
+    w.known.insert(value, w.pool.len().to_u32())
+    w.pool.push(value)
+}
+
+/// Where both halves of a vector stand next to each other among the constants.
+priv fn pair(w: Work, low: u64, high: u64) -> Option<u32> {
+    for i in 1..w.pool.len() { if w.pool[i - 1] == low && w.pool[i] == high { return .Some(i.to_u32() - 1) } }
+    .None
+}
+
+/// Passes over what follows an instruction in the code.
+priv fn skip(code: [u8], mut at: u64, op: u32) fails { kiln.base.Invalid } {
+    if op == 0x02 || op == 0x03 || op == 0x04 { let _ = block_type(code, mut at)?; return }
+    if op == 0x0c || op == 0x0d || op == 0x10 || op >= 0x20 && op <= 0x24 { let _ = unsigned(code, mut at)?; return }
+    if op == 0x0e { for _ in 0..count(code, mut at)? + 1 { let _ = unsigned(code, mut at)? }; return }
+    if op == 0x11 { let _ = unsigned(code, mut at)?; let _ = unsigned(code, mut at)?; return }
+    if op == 0x1c { for _ in 0..count(code, mut at)? { let _ = byte(code, mut at)? }; return }
+    if op >= 0x28 && op <= 0x3e { let _ = unsigned(code, mut at)?; let _ = unsigned(code, mut at)?; return }
+    if op == 0x3f || op == 0x40 { let _ = byte(code, mut at)?; return }
+    if op == 0x41 { let _ = signed(code, mut at, 32)?; return }
+    if op == 0x42 { let _ = signed(code, mut at, 64)?; return }
+    if op == 0x43 { let _ = fixed(code, mut at, 4)?; return }
+    if op == 0x44 { let _ = fixed(code, mut at, 8)?; return }
+    if op == 0xfc {
+        let n = unsigned(code, mut at)?
+        if n < 8 { return }
+        if n == 10 { let _ = fixed(code, mut at, 2)?; return }
+        if n == 11 { let _ = byte(code, mut at)?; return }
+        fail unknown("0xfc $n")
+    }
+    if op == 0xfd {
+        let n = unsigned(code, mut at)?
+        if n <= 11 || n == 92 || n == 93 { let _ = unsigned(code, mut at)?; let _ = unsigned(code, mut at)?; return }
+        if n == 12 || n == 13 { let _ = fixed(code, mut at, 8)?; let _ = fixed(code, mut at, 8)?; return }
+        if n >= 21 && n <= 34 { let _ = byte(code, mut at)?; return }
+        if n >= 84 && n <= 91 { let _ = unsigned(code, mut at)?; let _ = unsigned(code, mut at)?; let _ = byte(code, mut at)?; return }
+        if n > 255 { fail unknown("0xfd $n") }
+        return
+    }
+    let plain = op <= 0x01 || op == 0x05 || op == 0x0b || op == 0x0f || op == 0x1a || op == 0x1b || op >= 0x45 && op <= 0xc4
+    if !plain { fail unknown("$op") }
+}
+
+priv fn unknown(name: str) -> kiln.base.Invalid { wrong("it uses the instruction $name") }
+
+priv fn block_type(code: [u8], mut at: u64) -> u8 fails { kiln.base.Invalid } {
+    let kind = byte(code, mut at)?
+    if kind == 0x40 { NOTHING } else { type(kind)? }
+}
+
+/// The offset of a load or store. The alignment before it is only a hint, at most the size of what is moved.
+priv fn offset(w: Work, code: [u8], mut at: u64, size: u64) -> u32 fails { kiln.base.Invalid } {
+    if w.memories == 0 { fail wrong("it uses a memory that it does not have") }
+    if unsigned(code, mut at)? > size { fail wrong("it reads or writes memory in an unknown way") }
+    unsigned(code, mut at)?.to_u32()
+}
+
+priv fn emit(mut w: Work, op: u32, a: u32, b: u32, c: u32) { w.ops.push(Op { op, a, b, c }) }
+
+@inline priv fn here(w: Work) -> u32 { (w.before + w.ops.len()).to_u32() }
+
+/// The slot that belongs to the next value on the stack.
+@inline priv fn next(w: Work) -> u32 {
+    let count = w.stack.len()
+    if count == 0 { return w.temporary }
+    w.stack[count - 1].home + width(w.stack[count - 1].kind)
+}
+
+/// Notes a value that already is in `slot`.
+priv fn note(mut w: Work, kind: u8, slot: u32) {
+    let home = next(w)
+    w.most = std.num.max(w.most, home + width(kind))
+    w.stack.push(Entry { kind, slot, home })
+}
+
+/// Makes room for a new value and gives back its slot.
+priv fn push(mut w: Work, kind: u8) -> u32 {
+    let home = next(w)
+    note(mut w, kind, home)
+    home
+}
+
+/// Adds an op that makes a value.
+priv fn make(mut w: Work, kind: u8, op: u32, b: u32, c: u32) {
+    let a = push(mut w, kind)
+    w.made = w.ops.len()
+    emit(mut w, op, a, b, c)
+    w.after = w.ops.len()
+}
+
+/// The same with a second op that holds more fields.
+priv fn make_more(mut w: Work, kind: u8, op: u32, b: u32, c: u32, more: Op) {
+    make(mut w, kind, op, b, c)
+    w.ops.push(more)
+    w.after = w.ops.len()
+}
+
+/// Takes whatever is on the stack.
+priv fn any(mut w: Work) -> Entry fails { kiln.base.Invalid } {
+    let block = w.blocks[w.blocks.len() - 1]
+    if w.stack.len() <= block.height {
+        if !block.dead { fail wrong("an instruction finds no value") }
+        return Entry { kind: ANY, slot: w.constants, home: next(w) }
+    }
+    let one = w.stack[w.stack.len() - 1]
+    w.stack.truncate(w.stack.len() - 1)
+    one
+}
+
+/// Takes a value of the given type from the stack.
+priv fn pop(mut w: Work, kind: u8) -> Entry fails { kiln.base.Invalid } {
+    let one = any(mut w)?
+    if one.kind == ANY { one.kind = kind }
+    if one.kind != kind { fail wrong("an instruction finds a value of another type") }
+    one
+}
+
+/// The op that just made this value, if nothing else has seen the value yet.
+priv fn fresh(w: Work, one: Entry) -> Option<u64> {
+    if w.after != w.ops.len() || w.made < w.fence || w.ops.len() == 0 || one.slot < w.temporary { return .None }
+    if w.ops[w.made].a == one.slot { .Some(w.made) } else { .None }
+}
+
+priv fn transfer(mut w: Work, kind: u8, to: u32, from: u32) {
+    if to != from { emit(mut w, if kind == V128 { MOVE_WIDE } else { MOVE }, to, from, 0) }
+}
+
+/// Copies every value that is only a note about a local, before code that may run more than once or not at all.
+priv fn settle(mut w: Work) {
+    for i in 0..w.stack.len() { if w.stack[i].slot < w.constants { settle_one(mut w, i) } }
+}
+
+priv fn settle_one(mut w: Work, i: u64) {
+    let one = w.stack[i]
+    transfer(mut w, one.kind, one.home, one.slot)
+    one.slot = one.home
+    w.stack[i] = one
+}
+
+/// Writes a value to a local.
+priv fn keep(mut w: Work, one: Entry, local: u64) {
+    let slot = w.slots[local]
+    if one.slot == slot { return }
+    let noted = false
+    for i in 0..w.stack.len() { if w.stack[i].slot == slot { noted = true } }
+    // The op that made the value can write to the local itself.
+    if !noted && fresh(w, one) is .Some(made) {
+        let op = w.ops[made]
+        op.a = slot
+        w.ops[made] = op
+        return
+    }
+    for i in 0..w.stack.len() { if w.stack[i].slot == slot { settle_one(mut w, i) } }
+    transfer(mut w, one.kind, slot, one.slot)
+}
+
+/// A comparison of whole numbers in its reduced form, and whether its sides are swapped. 0 for anything else.
+priv fn reduced(op: u32) -> (u32, bool) {
+    match op {
+        0x46 => (0x51, false), 0x47 => (0x52, false),
+        0x48 => (0x48, false), 0x4a => (0x48, true), 0x4c => (0x4c, false), 0x4e => (0x4c, true),
+        0x49 | 0x54 => (0x54, false), 0x4b | 0x56 => (0x54, true), 0x4d | 0x58 => (0x58, false), 0x4f | 0x5a => (0x58, true),
+        0x51 => (0x51, false), 0x52 => (0x52, false),
+        0x53 => (0x53, false), 0x55 => (0x53, true), 0x57 => (0x57, false), 0x59 => (0x57, true),
+        _ => (0, false),
+    }
+}
+
+/// The comparison that holds exactly when this one does not. Only for reduced ones.
+priv fn opposite(one: Op) -> Op {
+    let op: u32 = match one.op {
+        0x51 => 0x52, 0x52 => 0x51, 0x48 => 0x4c, 0x4c => 0x48, 0x53 => 0x57, 0x57 => 0x53, 0x54 => 0x58, _ => 0x54,
+    }
+    if op == 0x51 || op == 0x52 { Op { op, ..one } } else { Op { op, a: one.a, b: one.c, c: one.b } }
+}
+
+/// Adds a jump that is taken if a condition is true, or if it is false. Its target is filled in later.
+priv fn branch(mut w: Work, condition: Entry, when: bool) -> u64 {
+    if fresh(w, condition) is .Some(made) {
+        let op = w.ops[made]
+        if made + 1 == w.ops.len() && reduced(op.op).0 == op.op && op.op != 0 {
+            w.ops.truncate(made)
+            if !when { op = opposite(op) }
+            emit(mut w, BRANCH + op.op, op.b, op.c, 0)
+            // The comparison is gone, so nothing may look for it.
+            w.after = 0
+            return w.ops.len() - 1
+        }
+    }
+    emit(mut w, BRANCH + (if when { DIFFERENT } else { EQUAL }), condition.slot, w.constants, 0)
+    w.ops.len() - 1
+}
+
+priv fn aim(mut w: Work, jump: u64, target: u32) {
+    let op = w.ops[jump]
+    op.c = target
+    w.ops[jump] = op
+}
+
+/// Points jumps to the next op.
+priv fn land(mut w: Work, jumps: [u64]) {
+    let here = here(w)
+    for one in jumps { aim(mut w, one, here) }
+    if jumps.len() > 0 { w.fence = w.ops.len() }
+}
+
+/// Which block a jump over `depth` others leaves or begins again.
+priv fn target(w: Work, depth: u64) -> u64 fails { kiln.base.Invalid } {
+    if depth >= w.blocks.len() { fail wrong("it jumps out of a function") }
+    w.blocks.len() - 1 - depth
+}
+
+/// The value that a jump takes along, which stays on the stack.
+priv fn carried(mut w: Work, target: u64) -> Option<Entry> fails { kiln.base.Invalid } {
+    let wanted = w.blocks[target].gives
+    if !takes(w, target) { return .None }
+    let one = pop(mut w, wanted)?
+    w.stack.push(one)
+    .Some(one)
+}
+
+/// Sends a jump that was already added to a block.
+priv fn send(mut w: Work, jump: u64, target: u64) {
+    if w.blocks[target].loops { let begin = w.blocks[target].begin; aim(mut w, jump, begin) }
+    else { w.blocks[target].exits.push(jump) }
+}
+
+/// Leaves for a block, with its result in place.
+priv fn go(mut w: Work, target: u64) fails { kiln.base.Invalid } {
+    if carried(mut w, target)? is .Some(one) { let home = w.blocks[target].home; transfer(mut w, one.kind, home, one.slot) }
+    emit(mut w, 0x0c, 0, 0, 0)
+    let jump = w.ops.len() - 1
+    send(mut w, jump, target)
+}
+
+priv fn die(mut w: Work) {
+    let last = w.blocks.len() - 1
+    w.blocks[last].dead = true
+    let height = w.blocks[last].height
+    w.stack.truncate(height)
+}
+
+/// Checks that a block ends with exactly its result, and takes that from the stack.
+priv fn result(mut w: Work) -> Option<Entry> fails { kiln.base.Invalid } {
+    let last = w.blocks.len() - 1
+    let gives = w.blocks[last].gives
+    let one: Option<Entry> = if gives == NOTHING { .None } else { .Some(pop(mut w, gives)?) }
+    if w.stack.len() != w.blocks[last].height { fail wrong("a block ends with too many values") }
+    one
+}
+
+priv fn end(mut w: Work) fails { kiln.base.Invalid } {
+    let last = w.blocks.len() - 1
+    let gives = w.blocks[last].gives
+    let home = w.blocks[last].home
+    let open = w.blocks[last].other
+    if open is .Some(_) && gives != NOTHING { fail wrong("a condition gives a value only sometimes") }
+    let jumps = w.blocks[last].exits.clone()
+    let slot = home
+    if result(mut w)? is .Some(one) {
+        if jumps.len() > 0 { transfer(mut w, one.kind, home, one.slot) } else { slot = one.slot }
+    }
+    if open is .Some(jump) { jumps.push(jump) }
+    land(mut w, jumps)
+    w.blocks.truncate(last)
+    if last == 0 { emit(mut w, 0x0f, slot, width(gives), 0) }
+    else if gives != NOTHING { note(mut w, gives, slot) }
+}
+
+priv fn otherwise(mut w: Work) fails { kiln.base.Invalid } {
+    let last = w.blocks.len() - 1
+    let .Some(jump) = w.blocks[last].other else { fail wrong("it has an else without a condition") }
+    let one = result(mut w)?
+    if !w.blocks[last].dead {
+        if one is .Some(value) { w.stack.push(value) }
+        go(mut w, last)?
+    }
+    let height = w.blocks[last].height
+    w.stack.truncate(height)
+    w.blocks[last].other = .None
+    w.blocks[last].dead = false
+    let jumps: Vec<u64> = [jump]
+    land(mut w, jumps)
+}
+
+priv fn step(code: [u8], mut at: u64, op: u32, m: Module, mut w: Work) fails { kiln.base.Invalid } {
+    match op {
+        0x00 => { emit(mut w, 0, 0, 0, 0); die(mut w) }
+        0x01 => {}
+        0x02 | 0x03 | 0x04 => {
+            let gives = block_type(code, mut at)?
+            let condition: Option<Entry> = if op == 0x04 { .Some(pop(mut w, I32)?) } else { .None }
+            let other: Option<u64> = .None
+            if condition is .Some(one) {
+                // The values below must be in place on both ways, and the comparison must stay the latest op until then.
+                let jump = branch(mut w, one, false)
+                let held = w.ops[jump]
+                w.ops.truncate(jump)
+                settle(mut w)
+                w.ops.push(held)
+                other = .Some(w.ops.len() - 1)
+            } else { settle(mut w) }
+            if op == 0x03 { w.fence = w.ops.len() }
+            let block = Block { loops: op == 0x03, gives, height: w.stack.len(), home: next(w), begin: here(w), other }
+            w.blocks.push(block)
+        }
+        0x05 => otherwise(mut w)?,
+        0x0b => end(mut w)?,
+        0x0c => { let target = target(w, unsigned(code, mut at)?)?; go(mut w, target)?; die(mut w) }
+        0x0d => {
+            let target = target(w, unsigned(code, mut at)?)?
+            let condition = pop(mut w, I32)?
+            let carried = carried(mut w, target)?
+            if carried is .Some(one) && one.slot != w.blocks[target].home {
+                let over = branch(mut w, condition, false)
+                go(mut w, target)?
+                let jumps: Vec<u64> = [over]
+                land(mut w, jumps)
+            } else {
+                let jump = branch(mut w, condition, true)
+                send(mut w, jump, target)
+            }
+        }
+        0x0e => choice(code, mut at, mut w)?,
+        0x0f => {
+            let gives = w.blocks[0].gives
+            let slot: u32 = 0
+            if gives != NOTHING { slot = pop(mut w, gives)?.slot }
+            emit(mut w, 0x0f, slot, width(gives), 0)
+            die(mut w)
+        }
+        0x10 => {
+            let index = unsigned(code, mut at)?
+            if index >= m.functions.len() { fail wrong("it calls an unknown function") }
+            let kind = m.kinds[m.functions[index].kind.to_u64()]
+            arguments(mut w, 0x10, 0, index.to_u32(), kind)?
+        }
+        0x11 => {
+            let index = unsigned(code, mut at)?
+            if index >= m.kinds.len() || unsigned(code, mut at)? != 0 || m.tables == 0 { fail wrong("it calls a function of an unknown type") }
+            let place = pop(mut w, I32)?.slot
+            arguments(mut w, 0x11, place, same(m, index), m.kinds[index])?
+        }
+        0x1a => { let _ = any(mut w)? }
+        0x1b | 0x1c => {
+            let wanted = NOTHING
+            if op == 0x1c {
+                if unsigned(code, mut at)? != 1 { fail wrong("it chooses between more than two values") }
+                wanted = type(byte(code, mut at)?)?
+            }
+            let condition = pop(mut w, I32)?
+            let second = if wanted == NOTHING { any(mut w)? } else { pop(mut w, wanted)? }
+            let first = if second.kind == ANY { any(mut w)? } else { pop(mut w, second.kind)? }
+            let more = Op { op: 0, a: condition.slot, b: 0, c: 0 }
+            make_more(mut w, first.kind, if first.kind == V128 { SELECT_WIDE } else { 0x1b }, first.slot, second.slot, more)
+        }
+        0x20 => { let local = local(code, mut at, w)?; let kind = w.kinds[local]; let slot = w.slots[local]; note(mut w, kind, slot) }
+        0x21 => { let local = local(code, mut at, w)?; let one = pop(mut w, w.kinds[local])?; keep(mut w, one, local) }
+        0x22 => {
+            let local = local(code, mut at, w)?
+            let one = pop(mut w, w.kinds[local])?
+            keep(mut w, one, local)
+            let slot = w.slots[local]
+            note(mut w, one.kind, slot)
+        }
+        0x23 => { let index = global(code, mut at, m)?; make(mut w, m.globals[index].kind, 0x23, index.to_u32(), 0) }
+        0x24 => {
+            let index = global(code, mut at, m)?
+            if !m.globals[index].changes { fail wrong("it changes a constant") }
+            let slot = pop(mut w, m.globals[index].kind)?.slot
+            emit(mut w, 0x24, index.to_u32(), slot, 0)
+        }
+        0x3f => { zero(w, code, mut at)?; make(mut w, I32, 0x3f, 0, 0) }
+        0x40 => { zero(w, code, mut at)?; let pages = pop(mut w, I32)?.slot; make(mut w, I32, 0x40, pages, 0) }
+        0x41 => note_constant(mut w, I32, signed(code, mut at, 32)? & 0xffff_ffff)?,
+        0x42 => note_constant(mut w, I64, signed(code, mut at, 64)?)?,
+        0x43 => note_constant(mut w, F32, fixed(code, mut at, 4)?)?,
+        0x44 => note_constant(mut w, F64, fixed(code, mut at, 8)?)?,
+        0xfc => {
+            let n = unsigned(code, mut at)?.to_u32()
+            if n < 8 {
+                let from = if n % 4 < 2 { F32 } else { F64 }
+                let slot = pop(mut w, from)?.slot
+                return make(mut w, if n < 4 { I32 } else { I64 }, 0x100 + n, slot, 0)
+            }
+            if n != 10 && n != 11 { fail unknown("0xfc $n") }
+            zero(w, code, mut at)?
+            if n == 10 { zero(w, code, mut at)? }
+            let count = pop(mut w, I32)?.slot
+            let from = pop(mut w, I32)?.slot
+            let to = pop(mut w, I32)?.slot
+            emit(mut w, 0x100 + n, to, from, count)
+        }
+        0xfd => vector(code, mut at, mut w)?,
+        _ => if op >= 0x28 && op <= 0x3e { reach(code, mut at, op, mut w)? } else { plain(op, mut w)? },
+    }
+}
+
+/// The byte that names the only memory.
+priv fn zero(w: Work, code: [u8], mut at: u64) fails { kiln.base.Invalid } {
+    if byte(code, mut at)? != 0 || w.memories == 0 { fail wrong("it uses a memory that it does not have") }
+}
+
+priv fn local(code: [u8], mut at: u64, w: Work) -> u64 fails { kiln.base.Invalid } {
+    let index = unsigned(code, mut at)?
+    if index >= w.kinds.len() { fail wrong("it uses an unknown local") }
+    index
+}
+
+priv fn global(code: [u8], mut at: u64, m: Module) -> u64 fails { kiln.base.Invalid } {
+    let index = unsigned(code, mut at)?
+    if index >= m.globals.len() { fail wrong("it uses an unknown global") }
+    index
+}
+
+priv fn note_constant(mut w: Work, kind: u8, value: u64) fails { kiln.base.Invalid } {
+    let .Some(place) = w.known.lookup(value) else { fail wrong("a constant is missing") }
+    let slot = w.constants + place
+    note(mut w, kind, slot)
+}
+
+/// The first type that is equal to this one, so two types can be compared by their number.
+priv fn same(m: Module, index: u64) -> u32 {
+    for i in 0..index { if m.kinds[i].gives == m.kinds[index].gives && m.kinds[i].takes == m.kinds[index].takes { return i.to_u32() } }
+    index.to_u32()
+}
+
+/// Puts the arguments of a call next to each other, where the frame of the called function begins. Its result comes
+/// back to the same place.
+priv fn arguments(mut w: Work, op: u32, a: u32, b: u32, kind: Kind) fails { kiln.base.Invalid } {
+    let count = kind.takes.len()
+    let given: Vec<Entry> = []
+    for i in 0..count { given.push(pop(mut w, kind.takes[count - 1 - i])?) }
+    for i in 0..count { let one = given[count - 1 - i]; transfer(mut w, one.kind, one.home, one.slot) }
+    let area = next(w)
+    emit(mut w, op, a, b, area)
+    if kind.gives != NOTHING { let _ = push(mut w, kind.gives) }
+}
+
+priv fn takes(w: Work, target: u64) -> bool { !w.blocks[target].loops && w.blocks[target].gives != NOTHING }
+
+/// A jump through a list. The ops behind it are plain jumps, of which one runs.
+priv fn choice(code: [u8], mut at: u64, mut w: Work) fails { kiln.base.Invalid } {
+    let count = count(code, mut at)?
+    let targets: Vec<u64> = []
+    for _ in 0..=count { targets.push(target(w, unsigned(code, mut at)?)?) }
+    // All of them take a value along, or none.
+    let last = takes(w, targets[count])
+    for one in targets { if takes(w, one) != last { fail wrong("a list of jumps takes a value only sometimes") } }
+    let place = pop(mut w, I32)?.slot
+    emit(mut w, 0x0e, place, count.to_u32(), 0)
+    let first = w.ops.len()
+    for _ in targets { emit(mut w, 0x0c, 0, 0, 0) }
+    for i in 0..targets.len() {
+        let target = targets[i]
+        let carried = carried(mut w, target)?
+        if carried is .Some(one) && one.slot != w.blocks[target].home {
+            let here = here(w)
+            aim(mut w, first + i, here)
+            go(mut w, target)?
+        } else { send(mut w, first + i, target) }
+    }
+    die(mut w)
+}
+
+/// Loads and stores. Those that move the same bytes in the same way share an op.
+priv fn reach(code: [u8], mut at: u64, op: u32, mut w: Work) fails { kiln.base.Invalid } {
+    let size: u64 = match op {
+        0x2c | 0x2d | 0x30 | 0x31 | 0x3a | 0x3c => 0, 0x2e | 0x2f | 0x32 | 0x33 | 0x3b | 0x3d => 1,
+        0x29 | 0x2b | 0x37 | 0x39 => 3, _ => 2,
+    }
+    let offset = offset(w, code, mut at, size)?
+    if op >= 0x36 {
+        let kind = match op { 0x36 | 0x3a | 0x3b => I32, 0x38 => F32, 0x39 => F64, _ => I64 }
+        let value = pop(mut w, kind)?.slot
+        let address = pop(mut w, I32)?.slot
+        let same: u32 = match op { 0x38 | 0x3e => 0x36, 0x39 => 0x37, 0x3c => 0x3a, 0x3d => 0x3b, _ => op }
+        emit(mut w, same, address, value, offset)
+        return
+    }
+    let kind = match op { 0x28 | 0x2c | 0x2d | 0x2e | 0x2f => I32, 0x2a => F32, 0x2b => F64, _ => I64 }
+    let same: u32 = match op { 0x2a | 0x35 => 0x28, 0x2b => 0x29, 0x31 => 0x2d, 0x33 => 0x2f, _ => op }
+    let address = pop(mut w, I32)?.slot
+    make(mut w, kind, same, address, offset)
+}
+
+/// What a calculation takes, once or twice, and what it gives.
+priv fn shape(op: u32) -> (u8, bool, u8) {
+    let i = I32
+    let l = I64
+    let f = F32
+    let d = F64
+    if op <= 0x45 { return (i, false, i) }
+    if op <= 0x4f { return (i, true, i) }
+    if op <= 0x50 { return (l, false, i) }
+    if op <= 0x5a { return (l, true, i) }
+    if op <= 0x60 { return (f, true, i) }
+    if op <= 0x66 { return (d, true, i) }
+    if op <= 0x69 { return (i, false, i) }
+    if op <= 0x78 { return (i, true, i) }
+    if op <= 0x7b { return (l, false, l) }
+    if op <= 0x8a { return (l, true, l) }
+    if op <= 0x91 { return (f, false, f) }
+    if op <= 0x98 { return (f, true, f) }
+    if op <= 0x9f { return (d, false, d) }
+    if op <= 0xa6 { return (d, true, d) }
+    let from = match op {
+        0xa7 | 0xb4 | 0xb5 | 0xb9 | 0xba | 0xbf | 0xc2 | 0xc3 | 0xc4 => l,
+        0xa8 | 0xa9 | 0xae | 0xaf | 0xbb | 0xbc => f,
+        0xaa | 0xab | 0xb0 | 0xb1 | 0xb6 | 0xbd => d,
+        _ => i,
+    }
+    let to = if op <= 0xab || op == 0xbc || op == 0xc0 || op == 0xc1 { i }
+        else if op <= 0xb1 || op == 0xbd || op >= 0xc2 { l }
+        else if op <= 0xb6 || op == 0xbe { f }
+        else { d }
+    (from, false, to)
+}
+
+priv fn plain(op: u32, mut w: Work) fails { kiln.base.Invalid } {
+    if op < 0x45 || op > 0xc4 { fail unknown("$op") }
+    let (takes, twice, gives) = shape(op)
+    let second = pop(mut w, takes)?
+    if twice {
+        let first = pop(mut w, takes)?
+        let (same, swapped) = reduced(op)
+        if same != 0 {
+            if swapped { make(mut w, gives, same, second.slot, first.slot) } else { make(mut w, gives, same, first.slot, second.slot) }
+            return
+        }
+        match op {
+            // More and at least, for numbers with a fraction. Swapping keeps them right for what is not a number.
+            0x5e | 0x60 | 0x64 | 0x66 => make(mut w, gives, op - 1, second.slot, first.slot),
+            // The same bits whatever the size.
+            0x71 | 0x72 | 0x73 => make(mut w, gives, op + 0x12, first.slot, second.slot),
+            _ => make(mut w, gives, op, first.slot, second.slot),
+        }
+        return
+    }
+    match op {
+        0x45 | 0x50 => {
+            if fresh(w, second) is .Some(made) && reduced(w.ops[made].op).0 == w.ops[made].op {
+                let turned = opposite(w.ops[made])
+                w.ops[made] = turned
+                note(mut w, gives, second.slot)
+                return
+            }
+            let zero = w.constants
+            make(mut w, gives, EQUAL, second.slot, zero)
+        }
+        // The slot already holds these bits.
+        0xad | 0xbc | 0xbd | 0xbe | 0xbf => note(mut w, gives, second.slot),
+        _ => make(mut w, gives, op, second.slot, 0),
+    }
+}

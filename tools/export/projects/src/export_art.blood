@@ -133,7 +133,7 @@ priv fn export_card(color: u32) -> u32 {
 /// The pictures that a game asks for in its first second, before anyone has pressed or said anything. A visit fetches
 /// them at once.
 priv fn export_first(root: str, project: std.json.Value, module: [u8], art: [u8]) -> std.json.Value needs { std.sys.Process, std.sys.Fs } fails { kiln.base.Invalid } {
-    let m = wasm_read(module)?
+    let m = kiln.wasm.read(module)?
     let opened = module_open(m, module, project, art)?
     let asked = export_waits(m, mut opened.0, opened.1, opened.2)?
     let pictures = kiln.base.field(project, "pictures")
@@ -172,18 +172,18 @@ priv fn export_first(root: str, project: std.json.Value, module: [u8], art: [u8]
 }
 
 /// The numbers of the pictures in the places of a world during sixty ticks without any input.
-priv fn export_waits(m: WasmModule, mut machine: WasmMachine, game: ModuleGame, room: ModuleRoom) -> Vec<u64> fails { kiln.base.Invalid } {
+priv fn export_waits(m: kiln.wasm.Module, mut machine: kiln.wasm.Machine, game: ModuleGame, room: ModuleRoom) -> Vec<u64> fails { kiln.base.Invalid } {
     for part in [room.world, room.past, room.before, room.answer] { std.slice.fill(mut machine.memory[part.at..part.at + 4 * part.words], 0) }
     let session = [room.world.at, game.span, room.past.at, room.past.words, room.before.at, game.span, room.answer.at, 16]
     let open: Vec<u64> = [1, 0, game.version, 0]
     open.append_copy(session.to_vec())
-    if wasm_play(m, mut machine, game.open, open)? != 1 { fail kiln.base.Invalid { message: "rend_open refused seed 1" } }
+    if kiln.wasm.play(m, mut machine, game.open, open)? != 1 { fail kiln.base.Invalid { message: "rend_open refused seed 1" } }
     let asked: Vec<u64> = []
     for tick in 1..61u64 {
         module_arrivals(mut machine.memory, room.past, game)
         let step: Vec<u64> = [0, 0, 0, game.source]
         step.append_copy(session.to_vec())
-        if wasm_play(m, mut machine, game.advance, step)? != 1 { fail kiln.base.Invalid { message: "rend_advance refused tick $tick without input" } }
+        if kiln.wasm.play(m, mut machine, game.advance, step)? != 1 { fail kiln.base.Invalid { message: "rend_advance refused tick $tick without input" } }
         let places = room.past.at + 4 * (room.past.words - game.places)
         for i in 0..game.places {
             let id = module_word(machine.memory, places, i) & 0x3fffffff

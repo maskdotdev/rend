@@ -102,7 +102,7 @@ priv fn light_header(head: [u8]) fails { kiln.base.Invalid } {
 /// Refuses a module that is too large, imports something or could have another memory than exactly two pages.
 priv fn light_module(bytes: [u8]) fails { kiln.base.Invalid } {
     if bytes.len() > LIGHT_MODULE { fail kiln.base.Invalid { message: "game.wasm is ${bytes.len()} bytes. The light player accepts at most $LIGHT_MODULE." } }
-    let m = try { wasm_read(bytes)? } catch { kiln.base.Invalid { message } => fail kiln.base.Invalid { message: "game.wasm: $message" } }
+    let m = try { kiln.wasm.read(bytes)? } catch { kiln.base.Invalid { message } => fail kiln.base.Invalid { message: "game.wasm: $message" } }
     export_need(std.slice.any(m.exports, { one => one.name == "memory" && one.kind == 2 }), "game.wasm must export its memory")?
     export_need(m.pages == LIGHT_PAGES, "game.wasm starts with ${m.pages * 65536} bytes of memory, expected $LIGHT_MEMORY")?
     export_need(m.most == LIGHT_PAGES, "game.wasm can grow its memory past $LIGHT_MEMORY bytes. Link it with tools/export/light-link.")?

@@ -200,57 +200,58 @@ test("what V8 refuses is refused, and nothing damaged stops the command itself",
 
 // Mistakes that somebody could make in the machine: the file, what it says and what it would say instead.
 const faults = [
-  ["run", `if x == -2147483648 { break WASM_LARGE }`, ``],
+  ["run", `if x == -2147483648 { break LARGE }`, ``],
   ["run", `x > -2147483649.0 &&`, `x >= -2147483648.0 &&`],
   ["run", `1 => if x < 0.0 { 0 } else { 0xffff_ffff },`, `1 => 0xffff_ffff,`],
-  ["run", `std.f64.minimum(wasm_double(slots, base, o.b), wasm_double(slots, base, o.c))`, `std.f64.minimum(wasm_double(slots, base, o.b), wasm_double(slots, base, o.b))`],
-  ["run", `if at + 8 > memory.len() { break WASM_OUTSIDE }
-                std.bytes.store_u64_le_slice`, `if at + 8 >= memory.len() { break WASM_OUTSIDE }
+  ["run", `std.f64.minimum(double(slots, base, o.b), double(slots, base, o.c))`, `std.f64.minimum(double(slots, base, o.b), double(slots, base, o.b))`],
+  ["run", `if at + 8 > memory.len() { break OUTSIDE }
+                std.bytes.store_u64_le_slice`, `if at + 8 >= memory.len() { break OUTSIDE }
                 std.bytes.store_u64_le_slice`],
   ["run", `for i in 0..locals { slots[zero + i] = 0 }`, ``],
   ["run", `let old = if lane < 2 { v.low } else { v.high }`, `let old = if lane < 2 { v.high } else { v.low }`],
   ["run", `if before + more <= m.most {`, `if before + more < m.most {`],
   ["decode", `op - 1, second.slot, first.slot)`, `op - 1, first.slot, second.slot)`],
-  ["decode", `for i in 0..w.stack.len() { if w.stack[i].slot == slot { wasm_settle_one(mut w, i) } }
+  ["decode", `for i in 0..w.stack.len() { if w.stack[i].slot == slot { settle_one(mut w, i) } }
 `, `
 `],
   ["decode", `w.ops.truncate(jump)
-                wasm_settle(mut w)`, `w.ops.truncate(jump)`],
+                settle(mut w)`, `w.ops.truncate(jump)`],
   ["decode", `if jumps.len() > 0 { w.fence = w.ops.len() }`, ``],
-  ["decode", `if jumps.len() > 0 { wasm_move(mut w, one.kind, home, one.slot) } else { slot = one.slot }`, `slot = one.slot`],
-  ["decode", `if !noted && wasm_fresh`, `if wasm_fresh`],
-  ["decode", `if w.stack.len() != w.blocks[last].height { fail wasm_wrong("a block ends with too many values") }`, ``],
-  ["read", `if shift == 70 && one != 0 && one != 127 { fail wasm_wrong("a number is too large") }`, ``],
+  ["decode", `if jumps.len() > 0 { transfer(mut w, one.kind, home, one.slot) } else { slot = one.slot }`, `slot = one.slot`],
+  ["decode", `if !noted && fresh`, `if fresh`],
+  ["decode", `if w.stack.len() != w.blocks[last].height { fail wrong("a block ends with too many values") }`, ``],
+  ["read", `if shift == 70 && one != 0 && one != 127 { fail wrong("a number is too large") }`, ``],
   ["vector", `n == 98 || k >= 7`, `k >= 7`],
   ["vector", `+ 0x4000 >> 15`, `>> 15`],
   ["vector", `6 => if y < x { y } else { x }, 7 => if x < y { y } else { x },
             10 => std.f32`, `6 => if x < y { x } else { y }, 7 => if x < y { y } else { x },
             10 => std.f32`],
-  ["vector", `8 => wasm_lanes(bits, { i => wasm_lane_signed(v, half, upper + i).to_u64() }),`, `8 => wasm_lanes(bits, { i => wasm_lane(v, half, upper + i) }),`]
+  ["vector", `8 => lanes(bits, { i => lane_signed(v, half, upper + i).to_u64() }),`, `8 => lanes(bits, { i => lane_at(v, half, upper + i) }),`]
 ]
 test("the checks notice a broken machine", async () => {
   // The machine and as little of the command as it needs, so every copy builds quickly.
-  const source = join(root, "tools/export/projects/src"), compiler = (await start(join(root, "rend"), ["blood-path"], root)).trim()
-  const files = ["wasm_read", "wasm_decode", "wasm_run", "wasm_vector"].map(name => [name, readFileSync(join(source, `${name}.blood`), "utf8")])
-  const build = async (name, change = text => text) => {
-    const work = join(dir, name), tool = join(work, "tool")
-    mkdirSync(join(work, "wasm/src"), { recursive: true })
-    cpSync(join(root, "tools/kiln/base"), join(work, "base"), { recursive: true })
-    writeFileSync(join(work, "workspace.blood"), 'Workspace { members: ["wasm", "base"] }\n')
-    writeFileSync(join(work, "wasm/package.blood"), 'Package { name: "projects", caps: [.Stdio], entry: "projects.main", deps: [Dep { name: "kiln.base" }] }\n')
-    writeFileSync(join(work, "wasm/src/main.blood"), `namespace projects
+  const source = join(root, "tools/kiln/wasm/src"), compiler = (await start(join(root, "rend"), ["blood-path"], root)).trim()
+  const files = ["read", "decode", "run", "vector"].map(name => [name, readFileSync(join(source, `${name}.blood`), "utf8")])
+  const main = `namespace tool
 
 pub fn main() -> u8 {
     provide { std.sys.Host } {
-        try { std.sys.Stdio.write_out(wasm_batch(std.sys.Stdio.read_all_bytes(256 << 20)?)?)?; 0 } catch {
+        try { std.sys.Stdio.write_out(kiln.wasm.batch(std.sys.Stdio.read_all_bytes(256 << 20)?)?)?; 0 } catch {
             kiln.base.Invalid { message } => { std.sys.Stdio.eprintln(message); 1 },
             std.sys.IoError { .. } => 2
         }
     }
 }
-`)
+`
+  const build = async (name, change = text => text) => {
+    const work = join(dir, name), tool = join(work, "tool")
+    mkdirSync(join(work, "main/src"), { recursive: true })
+    for (const one of ["wasm", "base"]) cpSync(join(root, "tools/kiln", one), join(work, one), { recursive: true })
+    writeFileSync(join(work, "workspace.blood"), 'Workspace { members: ["main", "wasm", "base"] }\n')
+    writeFileSync(join(work, "main/package.blood"), 'Package { name: "tool", caps: [.Stdio], entry: "tool.main", deps: [Dep { name: "kiln.base" }, Dep { name: "kiln.wasm" }] }\n')
+    writeFileSync(join(work, "main/src/main.blood"), main)
     for (const [file, text] of files) writeFileSync(join(work, `wasm/src/${file}.blood`), change(text, file))
-    await start(compiler, ["build", "--db", ".blood", "projects.main", "--release", "-o", tool], work)
+    await start(compiler, ["build", "--db", ".blood", "tool.main", "--release", "-o", tool], work)
     return tool
   }
   const parts = [single(), moving(), invented(seed * 1000000, 3000)], broken = [...forbidden, ...damaged(seed * 1000000, 3000)]
@@ -267,13 +268,13 @@ pub fn main() -> u8 {
     for (let next; next = waiting.shift();) {
       const [i, [name, from, to]] = next
       const tool = await build(`fault${i}`, (text, file) => {
-        if (file !== `wasm_${name}`) return text
+        if (file !== name) return text
         assert.equal(text.split(from).length, 2, `${file}.blood has to say this once: ${from}`)
         return text.replace(from, () => to)
       })
       const found = await notices(tool)
       if (process.env.SAY) console.log(`${name}: ${from.slice(0, 60)} | ${found?.slice(0, 160)}`)
-      if (!found) missed.push(`wasm_${name}.blood: ${from} → ${to}`)
+      if (!found) missed.push(`${name}.blood: ${from} → ${to}`)
     }
   }))
   assert.deepEqual(missed, [])

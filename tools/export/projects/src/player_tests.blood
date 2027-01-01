@@ -57,8 +57,8 @@ test "compact web: both kinds of world and a room play the same from a smaller m
             let after = player_bytes("$b/game.wasm")?
             assert after.len() < before.len()
             // The encoding changes. Optimizing for size instead would change the instructions.
-            let first = wasm_read(before)?
-            let next = wasm_read(after)?
+            let first = kiln.wasm.read(before)?
+            let next = kiln.wasm.read(after)?
             assert first.pool == next.pool && first.ops.len() == next.ops.len()
             for i in 0..first.ops.len() {
                 let (x, y) = (first.ops[i], next.ops[i])

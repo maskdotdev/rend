@@ -180,7 +180,7 @@ priv fn live_step(project: std.json.Value, ask: std.json.Value) -> std.json.Valu
 }
 
 /// Plays what a player recorded again, in the module of its rules. Fails when that ends in another world.
-priv fn live_check(m: WasmModule, bytes: [u8], project: std.json.Value, player: str, reply: std.json.Value) fails { kiln.base.Invalid } {
+priv fn live_check(m: kiln.wasm.Module, bytes: [u8], project: std.json.Value, player: str, reply: std.json.Value) fails { kiln.base.Invalid } {
     let seed = (core_integer(kiln.base.field(reply, "seed")) ?? 0).to_u32()
     let hash = (core_integer(kiln.base.field(reply, "hash")) ?? 0).to_u32()
     let seat = runs_seat(m, bytes, project, [], false)?
@@ -268,7 +268,7 @@ priv fn live_execute(mut s: Dev, mut run: DevRun, ask: std.json.Value) -> std.js
     let replies = live_send(mut s, mut run, players, op, data)?
     let verified = op == "record" || op == "verify"
     if verified {
-        let m = wasm_read(s.current.wasm)?
+        let m = kiln.wasm.read(s.current.wasm)?
         for i in 0..players.len() { live_check(m, s.current.wasm, project, players[i], replies[i])? }
     }
     if command == "checkpoint" { for i in 0..players.len() { s.live.slots[live_slot(s.live, players[i])].checkpoint = replies[i].clone() } }

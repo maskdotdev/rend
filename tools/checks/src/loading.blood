@@ -236,10 +236,10 @@ priv fn rooms_played(b: Bench, place: str, game: std.json.Value) needs { std.sys
 
 // ---- The picture kernel ----
 
-priv struct Kernel { module: projects.WasmModule, run: projects.WasmMachine }
+priv struct Kernel { module: kiln.wasm.Module, run: kiln.wasm.Machine }
 
 pub fn Kernel.call(mut k: Kernel, name: str, given: [u64]) -> u64 fails { Wrong } {
-    let got = try { projects.wasm_call(k.module, mut k.run, name, given)? } catch { kiln.base.Invalid { message } => fail Wrong { message } }
+    let got = try { kiln.wasm.call(k.module, mut k.run, name, given)? } catch { kiln.base.Invalid { message } => fail Wrong { message } }
     got & 0xffffffff
 }
 
@@ -252,8 +252,8 @@ priv fn rooms_strips(page: str) fails { Wrong } {
     let from = (program.find("strips:\"") ?? fail Wrong { message: "The page has no picture kernel" }) + 8
     let packed = squares_plain(program[from..from + (program[from..].find("\"") ?? 0)])?
     let code = std.compress.deflate.inflate_zlib(packed, std.compress.deflate.Options { max_out: 8192 }) ?? fail Wrong { message: "The kernel is damaged or has more than 8 KiB" }
-    let module = try { projects.wasm_read(code)? } catch { kiln.base.Invalid { message } => fail Wrong { message } }
-    let run = try { projects.wasm_open(module, code)? } catch { kiln.base.Invalid { message } => fail Wrong { message } }
+    let module = try { kiln.wasm.read(code)? } catch { kiln.base.Invalid { message } => fail Wrong { message } }
+    let run = try { kiln.wasm.open(module, code)? } catch { kiln.base.Invalid { message } => fail Wrong { message } }
     let k = Kernel { module, run }
 
     let width = 520u64

@@ -89,7 +89,7 @@ priv const LAGOON_SIDE: u64 = 128 // texels of a piece
 /// Everything the painter makes, as the atlas of a game without painted pieces: the color of a piece and then its distance.
 priv fn lagoon_atlas(root: str, project: std.json.Value) -> Texture needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { kiln.base.Invalid } {
     let bytes = player_bytes(kernel_built(root, kernel_pieces(root, project)?)?)?
-    let m = wasm_read(bytes)?
+    let m = kiln.wasm.read(bytes)?
     let tile = player_bytes("$root/$LAGOON_TILE")?
     let side = LAGOON_SIDE.to_u32()
     // As `World.piece` orders it. 48 pixels of the world are as many texels.
@@ -161,7 +161,7 @@ priv fn lagoon_build(root: str, dir: str, night: bool = false) -> Lagoon needs {
     let url = "file://${html_build(root, project, std.json.object().finish())?}?seed=3&test"
     let made = player_checked(root, project, "web", "press")?
     let bytes = player_bytes("$made/game.wasm")?
-    let game = Pond { root: root.clone(), project: html_sized(project, made)?, module: wasm_read(bytes)?, bytes }
+    let game = Pond { root: root.clone(), project: html_sized(project, made)?, module: kiln.wasm.read(bytes)?, bytes }
     packet_publish("$dir/atlas.png", png_file(lagoon_atlas(root, project)?)?)?
     // The cove has the same stage and the same reach.
     let flat = cove_build(root)?

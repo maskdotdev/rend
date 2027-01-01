@@ -22,23 +22,23 @@ priv struct CourseMade { legs: Vec<CourseLeg> = [], from: Vec<CourseFrom> = [] }
 /// The module of a game in the machine here. `after` keeps a hash of every world behind the tick `from` as far as `until`, and
 /// the world itself after the tick `stop`, which ends the course.
 priv struct CourseModule {
-    m: WasmModule, machine: WasmMachine, calls: [u64; 4],
+    m: kiln.wasm.Module, machine: kiln.wasm.Machine, calls: [u64; 4],
     /// Whether a picture is a list of quads, and whether the shaders of the game leave out outlines.
     list: bool, plain: bool,
     from: u32 = 0, until: u32 = 0, stop: u32 = 0, hashes: Vec<u32> = [], world: Vec<u32> = [],
 }
 
 priv fn course_module(project: std.json.Value, bytes: [u8]) -> CourseModule fails { kiln.base.Invalid } {
-    let m = wasm_read(bytes)?
-    let machine = wasm_open(m, bytes)?
-    let _ = wasm_call(m, mut machine, "__wasm_call_ctors", [])?
+    let m = kiln.wasm.read(bytes)?
+    let machine = kiln.wasm.open(m, bytes)?
+    let _ = kiln.wasm.call(m, mut machine, "__wasm_call_ctors", [])?
     let calls = [module_export(m, COURSE_CALLS[0])?, module_export(m, COURSE_CALLS[1])?, module_export(m, COURSE_CALLS[2])?, module_export(m, COURSE_CALLS[3])?]
     CourseModule { m, machine, calls, list: kiln.base.truthy(kiln.base.field(project, "frameSpan")), plain: kiln.base.field(kiln.base.field(project, "presentation"), "outlines").as_bool() == .Some(false) }
 }
 
 priv fn CourseModule.call(mut g: CourseModule, what: u32, given: [u32]) -> u32 fails { kiln.base.Invalid } {
     let args: Vec<u64> = [word.to_u64() for word in given]
-    let said = wasm_play(g.m, mut g.machine, g.calls[what.to_u64()], args) catch {
+    let said = kiln.wasm.play(g.m, mut g.machine, g.calls[what.to_u64()], args) catch {
         kiln.base.Invalid { message } => fail kiln.base.Invalid { message: "game trapped: $message" }
     }
     if what != COURSE_DRAW || !g.list { return said.to_u32() }
@@ -121,7 +121,7 @@ priv fn course_press(mut runs: Vec<CourseRun>, keys: u32, x: u32, y: u32) {
 /// Legs of ordinary runs that add up to `ticks`: each policy of the game, then players that press without a plan. `bytes` is
 /// the module that tools have, with rend_press.
 priv fn course_make(project: std.json.Value, bytes: [u8], ticks: u64) -> CourseMade fails { kiln.base.Invalid } {
-    let m = wasm_read(bytes)?
+    let m = kiln.wasm.read(bytes)?
     let seat = runs_seat(m, bytes, project, [], true, true)?
     let said = picture_room(m, mut seat.machine, 3)?
     let press = module_export(m, "rend_press")?
@@ -140,7 +140,7 @@ priv fn course_make(project: std.json.Value, bytes: [u8], ticks: u64) -> CourseM
         let policy = numbers[i % numbers.len()]
         // The game's own policy that takes part.
         let own: Option<u64> = if policy < COURSE_RANDOM { .Some(policy) } else if policy >= COURSE_STUMBLE && policy < COURSE_HOLD { .Some(policy - COURSE_STUMBLE) } else { .None }
-        let profile = if own is .Some(one) && !seat.game.typed { wasm_call(m, mut seat.machine, "rend_start_profile", [one])?.to_u32() } else { 0u32 }
+        let profile = if own is .Some(one) && !seat.game.typed { kiln.wasm.call(m, mut seat.machine, "rend_start_profile", [one])?.to_u32() } else { 0u32 }
         let leg = CourseLeg { seed: i.to_u32() + 1, profile, version: version.to_u32(), every: COURSE_EVERY }
         let limit = std.num.min(left, if i > 0 { COURSE_RUN / 4 } else { COURSE_RUN })
         let r = seat.room

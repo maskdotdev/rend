@@ -13,11 +13,11 @@ priv const CART_STATE: u64 = 8
 priv const CART_KEPT: u64 = 32
 
 /// A module, which several players can share.
-priv struct CartGame { m: WasmModule, bytes: Vec<u8>, frame: u64, step: Option<u64>, sprites: bool }
+priv struct CartGame { m: kiln.wasm.Module, bytes: Vec<u8>, frame: u64, step: Option<u64>, sprites: bool }
 
 /// One running copy of it. `out` has the words before the draws after every call. `status` is what the game returned,
 /// 0 after a trap and 3 for a checkpoint of another kind.
-priv struct Cart { machine: WasmMachine, input: u64, output: u64, out: Vec<u32>, status: u32, trapped: bool }
+priv struct Cart { machine: kiln.wasm.Machine, input: u64, output: u64, out: Vec<u32>, status: u32, trapped: bool }
 
 priv fn cart_wrong(message: str) -> kiln.base.Invalid { kiln.base.Invalid { message: message.clone() } }
 
@@ -25,34 +25,34 @@ priv fn cart_wrong(message: str) -> kiln.base.Invalid { kiln.base.Invalid { mess
 /// sprites draws: solids and plain sprites from an atlas of 512 × 256.
 priv fn cart_game(move bytes: Vec<u8>, sprites: bool) -> CartGame fails { kiln.base.Invalid } {
     if bytes.len() > CART_MODULE { fail cart_wrong("game module has ${bytes.len()} bytes, the limit is $CART_MODULE") }
-    let m = wasm_read(bytes)?
+    let m = kiln.wasm.read(bytes)?
     for row in [("memory", 2u8), ("rend_frame", 0), ("blood_alloc", 0)] {
         let kind = if row.1 == 2 { "memory" } else { "function" }
-        let .Some(at) = wasm_find(m, row.0) else { fail cart_wrong("game does not export $kind ${row.0}") }
+        let .Some(at) = kiln.wasm.find(m, row.0) else { fail cart_wrong("game does not export $kind ${row.0}") }
         if m.exports[at].kind != row.1 { fail cart_wrong("game does not export $kind ${row.0}") }
     }
-    if wasm_find(m, "rend_step").is_some() && wasm_function(m, "rend_step").is_none() {
+    if kiln.wasm.find(m, "rend_step").is_some() && kiln.wasm.function(m, "rend_step").is_none() {
         fail cart_wrong("game exports rend_step, but not as a function")
     }
     let frame = cart_function(m, "rend_frame", 4)?
-    let step: Option<u64> = if wasm_function(m, "rend_step").is_some() { .Some(cart_function(m, "rend_step", 4)?) } else { .None }
+    let step: Option<u64> = if kiln.wasm.function(m, "rend_step").is_some() { .Some(cart_function(m, "rend_step", 4)?) } else { .None }
     let _ = cart_function(m, "blood_alloc", 2)?
     CartGame { m, bytes, frame, step, sprites }
 }
 
-priv fn cart_function(m: WasmModule, name: str, takes: u64) -> u64 fails { kiln.base.Invalid } {
-    let index = wasm_function(m, name) ?? fail cart_wrong("game does not export function $name")
+priv fn cart_function(m: kiln.wasm.Module, name: str, takes: u64) -> u64 fails { kiln.base.Invalid } {
+    let index = kiln.wasm.function(m, name) ?? fail cart_wrong("game does not export function $name")
     let has = m.functions[index].params.to_u64()
     if has != takes { fail cart_wrong("$name takes $has parameters, expected $takes") }
     index
 }
 
 /// Starts a copy with its two buffers.
-priv fn cart_start(game: CartGame, fuel: u64 = WASM_FUEL) -> Cart fails { kiln.base.Invalid } {
-    let machine = wasm_open_with_fuel(game.m, game.bytes, fuel)?
-    if wasm_function(game.m, "__wasm_call_ctors").is_some() { let _ = wasm_call(game.m, mut machine, "__wasm_call_ctors", [])? }
-    let input = wasm_call(game.m, mut machine, "blood_alloc", [CART_INPUT * 4, 16])? & 0xffff_ffff
-    let output = wasm_call(game.m, mut machine, "blood_alloc", [CART_OUTPUT * 4, 16])? & 0xffff_ffff
+priv fn cart_start(game: CartGame, fuel: u64 = kiln.wasm.FUEL) -> Cart fails { kiln.base.Invalid } {
+    let machine = kiln.wasm.open_with_fuel(game.m, game.bytes, fuel)?
+    if kiln.wasm.function(game.m, "__wasm_call_ctors").is_some() { let _ = kiln.wasm.call(game.m, mut machine, "__wasm_call_ctors", [])? }
+    let input = kiln.wasm.call(game.m, mut machine, "blood_alloc", [CART_INPUT * 4, 16])? & 0xffff_ffff
+    let output = kiln.wasm.call(game.m, mut machine, "blood_alloc", [CART_OUTPUT * 4, 16])? & 0xffff_ffff
     for row in [("input", input, CART_INPUT), ("output", output, CART_OUTPUT)] {
         if row.1 == 0 { fail cart_wrong("game could not allocate its ${row.0} buffer") }
         if row.1 % 4 != 0 || row.1 + row.2 * 4 > machine.memory.len() {
@@ -75,7 +75,7 @@ priv fn cart_call(game: CartGame, mut cart: Cart, input: [u32], stepping: bool) 
     std.bytes.store_u32_le_slice(mut cart.machine.memory, at, 0)
     std.bytes.store_u32_le_slice(mut cart.machine.memory, at + 128, if stepping { 0xffff_ffff } else { 0 })
     let given = [cart.input, CART_INPUT, at, if stepping { CART_DRAWS } else { CART_OUTPUT }]
-    let status = wasm_play(game.m, mut cart.machine, entry, given) catch {
+    let status = kiln.wasm.play(game.m, mut cart.machine, entry, given) catch {
         kiln.base.Invalid { message } => {
             // Its stack and its allocator are in an unknown state. The next call begins with a new copy.
             cart.status = 0

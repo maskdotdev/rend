@@ -70,13 +70,13 @@ test "pieces: a player maps the files of a painter as one" {
 priv struct PieceBench { box: u64, order: u64, table: u64, given: u64, room: u64, shelf: u64, sizes: u64, asked: u64, out: u64, beside: u64 }
 priv const PIECE_ROOM: u64 = 16384
 
-priv fn piece_bench(m: WasmModule, bytes: [u8], order: [(u64, u32)], sizes: [u32]) -> (WasmMachine, PieceBench) fails { kiln.base.Invalid } {
-    let machine = wasm_open(m, bytes)?
-    let _ = wasm_call(m, mut machine, "__wasm_call_ctors", [])?
-    let box = wasm_call(m, mut machine, "rend_painter_new", [])?
+priv fn piece_bench(m: kiln.wasm.Module, bytes: [u8], order: [(u64, u32)], sizes: [u32]) -> (kiln.wasm.Machine, PieceBench) fails { kiln.base.Invalid } {
+    let machine = kiln.wasm.open(m, bytes)?
+    let _ = kiln.wasm.call(m, mut machine, "__wasm_call_ctors", [])?
+    let box = kiln.wasm.call(m, mut machine, "rend_painter_new", [])?
     let spots: Vec<u64> = []
-    for size in [wasm_call(m, mut machine, "rend_order_size", [])?, 192u64, PIECE_ROOM, wasm_call(m, mut machine, "rend_shelf_size", [])?, 64, 128, 128 * 128 * 4, 128 * 128] {
-        let at = wasm_call(m, mut machine, "blood_alloc", [size, 16])? & 0xffff_ffff
+    for size in [kiln.wasm.call(m, mut machine, "rend_order_size", [])?, 192u64, PIECE_ROOM, kiln.wasm.call(m, mut machine, "rend_shelf_size", [])?, 64, 128, 128 * 128 * 4, 128 * 128] {
+        let at = kiln.wasm.call(m, mut machine, "blood_alloc", [size, 16])? & 0xffff_ffff
         std.slice.fill(mut machine.memory[at..at + size], 0)
         spots.push(at)
     }
@@ -86,16 +86,16 @@ priv fn piece_bench(m: WasmModule, bytes: [u8], order: [(u64, u32)], sizes: [u32
 }
 
 /// Asks the painter what it needs until that is nothing and brings it. Returns the numbers in the order in which it asked.
-priv fn piece_gather(m: WasmModule, mut machine: WasmMachine, mut e: PieceBench, stage: u64, files: Vec<Vec<u8>>) -> Vec<u32> fails { kiln.base.Invalid } {
+priv fn piece_gather(m: kiln.wasm.Module, mut machine: kiln.wasm.Machine, mut e: PieceBench, stage: u64, files: Vec<Vec<u8>>) -> Vec<u32> fails { kiln.base.Invalid } {
     e.given = 0
     let all: Vec<u32> = []
     loop {
-        let more = wasm_call(m, mut machine, "rend_more", [e.box, e.order, 1, stage, e.table, 3 * e.given, e.room, PIECE_ROOM, e.table, 0, e.room, 0, e.asked + 4 * e.given, 16 - e.given])? & 0xffff_ffff
+        let more = kiln.wasm.call(m, mut machine, "rend_more", [e.box, e.order, 1, stage, e.table, 3 * e.given, e.room, PIECE_ROOM, e.table, 0, e.room, 0, e.asked + 4 * e.given, 16 - e.given])? & 0xffff_ffff
         if more == 0 { return move all }
         if more > 16 || all.len() > 16 { fail kiln.base.Invalid { message: "The painter asked for $more files" } }
         for i in 0..more { all.push(std.bytes.load_u32_le(machine.memory, e.asked + 4 * (e.given + i))) }
         e.given += more
-        let missing = wasm_call(m, mut machine, "rend_shelf_place", [e.shelf, 1, e.asked, e.given, e.sizes, files.len(), e.room, PIECE_ROOM, e.table, 3 * e.given])? & 0xffff_ffff
+        let missing = kiln.wasm.call(m, mut machine, "rend_shelf_place", [e.shelf, 1, e.asked, e.given, e.sizes, files.len(), e.room, PIECE_ROOM, e.table, 3 * e.given])? & 0xffff_ffff
         for i in 0..e.given {
             if missing >> i.to_u32() & 1 == 0 { continue }
             let file = files[all[i].to_u64() - 1].view_of()
@@ -104,10 +104,10 @@ priv fn piece_gather(m: WasmModule, mut machine: WasmMachine, mut e: PieceBench,
     }
 }
 
-priv fn piece_paint(m: WasmModule, mut machine: WasmMachine, e: PieceBench, stage: u64, from: u64, to: u64, width: u64) -> Vec<u8> fails { kiln.base.Invalid } {
+priv fn piece_paint(m: kiln.wasm.Module, mut machine: kiln.wasm.Machine, e: PieceBench, stage: u64, from: u64, to: u64, width: u64) -> Vec<u8> fails { kiln.base.Invalid } {
     let size = (to - from) * width
     std.slice.fill(mut machine.memory[e.out..e.out + 4 * size], 9)
-    let got = wasm_call(m, mut machine, "rend_paint", [e.box, e.order, 1, stage, from, to, e.table, 3 * e.given, e.room, PIECE_ROOM, e.table, 0, e.room, 0, e.out, size, e.beside, size])?
+    let got = kiln.wasm.call(m, mut machine, "rend_paint", [e.box, e.order, 1, stage, from, to, e.table, 3 * e.given, e.room, PIECE_ROOM, e.table, 0, e.room, 0, e.out, size, e.beside, size])?
     if got & 0xff != 2 { fail kiln.base.Invalid { message: "The painter answered $got" } }
     let out: Vec<u8> = []
     for b in machine.memory[e.out..e.out + 4 * size] { out.push(b) }
@@ -145,7 +145,7 @@ test "pieces: a compiled painter gives the same pixels in any bands and on any i
         let project = std.json.Value.parse(r#"{"name":"museum","title":"Museum","home":"tests/games/museum","typed":true,"width":640,"height":360,"presentation":{"quads":64},"pieces":{"painter":"tests/games/museum/painter"}}"#) ?? .Null
         let module = try { kernel_built(root, kernel_pieces(root, project)?)? } catch { kiln.base.Invalid { message } => { assert message == ""; "" } }
         let bytes = player_bytes(module)?
-        let m = wasm_read(bytes)?
+        let m = kiln.wasm.read(bytes)?
         let files: Vec<Vec<u8>> = []
         let sizes: Vec<u32> = []
         for name in ["rooms", "laid", "woven"] {

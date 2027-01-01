@@ -15,17 +15,17 @@ test "cartridge: preview hashes only used words and keeps its shorter budget aft
     assert (try guest.play(input, false)).is_err()
     assert guest.status() == 0 && guest.cart.trapped
     let budget = guest.cart.machine.fuel
-    assert budget > 0 && budget < WASM_FUEL
+    assert budget > 0 && budget < kiln.wasm.FUEL
     let _ = try guest.play(input, false)
     assert !guest.cart.trapped && guest.cart.machine.fuel == budget
 }
 
 test "cartridge: an endless guest exhausts its own shorter call budget" {
-    let bytes = wasm_small([0u8], [[0x03u8, 0x40, 0x0c, 0, 0x0b, 0x41, 1]])
-    let m = wasm_read(bytes)?
-    let machine = wasm_open_with_fuel(m, bytes, 20)?
+    let bytes = kiln.fixtures.module_with([0u8], [[0x03u8, 0x40, 0x0c, 0, 0x0b, 0x41, 1]])
+    let m = kiln.wasm.read(bytes)?
+    let machine = kiln.wasm.open_with_fuel(m, bytes, 20)?
     for _ in 0..2u64 {
-        let message = try { let _ = wasm_call(m, mut machine, "go", [])?; "" } catch { kiln.base.Invalid { message } => message }
+        let message = try { let _ = kiln.wasm.call(m, mut machine, "go", [])?; "" } catch { kiln.base.Invalid { message } => message }
         assert message == "The module stopped in go: it did not come to an end"
     }
 }

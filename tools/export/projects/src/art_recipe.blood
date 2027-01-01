@@ -32,6 +32,8 @@ priv const ART_PACKER: [str; 29] = [
     "packet_smooth", "packet_tiles", "packet_ttf", "packet_vp", "packet_vp_kernel", "packet_vp_tables", "packet_webp", "packet_woff"
 ]
 
+priv const ART_MANIFEST: str = "Package { name: \"projects\", caps: [.Stdio, .Fs, .Env, .Clock, .Process, .Scheduler, .Net, .Random], deps: [Dep { name: \"kiln.base\" }] }\n"
+
 /// Compile only this recipe and its libraries. The game's code, renderer and
 /// local source art do not belong to the program and never invalidate it.
 priv fn art_program(root: str, name: str) -> str
@@ -48,7 +50,8 @@ priv fn art_program(root: str, name: str) -> str
     let tool = "tools/export/projects"
     packages.push(tool.clone())
     files.insert("workspace.blood", stage_workspace(packages))
-    files.insert("$tool/package.blood", path_read("$root/$tool/package.blood")?)
+    // The packer is a part of that package and needs less than the whole.
+    files.insert("$tool/package.blood", ART_MANIFEST.clone())
     for part in ART_PACKER {
         let path = "$tool/src/$part.blood"
         files.insert(path.clone(), path_read("$root/$path")?)

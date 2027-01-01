@@ -15,7 +15,7 @@ priv const POND_REFLECTION: str = "        pond.mirror(mut c, POST, at)\n"
 priv const POND_WHOLE: u64 = 40 // words of a list before its quads
 
 /// A build of the fixture. `project` knows the size of its world.
-struct Pond { root: str, project: std.json.Value, bytes: Vec<u8>, module: WasmModule }
+struct Pond { root: str, project: std.json.Value, bytes: Vec<u8>, module: kiln.wasm.Module }
 
 /// A copy of an object in which this name has another value.
 priv fn pond_with(from: std.json.Value, name: str, value: std.json.Value) -> std.json.Value {
@@ -44,7 +44,7 @@ priv fn pond_build(root: str, without: str = "", course: bool = false) -> Pond n
     }
     let dir = player_checked(root, project, "web", "press")?
     let bytes = player_bytes("$dir/game.wasm")?
-    Pond { root: root.clone(), project: html_sized(project, dir)?, bytes, module: wasm_read(bytes)? }
+    Pond { root: root.clone(), project: html_sized(project, dir)?, bytes, module: kiln.wasm.read(bytes)? }
 }
 
 /// A run that begins on a stage of this size. Without one the stage is the game's own.
@@ -66,7 +66,7 @@ fn Pond.tick(p: Pond, mut reel: PictureReel, keys: u32) fails { kiln.base.Invali
 fn Pond.press(p: Pond, mut reel: PictureReel, bot: u64 = 0) -> u32 fails { kiln.base.Invalid } {
     let r = reel.seat.room
     let span = reel.seat.game.span
-    (wasm_call(p.module, mut reel.seat.machine, "rend_agent", [r.world.at, span, bot, r.past.at, r.past.words])? & 0xffff_ffff).to_u32()
+    (kiln.wasm.call(p.module, mut reel.seat.machine, "rend_agent", [r.world.at, span, bot, r.past.at, r.past.words])? & 0xffff_ffff).to_u32()
 }
 
 /// The kinds of the quads in a list.

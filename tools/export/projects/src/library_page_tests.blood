@@ -15,7 +15,7 @@ priv fn album_game(root: str, options: str = "{}", memory: u64 = 0, blocks: bool
     let url = html_build(root, project, std.json.Value.parse(options) ?? .Null)?
     let dir = player_checked(root, project, "web", "press")?
     let bytes = player_bytes("$dir/game.wasm")?
-    PieceGame { project: html_sized(project, dir)?, module: wasm_read(bytes)?, bytes, url }
+    PieceGame { project: html_sized(project, dir)?, module: kiln.wasm.read(bytes)?, bytes, url }
 }
 
 priv fn album_rest(mut c: Chrome, tab: str, what: str) needs { std.sys.Process, std.sys.Clock } fails { kiln.base.Invalid } {

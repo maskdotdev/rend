@@ -372,9 +372,9 @@ priv fn export_painter_file(packed: [u8], row: std.json.Value, index: u64) fails
     let read = export_inflate(packed, std.num.max(size, 1))?
     export_need(read.used == packed.len() && read.bytes.len() == size, "wrong length of painter file $index")?
     if index == 0 {
-        let module = wasm_read(read.bytes)?
+        let module = kiln.wasm.read(read.bytes)?
         for name in ["rend_painter_new", "rend_more", "rend_paint"] {
-            export_need(wasm_function(module, name).is_some(), "the painter has no $name")?
+            export_need(kiln.wasm.function(module, name).is_some(), "the painter has no $name")?
         }
     }
 }

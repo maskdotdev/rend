@@ -1,0 +1,432 @@
+// The vectors of WebAssembly: 128 bits, seen as lanes of 8, 16, 32 or 64. Their instructions are numbered so that
+// the four sizes of whole numbers stand 32 apart, and most of this file follows from that.
+namespace kiln.wasm
+
+priv const ONES: u64 = 0xffff_ffff_ffff_ffff
+
+@derive(Copy) priv struct Wide { low: u64, high: u64 }
+
+/// Adds the op for the vector instruction whose number follows in the code.
+priv fn vector(code: [u8], mut at: u64, mut w: Work) fails { kiln.base.Invalid } {
+    let n = unsigned(code, mut at)?.to_u32()
+    let op = 0x200 + n
+    if n <= 10 || n == 92 || n == 93 {
+        let offset = offset(w, code, mut at, match n { 0 => 4, 7 => 0, 8 => 1, 9 | 92 => 2, _ => 3 })?
+        let address = pop(mut w, I32)?.slot
+        return make(mut w, V128, op, address, offset)
+    }
+    if n == 11 {
+        let offset = offset(w, code, mut at, 4)?
+        let value = pop(mut w, V128)?.slot
+        let address = pop(mut w, I32)?.slot
+        return emit(mut w, op, value, address, offset)
+    }
+    if n == 12 {
+        let low = fixed(code, mut at, 8)?
+        let high = fixed(code, mut at, 8)?
+        let .Some(place) = pair(w, low, high) else { fail wrong("a constant is missing") }
+        let slot = w.constants + place
+        return note(mut w, V128, slot)
+    }
+    if n == 13 {
+        let picks = [fixed(code, mut at, 4)?.to_u32(), fixed(code, mut at, 4)?.to_u32(),
+            fixed(code, mut at, 4)?.to_u32(), fixed(code, mut at, 4)?.to_u32()]
+        for one in picks { if one & 0xe0e0_e0e0 != 0 { fail wrong("it picks an unknown lane") } }
+        let second = pop(mut w, V128)?.slot
+        let first = pop(mut w, V128)?.slot
+        let more = Op { op: picks[0], a: picks[1], b: picks[2], c: picks[3] }
+        return make_more(mut w, V128, op + 0x100, first, second, more)
+    }
+    if n >= 15 && n <= 20 {
+        let slot = pop(mut w, lane_kind(n - 15))?.slot
+        return make(mut w, V128, op, slot, 0)
+    }
+    if n >= 21 && n <= 34 {
+        let lane = byte(code, mut at)?.to_u32()
+        // The shape, and whether a lane is replaced. The two smallest shapes have two ways to read one.
+        let shape: u32 = if n < 24 { 0 } else if n < 27 { 1 } else { (n - 27) / 2 + 2 }
+        let puts = n == 23 || n == 26 || n > 26 && n % 2 == 0
+        let lanes: u32 = match shape { 0 => 16, 1 => 8, 2 | 4 => 4, _ => 2 }
+        if lane >= lanes { fail wrong("it uses an unknown lane") }
+        let kind = lane_kind(shape)
+        if !puts { let slot = pop(mut w, V128)?.slot; return make(mut w, kind, op, slot, lane) }
+        let value = pop(mut w, kind)?.slot
+        let slot = pop(mut w, V128)?.slot
+        return make_more(mut w, V128, op + 0x100, slot, value, Op { op: 0, a: lane, b: 0, c: 0 })
+    }
+    if n == 82 {
+        let mask = pop(mut w, V128)?.slot
+        let second = pop(mut w, V128)?.slot
+        let first = pop(mut w, V128)?.slot
+        return make_more(mut w, V128, op + 0x100, first, second, Op { op: 0, a: mask, b: 0, c: 0 })
+    }
+    if n >= 84 && n <= 91 {
+        let offset = offset(w, code, mut at, ((n - 84) % 4).to_u64())?
+        let lane = byte(code, mut at)?.to_u32()
+        if lane >= 16 >> ((n - 84) % 4) { fail wrong("it uses an unknown lane") }
+        let value = pop(mut w, V128)?.slot
+        let address = pop(mut w, I32)?.slot
+        let more = Op { op: 0, a: value, b: lane, c: 0 }
+        if n < 88 { return make_more(mut w, V128, op + 0x100, address, offset, more) }
+        emit(mut w, op + 0x100, 0, address, offset)
+        w.ops.push(more)
+        return
+    }
+    match n {
+        154 | 162 | 165 | 166 | 175 | 176 | 178 | 179 | 180 | 187 | 194 | 197 | 198 | 207 | 208 | 210 | 211 | 212 | 226 | 238 =>
+            fail unknown("0xfd $n"),
+        _ => {}
+    }
+    if n > 255 { fail unknown("0xfd $n") }
+    // Which of the 32 instructions of a size it is.
+    let k: u32 = if n >= 96 && n < 224 { n % 32 } else { 99 }
+    if k >= 11 && k <= 13 {
+        let count = pop(mut w, I32)?.slot
+        let slot = pop(mut w, V128)?.slot
+        return make(mut w, V128, op, slot, count)
+    }
+    if n == 83 || k == 3 || k == 4 { let slot = pop(mut w, V128)?.slot; return make(mut w, I32, op, slot, 0) }
+    let alone = n == 77 || n == 94 || n == 95 || k == 0 || k == 1 || n == 98 || k >= 7 && k <= 10 || n == 116 || n == 117
+        || n == 122 || n >= 124 && n <= 127 || n == 148 || n == 224 || n == 225 || n == 227 || n == 236 || n == 237 || n == 239 || n >= 248
+    let second = pop(mut w, V128)?.slot
+    // An op with one vector names it twice, so all can be read alike.
+    if alone { return make(mut w, V128, op, second, second) }
+    let first = pop(mut w, V128)?.slot
+    make(mut w, V128, op, first, second)
+}
+
+/// What a lane is outside its vector, for the shapes in the order of the instructions.
+priv fn lane_kind(shape: u32) -> u8 {
+    match shape { 3 => I64, 4 => F32, 5 => F64, _ => I32 }
+}
+
+@inline(always) @overflow(wrap) priv fn lane_at(v: Wide, bits: u64, i: u64) -> u64 {
+    let at = i * bits
+    let half = if at < 64 { v.low } else { v.high }
+    half >> (at & 63) & ONES >> (64 - bits)
+}
+
+@inline(always) @overflow(wrap) priv fn lane_signed(v: Wide, bits: u64, i: u64) -> i64 {
+    spread(lane_at(v, bits, i), (64 - bits).to_i64()).to_i64()
+}
+
+/// A vector whose lanes come from their number.
+@inline(always) @overflow(wrap) priv fn lanes(bits: u64, make: u64 -> u64) -> Wide {
+    let mask = ONES >> (64 - bits)
+    let half = 64 / bits
+    let low: u64 = 0
+    let high: u64 = 0
+    for i in 0..half * 2 {
+        let one = (make(i) & mask) << (i * bits & 63)
+        if i < half { low = low | one } else { high = high | one }
+    }
+    Wide { low, high }
+}
+
+@inline(always) @overflow(wrap) priv fn get_wide(slots: [u64], base: u64, at: u32) -> Wide {
+    Wide { low: slots[base + at.to_u64()], high: slots[base + at.to_u64() + 1] }
+}
+
+@inline(always) @overflow(wrap) priv fn set_wide(mut slots: [u64], base: u64, at: u32, v: Wide) {
+    slots[base + at.to_u64()] = v.low
+    slots[base + at.to_u64() + 1] = v.high
+}
+
+@inline(always) priv fn all(is: bool) -> u64 { if is { ONES } else { 0 } }
+
+/// The nearest value between two bounds.
+@inline(always) priv fn between(x: i64, least: i64, most: i64) -> u64 {
+    (if x < least { least } else if x > most { most } else { x }).to_u64()
+}
+
+/// Runs one op on vectors. The answer is false if it would leave the memory. The op behind it holds further fields
+/// for those from 0x300.
+@overflow(wrap) priv fn wide(ops: [Op], from: u64, base: u64, mut slots: [u64], mut memory: [u8]) -> bool {
+    let o = ops[from]
+    let more = ops[from + 1]
+    let n = o.op & 0xff
+    if n <= 11 || n >= 84 && n <= 93 { return wide_memory(o, more, base, mut slots, mut memory) }
+    let v = get_wide(slots, base, o.b)
+    let result = if n < 35 { return wide_lanes(o, more, base, v, mut slots) }
+        else if n == 83 { set(mut slots, base, o.a, truth(v.low | v.high != 0)); return true }
+        else if n >= 96 && n < 224 {
+            let k = n % 32
+            if k == 3 || k == 4 { set(mut slots, base, o.a, wide_test(n, v)); return true }
+            if k >= 11 && k <= 13 { wide_shift(n, v, low(slots, base, o.c)) }
+            else { wide_whole(n, v, get_wide(slots, base, o.c)) }
+        }
+        else if n == 82 {
+            let u = get_wide(slots, base, o.c)
+            let mask = get_wide(slots, base, more.a)
+            // Where the mask is set the bits of the first vector, elsewhere those of the second.
+            Wide { low: u.low ^ (v.low ^ u.low) & mask.low, high: u.high ^ (v.high ^ u.high) & mask.high }
+        }
+        else { wide_rest(n, v, get_wide(slots, base, o.c)) }
+    set_wide(mut slots, base, o.a, result)
+    true
+}
+
+/// Loads and stores, whole, spread, repeated or one lane at a time.
+@overflow(wrap) priv fn wide_memory(o: Op, more: Op, base: u64, mut slots: [u64], mut memory: [u8]) -> bool {
+    let n = o.op & 0xff
+    let at = low(slots, base, o.b).to_u64() + o.c.to_u64()
+    let size: u64 = match n {
+        0 | 11 => 16, 7 | 84 | 88 => 1, 8 | 85 | 89 => 2, 9 | 86 | 90 | 92 => 4, _ => 8,
+    }
+    if at + size > memory.len() { return false }
+    if n == 0 {
+        set_wide(mut slots, base, o.a, Wide { low: std.bytes.load_u64_le(memory, at), high: std.bytes.load_u64_le(memory, at + 8) })
+        return true
+    }
+    if n == 11 {
+        let v = get_wide(slots, base, o.a)
+        std.bytes.store_u64_le_slice(mut memory, at, v.low)
+        std.bytes.store_u64_le_slice(mut memory, at + 8, v.high)
+        return true
+    }
+    if n >= 88 && n <= 91 {
+        let value = lane_at(get_wide(slots, base, more.a), size * 8, more.b.to_u64())
+        for i in 0..size { memory[at + i] = (value >> (i * 8)).to_u8() }
+        return true
+    }
+    let value: u64 = 0
+    for i in 0..size { value = value | memory[at + i].to_u64() << (i * 8) }
+    let one = Wide { low: value, high: 0 }
+    let result = match n {
+        1 => lanes(16, { i => lane_signed(one, 8, i).to_u64() }),
+        2 => lanes(16, { i => lane_at(one, 8, i) }),
+        3 => lanes(32, { i => lane_signed(one, 16, i).to_u64() }),
+        4 => lanes(32, { i => lane_at(one, 16, i) }),
+        5 => lanes(64, { i => lane_signed(one, 32, i).to_u64() }),
+        6 => lanes(64, { i => lane_at(one, 32, i) }),
+        7 => lanes(8, { _ => value }),
+        8 => lanes(16, { _ => value }),
+        9 => lanes(32, { _ => value }),
+        10 => Wide { low: value, high: value },
+        84 | 85 | 86 | 87 => {
+            let v = get_wide(slots, base, more.a)
+            let lane = more.b.to_u64()
+            lanes(size * 8, { i => if i == lane { value } else { lane_at(v, size * 8, i) } })
+        }
+        _ => one,
+    }
+    set_wide(mut slots, base, o.a, result)
+    true
+}
+
+/// Picks, spreads, reads and replaces lanes.
+@overflow(wrap) priv fn wide_lanes(o: Op, more: Op, base: u64, v: Wide, mut slots: [u64]) -> bool {
+    let n = o.op & 0xff
+    if n == 13 || n == 14 {
+        let u = get_wide(slots, base, o.c)
+        let picks = Wide { low: more.op.to_u64() | more.a.to_u64() << 32, high: more.b.to_u64() | more.c.to_u64() << 32 }
+        let result = if n == 14 {
+            lanes(8, { i => { let pick = lane_at(u, 8, i); if pick < 16 { lane_at(v, 8, pick) } else { 0 } } })
+        } else {
+            lanes(8, { i => { let pick = lane_at(picks, 8, i); if pick < 16 { lane_at(v, 8, pick) } else { lane_at(u, 8, pick - 16) } } })
+        }
+        set_wide(mut slots, base, o.a, result)
+        return true
+    }
+    if n <= 20 {
+        let value = get(slots, base, o.b)
+        let bits: u64 = match n { 15 => 8, 16 => 16, 17 | 19 => 32, _ => 64 }
+        set_wide(mut slots, base, o.a, lanes(bits, { _ => value }))
+        return true
+    }
+    let bits: u64 = match n { 21 | 22 | 23 => 8, 24 | 25 | 26 => 16, 27 | 28 | 31 | 32 => 32, _ => 64 }
+    match n {
+        23 | 26 | 28 | 30 | 32 | 34 => {
+            let value = get(slots, base, o.c)
+            let lane = more.a.to_u64()
+            set_wide(mut slots, base, o.a, lanes(bits, { i => if i == lane { value } else { lane_at(v, bits, i) } }))
+        }
+        21 | 24 => set(mut slots, base, o.a, lane_signed(v, bits, o.c.to_u64()).to_u64() & 0xffff_ffff),
+        _ => set(mut slots, base, o.a, lane_at(v, bits, o.c.to_u64())),
+    }
+    true
+}
+
+/// Whether no lane is zero, or the signs of all lanes as bits. Here and below the size of a lane is a constant
+/// for each copy of the code, which makes it several times faster.
+@overflow(wrap) priv fn wide_test(n: u32, v: Wide) -> u64 {
+    match (n - 96) / 32 { 0 => test_of(8, n, v), 1 => test_of(16, n, v), 2 => test_of(32, n, v), _ => test_of(64, n, v) }
+}
+
+@inline(always) @overflow(wrap) priv fn test_of(bits: u64, n: u32, v: Wide) -> u64 {
+    let count = 128 / bits
+    if n % 32 == 3 {
+        for i in 0..count { if lane_at(v, bits, i) == 0 { return 0 } }
+        return 1
+    }
+    let signs: u64 = 0
+    for i in 0..count { signs = signs | lane_at(v, bits, i) >> (bits - 1) << i }
+    signs
+}
+
+@overflow(wrap) priv fn wide_shift(n: u32, v: Wide, by: u32) -> Wide {
+    match (n - 96) / 32 { 0 => shift_of(8, n, v, by), 1 => shift_of(16, n, v, by), 2 => shift_of(32, n, v, by), _ => shift_of(64, n, v, by) }
+}
+
+@inline(always) @overflow(wrap) priv fn shift_of(bits: u64, n: u32, v: Wide, by: u32) -> Wide {
+    let count = by.to_u64() & bits - 1
+    match n % 32 {
+        11 => lanes(bits, { i => lane_at(v, bits, i) << count }),
+        12 => lanes(bits, { i => (lane_signed(v, bits, i) >> count.to_i64()).to_u64() }),
+        _ => lanes(bits, { i => lane_at(v, bits, i) >> count }),
+    }
+}
+
+/// Lanes of whole numbers. Instructions 96 to 223 hold four sizes with 32 places each, and a few others in the gaps.
+@overflow(wrap) priv fn wide_whole(n: u32, v: Wide, u: Wide) -> Wide {
+    match n {
+        98 => return lanes(8, { i => std.u64.popcount(lane_at(v, 8, i)) }),
+        103 | 104 | 105 | 106 => return floats(v, u, n - 103 + 10),
+        116 => return doubles(v, u, 10),
+        117 => return doubles(v, u, 11),
+        122 => return doubles(v, u, 12),
+        148 => return doubles(v, u, 13),
+        124 => return lanes(16, { i => (lane_signed(v, 8, 2 * i) + lane_signed(v, 8, 2 * i + 1)).to_u64() }),
+        125 => return lanes(16, { i => lane_at(v, 8, 2 * i) + lane_at(v, 8, 2 * i + 1) }),
+        126 => return lanes(32, { i => (lane_signed(v, 16, 2 * i) + lane_signed(v, 16, 2 * i + 1)).to_u64() }),
+        127 => return lanes(32, { i => lane_at(v, 16, 2 * i) + lane_at(v, 16, 2 * i + 1) }),
+        // Numbers below one with 15 bits, multiplied and rounded.
+        130 => return lanes(16, { i => between(lane_signed(v, 16, i) * lane_signed(u, 16, i) + 0x4000 >> 15, -32768, 32767) }),
+        186 => return lanes(32, { i => (lane_signed(v, 16, 2 * i) * lane_signed(u, 16, 2 * i)
+            + lane_signed(v, 16, 2 * i + 1) * lane_signed(u, 16, 2 * i + 1)).to_u64() }),
+        214 => return lanes(64, { i => all(lane_at(v, 64, i) == lane_at(u, 64, i)) }),
+        215 => return lanes(64, { i => all(lane_at(v, 64, i) != lane_at(u, 64, i)) }),
+        216 => return lanes(64, { i => all(lane_signed(v, 64, i) < lane_signed(u, 64, i)) }),
+        217 => return lanes(64, { i => all(lane_signed(v, 64, i) > lane_signed(u, 64, i)) }),
+        218 => return lanes(64, { i => all(lane_signed(v, 64, i) <= lane_signed(u, 64, i)) }),
+        219 => return lanes(64, { i => all(lane_signed(v, 64, i) >= lane_signed(u, 64, i)) }),
+        _ => {}
+    }
+    match (n - 96) / 32 { 0 => whole_of(8, n, v, u), 1 => whole_of(16, n, v, u), 2 => whole_of(32, n, v, u), _ => whole_of(64, n, v, u) }
+}
+
+@inline(always) @overflow(wrap) priv fn whole_of(bits: u64, n: u32, v: Wide, u: Wide) -> Wide {
+    let half = bits / 2
+    // The first lane of the upper half, seen with lanes of half the size.
+    let upper = 128 / bits
+    let most = (1u64 << (bits - 1)).to_i64() - 1
+    let all = ONES >> (64 - bits)
+    match n % 32 {
+        0 => lanes(bits, { i => { let x = lane_signed(v, bits, i); (if x < 0 { 0 - x } else { x }).to_u64() } }),
+        1 => lanes(bits, { i => 0 - lane_at(v, bits, i) }),
+        // Two vectors of twice the size become one. What does not fit becomes the nearest value that does.
+        5 => lanes(bits, { i => between(lane_signed(if i < upper / 2 { v } else { u }, bits * 2, i % (upper / 2)), 0 - most - 1, most) }),
+        6 => lanes(bits, { i => between(lane_signed(if i < upper / 2 { v } else { u }, bits * 2, i % (upper / 2)), 0, all.to_i64()) }),
+        7 => lanes(bits, { i => lane_signed(v, half, i).to_u64() }),
+        8 => lanes(bits, { i => lane_signed(v, half, upper + i).to_u64() }),
+        9 => lanes(bits, { i => lane_at(v, half, i) }),
+        10 => lanes(bits, { i => lane_at(v, half, upper + i) }),
+        14 => lanes(bits, { i => lane_at(v, bits, i) + lane_at(u, bits, i) }),
+        15 => lanes(bits, { i => between(lane_signed(v, bits, i) + lane_signed(u, bits, i), 0 - most - 1, most) }),
+        16 => lanes(bits, { i => std.num.min(lane_at(v, bits, i) + lane_at(u, bits, i), all) }),
+        17 => lanes(bits, { i => lane_at(v, bits, i) - lane_at(u, bits, i) }),
+        18 => lanes(bits, { i => between(lane_signed(v, bits, i) - lane_signed(u, bits, i), 0 - most - 1, most) }),
+        19 => lanes(bits, { i => { let x = lane_at(v, bits, i); let y = lane_at(u, bits, i); if x > y { x - y } else { 0 } } }),
+        21 => lanes(bits, { i => lane_at(v, bits, i) * lane_at(u, bits, i) }),
+        22 => lanes(bits, { i => std.num.min(lane_signed(v, bits, i), lane_signed(u, bits, i)).to_u64() }),
+        23 => lanes(bits, { i => std.num.min(lane_at(v, bits, i), lane_at(u, bits, i)) }),
+        24 => lanes(bits, { i => std.num.max(lane_signed(v, bits, i), lane_signed(u, bits, i)).to_u64() }),
+        25 => lanes(bits, { i => std.num.max(lane_at(v, bits, i), lane_at(u, bits, i)) }),
+        27 => lanes(bits, { i => lane_at(v, bits, i) + lane_at(u, bits, i) + 1 >> 1 }),
+        28 => lanes(bits, { i => (lane_signed(v, half, i) * lane_signed(u, half, i)).to_u64() }),
+        29 => lanes(bits, { i => (lane_signed(v, half, upper + i) * lane_signed(u, half, upper + i)).to_u64() }),
+        30 => lanes(bits, { i => lane_at(v, half, i) * lane_at(u, half, i) }),
+        _ => lanes(bits, { i => lane_at(v, half, upper + i) * lane_at(u, half, upper + i) }),
+    }
+}
+
+@inline(always) @overflow(wrap) priv fn compare_of(bits: u64, n: u32, v: Wide, u: Wide) -> Wide {
+    match (n - 35) % 10 {
+        0 => lanes(bits, { i => all(lane_at(v, bits, i) == lane_at(u, bits, i)) }),
+        1 => lanes(bits, { i => all(lane_at(v, bits, i) != lane_at(u, bits, i)) }),
+        2 => lanes(bits, { i => all(lane_signed(v, bits, i) < lane_signed(u, bits, i)) }),
+        3 => lanes(bits, { i => all(lane_at(v, bits, i) < lane_at(u, bits, i)) }),
+        4 => lanes(bits, { i => all(lane_signed(v, bits, i) > lane_signed(u, bits, i)) }),
+        5 => lanes(bits, { i => all(lane_at(v, bits, i) > lane_at(u, bits, i)) }),
+        6 => lanes(bits, { i => all(lane_signed(v, bits, i) <= lane_signed(u, bits, i)) }),
+        7 => lanes(bits, { i => all(lane_at(v, bits, i) <= lane_at(u, bits, i)) }),
+        8 => lanes(bits, { i => all(lane_signed(v, bits, i) >= lane_signed(u, bits, i)) }),
+        _ => lanes(bits, { i => all(lane_at(v, bits, i) >= lane_at(u, bits, i)) }),
+    }
+}
+
+/// Comparisons, bits, fractions and changes of type.
+@overflow(wrap) priv fn wide_rest(n: u32, v: Wide, u: Wide) -> Wide {
+    if n >= 35 && n <= 64 {
+        return match (n - 35) / 10 { 0 => compare_of(8, n, v, u), 1 => compare_of(16, n, v, u), _ => compare_of(32, n, v, u) }
+    }
+    if n >= 65 && n <= 70 { return floats(v, u, n - 65 + 20) }
+    if n >= 71 && n <= 76 { return doubles(v, u, n - 71 + 20) }
+    if n >= 228 && n <= 235 { return floats(v, u, n - 228) }
+    if n >= 240 && n <= 247 { return doubles(v, u, n - 240) }
+    match n {
+        77 => Wide { low: v.low ^ ONES, high: v.high ^ ONES },
+        78 => Wide { low: v.low & u.low, high: v.high & u.high },
+        79 => Wide { low: v.low & (u.low ^ ONES), high: v.high & (u.high ^ ONES) },
+        80 => Wide { low: v.low | u.low, high: v.high | u.high },
+        81 => Wide { low: v.low ^ u.low, high: v.high ^ u.high },
+        94 => lanes(32, { i => if i < 2 { std.f32.to_bits(std.f64.from_bits(lane_at(v, 64, i)).to_f32()).to_u64() } else { 0 } }),
+        95 => lanes(64, { i => std.f64.to_bits(lane_float(v, i).to_f64()) }),
+        224 => lanes(32, { i => lane_at(v, 32, i) & 0x7fff_ffff }),
+        225 => lanes(32, { i => lane_at(v, 32, i) ^ 0x8000_0000 }),
+        227 => floats(v, u, 14),
+        236 => lanes(64, { i => lane_at(v, 64, i) & 0x7fff_ffff_ffff_ffff }),
+        237 => lanes(64, { i => lane_at(v, 64, i) ^ 0x8000_0000_0000_0000 }),
+        239 => doubles(v, u, 14),
+        248 | 249 => lanes(32, { i => nearest(lane_float(v, i).to_f64(), n - 248) }),
+        250 => lanes(32, { i => std.f32.to_bits(lane_signed(v, 32, i).to_f32()).to_u64() }),
+        251 => lanes(32, { i => std.f32.to_bits(lane_at(v, 32, i).to_f32()).to_u64() }),
+        252 | 253 => lanes(32, { i => if i < 2 { nearest(std.f64.from_bits(lane_at(v, 64, i)), n - 252) } else { 0 } }),
+        254 => lanes(64, { i => std.f64.to_bits(lane_signed(v, 32, i).to_f64()) }),
+        _ => lanes(64, { i => std.f64.to_bits(lane_at(v, 32, i).to_f64()) }),
+    }
+}
+
+@inline(always) priv fn lane_float(v: Wide, i: u64) -> f32 { std.f32.from_bits(lane_at(v, 32, i).to_u32()) }
+@inline(always) priv fn lane_double(v: Wide, i: u64) -> f64 { std.f64.from_bits(lane_at(v, 64, i)) }
+
+/// Four numbers of 32 bits. `k` counts what can be done with them: 0 to 7 with two, 10 to 14 with one, and from 20
+/// comparisons.
+@overflow(wrap) priv fn floats(v: Wide, u: Wide, k: u32) -> Wide {
+    if k >= 20 { return lanes(32, { i => {
+        let x = lane_float(v, i)
+        let y = lane_float(u, i)
+        all(match k { 20 => x == y, 21 => x != y, 22 => x < y, 23 => x > y, 24 => x <= y, _ => x >= y })
+    } }) }
+    lanes(32, { i => {
+        let x = lane_float(v, i)
+        let y = lane_float(u, i)
+        std.f32.to_bits(match k {
+            0 => x + y, 1 => x - y, 2 => x * y, 3 => x / y,
+            4 => std.f32.minimum(x, y), 5 => std.f32.maximum(x, y),
+            6 => if y < x { y } else { x }, 7 => if x < y { y } else { x },
+            10 => std.f32.ceil(x), 11 => std.f32.floor(x), 12 => std.f32.trunc(x), 13 => std.f32.round_ties_even(x),
+            _ => std.f32.sqrt(x),
+        }).to_u64()
+    } })
+}
+
+/// The same with two numbers of 64 bits.
+@overflow(wrap) priv fn doubles(v: Wide, u: Wide, k: u32) -> Wide {
+    if k >= 20 { return lanes(64, { i => {
+        let x = lane_double(v, i)
+        let y = lane_double(u, i)
+        all(match k { 20 => x == y, 21 => x != y, 22 => x < y, 23 => x > y, 24 => x <= y, _ => x >= y })
+    } }) }
+    lanes(64, { i => {
+        let x = lane_double(v, i)
+        let y = lane_double(u, i)
+        std.f64.to_bits(match k {
+            0 => x + y, 1 => x - y, 2 => x * y, 3 => x / y,
+            4 => std.f64.minimum(x, y), 5 => std.f64.maximum(x, y),
+            6 => if y < x { y } else { x }, 7 => if x < y { y } else { x },
+            10 => std.f64.ceil(x), 11 => std.f64.floor(x), 12 => std.f64.trunc(x), 13 => std.f64.round_ties_even(x),
+            _ => std.f64.sqrt(x),
+        })
+    } })
+}
