@@ -27,17 +27,17 @@ test "devices: the arguments say what plays where" {
 }
 
 /// A run of one part, whose digests are `world`.
-priv fn devices_ran(world: u32) -> CourseFound {
-    CourseFound { marks: [CourseMark { tick: 1000, worlds: world, pictures: 2, screens: 3 }], ends: [CourseEnd { hash: world, worlds: 4, screens: 5 }], ticks: 1000, frames: 100, ticking: 0.0015, slowest: 1.0, drawing: 0.25 }
+priv fn devices_ran(world: u32) -> kiln.course.Found {
+    kiln.course.Found { marks: [kiln.course.Mark { tick: 1000, worlds: world, pictures: 2, screens: 3 }], ends: [kiln.course.End { hash: world, worlds: 4, screens: 5 }], ticks: 1000, frames: 100, ticking: 0.0015, slowest: 1.0, drawing: 0.25 }
 }
 
 priv fn devices_job(root: str, name: str) -> DeviceJob fails { kiln.base.Invalid } {
-    let made = CourseMade { legs: [CourseLeg { seed: 7, profile: 0, version: 1, every: 10, runs: [CourseRun { keys: 0, x: 0, y: 0, ticks: 1000 }] }], from: [CourseFrom { source: 0, every: 10 }] }
+    let made = CourseMade { legs: [kiln.course.Leg { seed: 7, profile: 0, version: 1, every: 10, runs: [kiln.course.Run { keys: 0, x: 0, y: 0, ticks: 1000 }] }], from: [CourseFrom { source: 0, every: 10 }] }
     let legs = made.legs.clone()
     let project = std.json.Value.parse(r#"{"words":4,"width":2,"height":2,"history":4}"#) ?? .Null
     DeviceJob {
         root: root.clone(), name: name.clone(), called: "../$name", title: "<$name>", game: .Null, project, folder: "", module: [0, 97, 115, 109], art: [5, 6], made,
-        plan: CoursePlan { ticks: 1000, report: 1000, words: 4, legs }, words: [1, 2, 3], dir: "", expected: devices_ran(1),
+        plan: kiln.course.Plan { ticks: 1000, report: 1000, words: 4, legs }, words: [1, 2, 3], dir: "", expected: devices_ran(1),
     }
 }
 
@@ -148,8 +148,8 @@ priv fn devices_get(path: str) -> kiln.host.ServeRequest { kiln.host.ServeReques
 
 priv fn devices_body(text: str) -> std.bytes.Bytes { std.bytes.Bytes.from_vec(std.bytes.of_str(text)) }
 
-priv fn devices_answer(move path: str, move agent: str, visit: str, found: CourseFound) -> kiln.host.ServeRequest {
-    let text = course_text(found)
+priv fn devices_answer(move path: str, move agent: str, visit: str, found: kiln.course.Found) -> kiln.host.ServeRequest {
+    let text = kiln.course.to_text(found)
     kiln.host.ServeRequest { method: "POST", path, agent, kind: "application/json", body: devices_body("${text[..text.len() - 1]},\"visit\":\"$visit\"}") }
 }
 

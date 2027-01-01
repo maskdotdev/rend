@@ -18,14 +18,14 @@ priv const FAKE_FRAME: u64 = 3
 priv struct CourseFake { memory: Vec<u32> = [], tick: u32 = 0, drawn: u32 = 0, waits: bool = false, spoil: CourseSpoil }
 
 priv fn CourseFake.call(mut g: CourseFake, what: u32, given: [u32]) -> u32 {
-    if what == COURSE_OPEN { g.tick = 0; g.drawn = 0; g.waits = false }
-    if what == COURSE_ADVANCE {
+    if what == kiln.course.OPEN { g.tick = 0; g.drawn = 0; g.waits = false }
+    if what == kiln.course.ADVANCE {
         g.tick += 1
         let (world, answer) = (given[4].to_u64() / 4, given[10].to_u64() / 4)
         for i in 0..FAKE_WORLD { g.memory[world + i] = g.tick }
-        for i in 0..COURSE_ANSWER { g.memory[answer + i] = 1 }
+        for i in 0..kiln.course.ANSWER { g.memory[answer + i] = 1 }
         match g.spoil {
-            .Waits => { if g.waits { g.memory[answer] |= COURSE_DIRTY }; g.waits = true },
+            .Waits => { if g.waits { g.memory[answer] |= kiln.course.DIRTY }; g.waits = true },
             .Marks { part } => { let at = if part == 0 { world } else { answer }; g.memory[at + 1] += g.drawn },
             .Word { part, at, by, only } => if part < 2 && (only == 0 || only == g.tick) {
                 let from = if part == 0 { world } else { answer }
@@ -34,7 +34,7 @@ priv fn CourseFake.call(mut g: CourseFake, what: u32, given: [u32]) -> u32 {
             .Nothing => (),
         }
     }
-    if what == COURSE_DRAW {
+    if what == kiln.course.DRAW {
         g.drawn += 1
         g.waits = false
         let frame = given[11].to_u64() / 4
@@ -50,7 +50,7 @@ priv fn CourseFake.room(mut g: CourseFake, words: u32) -> u32 {
     4 * at
 }
 
-priv layer CourseFakes(m: view std.sync.Mutex<CourseFake>): CourseGame {
+priv layer CourseFakes(m: view std.sync.Mutex<CourseFake>): kiln.course.Game {
     fn call(what: u32, given: [u32]) -> u32 { m.with { mut g => g.call(what, given) } }
     fn room(words: u32) -> u32 { m.with { mut g => g.room(words) } }
     fn read(at: u32, mut to: [u32]) {
@@ -62,11 +62,11 @@ priv layer CourseFakes(m: view std.sync.Mutex<CourseFake>): CourseGame {
     fn after(_tick: u32, _world: [u32]) -> bool { true }
 }
 
-priv fn course_faked(ticks: u32, spoil: CourseSpoil, every: u32 = 10) -> CourseFound fails { kiln.base.Invalid } {
-    let stage = CourseStage { world: 4, span: 4, history: 4, wall: 0, frame: 3, list: 0, inbox: 0, batch: 0 }
-    let plan = CoursePlan { ticks, report: 1000, words: 4, legs: [CourseLeg { seed: 1, profile: 0, version: 1, every, runs: [CourseRun { keys: 0, x: 0, y: 0, ticks }] }] }
+priv fn course_faked(ticks: u32, spoil: CourseSpoil, every: u32 = 10) -> kiln.course.Found fails { kiln.base.Invalid } {
+    let stage = kiln.course.Stage { world: 4, span: 4, history: 4, wall: 0, frame: 3, list: 0, inbox: 0, batch: 0 }
+    let plan = kiln.course.Plan { ticks, report: 1000, words: 4, legs: [kiln.course.Leg { seed: 1, profile: 0, version: 1, every, runs: [kiln.course.Run { keys: 0, x: 0, y: 0, ticks }] }] }
     let m = std.sync.Mutex.new(CourseFake { spoil })
-    let found = try { provide { CourseFakes(m) } { course_play(stage, plan, [])? } }
+    let found = try { provide { CourseFakes(m) } { kiln.course.play(stage, plan, [])? } }
     let _ = std.sync.Mutex.into_inner(move m)
     match found { .Ok(found) => found, .Err(kiln.base.Invalid { message }) => fail kiln.base.Invalid { message } }
 }
@@ -75,11 +75,11 @@ priv fn course_told(parting: Option<CourseParting>) -> str {
     if parting is .Some(by) { "${std.text.join(by.parts, "+")} ${by.after}-${by.before}" } else { "same" }
 }
 
-priv fn course_marked(worlds: str, pictures: str) -> CourseFound {
-    let found = CourseFound { ticks: worlds.len().to_u32() * 1000 }
+priv fn course_marked(worlds: str, pictures: str) -> kiln.course.Found {
+    let found = kiln.course.Found { ticks: worlds.len().to_u32() * 1000 }
     for i in 0..worlds.len() {
         let world = worlds.byte(i).to_u32()
-        found.marks.push(CourseMark { tick: (i.to_u32() + 1) * 1000, worlds: world, pictures: pictures.byte(i).to_u32(), screens: world })
+        found.marks.push(kiln.course.Mark { tick: (i.to_u32() + 1) * 1000, worlds: world, pictures: pictures.byte(i).to_u32(), screens: world })
     }
     found
 }
@@ -88,31 +88,31 @@ priv fn course_marked(worlds: str, pictures: str) -> CourseFound {
 priv fn course_thrice(file: str, promised: Option<u32>) -> CourseMade {
     let out = CourseMade {}
     for every in [10u32, 0, 1] {
-        out.legs.push(CourseLeg { seed: 1, profile: 0, version: 1, every })
+        out.legs.push(kiln.course.Leg { seed: 1, profile: 0, version: 1, every })
         out.from.push(CourseFrom { file: file.clone(), promised, source: 0, every })
     }
     out
 }
 
-priv fn course_pressed(move runs: Vec<CourseRun>) -> CourseLeg { CourseLeg { seed: 1, profile: 0, version: 1, every: 10, runs } }
+priv fn course_pressed(move runs: Vec<kiln.course.Run>) -> kiln.course.Leg { kiln.course.Leg { seed: 1, profile: 0, version: 1, every: 10, runs } }
 
 priv fn course_told_at(made: CourseMade, tick: u64) -> str {
     if course_where(made, tick) is .Some(at) { "${at.leg} ${at.input} ${at.keys} ${at.x},${at.y}" } else { "nowhere" }
 }
 
 test "course: it comes back from its bytes" {
-    let plan = CoursePlan { ticks: 9, report: 1000, words: 40, legs: [
-        CourseLeg { seed: 0xffffffff, profile: 3, version: 7, every: 10, runs: [CourseRun { keys: 1, x: 65535, y: 2, ticks: 4 }, CourseRun { keys: 0x80000000, x: 0, y: 65535, ticks: 1 }] },
-        CourseLeg { seed: 2, profile: 0, version: 7, every: 0, runs: [CourseRun { keys: 0, x: 0, y: 0, ticks: 4 }], opening: [1, 2, 200, 100],
-            mail: [CourseMail { tick: 0, words: [5] }, CourseMail { tick: 3, words: [6, 0, 7] }] },
+    let plan = kiln.course.Plan { ticks: 9, report: 1000, words: 40, legs: [
+        kiln.course.Leg { seed: 0xffffffff, profile: 3, version: 7, every: 10, runs: [kiln.course.Run { keys: 1, x: 65535, y: 2, ticks: 4 }, kiln.course.Run { keys: 0x80000000, x: 0, y: 65535, ticks: 1 }] },
+        kiln.course.Leg { seed: 2, profile: 0, version: 7, every: 0, runs: [kiln.course.Run { keys: 0, x: 0, y: 0, ticks: 4 }], opening: [1, 2, 200, 100],
+            mail: [kiln.course.Mail { tick: 0, words: [5] }, kiln.course.Mail { tick: 3, words: [6, 0, 7] }] },
     ] }
-    let words = course_words(plan)
+    let words = kiln.course.to_words(plan)
     assert course_unpacked(course_bytes(words)) == words
-    let read = course_read(words)?
-    assert course_words(read) == words
+    let read = kiln.course.read(words)?
+    assert kiln.course.to_words(read) == words
     assert read.legs[1].mail[1].tick == 3 && read.legs[1].mail[1].words == [6, 0, 7] && read.legs[0].runs[0].x == 65535 && read.legs[0].runs[1].y == 65535
     // Whatever is cut off, nobody plays the rest.
-    for end in 0..words.len() { assert (try { course_read(words[..end])? }) is .Err(_) }
+    for end in 0..words.len() { assert (try { kiln.course.read(words[..end])? }) is .Err(_) }
 }
 
 test "course: a device names the part and the ticks between which it changed" {
@@ -122,7 +122,7 @@ test "course: a device names the part and the ticks between which it changed" {
     assert course_told(course_compare(right, course_marked("xx", "be"))) == "world+session 0-1000"
     assert course_told(course_compare(right, course_marked("a", "b"))) == "length 0-2000"
     let other = course_marked("ad", "be")
-    other.ends.push(CourseEnd { hash: 1, worlds: 0, screens: 0 })
+    other.ends.push(kiln.course.End { hash: 1, worlds: 0, screens: 0 })
     assert course_told(course_compare(right, other)) == "end 0-2000"
 }
 
@@ -145,7 +145,7 @@ test "course: a picture that changes the world is found, and the flag that waits
     let own = course_thrice("", .None)
     let hash = 0u32
     for (spoil, wrong) in [(CourseSpoil.Nothing, ""), (.Waits, ""), (.Marks { part: 0 }, "last world"), (.Marks { part: 1 }, "sessions")] {
-        let ends: Vec<CourseEnd> = []
+        let ends: Vec<kiln.course.End> = []
         for every in [10u32, 0, 1] { ends.push(course_faked(200, spoil, every)?.ends[0]) }
         let said = course_astray(own, ends)
         if wrong == "" { assert said == "" } else {
@@ -161,7 +161,7 @@ test "course: a picture that changes the world is found, and the flag that waits
 }
 
 test "course: a tick has a leg and an input" {
-    let made = CourseMade { legs: [course_pressed([CourseRun { keys: 1, x: 0, y: 0, ticks: 3 }, CourseRun { keys: 0, x: 5, y: 6, ticks: 2 }]), course_pressed([CourseRun { keys: 8, x: 0, y: 0, ticks: 4 }])] }
+    let made = CourseMade { legs: [course_pressed([kiln.course.Run { keys: 1, x: 0, y: 0, ticks: 3 }, kiln.course.Run { keys: 0, x: 5, y: 6, ticks: 2 }]), course_pressed([kiln.course.Run { keys: 8, x: 0, y: 0, ticks: 4 }])] }
     assert course_told_at(made, 1) == "0 0 1 0,0"
     assert course_told_at(made, 4) == "0 3 0 5,6"
     assert course_told_at(made, 6) == "1 0 8 0,0"
@@ -173,10 +173,10 @@ test "course: what a device sends comes back, and nothing else counts" {
     let found = course_faked(1999, .Nothing)?
     found.ticking = 0.0123456
     found.slowest = 12.5
-    let text = course_text(found)
+    let text = kiln.course.to_text(found)
     let back = course_said(text)?
     assert course_told(course_compare(found, back)) == "same" && back.ends == found.ends
-    assert course_text(back) == text
+    assert kiln.course.to_text(back) == text
     for wrong in ["", "{}", r#"{"ticks":1000}"#, text.replace("\"ticks\":1999", "\"ticks\":-1"), text.replace("[1000,\"", "[1000,\"x")] {
         assert (try { course_said(wrong)? }) is .Err(_)
     }

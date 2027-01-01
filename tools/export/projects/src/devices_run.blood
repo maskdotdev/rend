@@ -205,7 +205,7 @@ priv fn device_locate(job: DeviceJob, program: DeviceProgram, parting: CoursePar
     let (low, high) = (parting.after + 1, parting.before)
     while low < high {
         let middle = low + (high - low) / 2
-        if course_digest(COURSE_FRESH, device_world(program, middle, words)?) != here[(middle - parting.after - 1).to_u64()] { high = middle } else { low = middle + 1 }
+        if kiln.course.digest(kiln.course.FRESH, device_world(program, middle, words)?) != here[(middle - parting.after - 1).to_u64()] { high = middle } else { low = middle + 1 }
     }
     device_difference(job, high, course_world(job.project, job.module, job.plan, job.art, high)?, device_world(program, high, words)?)?
 }

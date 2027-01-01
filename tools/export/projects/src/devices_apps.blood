@@ -16,7 +16,7 @@ priv fn device_scheme(name: str) -> str { "rend-course-${name.replace("_", "-")}
 
 /// An app knows the last digests, so it can say how it went without a computer.
 priv fn device_app_flags(job: DeviceJob) -> Vec<str> {
-    ["-DREND_COURSE_APP", "-DCOURSE_LAST=${kiln.base.string_value(course_mark(job.expected.marks[job.expected.marks.len() - 1])).encode()}"]
+    ["-DREND_COURSE_APP", "-DCOURSE_LAST=${kiln.base.string_value(kiln.course.mark(job.expected.marks[job.expected.marks.len() - 1])).encode()}"]
 }
 
 /// The folder of an iPhone app.

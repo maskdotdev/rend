@@ -19,10 +19,10 @@ priv struct DeviceSkip { message: str }
 priv struct DeviceJob {
     root: str, name: str, called: str, title: str, game: std.json.Value, project: std.json.Value,
     folder: str, // of the module and its header
-    module: Vec<u8>, art: Vec<u32>, made: CourseMade, plan: CoursePlan, words: Vec<u32>,
+    module: Vec<u8>, art: Vec<u32>, made: CourseMade, plan: kiln.course.Plan, words: Vec<u32>,
     dir: str, // with project.h, course.bin and art.bin
     content: str = "", // the digest that a package of the same game has
-    expected: CourseFound = CourseFound {},
+    expected: kiln.course.Found = kiln.course.Found {},
 }
 
 /// Runs a program that has to succeed and returns what it wrote. Otherwise its own words say why.
@@ -75,7 +75,7 @@ priv fn device_prepare(root: str, game: std.json.Value, called: str, ticks: u64,
     for file in recordings { course_record(mut made, project, file, kiln.host.read_bytes(file)?)? }
     made = course_drawing(made, draw)
     let plan = course_plan(made, kiln.base.whole(project, "words").to_u32())?
-    let words = course_words(plan)
+    let words = kiln.course.to_words(plan)
     let header = device_header(project, art)
     let bytes = course_bytes(words)
     let painted = course_bytes(art)

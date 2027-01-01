@@ -96,7 +96,7 @@ priv fn kernel_beside(target: str, name: str) -> (Vec<str>, str) {
 }
 
 /// A source file in the namespace of the package that it is staged in.
-pub fn kernel_source(root: str, path: str, package: str) -> str needs { std.sys.Fs } fails { kiln.base.Invalid } {
+priv fn kernel_source(root: str, path: str, package: str) -> str needs { std.sys.Fs } fails { kiln.base.Invalid } {
     let text = kiln.host.read_text("$root/$path")?
     for old in ["namespace projects", "namespace image_stream"] {
         if text.starts_with(old) { return "namespace $package${text[old.len()..]}" }

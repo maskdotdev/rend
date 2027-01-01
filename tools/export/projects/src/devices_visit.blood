@@ -7,7 +7,7 @@ priv const VISIT_LOOK: u64 = kiln.host.SERVE_SECOND / 20 // how long to wait for
 priv const VISIT_REST: u64 = 100000000 // nanoseconds between two looks at a browser
 priv const VISIT_MOST: u64 = 1 << 20 // bytes of an answer
 priv const VISIT_HOME: str = "platform/course"
-priv const VISIT_PACKAGE: str = r#"Package { name: "coursepage", caps: [], entry: "coursepage.course_run", deps: [Dep { name: "kiln.base" }],
+priv const VISIT_PACKAGE: str = r#"Package { name: "coursepage", caps: [], entry: "coursepage.course_run", deps: [Dep { name: "kiln.base" }, Dep { name: "kiln.course" }],
     ffi: Ffi { symbols: ["course_*"], common: Link { ld_flags: ["--allow-undefined"] } } }
 "#
 
@@ -264,9 +264,10 @@ priv fn visit_app(desk: DeviceDesk, visit: DeviceVisit, door: DeviceDoor) -> str
 priv fn visit_module(root: str) -> Vec<u8> needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { kiln.base.Invalid } {
     let files = Map.new<str, str>()
     files.insert("package.blood", VISIT_PACKAGE.clone())
-    files.insert("workspace.blood", kiln.build.stage_workspace([".", kiln.build.code_beside(root, "kiln.base", mut files)?]))
+    let members: Vec<str> = ["."]
+    for name in ["kiln.base", "kiln.course"] { members.push(kiln.build.code_beside(root, name, mut files)?) }
+    files.insert("workspace.blood", kiln.build.stage_workspace(members))
     files.insert("src/page.blood", kiln.host.read_text("$root/$VISIT_HOME/page.blood")?)
-    files.insert("src/course_play.blood", kiln.build.kernel_source(root, "tools/export/projects/src/course_play.blood", "coursepage")?)
     kiln.host.read_bytes(kiln.build.kernel_built(root, kiln.build.Kernel { home: "course-page", title: "The page of ./rend devices", files, entry: "coursepage.course_run", target: "web", args: [], output: "course.wasm" })?)?
 }
 

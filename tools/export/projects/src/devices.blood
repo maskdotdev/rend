@@ -46,7 +46,7 @@ priv struct DeviceEntry {
     /// `agent` is the model and system of a device, or what a browser calls itself. Only a device that says so is known to be
     /// `physical` or not.
     game: str, device: str, agent: str = "", physical: Option<bool> = .None, skipped: str = "", error: str = "",
-    found: Option<CourseFound> = .None, differs: Option<CourseParting> = .None, first: Option<DeviceFirst> = .None,
+    found: Option<kiln.course.Found> = .None, differs: Option<CourseParting> = .None, first: Option<DeviceFirst> = .None,
     /// The leg and the input that made the first difference, with the names of its keys, and what repeats it.
     leg: str = "", place: Option<CoursePlace> = .None, keys: str = "", command: str = "",
 }
@@ -120,7 +120,7 @@ priv fn devices_games(root: str, cwd: str, asked: [str]) -> Vec<(std.json.Value,
 // ---- Judging ----
 
 /// Compares what a device sent with what became of the course here.
-priv fn devices_entry(job: DeviceJob, draw: [u32], device: str, found: CourseFound, first: Option<DeviceFirst>) -> DeviceEntry {
+priv fn devices_entry(job: DeviceJob, draw: [u32], device: str, found: kiln.course.Found, first: Option<DeviceFirst>) -> DeviceEntry {
     let entry = DeviceEntry { game: job.name.clone(), device: device.clone(), found: .Some(found.clone()), first: first.clone() }
     let .Some(parting) = course_compare(job.expected, found) else { return entry }
     let tick = if first is .Some(at) { at.tick } else { parting.before }
@@ -182,9 +182,9 @@ priv fn devices_list(items: Vec<std.json.Value>) -> std.json.Value {
     .List { items: out }
 }
 
-priv fn devices_digests(found: CourseFound) -> std.json.Value {
+priv fn devices_digests(found: kiln.course.Found) -> std.json.Value {
     let last = found.marks[found.marks.len() - 1]
-    devices_list([kiln.base.string_value(course_hex(last.worlds)), kiln.base.string_value(course_hex(last.pictures)), kiln.base.string_value(course_hex(last.screens))])
+    devices_list([kiln.base.string_value(kiln.course.hex(last.worlds)), kiln.base.string_value(kiln.course.hex(last.pictures)), kiln.base.string_value(kiln.course.hex(last.screens))])
 }
 
 priv fn devices_row(entry: DeviceEntry) -> std.json.Value {
@@ -241,8 +241,8 @@ priv fn devices_report(ticks: u64, jobs: [DeviceJob], broken: [(str, str)], resu
             let end = job.expected.ends[i]
             if job.made.from[i].file != "" { leg.push("recording", kiln.base.string_value(job.made.from[i].file)) }
             for (name, value) in [("seed", job.made.legs[i].seed), ("every", job.made.legs[i].every), ("hash", end.hash)] { leg.push(name, std.json.Value.from_u64(value.to_u64())) }
-            leg.push("worlds", kiln.base.string_value(course_hex(end.worlds)))
-            leg.push("sessions", kiln.base.string_value(course_hex(end.screens)))
+            leg.push("worlds", kiln.base.string_value(kiln.course.hex(end.worlds)))
+            leg.push("sessions", kiln.base.string_value(kiln.course.hex(end.screens)))
             legs.push(leg.finish())
         }
         game.push("legs", devices_list(legs))
