@@ -49,6 +49,13 @@ priv fn hover(root: str, browser: bool, portable: bool)
     let bytes = hover_script(b, place, game)?
     hover_mac(b)?
     say("Settings, a script, its replay, a fork, long rest and the pointer of the Mac player without a Mac passed.")
+    if b.darwin {
+        // Perch takes a keyboard without axes, touches or a form. Compile both versions of the player's input loop.
+        for rematch in ["false", "true"] {
+            let _ = b.ask(["app-build"], "{\"project\":${game.encode()},\"options\":{\"rematch\":$rematch}}")?
+        }
+        say("The Mac app with a keyboard alone built with and without rematches.")
+    }
     if portable {
         hover_portable(b, game, bytes)?
         hover_restart(b, b.with(place, [("screen", PERCH_SCREEN.clone())])?)?

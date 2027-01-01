@@ -1001,9 +1001,11 @@ static void tick(void) {
 #ifdef TAPE_BAG
     if (opening_due && !watching) n = deliver_opening(); // Again on every tick that waits for a press.
 #endif
-#if defined REND_TYPING || defined REND_HANDS || defined REND_AXES || defined REND_KEYBOARD
-#ifdef REND_TYPED_PRACTICE
+#if defined REND_TYPED_PRACTICE && (defined REND_TYPING || defined REND_HANDS || defined REND_AXES || defined REND_KEYBOARD)
     if (practice && !watching) n = history[ARRIVED] = practice_words;
+#endif
+#if defined REND_TYPING || defined REND_HANDS || defined REND_AXES
+#ifdef REND_TYPED_PRACTICE
     const bool own = source == PLAYER && !practice_words; // What the player types, turns and touches.
 #else
     const bool own = source == PLAYER;
