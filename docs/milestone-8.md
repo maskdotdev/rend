@@ -6,7 +6,7 @@
 
 ## Play
 
-On an Apple silicon Mac, follow the [native build setup](milestone-6.md#build-for-a-platform). The light player needs Xcode, Blood 0.0.26, the Wasm tools, CMake and WAMR 2.4.6. Its tests and measurements also need Node.js 22.16+ and Python 3.9+. The first export fetches WAMR if needed. It skips SDL.
+On an Apple silicon Mac, follow the [native build setup](milestone-6.md#build-for-a-platform). The light player needs Xcode, Blood 0.0.30, the Wasm tools, CMake and WAMR 2.4.6. Its tests and measurements also need Node.js 22.16+ and Python 3.9+. The first export fetches WAMR if needed. It skips SDL.
 
 ~~~sh
 ./rend export sunskip --target macos --player light

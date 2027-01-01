@@ -6,7 +6,7 @@
 
 ## Play on a Mac
 
-On an Apple silicon Mac with Xcode, use the [offline export tools](milestone-6.md#build-for-a-platform). The build uses Blood 0.0.26 and WAMR 2.4.6. Building the Blood player alone skips SDL entirely.
+On an Apple silicon Mac with Xcode, use the [offline export tools](milestone-6.md#build-for-a-platform). The build uses Blood 0.0.30 and WAMR 2.4.6. Building the Blood player alone skips SDL entirely.
 
 ~~~sh
 ./rend export sunskip --target macos --player blood
