@@ -98,11 +98,12 @@ priv fn layout_wrong(b: Bench, place: str, why: str, tape: [u8]) needs { std.sys
 // ---- The session without its safeguards ----
 
 /// What to take out of engine/src/play.blood. A test called layout has to notice.
-priv const LAYOUT_GUARDS: [(str, str, str); 5] = [
-    ("packets and pixels name their layout", "    }\n    name_layout<W>(r, p, alpha, mut o)\n", "    }\n"),
-    ("a list names its layout", "{ return 0 }\n    name_layout<W>(r, p, alpha, mut o)\n", "{ return 0 }\n"),
+priv const LAYOUT_GUARDS: [(str, str, str); 6] = [
+    ("packets and pixels name their layout", "    }\n    if !name_layout<W>(r, p, alpha, mut o) { return 0 }\n", "    }\n"),
+    ("a list names its layout", "finish_list() { return 0 }\n    if !name_layout<W>(r, p, alpha, mut o) { return 0 }\n", "finish_list() { return 0 }\n"),
     ("the layout is that between two ticks", "W.layout(r[0], p[0], blend)", "W.layout(r[0], p[0], WHOLE)"),
     ("the lowest bit stays", "code << 1 | o[rend.pixels.TOKEN] & 1", "code << 1"),
+    ("a code without room in the token is refused", "        if code >> 31 != 0 { return false }\n", ""),
     ("a tick still names the screen", "    let sound = W.sound(w)\n", "    if W.layout(w, before, WHOLE) is .Some(code) { o[rend.pixels.TOKEN] = code << 1 }\n    let sound = W.sound(w)\n"),
 ]
 

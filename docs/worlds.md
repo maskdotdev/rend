@@ -424,7 +424,7 @@ fn bar(w: World, before: World, blend: u32) -> i32 { before.bar + (w.bar - befor
 ```
 
 - **The code belongs to one picture.** A click counts for the place that the player saw, also between two ticks.
-- **It stands in for the `id` in hits, so it also has to tell the screens apart.** Put the screen into other bits, such as `place | w.menu << 16`. Codes stay below 2,147,483,648.
+- **It stands in for the `id` in hits, so it also has to tell the screens apart.** Put the screen into other bits, such as `place | w.menu << 16`. Codes stay below 2,147,483,648, and a picture with a larger one is refused.
 - **Answer for every picture or for none.** `.None` passes the `id` on, which is what a game without `layout` does.
 - **A row above the stage has a place below zero.** Blood stops when that becomes a `u32`, so add a fixed distance and keep the sum at zero or more.
 - **On another screen draw the button where the world has it now.** The world before belongs to the other screen.
