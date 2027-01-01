@@ -23,7 +23,8 @@ static wasm_module_inst_t begin(wasm_module_t module, uint32_t stack, uint32_t h
 
 #define NEED(what) do { if (!(what)) { printf("line %d: %s\n", __LINE__, #what); exit(1); } } while (0)
 
-static SDL_AtomicInt asked, waits, gone, began; // `asked`: in so many strips the decoder stops, and then the loader `waits`
+static SDL_AtomicInt asked, waits, gone, began; // `asked`: the decoder stops in the next strip that `ripe` finds, and the loader `waits`
+static Pictures *all;
 static wasm_exec_env_t dead;
 static uint64_t hash;
 static unsigned rows[8];
@@ -35,8 +36,20 @@ static wasm_module_inst_t begin(wasm_module_t module, uint32_t stack, uint32_t h
     return wasm_runtime_instantiate(module, stack, heap, error, size);
 }
 
+// With a limit for their memory, strips of this picture have to wait for the card, so that its failure has to wait as well.
+static bool ripe(void) {
+#ifdef SESSION_RESIDENCY
+    SDL_LockMutex(all->lock);
+    const bool full = all->used >= 3; // One can still leave meanwhile, and two hold the loader up.
+    SDL_UnlockMutex(all->lock);
+    return full;
+#else
+    return true;
+#endif
+}
+
 static bool call(wasm_exec_env_t env, wasm_function_inst_t entry, uint32_t count, uint32_t *args) {
-    if (count == 10 && SDL_GetAtomicInt(&asked) && SDL_AddAtomicInt(&asked, -1) == 1) { // Only a strip takes ten arguments.
+    if (count == 10 && ripe() && SDL_CompareAndSwapAtomicInt(&asked, 1, 0)) { // Only a strip takes ten arguments.
         SDL_SetAtomicInt(&waits, 1);
         while (!SDL_GetAtomicInt(&gone)) SDL_Delay(1); // Until the player wants something else.
         dead = env;
@@ -57,6 +70,9 @@ bool quads_strip(Quads *q, unsigned page, unsigned channels, unsigned width, uns
     const uint8_t *bytes = pixels;
     for (size_t i = 0; i < (size_t)(width >> level) * count * (compression ? 1 : channels); i++) hash = (hash ^ bytes[i]) * 1099511628211u;
     whole |= last;
+#ifdef SESSION_RESIDENCY
+    SDL_DelayNS(2000000); // A card this slow takes one strip with each picture, on every computer.
+#endif
     return true;
 }
 #ifdef SESSION_RESIDENCY
@@ -68,19 +84,16 @@ void quads_park(Quads *q, unsigned page, unsigned spare) { (void)q; (void)page; 
 void quads_unpark(Quads *q, unsigned page, unsigned spare, unsigned base) { (void)q; (void)page; (void)spare; (void)base; }
 void quads_discard(Quads *q, unsigned spare) { (void)q; (void)spare; }
 
-// The preview of `file` comes. Then the decoder stops in its fourth strip of detail, while three wait for the card.
+// The card takes a strip now and then, and the loader is faster. When the plan asks for detail is its own affair.
 static void stop(Pictures *s, uint32_t file, char *error) {
     const uint32_t wanted[SESSION_PLACES] = {PENDING | file};
-    const Uint64 end = SDL_GetTicks() + 10000;
-    whole = false;
+    const Uint64 end = SDL_GetTicks() + 60000;
+    SDL_SetAtomicInt(&asked, 1);
     pictures_follow(s, wanted);
-    while (!whole) { NEED(pictures_upload(s, error) && SDL_GetTicks() < end); SDL_Delay(1); }
-    SDL_SetAtomicInt(&asked, 4);
-    while (SDL_GetAtomicInt(&asked) == 4) { NEED(pictures_upload(s, error) && SDL_GetTicks() < end); SDL_Delay(1); }
-    while (!SDL_GetAtomicInt(&waits)) { NEED(SDL_GetTicks() < end); SDL_Delay(1); }
+    while (!SDL_GetAtomicInt(&waits)) { NEED(pictures_upload(s, error) && SDL_GetTicks() < end); SDL_Delay(50); }
     SDL_SetAtomicInt(&gone, 1);
     SDL_Delay(30); // The loader waits for room in the queue to say that this picture failed.
-    NEED(pictures_upload(s, error)); // It hears how long this took and asks the decoder what to send next.
+    NEED(pictures_upload(s, error)); // One strip less. The loader hears how long that took and asks the decoder what to send next.
     SDL_Delay(30);
 }
 #else
@@ -97,7 +110,7 @@ static void stop(Pictures *s, uint32_t file, char *error) {
 static uint64_t opened(Pictures *s, uint32_t file, char *error) {
     const uint32_t wanted[SESSION_PLACES] = {PENDING | file};
     uint32_t inbox[2 + 2 * SESSION_PLACES];
-    const Uint64 end = SDL_GetTicks() + 10000;
+    const Uint64 end = SDL_GetTicks() + 60000;
     hash = 14695981039346656037u;
     SDL_zeroa(rows);
     whole = false;
@@ -119,7 +132,7 @@ int main(int count, char **args) {
     NEED(count == 3 && wasm_runtime_init());
     char error[REND_ERROR] = {0};
     const unsigned files = (unsigned)atoi(args[2]);
-    Pictures *s = pictures_open(args[1], NULL, error);
+    Pictures *s = all = pictures_open(args[1], NULL, error);
     NEED(s && files > 1 && files <= SESSION_PICTURES);
     for (unsigned file = 1; file <= files; file++) {
         const uint64_t right = opened(s, file, error);
