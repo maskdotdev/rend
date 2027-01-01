@@ -1,12 +1,14 @@
 # Sunskip under 10 MiB on macOS
 
 > This report includes retired examples and their original commands. See [the current game catalog](games.md) and [verification guide](verification.md) for commands to run today.
+>
+> **Sunskip no longer fits with Blood 0.0.30.** Its code grew from 10,461 to 11,616 bytes, and the interpreter then needs more than the 114,688 bytes of its fixed pool: between 116,737 and 118,784. With 0.0.26 it needed at most 112,640. We measured this on 1 January 2027 on an Apple silicon Mac with the game from the history. The limit stays. Use a commit before the move to 0.0.30 to build the app of this report.
 
 [Quickstart](../README.md) · [Blood renderer](../platform/raster/src/raster.blood) · [Game budget](https://github.com/maskdotdev/rend/blob/78d04ad1/examples/sunskip/memory.json) · [Measurement code](../tests/light-play.swift)
 
 ## Play
 
-On an Apple silicon Mac, follow the [native build setup](milestone-6.md#build-for-a-platform). The light player needs Xcode, Blood 0.0.30, the Wasm tools, CMake and WAMR 2.4.6. Its tests and measurements also need Node.js 22.16+ and Python 3.9+. The first export fetches WAMR if needed. It skips SDL.
+On an Apple silicon Mac, follow the [native build setup](milestone-6.md#build-for-a-platform). The light player needs Xcode, Blood, the Wasm tools, CMake and WAMR 2.4.6. Its tests and measurements also need Node.js 22.16+ and Python 3.9+. The first export fetches WAMR if needed. It skips SDL.
 
 ~~~sh
 ./rend export sunskip --target macos --player light
