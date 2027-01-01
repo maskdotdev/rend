@@ -145,7 +145,7 @@ priv fn room_distribution(mut v: Vec<f64>, seed: u64, share: bool) -> std.json.V
     out.push("leastSeed", std.json.Value.from_u64(seed + low))
     out.push("most", kiln.base.number_value(v[high]))
     out.push("mostSeed", std.json.Value.from_u64(seed + high))
-    pace_sort(mut v)
+    kiln.base.sort_numbers(mut v)
     out.push("p10", kiln.base.number_value(room_rank(v, 1)))
     out.push("median", kiln.base.number_value(room_rank(v, 5)))
     out.push("p90", kiln.base.number_value(room_rank(v, 9)))
@@ -155,8 +155,8 @@ priv fn room_distribution(mut v: Vec<f64>, seed: u64, share: bool) -> std.json.V
 
 priv fn room_columns(groups: [std.json.Value], names: [str], mut lines: Vec<str>) {
     if groups.len() > 0 && kiln.base.has(groups[0], "skill") {
-        let cells = proof_pad("Skill", 20)
-        for g in groups { cells.push(proof_pad(kiln.base.text(g, "skill"), 16)) }
+        let cells = kiln.base.pad_end("Skill", 20)
+        for g in groups { cells.push(kiln.base.pad_end(kiln.base.text(g, "skill"), 16)) }
         lines.push(cells.trim_end().clone())
     }
     for (label, key) in [("Players", "players"), ("Workers", "jobs"), ("Matches/s", "matchesPerSecond"), ("Ticks/s", "ticksPerSecond"), ("Times real time", "timesRealTime")] {
@@ -172,13 +172,13 @@ priv fn room_columns(groups: [std.json.Value], names: [str], mut lines: Vec<str>
 }
 
 priv fn room_line(groups: [std.json.Value], label: str, key: str, mut lines: Vec<str>) {
-    let cells = proof_pad(label, 20)
+    let cells = kiln.base.pad_end(label, 20)
     let any = false
     for g in groups {
         let n = kiln.base.field(g, key).as_f64()
         if n.is_some() { any = true }
         let text = if n is .Some(x) { if x == x.round() || key == "ticksPerSecond" { kiln.play.report_fixed(x, 0) } else { kiln.play.report_fixed(x, 2) } } else { "-" }
-        cells.push(proof_pad(text, 16))
+        cells.push(kiln.base.pad_end(text, 16))
     }
     if any { lines.push(cells.trim_end().clone()) }
 }

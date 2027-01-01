@@ -1,6 +1,6 @@
 // A checked cartridge for hosts that already have the module and supply the
 // entire input of each frame. Keep the game, its tape and its receipts outside.
-namespace kiln.deliver
+namespace kiln.export
 
 pub struct Cartridge { priv game: CartGame, priv cart: Cart }
 

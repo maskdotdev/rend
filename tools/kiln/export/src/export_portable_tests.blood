@@ -1,4 +1,4 @@
-namespace kiln.deliver
+namespace kiln.export
 
 priv fn portable_said(changes: str, areas: [u64]) -> str {
     try { portable_header(kiln.fixtures.moth(changes), areas)? } catch { kiln.base.Invalid { message } => message }

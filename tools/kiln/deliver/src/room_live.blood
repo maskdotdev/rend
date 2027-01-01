@@ -83,7 +83,7 @@ priv fn room_unbuilt(said: str, cpu: str, own: bool) -> str {
 
 /// Makes the container. The first time takes minutes, because it fetches Linux, OpenSSL and ngtcp2. `cpu` is arm64 or x64.
 priv fn room_linux(root: str, cpu: str) -> RoomLinux needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Stdio } fails { kiln.base.Invalid } {
-    let own = cpu == export_here().arch
+    let own = cpu == kiln.export.export_here().arch
     let image = "${room_image(root)?}${if own { "" } else { "-$cpu" }}"
     if room_docker(root, ["image", "inspect", image.clone()])?.status != 0 { std.sys.Stdio.eprintln("Building the lab. The first time takes ${if own { "a few minutes" } else { "a quarter of an hour, because this computer plays another processor" }}") }
     let args: Vec<str> = ["build", "-q", "-t", image.clone(), "-f", ROOM_LAB.clone()]
@@ -133,7 +133,7 @@ pub fn room_lab_built(root: str, g: RoomGame, cpu: str = "") -> str
     needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { kiln.base.Invalid } {
     let files = room_live_files(root, g, .Ngtcp2)?
     room_layout(root, g)?
-    let linux = room_linux(root, if cpu == "" { export_here().arch } else { cpu.clone() })?
+    let linux = room_linux(root, if cpu == "" { kiln.export.export_here().arch } else { cpu.clone() })?
     let home = "rooms/${g.name}/lab${if cpu == "" { "" } else { "-$cpu" }}"
     try { room_linux_built(root, linux, kiln.build.Kernel { home, title: "The room of ${g.settings.title}", files: move files, entry: "room_entry.main", target: "program", args: [], output: "match" })? } catch { kiln.base.Invalid { message } => fail kiln.base.Invalid { message: room_places(message, g) } }
 }

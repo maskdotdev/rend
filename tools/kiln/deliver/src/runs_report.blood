@@ -174,7 +174,7 @@ priv fn runs_all(report: RunsReport) -> f64 {
     runs_round(sum)
 }
 
-priv fn runs_started(note: RunNote) -> str { "${runs_stamp(runs_opened(note.visit) + note.began.to_i64(), "-", ":", "T", ".")}Z" }
+priv fn runs_started(note: RunNote) -> str { "${kiln.base.time_stamp(runs_opened(note.visit) + note.began.to_i64(), "-", ":", "T", ".")}Z" }
 
 priv fn runs_device(note: RunNote) -> str { if note.touch { "touch" } else { "keys" } }
 

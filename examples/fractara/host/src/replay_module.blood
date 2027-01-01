@@ -9,7 +9,7 @@ priv const ENCOUNTER_WORDS: [str; 32] = [
 ]
 
 priv struct Rehearsal {
-    game: kiln.deliver.Cartridge, frame: CaseFrame = CaseFrame {}, trace: Vec<([u32; 40], u32)> = [],
+    game: kiln.export.Cartridge, frame: CaseFrame = CaseFrame {}, trace: Vec<([u32; 40], u32)> = [],
     taps: u64 = 0, receipt: u32 = 0, tall: bool = false,
 }
 
@@ -178,12 +178,12 @@ priv fn Rehearsal.stage(mut p: Rehearsal, tall: bool) fails { kiln.base.Invalid 
 
 fn verify_module(path: str) -> std.json.Value needs { std.sys.Fs } fails { kiln.base.Invalid } {
     let bytes = case_read(path, CASE_MODULE)?
-    let p = Rehearsal { game: kiln.deliver.cartridge_open(bytes.clone())? }
+    let p = Rehearsal { game: kiln.export.cartridge_open(bytes.clone())? }
     p.stage(false)?
     p.stage(true)?
     // The checkpoint contains all state. A fresh instance must draw the
     // same pictures even when it sees the inputs in the opposite order.
-    let game = kiln.deliver.cartridge_open(move bytes)?
+    let game = kiln.export.cartridge_open(move bytes)?
     for i in 0..p.trace.len() {
         let (input, hash) = p.trace[p.trace.len() - i - 1]
         if game.play(input, false)?.1 != hash { fail invalid("a fresh instance drew the same input differently") }

@@ -3,7 +3,7 @@
 namespace encounter_host
 
 priv struct EvidenceFork {
-    game: kiln.deliver.Cartridge, revision: str, saved: CaseFrame, current: CaseFrame,
+    game: kiln.export.Cartridge, revision: str, saved: CaseFrame, current: CaseFrame,
 }
 
 @derive(Copy) priv struct ForkAction { words: [u32; 6], expected: u32, rewind: bool }

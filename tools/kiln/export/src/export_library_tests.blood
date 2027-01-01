@@ -2,7 +2,7 @@
 // others build test games, spoil the finished folders and open them again.
 //
 //     ./rend blood test tools/kiln -k "named site: "
-namespace kiln.deliver
+namespace kiln.export
 
 /// A row as platform/web/pictures.mjs reads it.
 priv fn named_table(rows: [(u32, u32, u32, u32)]) -> str {

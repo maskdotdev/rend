@@ -171,7 +171,7 @@ priv fn dev_route(mut s: Dev, request: kiln.host.ServeRequest) -> Option<kiln.ho
         let reply = std.json.Value.parse_bytes(request.body.view_of()) ?? return .Some(kiln.host.serve_plain(400, "Expected JSON."))
         let revision = ""
         for c in kiln.base.text(reply, "revision").chars() { if c >= '0' && c <= '9' || c >= 'a' && c <= 'f' { revision.push_char(c) } }
-        dev_report(mut s, "web", revision, share_line(kiln.build.draw_named(kiln.base.text(reply, "error"), s.current.project), DEV_RECEIPT))
+        dev_report(mut s, "web", revision, kiln.base.one_line(kiln.build.draw_named(kiln.base.text(reply, "error"), s.current.project), DEV_RECEIPT))
         return .Some(kiln.host.serve_plain(200, ""))
     }
     if request.method != "GET" { return .Some(kiln.host.serve_plain(405, "Not allowed.")) }

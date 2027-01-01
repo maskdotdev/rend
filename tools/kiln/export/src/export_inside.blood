@@ -1,7 +1,7 @@
 // Opens a finished package with the portable player: a ZIP or an APK. It names every file of the game, measures the package,
 // checks each picture down to its last strip and says whether the player beside the game is one that its device can start.
 // Nothing is unpacked to the disk. It cannot tell whether a signature or a linked library is right.
-namespace kiln.deliver
+namespace kiln.export
 
 /// A file outside the folder of the game. `head` has all of a short file and the beginning of a long one. `linked` says
 /// that it is the player for Android and supplies both functions of INSIDE_ENTRIES itself.

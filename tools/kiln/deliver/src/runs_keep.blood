@@ -22,22 +22,9 @@ priv struct RunNote {
 priv fn runs_home(root: str) -> str needs { std.sys.Env } { std.os.env("REND_SHARE_DIR") ?? "$root/.rend/share" }
 
 /// Names one opening of a page by its time in UTC, so names sort.
-priv fn runs_visit(ms: i64, random: str) -> str { "${runs_stamp(ms, "", "", "-", "")}-$random" }
+priv fn runs_visit(ms: i64, random: str) -> str { "${kiln.base.time_stamp(ms, "", "", "-", "")}-$random" }
 
-/// The time as year, month, day, hour, minute, second and thousandth with these signs between them.
-priv fn runs_stamp(ms: i64, day: str, hour: str, gap: str, dot: str) -> str {
-    let rest = std.i64.rem_floor(ms, RUNS_DAY.to_i64()).to_u64()
-    let date = std.time.civil_from_days((ms - rest.to_i64()) / RUNS_DAY.to_i64())
-    let clock = "${runs_two(rest / 3600000)}$hour${runs_two(rest / 60000 % 60)}$hour${runs_two(rest / 1000 % 60)}$dot${runs_pad(rest % 1000, 3)}"
-    "${runs_pad(date.year.to_u64(), 4)}$day${runs_two(date.month.to_u64())}$day${runs_two(date.day.to_u64())}$gap$clock"
-}
-
-priv fn runs_two(n: u64) -> str { runs_pad(n, 2) }
-
-priv fn runs_pad(n: u64, width: u64) -> str {
-    let text = "$n"
-    if text.len() >= width { text } else { "${std.text.repeat("0", width - text.len())}$text" }
-}
+priv fn runs_two(n: u64) -> str { kiln.base.pad_number(n, 2) }
 
 /// Whether this is the name of a visit, such as 20261229-101500123-0a1b2c3d. It is also safe in the name of a file.
 priv fn runs_is_visit(text: str) -> bool {

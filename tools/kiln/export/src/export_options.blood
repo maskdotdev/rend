@@ -1,6 +1,6 @@
 // What ./rend export was asked to do, checked before anything is built or opened. Paths belong to the caller's
 // directory. Projects and builds belong to the checkout.
-namespace kiln.deliver
+namespace kiln.export
 
 priv const EXPORT_HELP: str = "tools/export/help.txt"
 priv const EXPORT_VALUES: [str; 8] = ["target", "targets", "arch", "player", "runs", "out", "version", "seconds"]
@@ -10,7 +10,7 @@ priv const EXPORT_SWITCHES: [str; 5] = ["help", "json", "verbose", "interpret", 
 pub struct ExportTarget { name: str, arch: str, player: str, key: str }
 
 /// The computer that packs, since not every target can be built everywhere.
-priv struct ExportHost { system: str, arch: str }
+pub struct ExportHost { system: str, arch: str }
 
 /// `player` is empty when nobody asked for one. A check reads every package, so it has no targets. `pace` is how many
 /// seconds a stopwatch in the portable player measures, or 0 for the game itself.
@@ -110,7 +110,7 @@ priv fn export_named_game(args: [str]) -> str {
 }
 
 /// Reads the arguments after `export`, or answers with none for its help.
-priv fn export_options(root: str, cwd: str, args: [str], host: ExportHost) -> Option<ExportOptions> fails { kiln.base.Invalid } {
+pub fn export_options(root: str, cwd: str, args: [str], host: ExportHost) -> Option<ExportOptions> fails { kiln.base.Invalid } {
     let asked = export_parse(args)?
     if asked.help { return .None }
     let given = asked.given

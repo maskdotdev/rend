@@ -310,7 +310,7 @@ priv fn dev_until(mut s: Dev, mut run: DevRun, log: str, words: str) needs { std
 test "dev room: the app before ends first, and the next one is the same player" {
     provide { std.sys.Host } {
         let root = std.sys.Fs.resolve(".")?
-        let dir = export_scratch(root, "stand-in")?
+        let dir = kiln.export.export_scratch(root, "stand-in")?
         for name in ["one", "two"] {
             let file = "$dir/$name/Contents/MacOS/Pond"
             kiln.host.make_folder(std.path.parent(file) ?? "")?

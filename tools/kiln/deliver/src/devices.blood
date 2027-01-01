@@ -306,7 +306,7 @@ pub fn devices_command(root: str, cwd: str, args: [str]) -> (str, u8)
     needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio, std.sys.Net, std.sys.Poll, std.sys.Random, std.tasks.Tasks } fails { kiln.base.Invalid } {
     let asked = devices_args(args, cwd)?
     if asked.help { return (DEVICES_USAGE, 0) }
-    let own = share_addresses()
+    let own = kiln.host.own_addresses()
     if asked.host != "" && !kiln.base.among(own, asked.host) { fail kiln.base.Invalid { message: "${asked.host} is no address of this computer. It has ${std.text.join(own, " and ")}" } }
     let games = devices_games(root, cwd, asked.games)?
     let on = asked.on.clone()

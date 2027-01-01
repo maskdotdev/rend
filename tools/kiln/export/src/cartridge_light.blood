@@ -1,7 +1,7 @@
 // What the light player needs of a one-button sprite game: an atlas of palette indices that is ready to upload, a module
 // that can never leave its two pages of memory, and a budget for every buffer. The profile fixes the buffers, and
 // memory.json beside export.json can only tighten the ceilings.
-namespace kiln.deliver
+namespace kiln.export
 
 priv const LIGHT_WIDTH: u64 = 512
 priv const LIGHT_HEIGHT: u64 = 256

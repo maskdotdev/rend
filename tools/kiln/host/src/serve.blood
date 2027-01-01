@@ -285,3 +285,9 @@ pub fn serve_answer(mut s: Serve, link: u64, reply: ServeReply) {
     s.links[at].sent = 0
     s.links[at].asked = false
 }
+
+/// The addresses at which another device can find this computer.
+pub fn own_addresses() -> Vec<str> needs { std.sys.Net } {
+    let all = std.sys.Net.local_addrs() ?? []
+    [std.sys.SocketAddr.v4(one, 80).text().strip_suffix(":80") ?? "" for one in all if one.octets()[0] != 127]
+}

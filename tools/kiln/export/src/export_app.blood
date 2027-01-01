@@ -1,6 +1,6 @@
 // The Mac app of a session: packs it, opens a finished download again and plays the code inside it before its window can
 // open. The system's own programs pack, unpack and check the signature.
-namespace kiln.deliver
+namespace kiln.export
 
 /// An unpacked app. `exe` is its program.
 priv struct ExportApp { exe: str, art: Vec<u8>, sizes: std.json.Value }
