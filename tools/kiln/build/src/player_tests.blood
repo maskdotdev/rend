@@ -180,6 +180,20 @@ test "a failed build names the author's files" {
     }
 }
 
+test "a build without its packages says which one is missing" {
+    provide { std.sys.Host } {
+        let root = std.sys.Fs.resolve(".")?
+        let temp = std.r#test.TempDir.with_prefix("rend-packages")?
+        defer { temp.close() ?? () }
+        let by = player_tools(root, "web")?
+        by.env = [row.clone() for row in by.env if !row.starts_with("BLOOD_PKG_CACHE=")]
+        by.env.push("BLOOD_PKG_CACHE=${temp.path()}")
+        let why = ""
+        try { let _ = player_defines(player_sample(root, "foxfire", "web", "")?, by, root)? } catch { kiln.base.Invalid { message } => why = message.clone() }
+        assert why.starts_with("Blood could not read examples/foxfire\n") && why.contains("brotli is not cached") && why.contains("blood pkg fetch")
+    }
+}
+
 // ./tools/check --full runs this with guards. Without them there is nothing to pass on.
 test "a guarded test does not guard the compiler that it starts" {
     provide { std.sys.Host } {

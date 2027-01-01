@@ -394,6 +394,9 @@ priv fn player_defines(job: PlayerJob, by: PlayerTools, work: str) -> Vec<str> n
     // A symbol that does not exist ends it with 2, which is an answer here.
     if shown.killed || (shown.status != 0 && shown.status != 2) || report is .Null {
         let lines = kiln.base.strings(kiln.base.field(report, "diagnostics"))
+        // A workspace that it refuses, such as one whose packages are not here yet, has one sentence and no list.
+        let said = kiln.base.text(report, "message")
+        if lines.is_empty() && !said.is_empty() { lines.push(said) }
         lines.push(shown.err.trim().clone())
         fail kiln.base.Invalid { message: "Blood could not read ${job.home}\n${std.text.join(lines, "\n")}".trim().clone() }
     }
