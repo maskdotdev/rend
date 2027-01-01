@@ -1,0 +1,9 @@
+/* The flag of a playtest shares the row of the button. In the corner it comes first, in the middle it makes way. A window without
+   room for both and the settings has it below. */
+#app:has(#mark) #save { top: var(--save) }
+#app #mark { position: absolute }
+@container (min-width: 360px) {
+  #app #mark:not([style*=left], [style*=right]) { left: max(50% - 22px, max(5px, env(safe-area-inset-left)) + 100px) }
+  #app:has(#mark[style*=inset-top][style*=inset-left]) #save { left: calc(max(5px, env(safe-area-inset-left)) + 50px) }
+}
+@container (max-width: 359px) { #app #mark[style*=inset-top] { top: calc(var(--save) + 44px) !important } }

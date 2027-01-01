@@ -366,11 +366,11 @@ Use `w.screen` in `describe` too. The `screen` argument of `touch` is still the 
 
 A game that follows the screen and [binds V](pixels.md#use-shift-and-v) needs nothing more than `screen.top`. Its page puts **Save replay** into a row at the top and counts that row as unsafe, so controls placed from `top` stay below the button. The picture still fills the row.
 
-- The row is 37 CSS pixels high, or 32 below a notch. It takes at most a quarter of the height that notches leave, so below 148 CSS pixels, or 128 between notches, the button can reach below it. A black bar above the stage counts toward the row.
+- The row is 37 CSS pixels high, or 32 below a notch. It takes at most a quarter of the height that notches and black bars leave, so below 148 CSS pixels, or 128 between notches, the button can reach below it. Of the last few pixels it takes none. A black bar above the stage counts toward the row.
 - Only the web page has the button. `--screen 390x844`, bots and the native players keep the `top` they had, so never write 37 into a game.
 - The size travels in the message that the game gets anyway. Recordings made before keep their own sizes, and the row comes with the next size after a takeover.
 - The whole width is reserved because the size has one number for each side. Put a title, a score or scenery there, but nothing to press.
-- The flag of `./rend share` shares the row and reaches up to 13 pixels below it. In a rematch narrower than 1,000 CSS pixels the bar stands below the button and covers the top of the stage.
+- The flag of `./rend share` shares the row and reaches up to 13 pixels below it. In a window narrower than 360 CSS pixels a flag at the top stands below the row. Below 215 the button and the settings of a page that has them touch. In a rematch narrower than 1,000 CSS pixels the bar stands below the button and covers the top of the stage.
 
 The page waits for 150 ms of quiet after a change to the visible window, browser bars, keyboard or safe area. It waits for fingers and mouse buttons to lift and the last tap to reach the game. While waiting to start, it can replace the opening picture. During a pause it holds the recorded size until play continues. Touch buttons sit over the bottom of a stage that fills the screen.
 

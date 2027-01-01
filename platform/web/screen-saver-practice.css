@@ -1,0 +1,4 @@
+/* The bar of a practice stands beside the button in a wide window and below it and the settings in others. */
+#app:has(#practice) #save { top: var(--save) }
+#app #practice { position: absolute !important; max-width: 96% !important }
+@container (max-width: 999px) { #app #practice { top: calc(var(--save) + 44px) !important } }
