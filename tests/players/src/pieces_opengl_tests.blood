@@ -3,22 +3,22 @@ namespace kiln.players
 // Painted pieces in the portable player: tests/native-quads/pieces.c plays the files of an export with the code of its player and
 // its own renderer, but in no visible window. The steps and what they must show stand in pieces_metal_tests.blood.
 
-/// Compiles the program for the bundle in $1 to $2. The machine code of Blood asks for this macOS, as tools/export/apple does.
+/// Compiles the program $3 for the bundle in $1 to $2. The machine code of Blood asks for this macOS, as tools/export/apple does.
 priv const PIECES_GL: str = "set -eu
 . ./tools/lib/portable.sh
 make() {
     # Apple's make compares whole seconds and would keep the code of a game that was built in the same one.
-    rm -rf .rend/quads/pieces/CMakeFiles/pieces.dir .rend/quads/pieces/pieces
+    rm -rf \".rend/quads/pieces/CMakeFiles/$3.dir\" \".rend/quads/pieces/$3\"
     cmake -S tests/native-quads -B .rend/quads/pieces -DCMAKE_BUILD_TYPE=Release -DCMAKE_OSX_DEPLOYMENT_TARGET=15.0 \\
         -DSDL_SOURCE=\"$(rend_sdl_source)\" -DWAMR_SOURCE=\"$(rend_wamr_source)\" -DREND_BUNDLE=\"$1\"
-    cmake --build .rend/quads/pieces --target pieces --parallel 4
-    cp .rend/quads/pieces/pieces \"$2\"
+    cmake --build .rend/quads/pieces --target \"$3\" --parallel 4
+    cp \".rend/quads/pieces/$3\" \"$2\"
 }
 mkdir -p .rend/quads
-rend_in_turn .rend/quads/pieces.lock make \"$1\" \"$2\""
+rend_in_turn .rend/quads/pieces.lock make \"$1\" \"$2\" \"$3\""
 
 /// Fills `dir` with what ./rend export would compile, and puts the program there.
-priv fn pieces_gl_made(root: str, dir: str, project: std.json.Value, interpret: bool, opener: str = "")
+priv fn pieces_gl_made(root: str, dir: str, project: std.json.Value, interpret: bool, opener: str = "", program: str = "pieces")
     needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { kiln.base.Invalid } {
     let here = kiln.deliver.export_here()
     let system = if here.system == "darwin" { "macos" } else { here.system }
@@ -37,7 +37,7 @@ priv fn pieces_gl_made(root: str, dir: str, project: std.json.Value, interpret: 
         kiln.host.write_text("$bundle/session.cmake", settings.replace(own, opener))?
     }
     // The tests run side by side, and each would spoil the folder of the others.
-    let _ = kiln.build.app_run("/bin/sh", ["-c", PIECES_GL.clone(), "sh", bundle, "$dir/pieces"], root)?
+    let _ = kiln.build.app_run("/bin/sh", ["-c", PIECES_GL.clone(), "sh", bundle, "$dir/$program", program.clone()], root)?
 }
 
 @tag("opengl") @timeout(ms: 600000)

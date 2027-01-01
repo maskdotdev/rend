@@ -459,7 +459,7 @@ static int SDLCALL loader(void *context) {
         if (started) feedback(s);
         if (s->dirty || (s->due && SDL_GetTicks() >= s->due)) {
             s->due = 0;
-            if (started) started = replan(s, &next);
+            if (started && !replan(s, &next)) started = decoder_ready(&s->decoder) && replan(s, &next);
             s->dirty = false;
         }
 #endif
@@ -523,7 +523,12 @@ static int SDLCALL loader(void *context) {
         if (idle) prefetch(s,file,in);
         else
 #endif
-        if ((!started || !load(s, b, in)) && room(s, &b)) push(s, b);
+        {
+            const bool loaded = started && load(s, b, in);
+            // While `room` waits, it asks the decoder how much to send next.
+            if (started) started = decoder_ready(&s->decoder);
+            if (!loaded && room(s, &b)) push(s, b);
+        }
         if (in) SDL_CloseIO(in);
         SDL_LockMutex(s->lock);
     }

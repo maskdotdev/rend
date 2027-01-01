@@ -25,6 +25,7 @@ static bool decoder_open(Decoder *d) {
     return true;
 }
 static void decoder_close(Decoder *d) { (void)d; game_thread_leave(); }
+static bool decoder_ready(Decoder *d) { (void)d; return true; } // Machine code goes on after a trap.
 static uint8_t *input(Decoder *d) { return d->input; }
 static uint8_t *history(Decoder *d) { return d->history; }
 
@@ -88,6 +89,14 @@ static void decoder_close(Decoder *d) {
     if (d->instance) wasm_runtime_deinstantiate(d->instance);
     if (d->module) wasm_runtime_unload(d->module);
     if (wasm_runtime_thread_env_inited()) wasm_runtime_destroy_thread_env();
+}
+// Since Blood 0.0.27 a module that trapped refuses every later call. Ask between two jobs, so that the next one gets a new
+// instance and nobody still holds an address in the old one.
+static bool decoder_ready(Decoder *d) {
+    if (!wasm_runtime_get_exception(d->instance)) return true;
+    decoder_close(d);
+    SDL_zerop(d);
+    return decoder_open(d);
 }
 static uint8_t *input(Decoder *d) { return wasm_runtime_addr_app_to_native(d->instance, d->address); }
 static uint8_t *history(Decoder *d) { return input(d) + PACKED; }

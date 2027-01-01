@@ -1,0 +1,34 @@
+namespace kiln.players
+
+// What a decoder that stopped costs the portable player. tests/native-quads/loader.c has platform/export/pictures.c open the files of
+// an export without a card, and stops the interpreted decoder in a picture that nobody wants any more.
+
+/// Large enough for a coarse picture first, which a limit for their memory needs.
+priv const DECODER_LARGE: [str; 2] = ["tests/games/cove/atlas.png", "tests/games/telegraph/atlas.png"]
+
+priv fn decoder_said(root: str, limited: bool) -> str needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { kiln.base.Invalid } {
+    let project = kiln.build.resolve_game(root, kiln.build.Found { name: "walk", home: "tests/games/walk" }, .None, false, true)?.project.clone()
+    if limited {
+        let pictures = kiln.base.with_field(kiln.base.field(project, "pictures"), "files", kiln.base.list_value([kiln.base.string_value(DECODER_LARGE[i % 2]) for i in 0..6u64]))
+        for name in ["blocks", "bake", "mipFirst"] { pictures = kiln.base.with_field(pictures, name, .Bool { value: true }) }
+        project = kiln.base.with_field(project, "pictures", kiln.base.with_field(pictures, "residencyMiB", std.json.Value.from_u64(8)))
+    }
+    let dir = "$root/.rend/qa/decoder-${std.sys.Process.pid()}-$limited"
+    defer { kiln.host.remove(dir) ?? () }
+    pieces_gl_made(root, dir, project, true, "", "loader")?
+    kiln.build.app_run("$dir/loader", ["$dir/bundle/game/", "${kiln.base.field(kiln.base.field(project, "pictures"), "files").len()}"], root)?.trim().clone()
+}
+
+priv fn decoder_alright(limited: bool, wanted: str) needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } {
+    let said = try { decoder_said(std.sys.Fs.resolve(".") ?? ".", limited)? } catch { kiln.base.Invalid { message } => message }
+    if said != wanted { std.sys.Stdio.eprintln(said) }
+    assert said == wanted
+}
+
+@tag("opengl") @timeout(ms: 600000)
+test "decoder: one that stopped in a picture nobody wants begins anew for the next in the portable player" {
+    provide { std.sys.Host } { decoder_alright(false, "12 pictures, 7 decoders") }
+}
+
+@tag("opengl") @timeout(ms: 600000)
+test "decoder: one that stopped is never asked how much to send next" { provide { std.sys.Host } { decoder_alright(true, "12 pictures, 7 decoders") } }
