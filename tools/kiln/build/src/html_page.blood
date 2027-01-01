@@ -101,6 +101,12 @@ priv fn html_page(root: str, dir: str, plan: HtmlPlan, imports: [HtmlImport], pa
     for file in html_styles(plan) {
         let own = Map.new<str, str>()
         if file == "platform/web/pads.css" { own.insert("STAGE", "$hidden${if plan.typed { ", #note:not(.small)" } else { "" }}") }
+        if file == "platform/web/screen-saver.css" {
+            let screen = kiln.base.field(project, "screen")
+            for (name, side, i) in [("LEASTWIDE", "min", 0u64), ("LEASTHIGH", "min", 1), ("MOSTHIGH", "max", 1)] {
+                own.insert(name.clone(), kiln.base.item(kiln.base.field(screen, side), i).encode())
+            }
+        }
         style = "$style${html_css(html_fill(file, kiln.host.read_text("$root/$file")?, own)?)}"
     }
     values.insert("STYLE", style)
@@ -306,10 +312,10 @@ priv fn html_values(plan: HtmlPlan, parts: HtmlParts, settings: str, payload: u6
         ("SPRITES", kiln.base.text(project, "renderer") == "sprites"), ("LARGE", kiln.base.truthy(kiln.base.field(presentation, "largeAtlas"))),
         ("PICTURES", plan.pictures), ("PIECES", plan.pieces), ("LIBRARY", plan.library), ("MESSAGES", kiln.base.truthy(messages)), ("SERVER", kiln.base.truthy(kiln.base.field(messages, "server"))),
         ("CODEC", kiln.base.truthy(kiln.base.field(messages, "codec"))),
-        ("CONTINUOUS", kiln.base.truthy(kiln.base.field(messages, "continuous"))), ("PRACTICE", ask.practice), ("REELS", reels_seconds(project) > 0 && !ask.practice && !ask.playtest), ("BUTTONS", plan.pads), ("SHIFT", core_shift(project)), ("SAVER", core_saver(project)),
+        ("CONTINUOUS", kiln.base.truthy(kiln.base.field(messages, "continuous"))), ("PRACTICE", ask.practice), ("REELS", reels_seconds(project) > 0 && !ask.practice && !ask.playtest), ("BUTTONS", plan.pads), ("AWAY", kiln.base.has(kiln.base.field(project, "controls"), "away")), ("SHIFT", core_shift(project)), ("SAVER", core_saver(project)),
         ("SETTINGS", plan.panel), ("DETAIL", kiln.base.truthy(kiln.base.field(presentation, "detail"))), ("PREVIEW", ask.preview), ("PLAYTEST", ask.playtest), ("PACE", ask.pace), ("ONLINE", ask.online),
         ("SAVES", kiln.base.truthy(save) && !bounded), ("BOUNDED", bounded)] { out.insert(name.clone(), "$on") }
-    for name in ["WHEEL", "FINGERS", "TYPING", "SCREEN", "SOUNDS", "MUSIC", "VIBRATION", "READER", "AUDIO"] {
+    for name in ["WHEEL", "AXES", "KEYBOARD", "FINGERS", "TYPING", "SCREEN", "SOUNDS", "MUSIC", "VIBRATION", "READER", "AUDIO"] {
         out.insert(name.clone(), "${kiln.base.truthy(kiln.base.field(project, std.text.lower(name)))}")
     }
     for name in ["TYPED", "PAD", "TOUCH"] {

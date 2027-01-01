@@ -1,0 +1,297 @@
+namespace commands
+
+// BLOOD_TEST_TIMEOUT_MS=600000 ./rend blood test tests/commands -k "stage:" --engine native
+//
+// Pictures of a game that fits the screen, from outside. Its stage changes three times in one recording. The expected pixels
+// come from the few boxes that the game draws, by their area in each pixel, and the recording is written here word by word.
+
+const WINDOW: str = r#"namespace NAME
+
+const CROWD: i32 = 0
+const WALL: u32 = 0x203040ff
+
+@derive(Copy) @repr(C)
+pub struct World { stage: rend.play.Screen = rend.play.Screen {}, tick: u32 = 0 }
+
+impl rend.play.Game for World {
+    fn reset(mut w: Self, seed: u32, profile: u32) { w = World {} }
+    fn resize(mut w: Self, screen: rend.play.Screen) { w.stage = screen }
+    fn step(mut w: Self, input: rend.play.Input) { w.tick += 1 }
+    fn outcome(w: Self) -> u32 { 0 }
+    fn observe(w: Self, mut fields: [u32]) -> u32 { fields[0] = w.tick; 1 }
+    fn keep(from: Self, mut to: Self) { to = from }
+    fn describe(w: Self) -> Option<rend.pixels.Scene> { .Some(rend.pixels.Scene { id: 1, clock: w.tick }) }
+    fn draw(w: Self, before: Self, blend: u32, mut c: rend.Canvas) {
+        let (right, down) = (w.stage.width, w.stage.height)
+        c.solid(rend.area(0, 0, right, down), WALL)
+        // On the wall in its own color, so a crowd makes the list long and changes no pixel.
+        for i in 0..CROWD { c.solid(rend.area(i % 200, i / 200 % 200, 1, 1), WALL) }
+        c.solid(rend.area(0, 0, 24, 24), 0xff0000ff)
+        c.solid(rend.area(right - 24, 0, 24, 24), 0x00ff00ff)
+        c.solid(rend.area(0, down - 24, 24, 24), 0x0000ffff)
+        c.solid(rend.area(right - 24, down - 24, 24, 24), 0xffff00ff)
+        let along = (before.tick * 2 * (256 - blend) + w.tick * 2 * blend) / 256
+        c.solid(rend.area(40 + along.to_i32(), 100, 30, 50), 0xff00ffff)
+    }
+}
+"#
+const WALL: [u64; 3] = [32, 48, 64]
+const PAPER: [u64; 3] = [22, 22, 28] // of a sheet
+
+/// Sizes and the input that brings each. After that input they are on the screen, and the first is there from the start.
+const TURNS: [[u64; 3]; 4] = [[0, 408, 872], [10, 752, 752], [20, 844, 390], [30, 390, 844]]
+const TURNED: u64 = 40 // inputs
+
+struct Window { root: str, name: str, home: str, dir: str }
+
+fn window(root: str) -> Window needs { std.sys.Fs, std.sys.Process, std.sys.Clock } fails { Broken } {
+    let name = "window_${std.sys.Process.pid()}_${std.sys.Clock.now()}"
+    let home = "$root/.rend/qa/world-$name"
+    if run("/bin/mkdir", ["-p", "$home/src"])?.code != 0 { fail broken("cannot make $home") }
+    write("$home/src/window.blood", std.bytes.of_str(changed(WINDOW, "NAME", name)?))?
+    write("$home/package.blood", std.bytes.of_str("Package { name: \"$name\", caps: [], deps: [Dep { name: \"rend\" }] }\n"))?
+    write("$home/export.json", std.bytes.of_str(r#"{"renderer":"quads","id":"org.example.window","title":"Window","display":"Window",
+"description":"Fills the screen.","width":390,"height":844,"screen":{"min":[300,300],"max":[1920,1440]},"keys":1,"bindings":{"Space":1},
+"controls":{"primary":1},"metrics":{"ticks":"sum"},"tape":{"magic":["WIN1"],"extension":"win"},"presentation":{"quads":100100}}"#))?
+    Window { root: root.clone(), name, home, dir: scratch(root, "stage")? }
+}
+fn Window.gone(g: Window) needs { std.sys.Process } { forgotten(g.root, g.name, g.home); remove([g.dir.clone()]) }
+
+/// A recording without a key. `turns` are as above, and without any the stage keeps its usual size. The length of a run stands
+/// behind x and y, which take 11 bits each up to 2,048 pixels.
+fn turning(turns: [[u64; 3]], ticks: u64, shift: u32 = 22) -> Vec<u8> {
+    let last: [u64; 2] = if turns.is_empty() { [390, 844] } else { [turns[turns.len() - 1][1], turns[turns.len() - 1][2]] }
+    let hash = hashed([last[0].to_u32(), last[1].to_u32(), 0, 0, 0, 0, ticks.to_u32()])
+    let all: Vec<u32> = [std.bytes.load_u32_le(std.bytes.of_str("WIN1"), 0), 7, 0, ticks.to_u32(), hash, 0, 0, (ticks.to_u32() - 1) << shift]
+    for turn in turns { for word in [turn[0], 8, 1, 6, turn[1], turn[2], 0, 0, 0, 0] { all.push(word.to_u32()) } }
+    if !turns.is_empty() { all[3] = all[3] | 0x80000000; all.push((10 * turns.len()).to_u32()) }
+    sealed(packed(all))
+}
+
+/// How much of `from..to` is in new pixel `at` when `size` old ones became `count`, in parts of which an old pixel has `count`.
+fn overlap(from: u64, to: u64, at: u64, size: u64, count: u64) -> u64 {
+    std.num.min(to * count, (at + 1) * size).saturating_sub(std.num.max(from * count, at * size))
+}
+
+/// Whether this box of a picture shows the whole stage after `halves` half ticks, made `w` by `h` pixels large, and nothing else.
+fn shows(p: kiln.art.Texture, left: u64, top: u64, w: u64, h: u64, stage: [u64; 2], halves: u64, wall: [u64; 3]) -> bool {
+    let (right, down) = (stage[0], stage[1])
+    let boxes: Vec<([u64; 4], [u64; 3])> = [([0, 0, 24, 24], [255, 0, 0]), ([right - 24, 0, right, 24], [0, 255, 0]), ([0, down - 24, 24, down], [0, 0, 255]),
+        ([right - 24, down - 24, right, down], [255, 255, 0]), ([40 + halves, 100, 70 + halves, 150], [255, 0, 255])]
+    let whole = right * down
+    for y in 0..h { for x in 0..w {
+        let sums = [wall[0] * whole, wall[1] * whole, wall[2] * whole]
+        for (place, color) in boxes {
+            let part = overlap(place[0], place[2], x, right, w) * overlap(place[1], place[3], y, down, h)
+            for k in 0..3u64 { sums[k] = sums[k] + part * color[k] - part * wall[k] }
+        }
+        let shown = p.pixels[(top + y) * p.width + left + x]
+        for k in 0..3u64 {
+            let found = (shown >> (8 * k).to_u32() & 255).to_u64()
+            // A half can fall to either side. At full size nothing is left over, so this is exact.
+            if 2 * whole * found > 2 * sums[k] + whole + 1 || 2 * sums[k] > 2 * whole * found + whole + 1 { return false }
+        }
+    } }
+    true
+}
+
+/// Whether everything in this box is the paper of the sheet, apart from the picture in it.
+fn papered(p: kiln.art.Texture, outer: [u64; 4], inner: [u64; 4]) -> bool {
+    for y in outer[1]..outer[1] + outer[3] { for x in outer[0]..outer[0] + outer[2] {
+        if x >= inner[0] && x < inner[0] + inner[2] && y >= inner[1] && y < inner[1] + inner[3] { continue }
+        for k in 0..3u64 { if (p.pixels[y * p.width + x] >> (8 * k).to_u32() & 255).to_u64() != PAPER[k] { return false } }
+    } }
+    true
+}
+
+/// A picture in the middle of its cell.
+fn stands(p: kiln.art.Texture, x: u64, y: u64, cell: [u64; 2], size: [u64; 2], stage: [u64; 2], halves: u64, wall: [u64; 3]) -> bool {
+    let (left, top) = (x + (cell[0] - size[0]) / 2, y + (cell[1] - size[1]) / 2)
+    shows(p, left, top, size[0], size[1], stage, halves, wall) && papered(p, [x, y, cell[0], cell[1]], [left, top, size[0], size[1]])
+}
+
+fn seen_in(file: str) -> kiln.art.Texture needs { std.sys.Fs } fails { Broken } {
+    try { kiln.art.texture_png(bytes(file)?, file)? } catch { kiln.base.Invalid { message } => fail broken(message), Broken { message } => fail broken(message) }
+}
+
+@timeout(ms: 600000)
+test "stage: a picture has the size that was recorded and a sheet keeps the shape of every moment" {
+    provide { std.sys.Host } {
+        let root = home()?
+        let g = window(root)?
+        defer { g.gone() }
+        let (tape, usual) = ("${g.dir}/run.win", "${g.dir}/usual.win")
+        write(tape, turning(TURNS, TURNED))?
+        write(usual, turning([], TURNED))?
+        let replay = ["replay", g.home.clone(), tape.clone()]
+
+        // One moment at every size, the start and both sides of a turn among them. Every pixel of it is known.
+        for (at, stage) in [(0u64, [408u64, 872u64]), (10, [408, 872]), (11, [752, 752]), (25, [844, 390]), (40, [390, 844])] {
+            let file = "${g.dir}/$at.png"
+            let told = report(root, joined(replay, ["--at", "${std.num.min(at, TURNED - 1)}", "--frame", file.clone()]))?
+            assert text(told, "verified") == "true"
+            let picture = seen_in(file)?
+            assert [picture.width, picture.height] == stage
+            assert shows(picture, 0, 0, stage[0], stage[1], stage, 2 * std.num.min(at, TURNED - 1), WALL)
+        }
+        let plain = "${g.dir}/plain.png"
+        let _ = report(root, ["replay", g.home.clone(), usual.clone(), "--frame", plain.clone()])?
+        assert seen_in(plain)?.width == 390 && shows(seen_in(plain)?, 0, 0, 390, 844, [390, 844], 2 * TURNED, WALL)
+
+        // Four shapes in cells for the widest and the highest, which has 844 x 872 pixels here.
+        let sheet = "${g.dir}/sheet.png"
+        let first = report(root, joined(replay, ["--at", "5,15,25,35", "--sheet", sheet.clone()]))?
+        let page = seen_in(sheet)?
+        let cell: [u64; 2] = [772, 798]
+        let top = page.height - 2 * (798 + 56)
+        let sizes: [[u64; 2]; 4] = [[373, 798], [772, 772], [772, 357], [369, 798]]
+        for i in 0..4u64 {
+            assert stands(page, 8 + i % 2 * 780, top + i / 2 * 854, cell, sizes[i], [TURNS[i][1], TURNS[i][2]], 2 * (5 + 10 * i), WALL)
+        }
+
+        // On the way to a tick the stage already has its next size. Here every picture has room for all of its pixels.
+        let near = "${g.dir}/near.png"
+        let between = report(root, joined(replay, ["--at", "10-11", "--between", "2", "--sheet", near.clone()]))?
+        assert list(at(between, "moments")).len() == 4 && text(between, "moments.0.tick") == "9.5"
+        let strip = seen_in(near)?
+        for i in 0..4u64 {
+            let stage: [u64; 2] = if i < 2 { [408, 872] } else { [752, 752] }
+            assert stands(strip, 8 + i % 2 * 760, strip.height - 2 * 928 + i / 2 * 928, [752, 872], stage, stage, 19 + i, WALL)
+        }
+
+        // Another build draws another wall. Its pictures have the same shapes below these.
+        let source = "${g.home}/src/window.blood"
+        edit(source, "0x203040ff", "0x405060ff")?
+        let pair = "${g.dir}/pair.png"
+        let _ = report(root, joined(replay, ["--at", "5,15", "--against", text(first, "build"), "--sheet", pair.clone()]))?
+        let both = seen_in(pair)?
+        for n in 0..2u64 { for i in 0..2u64 {
+            let stage: [u64; 2] = if i == 0 { [408, 872] } else { [752, 752] }
+            assert stands(both, 8 + i * 760, both.height - 2 * 948 + n * 948 + 20, [752, 872], stage, stage, 2 * (5 + 10 * i), if n == 0 { [64, 80, 96] } else { WALL })
+        } }
+        edit(source, "0x405060ff", "0x203040ff")?
+
+        // One whose rules part from these after 30 inputs cannot stand beside them, however alike the first moments are.
+        let brief = "${g.dir}/brief.win"
+        write(brief, turning(TURNS[..1], 20))?
+        edit(source, "w.tick += 1", "w.tick += if w.tick == 30 { 2 } else { 1 }")?
+        let parts = report(root, ["replay", g.home.clone(), brief.clone(), "--count", "1", "--sheet", "${g.dir}/brief.png"])?
+        edit(source, "w.tick += if w.tick == 30 { 2 } else { 1 }", "w.tick += 1")?
+        let apart = "${g.dir}/apart.png"
+        let why = refused(root, joined(replay, ["--at", "5,15", "--against", text(parts, "build"), "--sheet", apart.clone()]))?
+        assert why.contains("Build ${text(parts, "build")} ends this recording differently") && !(std.sys.Fs.exists(apart) ?? true)
+
+        // Lists that are too large together to wait for their sizes are drawn in two parts. These 24 have 77 MB.
+        let many = "${g.dir}/many.png"
+        let _ = report(root, joined(replay, ["--count", "24", "--sheet", many.clone()]))?
+        edit(source, "CROWD: i32 = 0", "CROWD: i32 = 100000")?
+        let crowd = "${g.dir}/crowd.png"
+        let _ = report(root, joined(replay, ["--count", "24", "--sheet", crowd.clone()]))?
+        assert bytes(crowd)? == bytes(many)?
+
+        // A run that ends elsewhere leaves no picture of any size.
+        let wrong = "${g.dir}/wrong.win"
+        write(wrong, sealed(bent(turning(TURNS, TURNED), FINAL)))?
+        for how in ["--frame", "--sheet"] {
+            let none = "${g.dir}/none.png"
+            let _ = refused(root, ["replay", g.home.clone(), wrong.clone(), how.clone(), none.clone()])?
+            assert !(std.sys.Fs.exists(none) ?? true)
+        }
+    }
+}
+
+@timeout(ms: 600000)
+test "stage: parts, videos and long lists of a stage that changes" {
+    provide { std.sys.Host } {
+        let root = home()?
+        let g = window(root)?
+        defer { g.gone() }
+        let tape = "${g.dir}/run.win"
+        // The last turn comes at the end, long after the moments that are shown first.
+        write(tape, turning([TURNS[0], TURNS[1], [900, 390, 844]], 1000))?
+        let replay = ["replay", g.home.clone(), tape.clone()]
+
+        // Without --at it is the end of the run. Counting its paint changes nothing.
+        let file = "${g.dir}/end.png"
+        let told = report(root, joined(replay, ["--frame", file.clone(), "--paint"]))?
+        let end = seen_in(file)?
+        assert [end.width, end.height] == [390, 844] && shows(end, 0, 0, 390, 844, [390, 844], 2000, WALL)
+        assert text(told, "paint.moments") == "23"
+
+        // A crop counts pixels of the recorded stage. This is its lower right corner, which the usual size does not have.
+        let near = "${g.dir}/near.png"
+        let _ = report(root, joined(replay, ["--at", "11", "--crop", "712,722,40,30", "--zoom", "2", "--sheet", near.clone()]))?
+        let part = seen_in(near)?
+        for y in 0..60u64 { for x in 0..80u64 {
+            let inside = x >= 32 && y >= 12
+            assert part.pixels[(part.height - 116 + y) * part.width + 8 + x] == if inside { 0xff00ffff } else { 0xff403020 }
+        } }
+        assert refused(root, joined(replay, ["--at", "9", "--crop", "712,722,40,30", "--sheet", "${g.dir}/no.png"]))?.contains("which has 408 x 872 pixels here")
+
+        // A video keeps the size of the project, with labels around it. This encoder only keeps what it gets.
+        let bin = "${g.dir}/bin"
+        if run("/bin/mkdir", [bin.clone()])?.code != 0 { fail broken("cannot make $bin") }
+        write("$bin/ffmpeg", std.bytes.of_str("#!/bin/sh\nfor last; do :; done\ncat > \"$$last\"\n"))?
+        if run("/bin/chmod", ["755", "$bin/ffmpeg"])?.code != 0 { fail broken("cannot start $bin/ffmpeg") }
+        let film = "${g.dir}/film.mp4"
+        let args = joined(["-c", "PATH=\"$bin:$$PATH\" exec \"$@\"", "sh", "$root/rend"], joined(replay, ["--at", "10-12", "--sheet", film.clone()]))
+        let said = run("/bin/sh", args, root)?
+        if said.code != 0 { fail broken(said.err) }
+        let raw = bytes(film)?
+        assert raw.len() == 3 * 3 * 406 * 900
+        // 752 x 752 becomes 390 x 390 in the middle of 390 x 844. Above it is black, and then the red corner.
+        let picture = 3 * 406 * 900u64
+        for (y, color) in [(8u64, [0u8, 0, 0]), (8 + 226, [0, 0, 0]), (8 + 227, [255, 0, 0])] {
+            let at = picture + 3 * (y * 406 + 8)
+            assert raw[at..at + 3] == color
+        }
+
+        // Too many on the way to their ticks. How many there are is only known once they were played.
+        assert refused(root, joined(replay, ["--at", "1-7", "--between", "4", "--sheet", "${g.dir}/no.png"]))?.contains("these are 28")
+        assert !(std.sys.Fs.exists("${g.dir}/no.png") ?? true)
+
+        // 18 long lists for 9 moments. The sixteenth does not fit, half way to the eighth of them. Close-ups name the build, so only the pictures have to be the same.
+        let source = "${g.home}/src/window.blood"
+        let crop = ["--at", "11-18,950", "--between", "2", "--sheet"]
+        let (few, many) = ("${g.dir}/few.png", "${g.dir}/many.png")
+        let _ = report(root, joined(replay, joined(crop, [few.clone()])))?
+        edit(source, "CROWD: i32 = 0", "CROWD: i32 = 100000")?
+        let whole = report(root, joined(replay, joined(crop, [many.clone()])))?
+        assert count(whole, "moments") == 18 && text(whole, "moments.17.tick") == "950"
+        let (a, b) = (seen_in(few)?, seen_in(many)?)
+        assert a.width == b.width && a.height == b.height
+        for i in 100 * a.width..a.pixels.len() { if a.pixels[i] != b.pixels[i] { fail broken("pixel $i differs") } }
+    }
+}
+
+/// The sides that a PNG names.
+fn sides(file: str) -> [u64; 2] needs { std.sys.Fs } fails { Broken } {
+    let all = bytes(file)?
+    [std.bytes.load_u32_be(all, 16).to_u64(), std.bytes.load_u32_be(all, 20).to_u64()]
+}
+
+@timeout(ms: 600000)
+test "stage: one narrow moment does not make a sheet without an end" {
+    provide { std.sys.Host } {
+        let root = home()?
+        let g = window(root)?
+        defer { g.gone() }
+        edit("${g.home}/export.json", "\"screen\":{\"min\":[300,300],\"max\":[1920,1440]}", "\"screen\":{\"min\":[16,16],\"max\":[4096,4096]}")?
+        let (mixed, small) = ("${g.dir}/mixed.win", "${g.dir}/small.win")
+        write(mixed, turning([[0, 16, 4096], [1, 512, 512]], 24, 24))?
+        write(small, turning([[0, 16, 128]], 24, 24))?
+        // Six columns of 252 x 2016 and five of 192 x 1536, each with two lines below it. Both were 1568 x 33252.
+        for (tape, size) in [(mixed.clone(), [1568u64, 36u64 + 4 * (2016 + 56)]), (small, [1008, 36 + 5 * (1536 + 56)])] {
+            let file = "$tape.png"
+            let _ = report(root, ["replay", g.home.clone(), tape.clone(), "--count", "24", "--sheet", file.clone()])?
+            assert sides(file)? == size
+        }
+        // Close-ups of whole stages have the same cells. The narrow one is still as large as it was in a picture of its own.
+        let near = "${g.dir}/near.png"
+        let _ = report(root, ["replay", g.home.clone(), mixed.clone(), "--at", "1-12", "--between", "2", "--sheet", near.clone()])?
+        assert sides(near)?[0] == 1568 && sides(near)?[1] >= 4 * 2072 && sides(near)?[1] < 4 * 2072 + 100
+        let one = "${g.dir}/one.png"
+        let _ = report(root, ["replay", g.home.clone(), mixed.clone(), "--at", "0", "--frame", one.clone()])?
+        assert sides(one)? == [16, 4096]
+    }
+}

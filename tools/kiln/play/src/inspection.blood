@@ -13,6 +13,12 @@ priv fn held(project: std.json.Value, input: [u32]) -> std.json.Value {
         let batch = std.buf.new<std.json.Value>()
         for i in 3..input.len() { batch.push(std.json.Value.from_u64(input[i].to_u64())) }
         b.push("messages", .List { items: move batch })
+        // What the game heard of its keyboard with this input. Other inputs say nothing, and the keys stay as they were.
+        let at: u64 = 3
+        while kiln.build.keyboard_mask(project) != 0 && at + 2 < input.len() {
+            if input[at].to_u64() == kiln.build.STAGE_KEYBOARD { b.push("keyboard", kiln.base.string_value(kiln.build.keyboard_names(project, input[at + 2]))); break }
+            at += 2 + input[at + 1].to_u64()
+        }
     }
     b.finish()
 }
@@ -117,8 +123,12 @@ priv fn inspect_why(root: str, exe: str, rules: str, q: Query, fields: [kiln.bui
     let change = kiln.base.field(report, "change")
     if kiln.base.has(change, "fork") {
         let found = std.json.object()
-        play_fields(mut found, kiln.base.without(change, ["from", "to", "fork"]))
-        for key in ["from", "to"] { found.push(key, held(q.project, inspect_words(kiln.base.field(change, key))?)) }
+        play_fields(mut found, kiln.base.without(change, ["from", "to", "fork", "keyboard"]))
+        for key in ["from", "to"] {
+            let input = held(q.project, inspect_words(kiln.base.field(change, key))?)
+            if kiln.base.has(change, "keyboard") { input = kiln.base.with_field(input, "keyboard", kiln.base.string_value(kiln.build.keyboard_names(q.project, kiln.base.whole(change, "keyboard").to_u32()))) }
+            found.push(key, input)
+        }
         found.push("fork", kiln.base.without(kiln.base.field(change, "fork"), ["parent", "at"]))
         why.push("change", found.finish())
     } else { why.push("change", change) }

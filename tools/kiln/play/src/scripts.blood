@@ -4,9 +4,13 @@ namespace kiln.play
 
 priv const SCRIPT_FILE: u64 = 2097152 // more than an hour that changes input on every tick
 priv const SCRIPT_TICKS: u64 = 216000 // one hour at 60 ticks per second
-// The kinds of the engine messages, as in engine/src/fingers.blood and engine/src/wheel.blood.
+// The kinds of the engine messages, as in engine/src/fingers.blood, wheel.blood, axes.blood and keyboard.blood.
 
-priv struct ScriptKey { name: str, mask: u64 }
+// `apart` is a key of `keyboard`, whose bits have nothing to do with the others.
+priv struct ScriptKey { name: str, mask: u64, apart: bool = false }
+
+/// The bits of `keys` and, apart from them, those of `keyboard`.
+@derive(Copy, Eq) pub struct ScriptHeld { keys: u64 = 0, keyboard: u64 = 0 }
 
 // What a script needs of a project, read once.
 priv struct ScriptStage {
@@ -19,14 +23,17 @@ priv struct ScriptStage {
     reach: (u64, u64),
     fingers: u64,
     wheel: bool,
+    axes: bool,
+    keyboard: bool,
     // The kind of a typed line and its most bytes, or no bytes without typing.
     typing: u64,
     bytes: u64,
 }
 
 /// The steps in `file` as little-endian words: ticks, keys, x, y, the number of message words and those words.
-/// What happens once stands in a step of one tick, so a longer step with messages becomes two.
-priv fn play_script(project: std.json.Value, file: str) -> Vec<u8> needs { std.sys.Fs } fails { kiln.base.Invalid } {
+/// What happens once stands in a step of one tick, so a longer step with messages becomes two. Without `anew` the steps go on from
+/// some moment of a recording.
+priv fn play_script(project: std.json.Value, file: str, anew: bool = true) -> Vec<u8> needs { std.sys.Fs } fails { kiln.base.Invalid } {
     let info = try { std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(file))? } catch {
         std.sys.IoError { kind, .. } => fail kiln.base.path_failure(kind, "stat", file)
     }
@@ -34,7 +41,7 @@ priv fn play_script(project: std.json.Value, file: str) -> Vec<u8> needs { std.s
         fail kiln.base.Invalid { message: "--inputs needs a JSON file of at most 2 MiB" }
     }
     let text = script_text(kiln.host.read_text(file)?)
-    try { script_steps(script_stage(project), text)? } catch {
+    try { script_steps(script_stage(project), text, anew)? } catch {
         kiln.base.Invalid { message } => fail kiln.base.Invalid { message },
         bad => {
             let at = bad.location(text)
@@ -45,11 +52,11 @@ priv fn play_script(project: std.json.Value, file: str) -> Vec<u8> needs { std.s
 
 pub fn script_stage(project: std.json.Value) -> ScriptStage {
     let names: Vec<ScriptKey> = []
-    for group in ["bindings", "controls"] {
+    for group in ["bindings", "controls", "keyboard"] {
         let masks = kiln.base.field(project, group)
         for name in kiln.base.keys(masks) {
             let mask = kiln.base.field(masks, name).as_u64() ?? 0
-            if mask != 0 { names.push(ScriptKey { name: name.clone(), mask }) }
+            if mask != 0 { names.push(ScriptKey { name: name.clone(), mask, apart: group == "keyboard" }) }
         }
     }
     let width = kiln.base.field(project, "width").as_u64() ?? 0
@@ -65,6 +72,8 @@ pub fn script_stage(project: std.json.Value) -> ScriptStage {
         reach: ((largest.at(0) ?? .Null).as_u64() ?? width, (largest.at(1) ?? .Null).as_u64() ?? height),
         fingers: kiln.base.field(project, "fingers").as_u64() ?? 0,
         wheel: kiln.base.field(project, "wheel").as_bool() ?? false,
+        axes: kiln.base.flag(project, "axes"),
+        keyboard: kiln.build.keyboard_mask(project) != 0,
         typing: kiln.base.field(typing, "kind").as_u64() ?? 0,
         bytes: kiln.base.field(typing, "bytes").as_u64() ?? 0,
     }
@@ -72,7 +81,7 @@ pub fn script_stage(project: std.json.Value) -> ScriptStage {
 
 /// Check the whole file before judging the first step, so a syntax error still wins.
 /// Only one step and its normalized fields need to live alongside the output.
-priv fn script_steps(stage: ScriptStage, text: str) -> Vec<u8> fails { kiln.base.Invalid, std.json.Bad } {
+priv fn script_steps(stage: ScriptStage, text: str, anew: bool = true) -> Vec<u8> fails { kiln.base.Invalid, std.json.Bad } {
     let check = std.json.Cursor.new(text)
     check.skip_value()?
     if !check.at_end() {
@@ -90,6 +99,9 @@ priv fn script_steps(stage: ScriptStage, text: str) -> Vec<u8> fails { kiln.base
     // The place of each finger that is down.
     let down: Vec<Option<u64>> = []
     for _ in 0..stage.fingers { down.push(.None) }
+    // The keyboard and the sticks as the step before left them. Nobody knows that where a practice begins.
+    let told: Option<u64> = if anew { .Some(0) } else { .None }
+    let steered: Option<(u64, u64)> = if anew { .Some((0, 0)) } else { .None }
     let index: u64 = 0
     while steps.next_elem()? is .Some(item) {
         let step = kiln.base.canonical(item.decode<std.json.Value>()?)
@@ -104,7 +116,8 @@ priv fn script_steps(stage: ScriptStage, text: str) -> Vec<u8> fails { kiln.base
             }
         }
         total = total + ticks
-        let mask = script_keys(stage, keys)?
+        let held = script_keys(stage, keys)?
+        let mask = held.keys
         if step.get_view("point") is .Some(given) {
             let place = script_point(stage, given.as_str() ?? "")?
             x = place.0
@@ -114,6 +127,11 @@ priv fn script_steps(stage: ScriptStage, text: str) -> Vec<u8> fails { kiln.base
         let batch: Vec<u64> = []
         if step.get_view("fingers") is .Some(list) { script_fingers(stage, mut down, list, index, mut batch)? }
         if step.get_view("wheel") is .Some(turn) { script_wheel(stage, turn, mut batch)? }
+        if step.get_view("axes") is .Some(given) { script_axes(stage, given, mut steered, mut batch)? }
+        if stage.keyboard && told != .Some(held.keyboard) {
+            for word in [kiln.build.STAGE_KEYBOARD, 1, held.keyboard] { batch.push(word) }
+            told = .Some(held.keyboard)
+        }
         if step.get_view("typed") is .Some(edit) { script_typed(stage, edit, mut batch)? }
         // What happens once belongs to the first tick of the step.
         if batch.len() > 0 {
@@ -134,7 +152,7 @@ priv fn script_words(mut out: std.bytes.Bytes, words: [u64]) {
 
 // Checks the types of a step and returns its keys as text.
 priv fn script_shape(step: std.json.Value, index: u64) -> str fails { kiln.base.Invalid } {
-    let good = script_only(step, ["keys", "point", "ticks", "fingers", "wheel", "typed"])
+    let good = script_only(step, ["keys", "point", "ticks", "fingers", "wheel", "axes", "typed"])
     if step.get_view("point") is .Some(point) { good = good && point.as_str().is_some() }
     let keys: Option<str> = match kiln.base.field(step, "keys") {
         .Str { value } => .Some(value.clone()),
@@ -215,27 +233,32 @@ priv fn script_option(text: str, name: str, max: u64) -> u64 fails { kiln.base.I
     n
 }
 
-pub fn script_keys(stage: ScriptStage, text: str) -> u64 fails { kiln.base.Invalid } {
-    if text == "none" { return 0 }
+pub fn script_keys(stage: ScriptStage, text: str) -> ScriptHeld fails { kiln.base.Invalid } {
+    if text == "none" { return ScriptHeld {} }
     if kiln.base.digits(text) {
         let mask = script_option(text, "keys", stage.keys)?
         if (mask & stage.keys) != mask { fail kiln.base.Invalid { message: "--keys contains an unbound bit" } }
-        return mask
+        return ScriptHeld { keys: mask }
     }
-    let mask: u64 = 0
+    let held = ScriptHeld {}
     for name in text.split("+") {
-        let bits: u64 = 0
-        for key in stage.names { if key.name == name { bits = key.mask } }
-        if bits == 0 {
-            let known: Vec<str> = []
-            for key in stage.names { known.push(key.name.clone()) }
+        // A mask may stand beside names, since bits without a name have no other spelling.
+        if kiln.base.digits(name) { held.keys |= script_keys(stage, name)?.keys; continue }
+        let known = false
+        for key in stage.names {
+            if key.name != name { continue }
+            known = true
+            if key.apart { held.keyboard |= key.mask } else { held.keys |= key.mask }
+        }
+        if !known {
+            let names: Vec<str> = []
+            for key in stage.names { names.push(key.name.clone()) }
             fail kiln.base.Invalid {
-                message: "Unknown key '$name'. Use none, a mask up to ${stage.keys} or ${std.text.join(known, ", ")}"
+                message: "Unknown key '$name'. Use none, a mask up to ${stage.keys} or ${std.text.join(names, ", ")}"
             }
         }
-        mask = mask | bits
     }
-    mask
+    held
 }
 
 pub fn script_point(stage: ScriptStage, text: str) -> (u64, u64) fails { kiln.base.Invalid } {
@@ -311,6 +334,27 @@ priv fn script_wheel(stage: ScriptStage, turn: std.json.Value, mut batch: Vec<u6
     batch.push(2)
     batch.push(x | (y << 12) | (if pinch { 1 << 24 } else { 0 }))
     batch.push(script_half(across) | (script_half(down) << 16))
+}
+
+// Both sticks and both triggers. They stay so until another step says otherwise, and what a step leaves out rests.
+priv fn script_axes(stage: ScriptStage, given: std.json.Value, mut steered: Option<(u64, u64)>, mut batch: Vec<u64>) fails { kiln.base.Invalid } {
+    if !stage.axes { fail kiln.base.Invalid { message: "Add axes to export.json before using axes in --inputs." } }
+    let bad = kiln.base.Invalid { message: "Give axes left and right as [x, y] from -127 to 127 and triggers as [left, right] from 0 to 127. Leave out what rests." }
+    if !script_only(given, ["left", "right", "triggers"]) { fail bad }
+    let words: [u64; 2] = [0; 2]
+    for (name, word, shift, least) in [("left", 0u64, 0u64, -127i64), ("right", 0, 16, -127), ("triggers", 1, 0, 0)] {
+        let .Some(pair) = given.get_view(name) else { continue }
+        if !pair.is_array() || pair.len() != 2 { fail bad }
+        for i in 0..2u64 {
+            let .Some(value) = script_within(pair.at(i) ?? .Null, least, 127) else { fail bad }
+            words[word] |= (script_half(value) & 255) << (shift + 8 * i).to_u32()
+        }
+    }
+    if steered == .Some((words[0], words[1])) { return } // the game hears only of a change
+    steered = .Some((words[0], words[1]))
+    batch.push(kiln.build.STAGE_AXES)
+    batch.push(2)
+    for word in words { batch.push(word) }
 }
 
 // The low 16 bits of a move.

@@ -167,6 +167,14 @@ priv fn player_tail(job: PlayerJob, defines: [str], call: str, owner: str, world
     if player_asks(project, "sounds") || player_asks(project, "vibration") || (job.typed && job.developer != "") {
         out.push(player_export("rend_events", "(r: [$world], mut e: [u32]) -> u32 { ${call}events<$owner>(${if job.typed { "REND_RULES, " } else { "" }}r, mut e) }"))
     }
+    if player_asks(project, "axes") {
+        out.push(player_export("rend_axes_pad", "(left_x: i32, left_y: i32, right_x: i32, right_y: i32, left: i32, right: i32, mut a: [u32]) { rend.play.axes_pad(left_x, left_y, right_x, right_y, left, right, mut a) }"))
+        out.push(player_export("rend_axes_take", "(mut a: [u32]) -> u32 { rend.play.axes_take(mut a) }"))
+        out.push(player_export("rend_axes_heard", "(batch: [u32], mut a: [u32]) { rend.play.axes_heard(batch, mut a) }"))
+    }
+    if player_asks(project, "keyboard") {
+        out.push(player_export("rend_keyboard", "(held: u32, h: [u32], mut k: [u32]) -> u32 { rend.play.keyboard_take(held, h, mut k) }"))
+    }
     if player_asks(project, "music") {
         out.push(player_export("rend_music", "(r: [World]) -> u32 { if r.len() == 1 { World.music(r[0]) } else { 0 } }"))
     }

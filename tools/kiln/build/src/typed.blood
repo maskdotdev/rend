@@ -189,7 +189,7 @@ priv fn typed_rules(project: std.json.Value) -> str {
     let masks: Vec<str> = []
     for key in ["primary", "secondary", "confirm", "left", "right", "up", "down"] { masks.push("$key: ${kiln.base.whole(controls, key)}") }
     let blur = kiln.base.whole(controls, "blur")
-    let quiet = kiln.base.whole(controls, "point") | blur
+    let quiet = kiln.base.whole(controls, "point") | kiln.base.whole(controls, "away") | blur
     std.text.join([
         "width: ${kiln.base.whole(project, "width")}, height: ${kiln.base.whole(project, "height")}",
         "keys: ${kiln.base.whole(project, "keys")}, policies: ${kiln.base.field(project, "policies").len()}",
@@ -206,7 +206,9 @@ priv fn typed_inbox(project: std.json.Value) -> str {
     let inbox: Vec<str> = []
     for key in ["words", "queue"] { inbox.push("$key: ${kiln.base.whole(messages, key)}") }
     inbox.push("continuous: ${kiln.base.flag(messages, "continuous")}")
-    inbox.push("engine: ${kiln.base.whole(messages, "engineWords")}")
+    // What the engine keeps in front of the part of a server counts as room here.
+    let kept = if keyboard_mask(project) == 0 { 0 } else { STAGE_KEYBOARD_KEPT }
+    inbox.push("engine: ${kiln.base.whole(messages, "engineWords") + kept}")
     let small = kiln.base.field(kiln.base.field(project, "screen"), "min")
     let large = kiln.base.field(kiln.base.field(project, "screen"), "max")
     if small.is_array() {

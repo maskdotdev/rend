@@ -23,6 +23,7 @@ priv const USAGE: str = "Usage: ./tools/checks/run NAME [OPTIONS]
                          a store for larger saves of update trials, with writers killed at every write
   screen [--browser] [--portable]
                          one stage on phones and desks, turned and resized
+  layout [--browser]     a button that moves while something is held, and what goes wrong without a name for its place
   messages [--browser] [--portable] [--mac]
                          a server on the page of the game, with every word of it recorded. --mac plays in the Mac player,
                          as it is and without each safeguard
@@ -53,6 +54,12 @@ priv const USAGE: str = "Usage: ./tools/checks/run NAME [OPTIONS]
                          --mac calls that server with the QUIC of a Mac, and --app joins a room from the Mac player
   starter [--browser]    a new game from ./rend new
   tune-refusals          constants that ./rend tune refuses, in JSON and as text
+  axes [--browser] [--portable]
+                         both sticks and triggers of a controller from a browser or SDL to the rules
+  keyboard [--browser] [--portable]
+                         31 keys in a word of their own, and one gesture that everybody records alike
+  hover [--browser] [--portable]
+                         a mouse that leaves the picture, comes back or drags outside, also without each safeguard
   wheel [--browser] [--portable]
                          the mouse wheel from a browser or SDL to the rules"
 
@@ -100,6 +107,7 @@ priv fn chosen(root: str, name: str, options: [str]) -> bool
         "saves" if parts => saves(root, options)?,
         "saves" if options.len() == 4 && options[0] == "--write" => saves_writer(options[1], options[2], options[3])?,
         "screen" if players => screen(root, browser, portable)?,
+        "layout" if known => layout(root, browser)?,
         "messages" if anywhere => messages(root, browser, portable, mac)?,
         "facts" if anywhere => facts(root, browser, portable, mac, false)?,
         "facts" if costs => facts(root, true, false, false, true)?,
@@ -128,6 +136,9 @@ priv fn chosen(root: str, name: str, options: [str]) -> bool
         "rooms" if options.len() == 1 && has(options, "--app") => room_app(root)?,
         "starter" if known => starter(root, browser)?,
         "tune-refusals" if options.is_empty() => tune_refusals(root)?,
+        "axes" if players => axes(root, browser, portable)?,
+        "keyboard" if players => keyboard(root, browser, portable)?,
+        "hover" if players => hover(root, browser, portable)?,
         "wheel" if players => wheel(root, browser, portable)?,
         _ => return false,
     }

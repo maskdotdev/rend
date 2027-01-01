@@ -362,11 +362,22 @@ fn button(s: rend.play.Screen) -> rend.Area {
 
 Use `w.screen` in `describe` too. The `screen` argument of `touch` is still the scene ID. Its `rules.width` and `rules.height` now describe the picture under the finger. For the full screen button implement `pointer_on(rules: rend.play.Rules, screen: u32, x: u32, y: u32) -> u32` if you need both sides. It calls `pointer` by default. A point, including `input.x` and `input.y`, counts from the top left of that stage.
 
+#### Keep clear of the save button
+
+A game that follows the screen and [binds V](pixels.md#use-shift-and-v) needs nothing more than `screen.top`. Its page puts **Save replay** into a row at the top and counts that row as unsafe, so controls placed from `top` stay below the button. The picture still fills the row.
+
+- The row is 37 CSS pixels high, or 32 below a notch. It takes at most a quarter of the height that notches and black bars leave, so in a window lower than about 150 CSS pixels the button can reach below it. Of the last few pixels it takes none, and large stage pixels count for more there. A black bar above the stage counts toward the row.
+- A browser without container units, such as Chrome before 105, has the button but no row.
+- Only the web page has the button. `--screen 390x844`, bots and the native players keep the `top` they had, so never write 37 into a game.
+- The size travels in the message that the game gets anyway. Recordings made before keep their own sizes, and the row comes with the next size after a takeover.
+- The whole width is reserved because the size has one number for each side. Put a title, a score or scenery there, but nothing to press.
+- The flag of `./rend share` shares the row and reaches up to 13 pixels below it. Where the button, the flag and the settings do not fit beside each other, the flag and then the settings stand below. So does the bar of a rematch narrower than 1,000 CSS pixels. In a window too low for both, the button lies over the words of that bar.
+
 The page waits for 150 ms of quiet after a change to the visible window, browser bars, keyboard or safe area. It waits for fingers and mouse buttons to lift and the last tap to reach the game. While waiting to start, it can replace the opening picture. During a pause it holds the recorded size until play continues. Touch buttons sit over the bottom of a stage that fills the screen.
 
 The window of the native Mac player follows the same rules, also in full screen, where the camera of a laptop is a safe area at the top. Its paused preview keeps the size until play continues.
 
-No server, adapter or `messages` setting is needed. The web player, the native Mac player and `--screen` record the first size with input zero. With no size there, play starts at the project’s default. Each later change is recorded with the tick that used it. Replaying on a different screen keeps those sizes and fits the pictures as usual. The SDL player starts live play at the default size with clear edges. `./rend devices GAME --recording FILE` plays such a recording on other devices with every size in it.
+No server, adapter or `messages` setting is needed. The web player, the native Mac player and `--screen` record the first size with input zero. With no size there, play starts at the project’s default. Each later change is recorded with the tick that used it. Replaying on a different screen keeps those sizes and fits the pictures as usual. `./rend replay` with `--frame` or `--sheet` [shows them as they were](pixels.md#see-a-whole-run-at-once). The SDL player starts live play at the default size with clear edges. `./rend devices GAME --recording FILE` plays such a recording on other devices with every size in it.
 
 A bot also gets the default size and clear edges. Choose another size in stage pixels to try both layouts. A saved recording needs no further options.
 
@@ -405,6 +416,34 @@ Touch buttons over the picture and [reader controls](#let-someone-read-the-scree
 
 A key press still starts or resumes play. A touch that makes that press counts too. A tick that keeps waiting forgets new touches. After a pause or loss of focus, the first tick of play cancels fingers the game saw. A finger held through the pause has to lift and land again. A hidden page or paused preview gathers no new gestures.
 
+## Move a button within one screen
+
+A button in a list that scrolls, or on a bar that slides, moves while the screen stays the same. Keep the `id` in `describe` then. A new one would let go of everything the player holds, move the focus of a screen reader and close an open text field. Name the place in `layout` instead. `pointer`, `pointer_on`, `touch` and `pad` have no world to look into, so they get this code as their `screen`.
+
+Work the place out once, from the same three values that `draw` gets, and let both use it. Here `w.bar` is the left edge of a bar, from 0 to 400, with the button for the full screen at its start.
+
+```blood
+fn bar(w: World, before: World, blend: u32) -> i32 { before.bar + (w.bar - before.bar) * blend.to_i32() / 256 }
+```
+
+```blood
+    fn layout(w: Self, before: Self, blend: u32) -> Option<u32> { .Some(bar(w, before, blend).to_u32()) }
+
+    fn pointer(screen: u32, x: u32, y: u32) -> u32 {
+        if x >= screen && x < screen + 24 && y < 24 { rend.pixels.FULLSCREEN } else { 0 }
+    }
+```
+
+- **The code belongs to one picture.** A click counts for the place that the player saw, also between two ticks.
+- **It stands in for the `id` in hits, so it also has to tell the screens apart.** Put the screen into other bits, such as `place | w.menu << 16`. Codes stay below 2,147,483,648, and a picture with a larger one is refused.
+- **Answer for every picture or for none.** `.None` passes the `id` on, which is what a game without `layout` does.
+- **A row above the stage has a place below zero.** Blood stops when that becomes a `u32`, so add a fixed distance and keep the sum at zero or more.
+- **On another screen draw the button where the world has it now.** The world before belongs to the other screen.
+- **In `read` put a control where the tick left it.** The page brings the picture there before such a press counts.
+- **Let `pad` give the same keys for every code of one screen.** A page asks again in each picture while a button of a controller is held.
+
+It changes no world and no recording. [The ferry](../tests/games/ferry/src/ferry.blood) has such a button, and `./tools/checks/run layout --browser` clicks it on its way.
+
 ## Turn the mouse wheel
 
 Add `"wheel": true` to `export.json` for a typed world with any renderer. Give `World` an `i32` field called `scroll`, starting at zero. This moves the [list of 10,000 rows](drawing.md#clip-to-a-box) and stops at either end.
@@ -421,6 +460,89 @@ fn wheel(mut w: Self, turn: rend.play.Wheel) {
 Before `step`, the session calls `wheel` once for all the scrolling since the last tick, then once for any pinching. The player keeps fractions until they add up to a pixel and limits each distance to ±32,767 pixels. A browser line counts as 16 CSS pixels, a page as one stage width or height and an SDL notch as 48 stage pixels.
 
 A wheel never presses a key. Turns while waiting, paused or hidden are forgotten. The web, SDL and native Mac players record turns. In the Mac player a line of a wheel counts as 40 points of its window, as in the browsers of a Mac, and both a pinch on the trackpad and Ctrl make a pinch.
+
+## Know when the mouse has left
+
+A game that shows something under the mouse, or has a key that acts there, needs to know when nothing is there any more. Without this, `input.x` and `input.y` keep the last place in the picture, and a later key acts on it. Give away one bit of `keys` in `export.json`, in any typed world:
+
+```json
+"keys": 7, "controls": { "primary": 1, "point": 2, "away": 4 }
+```
+
+```blood
+fn step(mut w: Self, input: rend.play.Input) {
+    if input.keys & 1 != 0 { w.press(input.x, input.y) }
+    w.hover = if input.keys & 4 == 0 { 1 } else { 0 }
+}
+```
+
+`away` is set in every tick in which nothing points at the picture. It needs `point`, which says that the pointer has moved, and no other control or key in `bindings` may have its bit. The [keys with a word of their own](#bind-more-keys-than-a-mask-holds) have nothing to do with it and may use the same number.
+
+- **It is a state and no event.** There is nothing to remember and nothing to miss. It is set from the start until the mouse is first seen, so 0,0 is no place by itself. It is set in the black bars, outside the window and over anything that the page shows on top of the picture, such as a text field or a button for touch. When such a thing appears under a mouse at rest, some browsers say so only once the mouse moves. In the Mac player it is set over the window's own buttons, and it has not been tried there over a text field.
+- **Coming back clears it and sets `point`**, also on the very same pixel.
+- **Look at a press first.** A click and the way out can share a tick, which then has `primary`, the place of the click and `away`.
+- **A held primary button keeps aiming**, at the nearest edge. `away` is set once the button is up, so a drag that ends outside says so in the tick that lets go. Another held button aims at nothing outside.
+- **A finger points while it drags and never after it lifts.** A tap is a press with `away`, in the same tick or the next. To keep what somebody tapped, store its place. The same goes for a press of a [screen reader](#let-someone-read-the-screen).
+- **It is no press.** It starts no run, goes on with none and takes over no replay. It lets go of no key, and losing the focus does not set it. A mouse can rest over a window that has no focus. A Mac is different. There, only the active window hears the mouse, so `away` is set with the focus gone, until the mouse moves over the window again.
+- **The player may not know where the mouse is** right after somebody took over a replay, tries again from a [checkpoint](#take-over-a-loss-in-a-player) or after the window or the [stage](#follow-the-screen) got another size. Then `away` is set until its next event. On a Mac the same goes for a window that somebody moved by its picture. In a game with `screen`, a click that asks for another run reaches the new one at 0,0.
+
+A recording keeps the bit with the other keys, and rest costs no more with it than without. In a [script](games.md#play-inspect-and-change-one-input) write `{"keys":"away"}`. A script or a bot that never does so has its pointer in the picture all the time. A fork with `--point` and without `--keys` keeps the recorded `away`.
+
+## Steer and aim with a controller
+
+Without this, a controller reaches a game as keys: its buttons through [`pad`](#what-each-function-does) and its left stick as up to two of four directions. Add `"axes": true` to `export.json` for a typed world with any renderer to hear how far both sticks are pushed and both triggers are pulled.
+
+```blood
+fn axes(mut w: Self, a: rend.play.Axes) { w.sticks = a }
+
+fn step(mut w: Self, input: rend.play.Input) {
+    w.x += w.sticks.left_x * 3 / rend.play.AXES_FULL
+    if w.sticks.right_trigger > 60 { w.fire(w.sticks.right_x, w.sticks.right_y) }
+}
+```
+
+Keep the struct in the world, as `sticks: rend.play.Axes = rend.play.Axes {}`. The session calls `axes` before `step` with all six values whenever one of them changes. There is no call while nothing changes, and a new run begins with everything at rest, so it needs no call then either.
+
+- `left_x`, `left_y`, `right_x` and `right_y` go from -127 to 127, positive to the right and down. `left_trigger` and `right_trigger` go from 0 to 127. All six are `i32`.
+- **Nothing is cut off around the middle.** A worn stick at rest can say 10 or more, and a stick pushed into a corner can say more than 127 in total. Choose your own dead zone and curve in the rules, where a recording keeps them.
+- **The keys stay as they are.** The left stick still presses the directions in `controls`, and triggers still press what `pad` gives for buttons 6 and 7. Give no direction to `controls`, or return 0 from `pad`, for whatever the game reads from `axes` alone.
+- **Axes are no press.** Only keys start a waiting run or take over a replay or a demo. The left stick still does both through its directions, and nothing else that is pushed or pulled does so through `axes`. The first tick after a press hears how the sticks are then.
+- **Nobody steers while nobody can.** The sticks rest while another window has the focus, while somebody types into a [text field](#let-someone-type) and once the controller is gone. A run that goes on meanwhile hears so in its next tick. Afterwards it hears of a stick that is still pushed.
+- **Whoever takes over a recording** or tries again from a [checkpoint](#take-over-a-loss-in-a-player) starts with the world as it was. The next live tick says how their own sticks are, or that they rest. A policy that goes on with a recording, in a fork or in `./rend inspect --why`, and a script of [`--practice`](#practice-a-moment) leave them at rest too.
+- With several controllers the stick that is pushed furthest counts, and the trigger that is pulled furthest.
+
+The web player hears of controllers with the browser's standard layout, and the native Mac player of those that macOS gives a full layout. The SDL player uses the first one that SDL knows. Some controllers have triggers that are only on or off. A bot returns only keys, so a demo, `./rend playtest` and the samples of `./rend check` leave the sticks at rest. Give a [script](games.md#play-inspect-and-change-one-input) `axes` to test them, and let a bot reach the same moves through keys if it has to play well.
+
+A recording takes 24 bytes for each tick in which something changed, at most 4.94 MiB an hour. A stick that trembles between two steps changes nothing.
+
+## Bind more keys than a mask holds
+
+Pointer, touch, controller, reader and keyboard share the 31 bits of `keys`. A game with many keys runs out of them. Give the keys of the keyboard a word of their own in `export.json`, for a typed world with any renderer:
+
+```json
+"keys": 15, "bindings": { "Space": 1 }, "controls": { "primary": 1, "secondary": 2, "point": 8 },
+"keyboard": { "KeyQ": 1, "KeyW": 2, "Digit1": 4, "ShiftLeft": 8, "ShiftRight": 8 }
+```
+
+```blood
+fn keyboard(mut w: Self, keys: u32) { w.held = keys }
+
+fn step(mut w: Self, input: rend.play.Input) {
+    if input.keys & 1 != 0 && w.held & 8 != 0 { w.pick_all(input.x, input.y) }
+}
+```
+
+Keep the word in the world. The session calls `keyboard` before `step` with every key that is down, whenever that changes. A new run begins with none down, so it needs no call then.
+
+- **Each key has one bit**, from 1 to 1,073,741,824, which makes 31 in all. They have nothing to do with the bits of `keys`. Two keys may share one. A key stands in `bindings` or in `keyboard` and never in both, so a game can move them one by one.
+- **Every press is heard.** A key that goes down and up between two ticks is down for one. A held key that is pressed again is up for one tick first. That tick lifts no other key, and a click or a controller's button at the same moment never lifts one here.
+- **These are presses like any other.** They start a waiting run, ask for the next one and take over a replay. Shift [leaves a replay running](pixels.md#use-shift-and-v), and the rest of that section holds here too.
+- **Nothing sticks.** Losing the focus, typing into a [text field](#let-someone-type) or a lost release lets go of the keys. The next tick that counts says so.
+- **Whoever takes over a recording** lets go of what it held. The key that takes over counts as their first press. At a [checkpoint](#take-over-a-loss-in-a-player) the player's own keys count with the first press, and the recorded ones do not.
+
+Scripts and commands name these keys like the others, as in `--keys KeyQ+Space`. A number stands for bits of `keys` alone. A fork with `--keys` changes both words for that one input. The recorded keys come back with the next input. A policy that goes on instead holds none, also where `./rend inspect --why` looks for what lost a run, and a script of [`--practice`](#practice-a-moment) holds only its own.
+
+A bot returns only `keys`, so a demo, `./rend playtest` and the samples of `./rend check` never press this keyboard. Let a bot reach the same moves through `keys` if it has to play well, and test the rest with a [script](games.md#play-inspect-and-change-one-input). The setting does not go together with [larger saves](save-trial.md) yet, like every other message. A recording takes 20 bytes for each tick in which a key changed, at most 4.12 MiB an hour.
 
 ## Hear from a server
 
@@ -1107,6 +1229,8 @@ The offline page carries every piece. All of them count toward `downloadLimit`. 
 
 - **`fingers`** gives the [current touches](#follow-several-fingers) and releases before a tick.
 - **`wheel`** gives the [scroll and pinch distances](#turn-the-mouse-wheel) before a tick.
+- **`axes`** gives the [sticks and triggers of a controller](#steer-and-aim-with-a-controller) before a tick when they change.
+- **`keyboard`** gives the [keys with a word of their own](#bind-more-keys-than-a-mask-holds) before a tick when one of them changes.
 - **`resize`** gives the [stage size and safe area](#follow-the-screen) after reset and on each change.
 - **`agent`** returns the keys a policy holds next. They go through `step` like a player's. It can read the world and write only its 32 `notes`. The host clears them when a run opens, and so a branch starts without the plans of its parent. A replay runs no bot, so a plan stored in the world would make it end differently. The first policy also plays the demo.
 - **`observe`** writes the metrics in the order of `export.json` and returns their number.
@@ -1118,6 +1242,7 @@ The offline page carries every piece. All of them count toward `downloadLimit`. 
 - **`read`** gives the [screen reader](#let-someone-read-the-screen) controls, text and announcements.
 - **`describe`** names the screen. A new `id` releases held keys and stops blending. `clock` moves with every tick of play and drives the shader's time. **While it stands still, a fast display shows only 60 pictures a second**, since a picture between two ticks needs `action` and a clock that grew by one. In a hit-stop, [give it a clock that goes on](drawing.md#swings-bounces-and-drawn-movements).
 - **`touch`**, **`pad`** and **`pointer`** turn a place on the picture or a controller's button into keys. They get the `id` of the screen the player was looking at.
+- **`layout`** gives them [a code for the picture](#move-a-button-within-one-screen) instead, for controls that move while the screen stays the same.
 - **`profile`** returns the word to save for a project with just `save.mac` and `save.web`. The two games keep the best score in its low 20 bits and their setting above it.
 - **`restore`**, **`snapshot`** and **`checkpoint`** support [larger saves](save-trial.md) with `save.words` and `save.schema`. A replay brings its own opening state.
 - **`prepare`** and **`paint`** serve a project with `"renderer": "pixels"` or art of its own. `paint` fills one word per pixel.
@@ -1150,7 +1275,7 @@ The portable player and the native Mac player share [one interface in C](../plat
 
 In the portable player, use the state from `SDL_AppInit` on the player thread. The Mac player has one session, ignores `state` and takes all of these on its main thread. There a call that breaks a rule ends the player with an alert. A recording that is full stops growing and play goes on. With 32 KiB of messages a second that takes about four minutes.
 
-For a host calling Blood directly, let W be `messages.words` and Q be `messages.queue`. Give even a script the full history of `34 + W + Q * (2 + W)` words. Add 8 words for `screen`, `2 + fingers` for a finger list, 6 for `wheel` and `5 + ceil(typing.bytes / 4)` for `typing`. Take W and Q as zero without an adapter queue. For P picture places add `2 + 2 * P` words for the message and P more at the very end for the requests. The first 32 still belong to the bot. For `requests` and `facts` see [below](#compare-facts-with-a-world).
+For a host calling Blood directly, let W be `messages.words` and Q be `messages.queue`. Give even a script the full history of `34 + W + Q * (2 + W)` words. Add 8 words for `screen`, `2 + fingers` for a finger list, 6 for `wheel`, 4 for `axes`, 3 for `keyboard` and `5 + ceil(typing.bytes / 4)` for `typing`. Take W and Q as zero without an adapter queue. For P picture places add `2 + 2 * P` words for the message and P more at the very end for the requests. With `keyboard` the session keeps 2 more behind the messages, before the part of `requests` and `facts`. The first 32 still belong to the bot. For `requests` and `facts` see [below](#compare-facts-with-a-world).
 
 | Word | Contents |
 | --- | --- |
@@ -1188,5 +1313,9 @@ For `rend_route` put the width and height of the last list in the high 16 bits o
 For `fingers`, send `[2, count, ...points]` once on each change. Each point packs x in bits 0 to 11, y in 12 to 23, id in 24 to 27 and phase in 28 to 29 (0 landed, 1 down, 2 left, 3 canceled). Leave the top two bits clear. Include every previously down id exactly once and land any new id. A release frees its number for the next tick. Two fingers moving every tick cost 24 bytes a tick in the tail, about 4.94 MiB an hour.
 
 For `wheel`, send `[5, 2, place, distance]` for one turn or `[5, 4, place, distance, place, distance]` for a scroll followed by a pinch. Pack x in bits 0 to 11, y in 12 to 23 and pinch in bit 24. Leave higher bits clear. Pack across in the low 16 bits and down in the high 16, both signed, from -32767 to 32767. At least one must be nonzero.
+
+For `axes`, send `[8, 2, sticks, triggers]` when something changed. Pack left x, left y, right x and right y as signed bytes from -127 to 127, low byte first, then the left and right trigger from 0 to 127 in the low two bytes of the next word. Leave the rest clear. A host gets this message from the game itself: [axes.blood](../engine/src/axes.blood) says when to call `rend_axes_pad`, `rend_axes_take` and `rend_axes_heard`, which only such a game exports.
+
+For `keyboard`, send `[9, 1, keys]` when a key changed, with the bits of the setting alone. A host gets this message from the game itself through `rend_keyboard`, which only such a game exports. [keyboard.blood](../engine/src/keyboard.blood) says what to keep for it. `rend_cancel` with the same words forgets the presses that no tick has heard.
 
 With no messages the file stays unchanged. Otherwise bit 31 of the tick count marks a tail after the usual input runs. Each entry holds a zero-based tick, the batch length in words and the packed batch. List only occupied ticks, once each in increasing order. The last word counts all words of the tail except itself, at most 2,097,152 (8 MiB). All words are little endian. The file checksum covers the tail too. The final world hash still checks the result of playing it.

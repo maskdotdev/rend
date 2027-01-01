@@ -36,6 +36,11 @@ export function followScreen(project, app, canvas, surface, listen, route) {
     const ratio = devicePixelRatio || 1
     const a = Math.round(w * ratio), b = Math.round(h * ratio)
     const [left, top, wide, high] = fit(a, b, x, y)
+    // The safe area can depend on the height of the app.
+    app.style.width = w + "px"
+    app.style.height = h + "px"
+    app.style.left = (view?.offsetLeft || 0) + "px"
+    app.style.top = (view?.offsetTop || 0) + "px"
     const css = getComputedStyle(safe)
     const inset = (edge, bar, length, units) => Math.max(0, Math.ceil((parseFloat(edge) * ratio - bar) * units / length))
     next[0] = kind
@@ -46,10 +51,6 @@ export function followScreen(project, app, canvas, surface, listen, route) {
     next[5] = inset(css.right, a - left - wide, wide, x)
     next[6] = inset(css.bottom, b - top - high, high, y)
     next[7] = inset(css.left, left, wide, x)
-    app.style.width = w + "px"
-    app.style.height = h + "px"
-    app.style.left = (view?.offsetLeft || 0) + "px"
-    app.style.top = (view?.offsetTop || 0) + "px"
     ready = false
     settled = true
   }

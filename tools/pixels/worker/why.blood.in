@@ -8,12 +8,15 @@ const WHY_KEEP: u64 = 67108864 // bytes of worlds to keep while searching
 const WHY_AHEAD: u32 = 14400 // ticks that a fork plays after its new input
 const WHY_WORDS: u64 = WORLD / 4
 const WHY_PLACES: u64 = WHY_WORDS + rend.play.OUTPUT // where the places start in a snapshot
-const WHY_SPAN: u64 = WHY_PLACES + PLACES
+// With a keyboard the two words that say how its keys are come too, and all that stands behind them.
+const WHY_REST: u64 = if KEYBOARD == 0 { PLACES } else { HISTORY + 1 - KEYBOARD }
+const WHY_SPAN: u64 = WHY_PLACES + WHY_REST
 
 struct Search {
     run: RendRun, policy: u32, stop: u64,
     every: u64, kept: Vec<u32>, // a snapshot of every so many moments, one after the other
     from: Vec<u32>, // the moment before a changed input
+    sticks: Option<(u32, u32)> = .None, // what the world knows of them where the policy goes on
     seen: Vec<Vec<u32>> = [], known: u64 = 0, // worlds that one moment has led to. Later moments reuse the memory
     tries: u32 = 0, ticks: u64 = 0, late: bool = false,
 }
@@ -28,7 +31,7 @@ struct Latest { won: Option<Won>, skipped: u32, failed: u32 }
 fn why_save(run: RendRun, mut to: [u32]) {
     let _ = std.slice.copy_from(mut to[..WHY_WORDS], run.world)
     let _ = std.slice.copy_from(mut to[WHY_WORDS..WHY_PLACES], run.output)
-    let _ = std.slice.copy_from(mut to[WHY_PLACES..], run.notes.view_of()[HISTORY - PLACES..])
+    let _ = std.slice.copy_from(mut to[WHY_PLACES..], run.notes.view_of()[HISTORY - WHY_REST..])
 }
 
 // The bot's notes belong to the world that was here, so they start empty as in a fork.
@@ -36,7 +39,7 @@ fn why_load(mut run: RendRun, from: [u32]) {
     let _ = std.slice.copy_from(mut run.world, from[..WHY_WORDS])
     let _ = std.slice.copy_from(mut run.output, from[WHY_WORDS..WHY_PLACES])
     for note in mut run.notes { note = 0 }
-    let _ = std.slice.copy_from(mut run.notes[HISTORY - PLACES..], from[WHY_PLACES..])
+    let _ = std.slice.copy_from(mut run.notes[HISTORY - WHY_REST..], from[WHY_PLACES..])
 }
 
 /// Returns to the moment before input `at`.
@@ -44,17 +47,20 @@ fn Search.go(mut s: Search, t: kiln.base.Recording, at: u32) needs { Session } f
     let nearest = at.to_u64() / s.every
     why_load(mut s.run, s.kept.view_of()[nearest * WHY_SPAN..(nearest + 1) * WHY_SPAN])
     for tick in (nearest * s.every).to_u32()..at { replay_step(mut s.run, t, t.input(tick))? }
+    s.sticks = sticks_before(t, at)
 }
 
-/// Lets the policy play on from moment `tick`, with the limit of a fork at `at`. Returns the inputs of a win.
+/// Lets the policy play on from moment `tick` without a key of the keyboard or a stick, with the limit of a fork at `at`. Returns the inputs of a win.
 fn Search.wins(mut s: Search, from: u32, at: u32) -> Option<u32>
     needs { std.sys.Clock, Session } fails { Refused } {
     let limit = std.num.min(at + WHY_AHEAD, TICKS)
     let tick = from
+    let first = rests(s.run.notes, s.sticks)
     s.tries += 1
     while tick < limit && outcome(s.run)? == 0 {
         let keys = s.run.read_agent(s.policy)?
-        let _ = deliver(mut s.run.notes, [], true)?
+        let _ = deliver(mut s.run.notes, first, true)?
+        first.clear()
         if !s.run.advance(keys, 0, 0) {
             fail Refused { message: "The game refused input ${tick} with keys ${keys} at 0,0." }
         }
@@ -106,6 +112,7 @@ fn Search.change(mut s: Search, t: kiln.base.Recording, at: u32) -> Option<Won>
     s.known = 0
     replay_step(mut s.run, t, press)?
     let _ = s.fresh()
+    s.sticks = sticks_after(t.data.view_of()[press.start..press.end], s.sticks)
     for keys in why_masks(press.keys) {
         if s.late { return .None }
         why_load(mut s.run, s.from)
@@ -242,6 +249,11 @@ fn explain_loss(t: kiln.base.Recording, policy: u32, seconds: u32) -> str
         }
         why.push(",\"change\":{\"at\":${won.at},\"from\":[${press.keys},${press.x},${press.y}]")
         why.push(",\"to\":[${won.keys},${press.x},${press.y}],\"skipped\":${change.skipped}")
+        if KEYBOARD != 0 {
+            // The change leaves these keys as they were recorded, and whoever repeats it has to hold them.
+            s.go(t, won.at)?
+            why.push(",\"keyboard\":${keyboard_after(t.data.view_of()[press.start..press.end], s.run.notes[KEYBOARD])}")
+        }
         if change_late { why.push(",\"late\":true") }
         why.push(",\"fork\":${fork.trim()}}")
     } else { why.push(",\"change\":{\"at\":null,\"back\":${change.failed},\"skipped\":${change.skipped}}") }

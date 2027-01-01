@@ -1,7 +1,7 @@
 // What the C code of a player takes from its project: names, sizes, keys and the recording format.
 namespace kiln.build
 
-priv const APP_CONTROLS: [(str, str); 9] = [("PRIMARY", "primary"), ("SECONDARY", "secondary"), ("POINT", "point"), ("BLUR", "blur"),
+priv const APP_CONTROLS: [(str, str); 10] = [("PRIMARY", "primary"), ("SECONDARY", "secondary"), ("POINT", "point"), ("AWAY", "away"), ("BLUR", "blur"),
     ("CONFIRM", "confirm"), ("LEFT", "left"), ("RIGHT", "right"), ("UP", "up"), ("DOWN", "down")]
 /// The words before the first run of a recording, in the order of the file.
 priv const APP_RECORDING: str = "TAPE_MAGIC, TAPE_SEED, TAPE_PROFILE, TAPE_LENGTH, TAPE_FINAL_HASH, TAPE_CHECKSUM"
@@ -27,10 +27,20 @@ pub fn app_header(project: std.json.Value) -> str fails { kiln.base.Invalid } {
         for one in [("", "kind"), ("_FIELDS", "fields"), ("_BYTES", "bytes")] { text = "$text#define REND_TYPING${one.0} ${app_number(typing, one.1, 0)}\n" }
     }
     if hands_wanted(project) { text = "$text#define REND_HANDS ${hands_plan(project)}\n" }
+    if kiln.base.truthy(kiln.base.field(project, "axes")) { text = "$text#define REND_AXES 1\n" }
+    if keyboard_mask(project) != 0 { text = "$text#define REND_KEYBOARD {${std.text.join(app_keyboard(project)?, ", ")}}\n" }
     if reels_seconds(project) > 0 { text = "$text#define REND_REELS ${reels_seconds(project)}\n" }
     if !kiln.base.truthy(kiln.base.field(kiln.base.field(project, "messages"), "queue")) { return text }
     for one in app_server(project) { text = "$text#define REND_${one.0} ${one.1}\n" }
     text
+}
+
+/// The keys of `keyboard` by their place on a Mac.
+priv fn app_keyboard(project: std.json.Value) -> Vec<str> fails { kiln.base.Invalid } {
+    let given = kiln.base.field(project, "keyboard")
+    let out: Vec<str> = []
+    for code in kiln.base.keys(given) { out.push("[${core_key_code(code)?}] = ${app_number(given, code, 0)}u") }
+    out
 }
 
 /// What a player with messages has to know about them. Only a world with a rend.Server has more than the first, and only then does

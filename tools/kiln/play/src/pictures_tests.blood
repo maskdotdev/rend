@@ -214,6 +214,129 @@ test "pictures: one is averaged, repeated or kept, and never shifted" {
     assert sheet_fit(columns, 1024, 4, 512, 2) == Vec.filled(3 * 512 * 2, 100u8)
 }
 
+test "pictures: a sheet of any stage has an end, room for labels and no needless paper" {
+    let sides = [16u64, 17, 64, 96, 128, 300, 511, 512, 513, 1440, 4096]
+    for w in sides { for h in sides { for builds in [1u64, 2] { for count in 1..24 / builds + 1 {
+        let cell = sheet_adapted(w, h, count, builds)
+        let rows = (count + cell.columns - 1) / cell.columns * builds
+        assert rows * cell.height <= SHEET_LONGEST && cell.width >= SHEET_NARROW
+        assert SHEET_GAP + cell.columns * (cell.width + SHEET_GAP) <= SHEET_WIDE
+        // Close-ups count their own columns, and never fewer.
+        assert sheet_grid(count, cell.width, cell.height, builds).columns >= std.num.min(cell.columns, count)
+        let (to, high) = sheet_box(w, h, cell)
+        assert high == cell.height && (to == cell.width || cell.width == SHEET_NARROW)
+        // The shape is right to half a pixel.
+        assert 2 * high * w <= 2 * h * to + std.num.max(w, h) && 2 * h * to <= 2 * high * w + std.num.max(w, h)
+    } } } }
+    // By hand: 8 rows of 512 x 4096 were 32,768 pixels, and six columns have 4 rows of 252 x 2016.
+    for (w, h, wide, high, columns) in [(512u64, 4096u64, 252u64, 2016u64, 6u64), (16, 4096, 96, 4096, 12), (16, 128, 192, 1536, 5), (64, 1024, 96, 1024, 5)] {
+        let cell = sheet_adapted(w, h, 24, 1)
+        assert (cell.width, cell.height, cell.columns) == (wide, high, columns)
+    }
+}
+
+test "pictures: every shape keeps its own in a cell" {
+    // A picture of the size that the cells were made for fills one, as if its project had that size.
+    for (w, h) in [(390u64, 844u64), (1280, 300), (752, 752), (1920, 1440), (300, 1440), (408, 872), (844, 390), (180, 320)] { for count in [1u64, 2, 4, 9, 24] {
+        let cell = sheet_adapted(w, h, count, 1)
+        let usual = sheet_cells(w, h, count)
+        assert sheet_box(w, h, cell) == (cell.width, cell.height)
+        assert (usual.width, usual.height, usual.columns) == (cell.width, cell.height, cell.columns)
+    } }
+    let from: Vec<u8> = [((i * 37 + (i >> 9)) & 255).to_u8() for i in 0..4 * 390 * 844u64]
+    let cell = sheet_cells(390, 844, 24)
+    assert sheet_inside(from, 390, 844, cell) == sheet_fit(from, 390, 844, cell.width, cell.height)
+    // Others touch two sides of it and have paper beside them.
+    for (w, h, to, high) in [(40u64, 20u64, 100u64, 50u64), (20, 40, 30, 60), (200, 200, 60, 60), (1, 400, 1, 60), (4000, 1, 100, 1)] {
+        let made = sheet_inside(Vec.filled(4 * w * h, 200u8), w, h, SheetGrid { columns: 1, width: 100, height: 60 })
+        let page = Sheet { width: 100, height: 60, data: made }
+        assert pictures_has(page, 200, (100 - to) / 2, (60 - high) / 2, to, high)
+        assert page.data[..3] == SHEET_BACK && page.data[page.data.len() - 3..] == SHEET_BACK
+    }
+}
+
+/// A list that names this stage. It says that it has more quads than it holds, so nothing starts to draw it.
+priv fn pictures_list(width: u32, height: u32, count: u32 = 9) -> Vec<u8> {
+    let list = Vec.filled(160, 0u8)
+    for (word, value) in [(0u64, 5u32), (32, count), (36, width), (37, height)] { std.bytes.store_u32_le_slice(mut list, 4 * word, value) }
+    list
+}
+
+/// The size in a list, or why there is none.
+priv fn pictures_stage(list: [u8]) -> str {
+    try { let size = picture_stage(list)?; "${size.0} x ${size.1}" } catch { kiln.base.Invalid { message } => message.clone() }
+}
+
+/// A desk that waits for lists of a game that fits the screen.
+priv fn pictures_desk() -> ShotDesk fails { kiln.base.Invalid } {
+    let project = std.json.Value.parse(r#"{"width":64,"height":64,"presentation":{"quads":64},"screen":{"max":[90,90]}}"#) ?? .Null
+    assert picture_follows(project) && !picture_follows(kiln.base.with_field(project, "screen", .Null))
+    let easel = easel_new("", project, .None)
+    easel.actual = true
+    ShotDesk { easel: move easel, films: Vec.new_linear<Film>(), close: CloseUp { video: false, between: 1, slow: 1, view: .None }, project, names: [],
+        width: 0, height: 0, cell: .None, actual: true, room: 24, frames: [[]], pictures: [[]] }
+}
+
+priv fn pictures_shot(tick: u64, part: u64, move frame: Vec<u8>) -> Vec<PictureShot> { [PictureShot { tick, part, whole: false, press: .None, frame: move frame }] }
+
+test "pictures: the size in a list is checked before anything is as large" {
+    assert pictures_stage(pictures_list(408, 872)) == "408 x 872" && pictures_stage(pictures_list(4096, 1)) == "4096 x 1"
+    for (w, h) in [(4097u32, 9u32), (9, 4097), (0xffff_ffff, 0xffff_ffff)] {
+        assert pictures_stage(pictures_list(w, h)) == "A stage of $w x $h pixels is too large for a picture. Both sides go up to 4096"
+    }
+    for bad in [pictures_list(0, 9), pictures_list(9, 0), pictures_list(9, 9)[..159].to_vec(), []] { assert pictures_stage(bad) == "Incomplete quad list" }
+    provide { std.sys.Host } {
+        // One picture among others that nobody can draw ends the sheet before the painter starts.
+        let d = pictures_desk()?
+        for i in 0..12u64 { shots_take(mut d, pictures_shot(i, 0, pictures_list(64, 64))) }
+        assert d.trouble == "" && d.waiting.len() == 12
+        shots_take(mut d, pictures_shot(12, 0, pictures_list(4097, 64)))
+        assert d.trouble.starts_with("A stage of 4097 x 64") && d.waiting.is_empty() && d.easel.hosts.is_empty()
+        shots_leave(move d, false)
+        let e = easel_new("", std.json.Value.parse(r#"{"width":64,"height":64,"presentation":{"quads":64}}"#)?, .None)
+        e.actual = true
+        let said = try { let _ = easel_develop(mut e, [pictures_list(4097, 64, 0)])?; "" } catch { kiln.base.Invalid { message } => message.clone() }
+        assert said.starts_with("A stage of 4097 x 64") && e.hosts.is_empty()
+        easel_leave(move e, false)
+    }
+}
+
+test "pictures: large ones are drawn a few at a time, and one of any size alone" {
+    assert shots_part([(3500, 3500), (4096, 4096)]) == 1 && shots_part([(4096, 4096), (4096, 4096)]) == 1
+    assert shots_part([(2000, 2000) for _ in 0..5u64]) == 3 && shots_part([(1280, 960) for _ in 0..24u64]) == 10
+    assert shots_part([(390, 844) for _ in 0..12u64]) == 12 && shots_part([]) == 0
+    provide { std.sys.Host } {
+        // The painter cannot start here. It is asked for the first picture before anybody looks at how the second is wrong.
+        let d = pictures_desk()?
+        d.frames = [[], []]
+        d.pictures = [[], []]
+        let row = pictures_shot(1, 0, pictures_list(4096, 4096, 0))
+        row.append_move(pictures_shot(1, 0, pictures_list(4096, 4096)))
+        shots_take(mut d, move row)
+        for row in shots_settle(mut d) { for _ in 0..6u64 { shots_take(mut d, row.clone()) } }
+        assert d.trouble != "" && d.trouble != "Incomplete quad list"
+        shots_leave(move d, false)
+    }
+}
+
+test "pictures: lists wait as long as they fit together" {
+    provide { std.sys.Host } {
+        let d = pictures_desk()?
+        let long = pictures_list(20, 40)
+        long.append_move(Vec.filled(10_000_000, 0u8))
+        // Two pictures for each tick. The fifth is half way to a third tick, and the sixth has no room.
+        for i in 0..8u64 { shots_take(mut d, pictures_shot(1 + i / 2, 1 - i % 2, if i < 7 { long.clone() } else { pictures_list(16, 4096) })) }
+        assert d.large && d.trouble == "" && d.count == 8
+        assert [row[0].tick for row in d.waiting] == [1, 1, 2, 2, 3] && (d.width, d.height) == (20, 4096)
+        let rows = shots_settle(mut d)
+        assert rows.len() == 5 && d.count == 0 && d.held == 0
+        // A narrow stage is not enlarged beyond the highest picture and has room for a label.
+        let .Some(cell) = d.cell else { assert false; return }
+        assert cell.width == SHEET_NARROW && cell.height == PAINT_DRAWN
+        shots_leave(move d, false)
+    }
+}
+
 test "pictures: a PNG holds the same pixels" {
     for channels in [3u64, 4] {
         let data: Vec<u8> = [((i * 91 + (i >> 3)) & 255).to_u8() for i in 0..7 * 5 * channels]

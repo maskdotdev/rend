@@ -8,6 +8,12 @@ typedef enum { VM_OPEN, VM_ADVANCE, VM_PREPARE, VM_DRAW, VM_ROUTE, VM_START, VM_
 #ifdef REND_FACTS // a game with messages.facts
                VM_FACTS,
 #endif
+#ifdef REND_AXES // a game with axes
+               VM_AXES_PAD, VM_AXES_TAKE, VM_AXES_HEARD,
+#endif
+#ifdef REND_KEYBOARD // a game with keys in a word of their own
+               VM_KEYBOARD,
+#endif
 #ifdef REND_OPENING
                VM_OPENING,
 #endif

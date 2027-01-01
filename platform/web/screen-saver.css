@@ -1,0 +1,20 @@
+/* The button to save stands in a row at the top of a stage that follows the window. Controls stay below like below a notch,
+   while the picture still fills the row. What needs more room than the row has moves below it: (A - B) * 99 inside of a clamp
+   is all or nothing, also between two whole pixels. */
+#app { --save: max(5px, env(safe-area-inset-top)); --left: max(5px, env(safe-area-inset-left)); --right: max(8px, env(safe-area-inset-right)) }
+#save { position: absolute; top: max(0px, min(var(--save), 100% - 32px)); white-space: nowrap }
+#app #note.small { margin-top: calc(var(--save) + clamp(0px, (500px + 2 * var(--left) - 100%) * 99, 36px)) }
+#app #settings { margin-top: clamp(0px, (210px + var(--left) + var(--right) - 100%) * 99, 36px) }
+/* The row takes at most a quarter of what notches and black bars leave. Only a stage as narrow as it may be has bars above and
+   below. Both edges get rounded up to pixels of the stage, and the bars to those of the screen, so the last part is never taken.
+   A browser without these units has no row. */
+@supports (width: 1cqw) {
+  #app { container-type: size }
+  #safe {
+    --bar: ((100cqh - 100cqw * @MOSTHIGH@ / @LEASTWIDE@) / 2);
+    --above: max(0px, env(safe-area-inset-top), var(--bar));
+    --free: (100cqh - var(--above) - max(0px, env(safe-area-inset-bottom), var(--bar)));
+    top: max(env(safe-area-inset-top), min(var(--save) + 32px, var(--above) + min(var(--free) / 4,
+      var(--free) - 400cqh / @LEASTHIGH@ - 1px * @MOSTHIGH@ / @LEASTWIDE@ - 8px)))
+  }
+}

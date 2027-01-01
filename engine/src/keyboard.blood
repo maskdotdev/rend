@@ -1,0 +1,65 @@
+namespace rend.play
+
+// The keys of a keyboard in a word of their own, for a project with `keyboard`. They are a state, and the game hears of them when it
+// changes. What a pointer, a controller and a reader press stays in `keys`, and no tap there ever lifts a key here.
+//
+// Two words of the history, in front of the part of a server, say how the keys are. A tick that waits for a press takes no message, so
+// what it was offered and what the world knows can differ. Every copy of a session has both, and a host keeps neither.
+//
+// A host keeps KEYBOARD_HOST words. Word 1 has the presses that no tick has seen, as in rend.pacing, whose cancel() forgets them.
+// Before a live tick keyboard_take leaves a message from word 2, whether somebody pressed a key anew in word 0 and the keys in word 4.
+
+pub const KEYBOARD_HOST: u64 = 5
+const KEYBOARD: u32 = 0 // the keys of the project, zero without any
+const KEYBOARD_TOLD: u32 = 9 // the kind of their message
+const KEYBOARD_KEPT: u64 = 2 // what the last tick was offered, then what the world knows
+const KEYBOARD_PRESS: u32 = 0x80000000 // no key has this bit
+
+priv fn keyboard_at(words: u64) -> u64 { words - PLACES - SERVER - KEYBOARD_KEPT }
+
+fn valid_keyboard(data: [u32]) -> bool { data.len() == 1 && (data[0] | KEYBOARD) == KEYBOARD }
+
+fn keyboard_open(mut h: [u32]) {
+    if KEYBOARD == 0 { return }
+    let at = keyboard_at(h.len())
+    h[at] = 0
+    h[at + 1] = 0
+}
+
+/// Whoever goes on from a checkpoint presses anew what the recording held there.
+fn keyboard_practice(mut h: [u32]) { if KEYBOARD != 0 { h[keyboard_at(h.len())] = 0 } }
+
+/// A waiting tick looks at its message without taking it. Says whether somebody pressed a key.
+fn keyboard_press(box: Inbox, mut h: [u32]) -> bool {
+    if KEYBOARD == 0 { return false }
+    let at = NOTES + 2 + box.words.to_u64()
+    let end = at + h[NOTES].to_u64()
+    while at < end {
+        if h[at] == KEYBOARD_TOLD {
+            let kept = keyboard_at(h.len())
+            let fresh = h[at + 2] & ~h[kept]
+            h[kept] = h[at + 2]
+            return fresh != 0
+        }
+        at += 2 + h[at + 1].to_u64()
+    }
+    false
+}
+
+fn keyboard<W: Game>(mut w: W, keys: u32, mut h: [u32]) {
+    let at = keyboard_at(h.len())
+    h[at] = keys
+    h[at + 1] = keys
+    W.keyboard(mut w, keys)
+}
+
+/// `held` are the keys that are down now. Returns the length of the message, or 0 when there is nothing new.
+pub fn keyboard_take(held: u32, h: [u32], mut k: [u32]) -> u32 {
+    let at = keyboard_at(h.len())
+    let keys = rend.pacing.keys(held, h[at], 0, mut k)
+    k[0] = keys & ~h[at]
+    k[2] = KEYBOARD_TOLD
+    k[3] = 1
+    k[4] = keys
+    if keys == h[at] && keys == h[at + 1] { 0 } else { 3 }
+}

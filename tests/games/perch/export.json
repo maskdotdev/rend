@@ -1,0 +1,8 @@
+{
+  "id": "games.test.perch", "title": "Perch", "display": "Perch", "description": "Put a mark where the mouse is, and nowhere once it has left.",
+  "renderer": "quads", "width": 320, "height": 180,
+  "keys": 31, "bindings": { "Space": 1, "KeyX": 8 }, "controls": { "primary": 1, "secondary": 16, "point": 2, "away": 4 },
+  "buttons": {}, "keyboard": { "KeyE": 4 },
+  "metrics": { "marks": "sum", "misses": "sum", "clicks": "sum" },
+  "tape": { "magic": ["PRC1"], "extension": "prc" }
+}

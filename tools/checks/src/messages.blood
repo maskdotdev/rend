@@ -246,7 +246,7 @@ priv struct Watch { name: str, file: str, from: str, to: str, finds: str, steady
 priv const RELAY_GUARDS: [Watch; 17] = [
     Watch { name: "what a tick took waits no longer", file: "pixel_messages.h", from: "pending_words = pending_count = 0;", to: "pending_words = 0;", finds: "play", steady: false },
     Watch { name: "a tick that is not recorded takes nothing", file: "pixels.m", from: "if (live && (flags & RECORD)) messages_taken();", to: "if (live) messages_taken();", finds: "play", steady: false },
-    Watch { name: "a recording hears only itself", file: "pixels.m", from: "if (live) n = messages_take(keys);", to: "n = messages_take(keys);", finds: "play", steady: false },
+    Watch { name: "a recording hears only itself", file: "pixels.m", from: "if (live) n = messages_take(keys & ~REND_AWAY);", to: "n = messages_take(keys & ~REND_AWAY);", finds: "play", steady: false },
     Watch { name: "a recording asks nobody", file: "pixels.m", from: "if (live && (flags & RECORD))", to: "if (flags & RECORD)", finds: "play", steady: false },
     Watch { name: "the end of a recording asks nobody", file: "pixels.m", from: "        // The end of a recording alone must never start asking a server.\n        rend_rest(out, OUTPUTS);", to: "", finds: "play", steady: true },
     Watch { name: "a server hears of a rest", file: "pixel_messages.h", from: "    if (on_rest) on_rest(NULL, now);", to: "", finds: "play", steady: false },

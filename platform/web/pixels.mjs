@@ -14,6 +14,7 @@ const recording = "@TAPE@";
 
 const { title, width: WIDTH, height: HEIGHT, words: WORDS, span: SPAN, history: HISTORY = 0, bindings, controls, audio: sound } = project;
 const { primary, secondary, point: POINT, blur: BLUR, confirm, left, right, up, down: below } = controls;
+const AWAY = @AWAY@ && controls.away;
 const PIXELS = WIDTH * HEIGHT, WALL = project.backdrop ? PIXELS : @VARIANTS@ ? 1 : 0, OUTPUTS = 16;
 const ART_LIMIT = 64 * 1024 * 1024, MAX_VOICES = 16;
 const SAVE_KEY = project.save?.web;
@@ -63,10 +64,16 @@ const server = @SERVER@ ? createServer(project, @ADAPTER@, fail, () => ask("rend
 const messages = @MESSAGES@ ? createMessages(project.messages, @SERVER@ ? server.connect : @ADAPTER@, fail) : null;
 let runAt, historyAt, previousAt, outAt, paceAt, wallAt, pixelsAt, artAt, artWords = 0;
 let session; // the pointer and length of each array a tick works on. A world counts SPAN elements
+let axesAt, axes, axesNews; // the controllers and a message, as engine/src/axes.blood keeps them for a host
+const apart = @KEYBOARD@ && project.keyboard;
+// Of the history only this much is for messages, so that no batch reaches the two words that say how the keys are.
+const BATCH = @KEYBOARD@ && HISTORY - 32 - 2 - (project.messages.server?.part ?? 0) - (project.pictures?.places ?? 0);
+let boardAt, board, boardNews; // the keys in a word of their own, as engine/src/keyboard.blood keeps them for a host
 let reelAt, reelWords; // where the game writes the newest piece of a recording in pieces
 let buffer, run, out, pace, events, picture, shaderHint; // the game's memory and our views of it
 let flags = 0; // those of the last tick, drawing has its own
 let screen = 0; // names what the player is looking at, for hit testing
+let packed = 0; // the same for the last list, which may still wait for its shader
 
 function allocate(words) {
   const at = game.blood_alloc(words * 4, 16) >>> 0;
@@ -83,12 +90,14 @@ function look() {
   if (@PICTURES@) pictures.bind(buffer, historyAt);
   if (@PIECES@) pieces.bind(buffer, deskAt);
   if (@LIBRARY@) library.bind(buffer, libraryAt);
-  if (@MESSAGES@) messages.bind(buffer, historyAt, HISTORY - 32 - (@PICTURES@ ? project.pictures.places : 0));
+  if (@MESSAGES@) messages.bind(buffer, historyAt, @KEYBOARD@ ? BATCH : HISTORY - 32 - (@PICTURES@ ? project.pictures.places : 0));
   if (@SERVER@) server.bind(buffer, historyAt);
   run = new Uint32Array(buffer, runAt, WORDS);
   out = new Uint32Array(buffer, outAt, OUTPUTS);
   if (@VARIANTS@) shaderHint = new Uint32Array(buffer, wallAt, 1);
   pace = new Uint32Array(buffer, paceAt, PACE);
+  if (@AXES@) axes = new Uint32Array(buffer, axesAt, 9), axesNews = axes.subarray(5);
+  if (@KEYBOARD@) board = new Uint32Array(buffer, boardAt, 5), boardNews = board.subarray(2);
   if (@SOUNDS@ || @VIBRATION@) events = new Uint8Array(buffer, paceAt + PACE * 4, HEARD * 4);
   picture = @PACKETS@ ? new Uint32Array(buffer, pixelsAt, @FRAME@) : new ImageData(new Uint8ClampedArray(buffer, pixelsAt, PIXELS * 4), WIDTH, HEIGHT);
 }
@@ -207,6 +216,7 @@ const down = new Set(); // held key codes
 const otherShift = @SHIFT@ && { ShiftLeft: "ShiftRight", ShiftRight: "ShiftLeft" };
 const contacts = new Map(); // fingers on the stick or a button, by pointer id
 let px = 0, py = 0, buttons = 0, pressing = false;
+let away = true; // nothing is known to point at px and py
 let iconPressed = 0, focused = true;
 let padKeys = 0, padLock = PAD_BUTTONS; // locked buttons do nothing until released
 
@@ -217,6 +227,7 @@ function release(leaving = false) {
   if (@BUTTONS@) { screenPad?.clear(true); padded = 0; }
   pressing = false;
   ask("rend_cancel", BLUR, leaving, paceAt, PACE);
+  if (@KEYBOARD@) ask("rend_cancel", 0, 0, boardAt, 5);
   padLock = PAD_BUTTONS;
 }
 
@@ -259,12 +270,20 @@ function heading(x, y, dead) {
 }
 
 function readPads() {
+  if (@AXES@) axes.fill(0, 0, 3);
   if (!project.pad || !focused || ((demo || watch) && !@TYPED@)) return 0;
   let pads, pressed = 0, keys = 0;
   try { pads = navigator.getGamepads?.(); } catch { return 0; }
   if (!pads) return 0;
+  // Whoever types does not steer.
+  const steers = @AXES@ && !(@TYPING@ && document.activeElement?.closest("#fields"));
   for (const pad of pads) {
     if (!pad?.connected || pad.mapping !== "standard") continue;
+    // None of these calls allocates, so no view is lost. WebAssembly takes anything that is no number as 0.
+    if (@AXES@ && steers) {
+      const [a, b, c, d] = pad.axes, { 6: left, 7: right } = pad.buttons, full = 32767;
+      game.rend_axes_pad(a * full, b * full, c * full, d * full, left?.value * full, right?.value * full, axesAt, 9);
+    }
     for (let i = 0; i < 16; i++) if (pad.buttons[i]?.pressed) {
       pressed |= 1 << i;
       if (@VIBRATION@ && !(padLock & (1 << i))) vibration.device(pad);
@@ -285,10 +304,17 @@ function readPads() {
 
 function nextKeys() {
   let held = padKeys | (pressing ? primary : 0);
+  if (@AWAY@ && away && !pressing) held |= AWAY;
   if (@BUTTONS@) held |= padded;
   for (const code of down) held |= bindings[code];
   for (const contact of contacts.values()) held |= contact.keys;
   return ask("rend_keys", held, out[HELD], POINT, paceAt, PACE);
+}
+
+// What is new about the keys in a word of their own, as the length of a message. `held` only comes from a step of the preview.
+function nextBoard(held) {
+  if (held === undefined) for (const code of down) held |= apart[code];
+  return ask("rend_keyboard", held, historyAt, HISTORY, boardAt, 5);
 }
 
 function locate(event) {
@@ -337,13 +363,15 @@ function mouse(event, point) {
   const fresh = event.button < 0 ? 0 : event.buttons & ~buttons;
   buttons = event.buttons;
   if (!(buttons & 1)) pressing = false;
+  if (@AWAY@ && !point.inside) away = true;
   if (!point.inside && !pressing) return;
   if (demo || watch) { if (fresh) takeOver(); return; }
-  if (point.x !== px || point.y !== py) {
+  if (@AWAY@ && away && point.inside || point.x !== px || point.y !== py) {
     px = point.x;
     py = point.y;
     pace[TAPS] |= POINT;
   }
+  if (@AWAY@ && point.inside) away = false;
   if (fresh & 2 || (fresh & 1 && event.ctrlKey)) pace[TAPS] |= secondary; // control-click on a Mac
   else if (fresh & 1) pressing = click(point);
 }
@@ -369,6 +397,7 @@ function touch(event, point) {
     if (@TYPED@ && event.button > 0) return;
     if (demo || watch) { takeOver(); if (!@TYPED@) return; }
     const action = stage.route(TOUCH, x, y), stick = action === STICK;
+    if (@AWAY@ && (!action || @SCREEN@)) away = true; // a finger does not hover
     if (!action) return click(point);
     if (@SCREEN@) { px = x; py = y; }
     const keys = stick ? 0 : action;
@@ -380,12 +409,20 @@ function touch(event, point) {
 
 // A complete tap, released before the next tick. It goes through the ordinary route and pacing.
 function activate(stagePoint) {
-  if (!failure.hidden || (@PREVIEW@ && paused) || (@PLAYTEST@ && held)) return;
+  if (!failure.hidden || (@PREVIEW@ && paused) || (@PLAYTEST@ && held) || (@PRACTICE@ && practice.seeking)) return;
+  if (demo || watch) { takeOver(); if (!@TOUCH@) return; }
   const before = pace[TAPS];
   iconPressed = 0;
+  // The list has the places after the tick, and the picture may be on its way there or wait for its shader.
+  if (@VARIANTS@ || dirty || shownAlpha !== 256) draw(256);
+  const shown = screen;
+  screen = packed;
   if (@TOUCH@) touch({ stagePoint }, stagePoint);
-  else if (demo || watch) return takeOver();
-  else click(stagePoint);
+  else {
+    if (@AWAY@) away = true;
+    click(stagePoint);
+  }
+  screen = shown;
   pressIcon();
   // A second tap on a held key waits one tick for its release. The menu can change in that tick.
   const again = pace[TAPS] & ~before & out[HELD] & ~POINT;
@@ -409,9 +446,11 @@ function accept() {
 function restart(profile, first, resizing = false) {
   if (@FINGERS@) fingers.reset();
   if (@WHEEL@) wheel.reset();
+  if (@AXES@) axes.fill(0, 3, 5);
   if (@SCREEN@) {
     stage.open(watch ? watch.first ?? null : first);
     px = py = 0;
+    if (@AWAY@) away = true;
   } else if (@BOUNDED@) {
     opening = watch ? watch.first : first ?? checkpoints?.opening();
     messages.before(false, opening);
@@ -513,13 +552,17 @@ function step(delay, input, restoring) {
   if (@MESSAGES@ && !watch) {
     messages.before(!demo && !input, input?.[3]);
     if (@PLAYTEST@ && @TYPING@ && form.keys) witness.private(); // before the first touch on them
+    // While somebody practices, the input at the checkpoint brings its messages and the player their own keys.
+    const typed = @KEYBOARD@ && !demo && (@PRACTICE@ || !input || input.length > 4) && nextBoard(input?.[4]);
     if (@BOUNDED@ && !input && !demo && !capture.length && opening) messages.add(opening, opening.length);
     // A run that is over takes nothing, and one that waits goes on only with a new press.
     if (@SERVER@ && !@PRACTICE@ && !demo && !input && !(flags & (WON | LOST)) &&
-        (!(flags & WAIT) || keys & ~(out[HELD] | POINT | BLUR))) server.queue(messages);
+        (!(flags & WAIT) || (@AWAY@ ? keys & ~AWAY : keys) & ~(out[HELD] | POINT | BLUR) || @KEYBOARD@ && board[0])) server.queue(messages);
     if (@SCREEN@ && !input?.[3]) stage.queue(messages);
     if (@FINGERS@ && !demo && !input) fingers.queue(messages);
     if (@WHEEL@ && !demo && !input) wheel.queue(messages);
+    if (@AXES@ && !demo && !input && game.rend_axes_take(axesAt, 9)) messages.add(axesNews, 4);
+    if (@KEYBOARD@ && typed) messages.add(boardNews, typed);
     if (@TYPING@ && !demo && !input && form.queue(messages)) {
       if (@PLAYTEST@) witness.private();
     }
@@ -534,7 +577,8 @@ function step(delay, input, restoring) {
   if (flags & RESTART) {
     if (@TYPED@ && !seeded && !testing) seed = crypto.getRandomValues(new Uint32Array(1))[0];
     restart(saved);
-    if (@TYPED@ && !demo) pace[TAPS] |= keys; // the press that asked for another run also begins it
+    if (@TYPED@ && !demo) pace[TAPS] |= @AWAY@ ? keys & ~(@SCREEN@ ? AWAY | POINT : AWAY) : keys; // the press that asked for another run also begins it
+    if (@KEYBOARD@ && !demo) board[TAPS] |= board[4];
     return;
   }
   // Practice is disposable, so the game never asks to record or save it.
@@ -547,6 +591,9 @@ function step(delay, input, restoring) {
     if (flags & RECORD) fingers.consumed(messages.length, watch || input);
     else fingers.interrupt();
   }
+  if (@AXES@ && flags & RECORD && messages.length) {
+    game.rend_axes_heard(historyAt + 4 * (34 + project.messages.words), messages.length, axesAt, 9);
+  }
   if (@MESSAGES@ && flags & RECORD && !demo && !watch && !input) {
     messages.consumed();
     if (@SERVER@ && !@PRACTICE@) server.consumed();
@@ -558,7 +605,7 @@ function step(delay, input, restoring) {
       if (@SERVER@) server.dispatch();
     }
   }
-  if (@PLAYTEST@ && flags & RECORD && !exhausted) witness.played(out[KEYS] & ~POINT, !!(flags & (WON | LOST)));
+  if (@PLAYTEST@ && flags & RECORD && !exhausted) witness.played(@KEYBOARD@ && board[4] || (@AWAY@ ? out[KEYS] & ~AWAY : out[KEYS]) & ~POINT, !!(flags & (WON | LOST)));
   if (@PRACTICE@ && watch && played < watch.length) return; // skip effects while seeking or verifying
   if (@SAVES@ && flags & SAVE) save();
   if (@BOUNDED@ && checkpoints && flags & SAVE) checkpoints.record(new Uint32Array(buffer, historyAt, HISTORY));
@@ -612,8 +659,14 @@ function judge(gap) {
 }
 
 function packFrame(alpha) {
+  // A list names its layout where a tick names the screen, which the reader and the form compare. Keep them apart.
+  const scene = (@READER@ || @TYPING@) && out[ROUTE];
   call("rend_draw", runAt, SPAN, historyAt, HISTORY, previousAt, SPAN, artAt, artWords, wallAt, WALL,
     @DETAIL@ ? alpha | detail | calm : alpha, pixelsAt, @QUADS@ ? 1 : @FRAME@, outAt, OUTPUTS);
+  if (@READER@ || @TYPING@) {
+    packed = out[ROUTE];
+    out[ROUTE] = scene;
+  }
   if (@PIECES@) pieces.settle(pixelsAt, @FRAME@);
   if (@LIBRARY@) library.settle(pixelsAt, @FRAME@, surface.width, surface.height);
   if (@PACE@) stopwatch.mark("draw");
@@ -633,7 +686,7 @@ function showFrame(alpha) {
     return;
   }
   loadedWall = (out[FLAGS] & BACKGROUND) !== 0;
-  screen = out[ROUTE];
+  screen = @READER@ || @TYPING@ ? packed : out[ROUTE];
   if (@SCREEN@) stage.show(picture);
   if (@TYPING@ && !watch && !demo) form.show();
   if (@QUADS@) { if (!@VARIANTS@) drew = presenter.draw(picture); }
@@ -741,12 +794,13 @@ const frame = guard((now) => {
   const opening = @VARIANTS@ && !watch && !demo && !(flags & WAIT) && interval >= SMOOTH_BELOW && pictures.openingReady();
   const count = @VARIANTS@ && @TYPED@ && !@CONTINUOUS@ && !watch && !demo && !capture.length &&
     (flags & (WAIT | WON | LOST)) === WAIT ?
-    ask("rend_take_waiting", elapsed / 1000, paceAt, PACE) :
+    @KEYBOARD@ && board[TAPS] ? (game.rend_start(paceAt, PACE), 1) : ask("rend_take_waiting", elapsed / 1000, paceAt, PACE) :
     ask("rend_take", elapsed / 1000, opening, paceAt, PACE);
-  if (@SCREEN@ && count && !pace[TAPS] && !deferred && !(@FINGERS@ && fingers.busy) &&
+  if (@SCREEN@ && count && !pace[TAPS] && !(@KEYBOARD@ && board[TAPS]) && !deferred && !(@FINGERS@ && fingers.busy) &&
       !(@WHEEL@ && wheel.busy) && stage.resize(!watch && (!(flags & WAIT) || !capture.length))) {
     if (!capture.length) restart(saved, undefined, true);
     px = py = 0;
+    if (@AWAY@) away = true;
     dirty = true;
   }
   for (let i = 0; i < count; i++) {
@@ -782,6 +836,7 @@ function remember() {
   const kept = { at: played, run: run.slice(), previous: new Uint32Array(buffer, previousAt, WORDS).slice(),
     history: new Uint32Array(buffer, historyAt, HISTORY).slice(), output: out.slice() };
   if (@SCREEN@) kept.stage = stage.first();
+  if (@AXES@) kept.axes = axes.slice(3, 5);
   if (@FINGERS@) {
     // The queue lists the recorded fingers that are still down here, each to be canceled. Keep them as down.
     messages.before(false);
@@ -806,6 +861,7 @@ function recall(kept) {
     history.set(kept.contacts, 34 + project.messages.words);
     fingers.consumed(kept.contacts.length, true);
   }
+  if (@AXES@) axes.set(kept.axes, 3);
   run.set(kept.run);
   new Uint32Array(buffer, previousAt, WORDS).set(kept.previous);
   history.set(kept.history);
@@ -835,16 +891,23 @@ function settle() {
   dirty = true;
 }
 
+// The keys of the keyboard that were recorded with the first input are those of somebody else.
+function withoutBoard(batch) {
+  for (let i = 0; i < batch.length; i += 2 + batch[i + 1]) if (batch[i] === 9) return batch.filter((_, at) => at < i || at > i + 2);
+  return batch;
+}
+
 function retry() {
   const { tape, start } = practice, [, x, y, batch] = tape.at(start.at);
   practice.loss = false;
-  practice.first = batch && [0, 0, 0, batch];
+  practice.first = batch && [0, 0, 0, @KEYBOARD@ ? withoutBoard(batch) : batch];
   recall(start);
   call("rend_practice", historyAt, HISTORY, outAt, OUTPUTS);
   if (@PAD@) out[HELD] = padKeys; // a stick that is still held is no new press
   settle();
   px = x;
   py = y;
+  if (@AWAY@) away = true;
 }
 
 function showLoss() {
@@ -918,7 +981,7 @@ function practiceBar() {
   bar.append(label);
   for (const [code, [key, name]] of Object.entries(practiceKeys)) {
     const button = document.createElement("button");
-    button.textContent = bindings[code] ? name : `${name} ${key}`; // a key that the game uses stays with the game
+    button.textContent = bindings[code] || @KEYBOARD@ && apart[code] ? name : `${name} ${key}`; // a key that the game uses stays with the game
     button.tabIndex = -1;
     button.style.cssText = "min-height:32px;padding:0 9px;border:1px solid #ffedcc55;border-radius:6px;background:#ffedcc18;" +
       "color:inherit;font:inherit;pointer-events:auto;touch-action:manipulation";
@@ -960,7 +1023,7 @@ let mixed; // the recording that a reload cut short
 
 // Only the local preview imports this callback. Playback and single steps enter
 // the same tick as an ordinary recording. Never read or write the player's save.
-function control({ op, input, count, tape, hash, first }) {
+function control({ op, input, count, tape, hash, first, keyboard }) {
   if (persistent || demo || watch || !failure.hidden) throw Error("Start a seeded preview first.");
   if (op === "step" && !paused) throw Error("Pause before stepping.");
   if (op !== "status") {
@@ -991,7 +1054,7 @@ function control({ op, input, count, tape, hash, first }) {
       }
     } else if (op === "step") {
       if (flags & DISPOSABLE) throw Error("Leave practice before stepping a recording.");
-      for (let i = 0; i < count; i++) step(0, input);
+      for (let i = 0; i < count; i++) step(0, @KEYBOARD@ ? [...input, undefined, keyboard] : input);
     }
     if (paused) draw(256);
   }
@@ -1032,6 +1095,16 @@ function install({ game: next, at, size }, paths) {
   const clock = next.blood_alloc((PACE + HEARD) * 4, 16) >>> 0;
   if (!clock) throw Error("could not allocate the clock");
   new Uint32Array(next.memory.buffer, clock, PACE).set(pace);
+  if (@AXES@) {
+    axesAt = next.blood_alloc(axes.byteLength, 16) >>> 0;
+    if (!axesAt) throw Error("Could not allocate the axes.");
+    new Uint32Array(next.memory.buffer, axesAt, axes.length).set(axes);
+  }
+  if (@KEYBOARD@) {
+    boardAt = next.blood_alloc(board.byteLength, 16) >>> 0;
+    if (!boardAt) throw Error("Could not allocate the keyboard.");
+    new Uint32Array(next.memory.buffer, boardAt, board.length).set(board);
+  }
   if (@READER@) {
     const page = next.blood_alloc(reader.size * 4, 16) >>> 0;
     if (!page) throw Error("Could not allocate the screen reader list.");
@@ -1137,6 +1210,9 @@ function attach() {
     if (@FINGERS@) fingers.point(event);
     if (!isTouch(event)) { buttons = 0; pressing = false; }
   });
+  // A finger leaves when it lifts. While the page holds on to a pressed mouse, its browser sends this only after the release.
+  if (@AWAY@) listen(canvas, "pointerleave", (event) => { if (!(@TOUCH@ && isTouch(event))) away = true; });
+  if (@AWAY@) listen(window, "resize", () => { away = true; }); // another pixel lies under a mouse at rest
   listen(canvas, "click", (event) => { // fullscreen needs a completed click on touch screens
     if (iconAt(stage.locate(event)) === iconPressed) pressIcon();
     iconPressed = 0;
@@ -1160,7 +1236,7 @@ function attach() {
   }
   listen(window, "keydown", (event) => {
     if (@PLAYTEST@ && held) return;
-    const { code, repeat } = event, key = bindings[code], idle = demo || watch;
+    const { code, repeat } = event, key = @KEYBOARD@ && apart[code] || bindings[code], idle = demo || watch;
     if (event.ctrlKey || event.metaKey || event.altKey) return;
     if (@READER@ && reader.key(event)) return;
     if (!key && !navigatorKeys.has(code) && !(idle && code === "Escape")) return;
@@ -1183,7 +1259,8 @@ function attach() {
     }
     down.add(code);
     // The second Shift on a bit holds it on. As a new press it would let go of a chord for a tick.
-    pace[TAPS] |= @SHIFT@ && down.has(otherShift[code]) ? key & ~bindings[otherShift[code]] : key;
+    if (@KEYBOARD@ && apart[code]) board[TAPS] |= @SHIFT@ && down.has(otherShift[code]) ? key & ~apart[otherShift[code]] : key;
+    else pace[TAPS] |= @SHIFT@ && down.has(otherShift[code]) ? key & ~bindings[otherShift[code]] : key;
   });
   if (@MUSIC@) listen(window, "pointerup keydown", () => {
     if (!watch && !demo) music.unlock();
@@ -1252,6 +1329,8 @@ async function start() {
   [runAt, historyAt, previousAt, outAt, paceAt, wallAt, pixelsAt] =
     [WORDS, HISTORY, WORDS, OUTPUTS, PACE + HEARD, WALL, @FRAME@].map((words) => allocate(Math.max(words, 1)));
   if (@REELS@) reelAt = allocate(reelWords = game.rend_reel_size());
+  if (@AXES@) axesAt = allocate(9);
+  if (@KEYBOARD@) boardAt = allocate(5);
   const scratch = @VARIANTS@ && allocate(40);
   session = [runAt, SPAN, historyAt, HISTORY, previousAt, SPAN, outAt, OUTPUTS];
   if (@READER@) {
@@ -1310,8 +1389,8 @@ async function start() {
     if (!chosen && matchMedia("(pointer: coarse)").matches) ease(1), eased = 1 << 16;
     settings.toggle("Less motion", matchMedia("(prefers-reduced-motion: reduce)").matches, on => { calm = on ? 1 << 18 : 0; dirty = true; });
   }
-  if (@TYPED@) hints = createHints(@SHIFT@ ? { ...project, // Shift takes over no replay, so the words never name it
-    bindings: Object.fromEntries(Object.entries(bindings).filter(([code]) => !otherShift[code])) } : project);
+  if (@TYPED@) hints = createHints(@SHIFT@ || @KEYBOARD@ ? { ...project, // Shift takes over no replay, so the words never name it
+    bindings: Object.fromEntries(Object.entries(@KEYBOARD@ ? { ...bindings, ...apart } : bindings).filter(([code]) => !@SHIFT@ || !otherShift[code])) } : project);
   if (@BUTTONS@) {
     screenPad = createButtons({ keys: {}, change: guard(press) });
     createPads(project, screenPad);
@@ -1322,6 +1401,8 @@ async function start() {
   if (@PLAYTEST@) witness = createWitness({ length: () => capture.length, encode: () => capture.encode(run),
     practicing: () => !!(flags & DISPOSABLE), hold: guard(hold) });
   pace.fill(0);
+  if (@AXES@) axes.fill(0);
+  if (@KEYBOARD@) board.fill(0);
   if (@TYPED@) run.fill(0); // Blood stops at a bool of 7, even to reset it
   game.rend_start(paceAt, PACE);
   call("rend_prepare", artAt, artWords, wallAt, WALL);

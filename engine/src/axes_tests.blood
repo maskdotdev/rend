@@ -1,0 +1,124 @@
+namespace rend.axes_verification
+
+const FULL: i32 = 32767
+
+priv fn bytes(a: i32, b: i32, c: i32, d: i32) -> u32 {
+    (a & 255).to_u32() | (b & 255).to_u32() << 8 | (c & 255).to_u32() << 16 | (d & 255).to_u32() << 24
+}
+
+// A host that looks at one controller and plays a tick that counts. Returns the words of the message, or nothing.
+priv fn tick(mut a: [u32], pad: [i32; 6]) -> Option<(u32, u32)> {
+    for i in 0..3 { a[i] = 0 }
+    rend.play.axes_pad(pad[0], pad[1], pad[2], pad[3], pad[4], pad[5], mut a)
+    let n = rend.play.axes_take(mut a)
+    if n == 0 { return .None }
+    assert n == 4 && a[5] == 8 && a[6] == 2
+    let batch = [a[5], a[6], a[7], a[8]]
+    rend.play.axes_heard(batch, mut a)
+    .Some((batch[2], batch[3]))
+}
+
+test "axes: both ends, the middle and nothing between two changes" {
+    let a: [u32; 9] = [0; 9]
+    assert tick(mut a, [0, 0, 0, 0, 0, 0]) == .None
+    assert tick(mut a, [-FULL, FULL, FULL, -FULL, 0, FULL]) == .Some((bytes(-127, 127, 127, -127), 127 << 8))
+    assert tick(mut a, [-FULL, FULL, FULL, -FULL, 0, FULL]) == .None
+    // SDL has one more step to the left, and a browser may say a little too much.
+    assert tick(mut a, [-32768, 40000, FULL, -FULL, -5, 90000]) == .None
+    assert tick(mut a, [16384, -16384, 258, -258, 8192, 0]) == .Some((bytes(64, -64, 1, -1), 32))
+    assert tick(mut a, [0, 0, 0, 0, 0, 0]) == .Some((0, 0))
+}
+
+test "axes: every step is reached from both sides and stays" {
+    let a: [u32; 9] = [0; 9]
+    for way in [1i32, -1] {
+        for i in 0i32..255 {
+            let step = (i - 127) * way
+            let raw = step * FULL / 127
+            let _ = tick(mut a, [raw, 0, 0, 0, 0, 0])
+            assert a[3] == bytes(step, 0, 0, 0)
+            assert tick(mut a, [raw, 0, 0, 0, 0, 0]) == .None
+        }
+    }
+}
+
+test "axes: a stick that trembles between two steps says nothing" {
+    let a: [u32; 9] = [0; 9]
+    let middle = 10 * FULL / 127 + 129 // halfway from 10 to 11
+    let _ = tick(mut a, [middle, 0, 0, 0, 0, 0])
+    let said: u32 = 0
+    for i in 0..100 { if tick(mut a, [middle + (if i % 2 == 0 { 60 } else { -60 }), 0, 0, 0, 0, 0]).is_some() { said += 1 } }
+    assert said == 0
+    // It still follows a slow push, a step at a time, and never lags by a whole one.
+    for raw in 0i32..FULL / 16 {
+        let _ = tick(mut a, [raw * 16, 0, 0, 0, 0, 0])
+        let off = raw * 16 * 127 - a[3].to_i32() * FULL
+        assert off < FULL && off > -FULL
+    }
+}
+
+test "axes: of several controllers the furthest stick and trigger count" {
+    let a: [u32; 9] = [0; 9]
+    rend.play.axes_pad(300, -200, 0, 0, FULL, 0, mut a)
+    rend.play.axes_pad(-FULL, 0, 0, 20000, 100, 9000, mut a)
+    rend.play.axes_pad(0, 0, 3000, 3000, 0, 0, mut a)
+    assert rend.play.axes_take(mut a) == 4
+    assert a[7] == bytes(-127, 0, 0, 78) && a[8] == 127 | 35 << 8
+}
+
+test "axes: a tick that did not count says it again, and a recording is heard" {
+    let a: [u32; 9] = [0; 9]
+    rend.play.axes_pad(FULL, 0, 0, 0, 0, 0, mut a)
+    for _ in 0..3 { assert rend.play.axes_take(mut a) == 4 }
+    let batch: [u32; 9] = [16, 1, 8, 8, 2, bytes(127, 0, 0, 0), 0, 17, 0]
+    rend.play.axes_heard(batch, mut a)
+    assert rend.play.axes_take(mut a) == 0
+    // Nobody holds the stick of a recording that somebody takes over.
+    rend.play.axes_heard([8, 2, bytes(0, 0, -50, 0), 9], mut a)
+    for i in 0..3 { a[i] = 0 }
+    assert rend.play.axes_take(mut a) == 4 && a[7] == 0 && a[8] == 0
+}
+
+@derive(Copy, Eq) @repr(C)
+struct Stick { ticks: u32 = 0, calls: u32 = 0, at: u32 = 0, seen: rend.play.Axes = rend.play.Axes {} }
+
+impl rend.play.Game for Stick {
+    fn reset(mut w: Self, seed: u32, profile: u32) { w = Stick {} }
+    fn step(mut w: Self, input: rend.play.Input) { w.ticks += 1 }
+    fn axes(mut w: Self, a: rend.play.Axes) { w.calls += 1; w.at = w.ticks; w.seen = a }
+    fn keep(from: Self, mut to: Self) { to = from }
+}
+
+const RULES: rend.play.Rules = rend.play.Rules { width: 320, height: 180, keys: 1 }
+const BOX: rend.play.Inbox = rend.play.Inbox { engine: 8 }
+
+test "axes: the world hears before step, and a wrong message changes nothing" {
+    let r = [Stick {}]
+    let p = [Stick {}]
+    let h: [u32; 42] = [0; 42]
+    let o: [u32; 16] = [0; 16]
+    let give = [8u32, 2, bytes(-127, 127, 1, -1), 127 | 5 << 8]
+    for i in 0..4 { h[34 + i] = give[i] }
+    h[32] = 4
+    assert rend.play.open<Stick>(RULES, 1, 0, 1, 0, mut r, mut h, mut p, mut o, BOX) == 0 // no recording begins with it
+    h[32] = 0
+    assert rend.play.open<Stick>(RULES, 1, 0, 1, 0, mut r, mut h, mut p, mut o, BOX) == 1
+    for i in 0..4 { h[34 + i] = give[i] }
+    h[32] = 4
+    // A push is no press, so the run waits and the message with it.
+    assert rend.play.advance<Stick>(RULES, 0, 0, 0, 0, mut r, mut h, mut p, mut o, BOX) == 1
+    assert r[0] == Stick {} && h[32] == 4
+    assert rend.play.advance<Stick>(RULES, 1, 0, 0, 0, mut r, mut h, mut p, mut o, BOX) == 1
+    let seen = rend.play.Axes { left_x: -127, left_y: 127, right_x: 1, right_y: -1, left_trigger: 127, right_trigger: 5 }
+    assert r[0] == Stick { ticks: 1, calls: 1, at: 0, seen } && h[32] == 0
+    let known = r[0]
+    for bad in [[8u32, 2, 128, 0], [8, 2, 0x80000000, 0], [8, 2, 0, 128], [8, 2, 0, 0x8000], [8, 2, 0, 0x10000], [8, 1, 0, 0], [8, 0, 0, 0], [8, 3, 0, 0]] {
+        for i in 0..4 { h[34 + i] = bad[i] }
+        h[32] = std.num.min(2 + bad[1], 4)
+        assert rend.play.advance<Stick>(RULES, 0, 0, 0, 0, mut r, mut h, mut p, mut o, BOX) == 0
+        assert r[0] == known
+    }
+    for i in 0..8 { h[34 + i] = [8u32, 2, 0, 0, 8, 2, 0, 0][i] }
+    h[32] = 8
+    assert rend.play.advance<Stick>(RULES, 0, 0, 0, 0, mut r, mut h, mut p, mut o, BOX) == 0 && r[0] == known
+}

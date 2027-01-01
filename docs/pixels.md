@@ -52,6 +52,8 @@ A sheet is one PNG with a few moments of a recording. Under each stand the input
 
 A sheet holds up to 24. Like `--frame`, it is only written when the whole recording replays to its end. Otherwise both say what a [replay without a picture](worlds.md#find-out-why) says, with the first moment and field that differ if an earlier build still reproduces the run.
 
+In a game that [fits the screen](worlds.md#follow-the-screen), `--frame` is as large as the stage was at that moment, so a run at 408 x 872 gives 408 x 872 pixels. A sheet shows each moment whole and in its own shape, also when the size changes during the run. Its cells suit the widest and the highest stage on it, and a picture with another shape has the color of the sheet beside it. Where a very high stage would make the sheet too long, it gets more columns with smaller pictures. A video keeps one size for all of its pictures. Without `--crop` that is the `width` and `height` of the project, with black around a stage of another shape.
+
 A game that [lets a device choose how much to draw](drawing.md#let-a-device-choose-how-much-to-draw) also takes `--detail high`, `balanced` or `low`, and `--calm`, with either of them.
 
 ## Look closely at a movement
@@ -269,11 +271,13 @@ Give both sides one bit for "either Shift", or a bit each to tell them apart. Th
 - **It stays out of shortcuts.** While Ctrl, Alt or the system key is down, no new key reaches a game that binds Shift or V, in any player. A key that was down before stays down, except behind Command on the Mac.
 - **On the Mac a click with Shift plays.** Without the binding it moves the window. The bars and the [window buttons](#window-buttons) still do.
 
+A typed world that runs out of bits can give its keys [a word of their own](worlds.md#bind-more-keys-than-a-mask-holds). Shift and V behave the same there.
+
 A game that binds V gets another way to save. V itself then only plays, and the paste shortcut of the platform is never a press.
 
 | Player | How to save a recording |
 | --- | --- |
-| Web, also in a replay or a rematch | The button **Save replay** in the upper left corner. It works with the mouse, a finger, or **Tab** and **Enter**. Keep that corner free of anything a player has to press. |
+| Web, also in a replay or a rematch | The button **Save replay** in the upper left corner. It works with the mouse, a finger, or **Tab** and **Enter**. A stage that [follows the screen](worlds.md#keep-clear-of-the-save-button) hears of its place. With a fixed stage, keep that corner free of anything a player has to press. |
 | Mac app | **File → Save Replay…** or **Command-S** |
 | SDL on Windows and Linux | **Ctrl+S**, which the window title names. The message about the saved file lets go of every key. |
 | SDL on the Mac | **Command-S**, also in the title |
