@@ -15,6 +15,20 @@ static void qa_input(uint32_t *k, uint32_t *x, uint32_t *y) { (void)k; (void)x; 
 static void qa_ticked(uint32_t k, uint32_t x, uint32_t y) { (void)k; (void)x; (void)y; calls++; }
 static void qa_frame(IOSurfaceRef surface, uint32_t alpha, double work, double target) { (void)surface; (void)alpha; (void)work; (void)target; }
 
+// A missing safeguard often ends a case with an assertion, a trap or a bad address. The app then says so and ends quietly, without a
+// report of a crash. No case may end with 3.
+static void fell(int number) {
+    char line[] = "The test app ended by signal 00.\n";
+    line[sizeof line - 5] = (char)('0' + number / 10);
+    line[sizeof line - 4] = (char)('0' + number % 10);
+    (void)!write(STDERR_FILENO, line, sizeof line - 1);
+    _exit(3);
+}
+__attribute__((constructor)) static void end_quietly(void) {
+    const int ends[] = { SIGABRT, SIGTRAP, SIGILL, SIGBUS, SIGSEGV };
+    for (size_t i = 0; i < sizeof ends / sizeof *ends; i++) signal(ends[i], fell);
+}
+
 static void tick(void);
 static void reset_game(void);
 static void read_flags(void);
