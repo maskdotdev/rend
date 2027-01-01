@@ -5,6 +5,11 @@
 //                            nobody wants any more. Says how many pictures came and how many times the decoder began anew.
 //                            With a limit for their memory, the strips of the one that stops are still waiting for the card.
 #include <wasm_export.h>
+#include "cartridge.h"
+#ifdef SESSION_RESIDENCY
+#define REND_BLOCKS
+#define REND_BAKED
+#endif
 
 static bool call(wasm_exec_env_t env, wasm_function_inst_t entry, uint32_t count, uint32_t *args);
 static wasm_module_inst_t begin(wasm_module_t module, uint32_t stack, uint32_t heap, char *error, uint32_t size);

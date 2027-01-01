@@ -3,13 +3,6 @@ namespace kiln.players
 // What a decoder that stopped costs the portable player. tests/native-quads/loader.c has platform/export/pictures.c open the files of
 // an export without a card, and stops the interpreted decoder in a picture that nobody wants any more.
 
-priv const DECODER_BUILD: str = r#"set -eu
-. ./tools/lib/portable.sh
-source=$(rend_wamr_source)
-exec cc -std=gnu11 -O2 -Wall -Wextra -Werror -DREND_SESSION -DREND_STREAM $2 -Iplatform/desktop -Iplatform/export -I "$1" \
-    -I "$source/core/iwasm/include" tests/native-quads/loader.c "$(rend_wamr_library "$source")" \
-    $(pkg-config --cflags --libs sdl3) -lm -lpthread -ldl -o "$1/loader""#
-
 /// Large enough for a coarse picture first, which a limit for their memory needs.
 priv const DECODER_LARGE: [str; 2] = ["tests/games/cove/atlas.png", "tests/games/telegraph/atlas.png"]
 
@@ -20,18 +13,10 @@ priv fn decoder_said(root: str, limited: bool) -> str needs { std.sys.Fs, std.sy
         for name in ["blocks", "bake", "mipFirst"] { pictures = kiln.base.with_field(pictures, name, .Bool { value: true }) }
         project = kiln.base.with_field(project, "pictures", kiln.base.with_field(pictures, "residencyMiB", std.json.Value.from_u64(8)))
     }
-    let here = kiln.deliver.export_here()
-    let target = kiln.deliver.export_with(kiln.deliver.ExportTarget { name: if here.system == "darwin" { "macos" } else { here.system }, arch: here.arch, player: "", key: "" }, "portable")
-    let options = kiln.deliver.ExportOptions {
-        game: "", check: false, targets: [], player: "portable", interpret: true, pace: 0, runs: 0, version: 1, out: "", json: false, verbose: false,
-    }
-    let job = kiln.deliver.ExportJob { root: root.clone(), project: project.clone(), source: project.clone(), called: "", options, release: "", bundle: "" }
     let dir = "$root/.rend/qa/decoder-${std.sys.Process.pid()}-$limited"
-    kiln.host.make_folder(dir)?
     defer { kiln.host.remove(dir) ?? () }
-    let _ = kiln.deliver.portable_bundle(job, target, .None, dir)?
-    let _ = kiln.build.app_run("/bin/sh", ["-c", DECODER_BUILD.clone(), "sh", dir.clone(), if limited { "-DREND_BLOCKS -DREND_BAKED" } else { "" }], root)?
-    kiln.build.app_run("$dir/loader", ["$dir/game/", "${kiln.base.field(kiln.base.field(project, "pictures"), "files").len()}"], root)?.trim().clone()
+    pieces_gl_made(root, dir, project, true, "", "loader")?
+    kiln.build.app_run("$dir/loader", ["$dir/bundle/game/", "${kiln.base.field(kiln.base.field(project, "pictures"), "files").len()}"], root)?.trim().clone()
 }
 
 priv fn decoder_alright(limited: bool, wanted: str) needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } {

@@ -86,4 +86,12 @@ if(REND_BUNDLE) # pieces.c plays the files of an export with the code of its pla
     elseif(WIN32)
         target_link_options(pieces PRIVATE -static)
     endif()
+    if(EXISTS "${REND_BUNDLE}/stream_code.h") # loader.c opens the pictures of a game with an interpreted decoder, without a card.
+        add_executable(loader loader.c)
+        target_include_directories(loader PRIVATE "${desktop}" "${platform}/export" "${REND_BUNDLE}")
+        target_compile_features(loader PRIVATE c_std_11)
+        target_compile_options(loader PRIVATE -Wall -Wextra -Werror)
+        target_compile_definitions(loader PRIVATE REND_SESSION=1 REND_STREAM=1)
+        target_link_libraries(loader PRIVATE rend_wamr SDL3::SDL3-static)
+    endif()
 endif()
