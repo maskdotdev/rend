@@ -4,6 +4,7 @@ namespace kiln.play
 
 priv const SHEET_WIDE: u64 = 1568 // many viewers shrink anything wider
 priv const SHEET_TALL: u64 = 3136
+priv const SHEET_LONGEST: u64 = 9408 // all rows of pictures of a game that fits the screen
 priv const SHEET_CELL: u64 = 512
 priv const SHEET_GAP: u64 = 8
 priv const SHEET_DOT: u64 = 2 // pixels to each side of a dot of a letter
@@ -286,6 +287,21 @@ priv fn sheet_cells(w: u64, h: u64, count: u64, highest: u64 = 0xffff_ffff) -> S
     let columns = std.num.min(square, std.num.max(1, (SHEET_WIDE - SHEET_GAP) / (std.num.min(SHEET_CELL, w * scale) + SHEET_GAP)))
     let width = std.num.min(w * scale, (SHEET_WIDE - SHEET_GAP) / columns - SHEET_GAP)
     SheetGrid { columns, width, height: sheet_side(width, h, w) }
+}
+
+/// The same for a game that fits the screen, whose stage can be very narrow. Nobody chose that shape for a sheet, so more
+/// columns make one shorter that would be too long. Every moment has a picture for each of the `builds`.
+priv fn sheet_adapted(w: u64, h: u64, count: u64, builds: u64) -> SheetGrid {
+    let size = sheet_cells(w, h, count, SHEET_WIDE)
+    // Twelve columns are always enough, because 24 pictures then have two rows of at most PAINT_DRAWN.
+    while (count + size.columns - 1) / size.columns * builds * size.height > SHEET_LONGEST && size.columns < SHEET_MOST / 2 {
+        size.columns += 1
+        size.width = std.num.min(size.width, (SHEET_WIDE - SHEET_GAP) / size.columns - SHEET_GAP)
+        size.height = sheet_side(size.width, h, w)
+    }
+    // A very narrow stage still has room for its label.
+    size.width = std.num.max(size.width, SHEET_NARROW)
+    size
 }
 
 /// A run in a few pictures of the whole stage.

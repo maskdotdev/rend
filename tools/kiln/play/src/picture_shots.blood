@@ -208,10 +208,7 @@ priv fn ShotDesk.measure(mut d: ShotDesk, move row: Vec<PictureShot>) {
 
 /// Once all pictures were measured, this gives them their cells. The lists that waited come back for drawing.
 priv fn shots_settle(mut d: ShotDesk) -> Vec<Vec<PictureShot>> {
-    let cell = sheet_cells(d.width, d.height, d.count, PAINT_DRAWN)
-    // A very narrow stage still has room for its label.
-    cell.width = std.num.max(cell.width, SHEET_NARROW)
-    d.cell = .Some(cell)
+    d.cell = .Some(sheet_adapted(d.width, d.height, d.count, d.frames.len()))
     d.count = 0
     d.held = 0
     std.mem.take(mut d.waiting)

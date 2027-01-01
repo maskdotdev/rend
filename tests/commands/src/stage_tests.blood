@@ -57,11 +57,12 @@ fn window(root: str) -> Window needs { std.sys.Fs, std.sys.Process, std.sys.Cloc
 }
 fn Window.gone(g: Window) needs { std.sys.Process } { forgotten(g.root, g.name, g.home); remove([g.dir.clone()]) }
 
-/// A recording without a key. `turns` are as above, and without any the stage keeps its usual size.
-fn turning(turns: [[u64; 3]], ticks: u64) -> Vec<u8> {
+/// A recording without a key. `turns` are as above, and without any the stage keeps its usual size. The length of a run stands
+/// behind x and y, which take 11 bits each up to 2,048 pixels.
+fn turning(turns: [[u64; 3]], ticks: u64, shift: u32 = 22) -> Vec<u8> {
     let last: [u64; 2] = if turns.is_empty() { [390, 844] } else { [turns[turns.len() - 1][1], turns[turns.len() - 1][2]] }
     let hash = hashed([last[0].to_u32(), last[1].to_u32(), 0, 0, 0, 0, ticks.to_u32()])
-    let all: Vec<u32> = [std.bytes.load_u32_le(std.bytes.of_str("WIN1"), 0), 7, 0, ticks.to_u32(), hash, 0, 0, (ticks.to_u32() - 1) << 22]
+    let all: Vec<u32> = [std.bytes.load_u32_le(std.bytes.of_str("WIN1"), 0), 7, 0, ticks.to_u32(), hash, 0, 0, (ticks.to_u32() - 1) << shift]
     for turn in turns { for word in [turn[0], 8, 1, 6, turn[1], turn[2], 0, 0, 0, 0] { all.push(word.to_u32()) } }
     if !turns.is_empty() { all[3] = all[3] | 0x80000000; all.push((10 * turns.len()).to_u32()) }
     sealed(packed(all))
@@ -250,5 +251,37 @@ test "stage: parts, videos and long lists of a stage that changes" {
         let (a, b) = (seen_in(few)?, seen_in(many)?)
         assert a.width == b.width && a.height == b.height
         for i in 100 * a.width..a.pixels.len() { if a.pixels[i] != b.pixels[i] { fail broken("pixel $i differs") } }
+    }
+}
+
+/// The sides that a PNG names.
+fn sides(file: str) -> [u64; 2] needs { std.sys.Fs } fails { Broken } {
+    let all = bytes(file)?
+    [std.bytes.load_u32_be(all, 16).to_u64(), std.bytes.load_u32_be(all, 20).to_u64()]
+}
+
+@timeout(ms: 600000)
+test "stage: one narrow moment does not make a sheet without an end" {
+    provide { std.sys.Host } {
+        let root = home()?
+        let g = window(root)?
+        defer { g.gone() }
+        edit("${g.home}/export.json", "\"screen\":{\"min\":[300,300],\"max\":[1920,1440]}", "\"screen\":{\"min\":[16,16],\"max\":[4096,4096]}")?
+        let (mixed, small) = ("${g.dir}/mixed.win", "${g.dir}/small.win")
+        write(mixed, turning([[0, 16, 4096], [1, 512, 512]], 24, 24))?
+        write(small, turning([[0, 16, 128]], 24, 24))?
+        // Six columns of 252 x 2016 and five of 192 x 1536, each with two lines below it. Both were 1568 x 33252.
+        for (tape, size) in [(mixed.clone(), [1568u64, 36u64 + 4 * (2016 + 56)]), (small, [1008, 36 + 5 * (1536 + 56)])] {
+            let file = "$tape.png"
+            let _ = report(root, ["replay", g.home.clone(), tape.clone(), "--count", "24", "--sheet", file.clone()])?
+            assert sides(file)? == size
+        }
+        // Close-ups of whole stages have the same cells. The narrow one is still as large as it was in a picture of its own.
+        let near = "${g.dir}/near.png"
+        let _ = report(root, ["replay", g.home.clone(), mixed.clone(), "--at", "1-12", "--between", "2", "--sheet", near.clone()])?
+        assert sides(near)?[0] == 1568 && sides(near)?[1] >= 4 * 2072 && sides(near)?[1] < 4 * 2072 + 100
+        let one = "${g.dir}/one.png"
+        let _ = report(root, ["replay", g.home.clone(), mixed.clone(), "--at", "0", "--frame", one.clone()])?
+        assert sides(one)? == [16, 4096]
     }
 }
