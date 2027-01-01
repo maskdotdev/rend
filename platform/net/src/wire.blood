@@ -10,6 +10,7 @@ namespace sockets
 const TCP: i32 = 6
 const NODELAY: i32 = 1
 const LONGEST_HEAD: u64 = 4096 // bytes of the HTTP part at the beginning
+const GREETS: u64 = 3_000_000_000 // that somebody may take for it who comes through a program in front
 
 linear struct Wire {
     id: u64,
@@ -17,6 +18,10 @@ linear struct Wire {
     client: bool,
     opened: bool = false, // the WebSocket is there
     dead: bool = false,
+    front: str = "", // the header in which a program in front says where the caller is
+    from: u64 = 0, // the network of the caller
+    since: u64 = 0,
+    told: bool = true, // the server knows of this line
     leaving: bool = false, // the other end has said goodbye, and the answer is on its way
     rx: std.bytes.Bytes = std.bytes.Bytes.new(),
     tx: std.bytes.Bytes = std.bytes.Bytes.new(),
@@ -81,7 +86,7 @@ fn Wire.network(w: Wire) -> u64 needs { std.os.Libc } {
     std.bytes.load_u64_le(there.zero, 0)
 }
 
-/// The same number for an address of UDP.
+/// The same number for any other address.
 pub fn network_of(a: std.sys.SocketAddr) -> u64 {
     match a {
         .V4 { ip, .. } => { let o = ip.octets(); std.bytes.load_u32_le(o, 0).to_u64() },
@@ -135,6 +140,18 @@ fn Wire.part(mut w: Wire, said: [u8]) {
     w.frame_of(http.WS_OPCODE_CLOSE, if said.len >= 2 { said[..2] } else { said[..0] })
 }
 
+/// What one header says. `.None` if it is missing or there twice, because then two programs could read it in two ways.
+fn header(head: str, name: str) -> Option<str> {
+    let found: Option<str> = .None
+    for line in head.split("\r\n") {
+        let at = line.find(":") ?? continue
+        if std.text.ascii_lower_str(line[..at].clone()) != name { continue }
+        if found is .Some(_) { return .None }
+        found = .Some(line[at + 1..].trim().clone())
+    }
+    found
+}
+
 /// Reads the HTTP part at the beginning. Returns whether the WebSocket is there.
 fn Wire.upgrade(mut w: Wire) -> bool {
     let text = std.text.from_utf8_lossy(w.rx.view_of())
@@ -143,10 +160,14 @@ fn Wire.upgrade(mut w: Wire) -> bool {
     if w.client {
         if !head.starts_with("HTTP/1.1 101 ") || !head.contains(http.websocket_accept_key(KEY)) { w.dead = true; return false }
     } else {
-        let mark = "Sec-WebSocket-Key: "
-        let from = (head.find(mark) ?? { w.dead = true; return false }) + mark.len()
-        if !head.starts_with("GET ") || from + 24 > head.len() { w.dead = true; return false }
-        w.tx.push_str("HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: ${http.websocket_accept_key(head[from..from + 24])}\r\n\r\n")
+        let key = header(head, "sec-websocket-key") ?? { w.dead = true; return false }
+        if !head.starts_with("GET ") || key.len() != 24 { w.dead = true; return false }
+        if w.front != "" {
+            let said = header(head, w.front) ?? { w.dead = true; return false }
+            let there = std.sys.SocketAddr.parse_ip(said, 0) catch { _ => { w.dead = true; return false } }
+            w.from = network_of(there)
+        }
+        w.tx.push_str("HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: ${http.websocket_accept_key(key)}\r\n\r\n")
     }
     w.rx.consume(end + 4)
     w.opened = true

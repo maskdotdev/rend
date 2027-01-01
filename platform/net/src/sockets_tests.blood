@@ -288,3 +288,66 @@ test "a flood ends in an alarm and not in silence" (seed: u64) {
     for _ in 0..2000 { noise.push(rng.below(256).to_u8()) }
     provide { quic.Native, std.sys.Host, std.os.Libc } { assert (try { if has_quic() { flood(noise)? } else { "" } } catch { Trouble { why } => why }) == "" }
 }
+
+/// Somebody calls through a program in front, which says `head`. Returns what the server made of them.
+fn passed(head: str) -> str needs { quic.Native, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Process, std.sys.Fs, std.os.Libc } fails { Trouble } {
+    let l = Lines.open(home(0), trust()?, 8)?
+    defer l.close()
+    l.behind("X-Rend-From")
+    let fd = std.sys.Net.connect(home(l.port()), .None) catch { e => fail Trouble { why: "${e}" } }
+    defer std.sys.Net.close_quiet(move fd)
+    let news = News {}
+    let half = head.len() / 2
+    for part in [head[..half].clone(), head[half..].clone()] {
+        std.sys.Net.send(fd, std.bytes.of_str(part)) catch { e => fail Trouble { why: "${e}" } }
+        for _ in 0..8 {
+            l.rest(5 * MS)?
+            let got = l.hear()
+            for c in move got.opened { news.opened.push(move c) }
+            for id in got.over { news.over.push(id); l.end(id) }
+            l.flush()?
+        }
+        if part == head[..half] && !news.opened.is_empty() { return "came in before all was said" }
+    }
+    if news.opened.len() == 1 && news.over.is_empty() { return "${news.opened[0].network}" }
+    if news.opened.is_empty() && news.over.len() == 1 { "refused" } else { "${news.opened.len()} came and ${news.over.len()} went" }
+}
+
+test "behind a program in front every caller has the address that it says" {
+    let begins = "GET /line HTTP/1.1\r\nHost: play.example\r\nsec-websocket-key: $KEY\r\n"
+    let four = network_of(std.sys.SocketAddr.parse_ip("203.0.113.7", 0) catch { _ => home(0) })
+    let six = network_of(std.sys.SocketAddr.parse_ip("2001:db8:1:2::9", 0) catch { _ => home(0) })
+    assert four != network_of(home(0)) && six != four
+    let cases: Vec<(str, str)> = [
+        ("${begins}X-Rend-From: 203.0.113.7\r\n\r\n", "$four"), ("x-rend-from:2001:db8:1:2::77\r\n", "$six"),
+        ("$begins\r\n", "refused"), ("${begins}X-Rend-From: somebody\r\n\r\n", "refused"), ("${begins}X-Rend-From: \r\n\r\n", "refused"),
+        // Whoever calls may send the same header, so two of them are one too many.
+        ("${begins}X-Rend-From: 198.51.100.1\r\nx-rend-from: 203.0.113.7\r\n\r\n", "refused"),
+        ("${begins}X-Rend-From: 203.0.113.7\r\nSec-WebSocket-Key: $KEY\r\n\r\n", "refused")
+    ]
+    cases[1].0 = "$begins${cases[1].0}\r\n"
+    provide { quic.Native, std.sys.Host, std.os.Libc } {
+        for (head, wanted) in cases { let got = try { passed(head)? } catch { Trouble { why } => why }; assert got == wanted }
+    }
+}
+
+/// Somebody gets through the program in front and then says nothing.
+fn quiet() -> str needs { quic.Native, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Process, std.sys.Fs, std.os.Libc } fails { Trouble } {
+    let l = Lines.open(home(0), trust()?, 8)?
+    defer l.close()
+    l.behind("X-Rend-From")
+    let fd = std.sys.Net.connect(home(l.port()), .None) catch { e => fail Trouble { why: "${e}" } }
+    defer std.sys.Net.close_quiet(move fd)
+    let began = std.sys.Clock.now()
+    while std.sys.Clock.now() < began + 2 * GREETS {
+        l.rest(50 * MS)?
+        let news = l.hear()
+        if !news.opened.is_empty() { return "somebody came in without a word" }
+        if !news.over.is_empty() { return if std.sys.Clock.now() < began + GREETS { "gone too early" } else { "" } }
+    }
+    "they may stay"
+}
+
+test "whoever says nothing behind a program in front has to go" {
+    provide { quic.Native, std.sys.Host, std.os.Libc } { assert (try { quiet()? } catch { Trouble { why } => why }) == "" }
+}

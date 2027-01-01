@@ -9,7 +9,7 @@ namespace checks
 /// What a safeguard is for, its file and its text, what stands there without it, and the test that has to notice.
 priv struct Guard { name: str, file: str, from: str, to: str, finds: str }
 
-priv const ROOM_GUARDS: [Guard; 166] = [
+priv const ROOM_GUARDS: [Guard; 171] = [
     // Rules and bots alone.
     Guard { name: "a new seed starts at tick zero", file: "rooms/sprint", from: "    m.tick = 0\n", to: "", finds: "a sprint starts over" },
     Guard { name: "the picture belongs to this seat", file: "rooms/sprint", from: "R.view(m.room, i,", to: "R.view(m.room, 0,", finds: "a sprint shows a seat" },
@@ -192,6 +192,11 @@ priv const ROOM_GUARDS: [Guard; 166] = [
     Guard { name: "a frame has the mask of its side", file: "sockets/wire", from: " || frame.masked == w.client", to: "", finds: "whoever sends nonsense is cut off" },
     Guard { name: "a frame is binary", file: "sockets/wire", from: "frame.opcode != http.WS_OPCODE_BINARY || ", to: "", finds: "whoever sends nonsense is cut off" },
     Guard { name: "a message is only so long", file: "sockets/wire", from: "net.LONGEST + 1)", to: "10_000_000)", finds: "whoever sends nonsense is cut off" },
+    Guard { name: "an address in front stands there once", file: "sockets/wire", from: "        if found is .Some(_) { return .None }\n", to: "", finds: "behind a program in front every" },
+    Guard { name: "nobody gets in front without an address", file: "sockets/wire", from: "header(head, w.front) ?? { w.dead = true; return false }", to: "header(head, w.front) ?? \"127.0.0.1\"", finds: "behind a program in front every" },
+    Guard { name: "a caller in front has the address that it says", file: "sockets/wire", from: "            w.from = network_of(there)\n", to: "            let _ = there\n", finds: "behind a program in front every" },
+    Guard { name: "a caller in front is news once they are in", file: "sockets/lines", from: "            if l.wires[i].opened { l.wires[i].told", to: "            if true { l.wires[i].told", finds: "behind a program in front every" },
+    Guard { name: "whoever is silent in front has to go", file: "sockets/lines", from: "std.sys.Clock.now() > l.wires[i].since + GREETS", to: "false", finds: "whoever says nothing behind" },
     Guard { name: "a goodbye gets an answer", file: "sockets/wire", from: "{ w.part(frame.payload.view_of()); break }", to: "{ w.dead = true; break }", finds: "a goodbye is answered" },
     Guard { name: "half a connection waits for the answer", file: "sockets/wire", from: "w.dead = w.dead || over && !w.leaving", to: "w.dead = w.dead || over", finds: "a goodbye is answered" },
     Guard { name: "nothing follows a goodbye", file: "sockets/wire", from: "    if w.leaving { return true }\n", to: "", finds: "a goodbye is answered" },

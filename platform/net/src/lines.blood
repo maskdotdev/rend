@@ -33,6 +33,7 @@ pub linear struct Lines {
     priv shut: bool = false,
     priv polled: bool = false,
     priv door_ready: bool = false,
+    priv front: str = "",
     priv ready_wires: Vec<u64> = []
 }
 
@@ -53,6 +54,11 @@ pub fn Lines.open(here: std.sys.SocketAddr, papers: Papers, most: u64) -> Lines 
     }
     Lines { poller, door: move door, air: move air, wires: Vec.new_linear<Wire>(), most }
 }
+
+/// From now on all WebSockets come through a program in front that ends their encryption, and this header names the address
+/// that each of them has there. Without it, or with two, a caller gets nothing. Nobody but that program may reach the port,
+/// because anybody could write the header. A caller is news only once the WebSocket is there, which has to be soon.
+pub fn Lines.behind(mut l: Lines, header: str) { l.front = std.text.ascii_lower_str(header) }
 
 pub fn Lines.close(move l: Lines) needs { quic.Native, std.sys.Net, std.sys.Poll, std.sys.Clock } {
     let Lines { poller, door, air, wires, .. } = move l
@@ -143,20 +149,18 @@ pub fn Lines.hear(mut l: Lines) -> News needs { quic.Native, std.sys.Net, std.sy
             let .Some(w) = wire_accept(l.door, l.next * 2 + 1) else { break }
             l.next += 1
             std.sys.Poll.register_fd(mut l.poller, w.fd.borrow(), std.sys.Token { raw: w.id }, std.sys.Interest.of(.Readable)) ?? ()
-            news.opened.push(Caller { id: w.id, network: w.network(), whole: true })
+            if l.front == "" { news.opened.push(Caller { id: w.id, network: w.network(), whole: true }) }
+            else { w.front = l.front.clone(); w.told = false; w.since = std.sys.Clock.now() }
             l.wires.push_linear(move w)
         }
     }
-    if !polled {
-        for i in 0..l.wires.len() {
-            l.wires[i].hear(mut news.heard)
-            if l.wires[i].dead { news.over.push(l.wires[i].id) }
+    for i in 0..l.wires.len() {
+        if !polled || l.ready_wires.contains(l.wires[i].id) { l.wires[i].hear(mut news.heard) }
+        if !l.wires[i].told {
+            if l.wires[i].opened { l.wires[i].told = true; news.opened.push(Caller { id: l.wires[i].id, network: l.wires[i].from, whole: true }) }
+            else if std.sys.Clock.now() > l.wires[i].since + GREETS { l.wires[i].dead = true }
         }
-    } else {
-        for i in 0..l.wires.len() {
-            if l.ready_wires.contains(l.wires[i].id) { l.wires[i].hear(mut news.heard) }
-            if l.wires[i].dead { news.over.push(l.wires[i].id) }
-        }
+        if l.wires[i].dead { news.over.push(l.wires[i].id) }
     }
     l.ready_wires.clear()
     if l.air.has_events() {
