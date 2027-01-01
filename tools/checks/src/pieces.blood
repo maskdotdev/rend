@@ -88,8 +88,9 @@ priv fn pieces_staged(root: str, place: str) needs { std.sys.Fs, std.sys.Process
     copied("$root/engine/reels", "$place/reels")?
     try { std.sys.Fs.remove_tree("$place/reader")? } catch { e => fail file_trouble(e) }
     copied("$root/tools/kiln/base", "$place/reader")?
-    copied("$root/tests/kiln", "$place/fixtures")?
-    write("$place/workspace.blood", "Workspace { members: [\"reels\", \"reader\", \"fixtures\"] }\n")?
+    // The helpers of its tests use two more packages.
+    for (from, name) in [("tests/kiln", "fixtures"), ("tools/kiln/host", "host"), ("tools/kiln/wasm", "wasm")] { copied("$root/$from", "$place/$name")? }
+    write("$place/workspace.blood", "Workspace { members: [\"reels\", \"reader\", \"fixtures\", \"host\", \"wasm\"] }\n")?
 }
 
 priv fn piece_without(b: Bench, blood: str, sound: str, job: u64) -> Ran needs { std.sys.Fs, std.sys.Process } fails { Wrong } {
