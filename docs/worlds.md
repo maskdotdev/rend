@@ -780,12 +780,12 @@ fn typed(mut w: Self, field: u32, text: [u8], state: rend.Edit) {
 }
 ```
 
-In `draw`, call `w.line.draw` for the line and then `w.pad.draw` with a font from [`./rend font latin`](drawing.md#text). A game with artwork of its own goes through `w.pad.each` and draws every key itself.
+In `draw`, call `w.line.draw` for the line and then `w.pad.draw` with a font from [`./rend font latin`](drawing.md#text). Its `keypad.Look` has the colors, and `keypad.plate` draws a box with the same round corners for what stands beside the keys. A game with artwork of its own goes through `w.pad.each` and draws every key itself.
 
 - **Keep the line in `fields` while the keys show.** A tap on the line then opens the phone's keyboard, with paste, selection and every language, and `focused` tells you to make room. Somebody with a screen reader or a real keyboard finds the same field. Show a small keyboard at the end of the line, so that people know.
 - **Leave the keys out of `read`.** A control of the reader takes the touches on its place, and then two thumbs are no longer two fingers.
 - Return 0 from `touch`, and let `step` ignore a press inside `plan.holds(x, y)`. For a computer without a touch screen also call `w.pad.mouse(plan, x, y, held)` in `step`, with the key of `primary` for `held`. The key of `point` comes also when a mouse only moves. It leaves out the click that a page makes of every touch.
-- `kind: .Amount` has digits, `00`, delete, a key that finishes and three more that reach you as `.Word(0)` to `.Word(2)`, such as the most or half of it. `keypad.Amount` keeps the number. `kind: .Words` has up to eight phrases. `w.line.say` puts one into the line.
+- `kind: .Amount` has digits, `00`, delete, a key that finishes and three more that reach you as `.Word(0)` to `.Word(2)`, such as the most or half of it. `keypad.Amount` keeps the number. `kind: .Words` has up to eight phrases. `w.line.say` puts one into the line. Send it in the same step for players who want a phrase to go at once.
 - `layout` is `keypad.QWERTY`, `QWERTZ`, `AZERTY`, `SPANISH`, `PORTUGUESE` or three rows of your own.
 - A letter counts when its finger leaves or the next one lands, so quick thumbs never swap letters. A held letter shows its digit and accents, a held delete goes on, two taps lock shift, and a finger that slides along the space bar moves the place of the next letter.
 - A recording holds the touches and types the same again. It contains what somebody wrote, as with text fields.

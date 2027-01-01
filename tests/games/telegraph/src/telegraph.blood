@@ -16,7 +16,8 @@ const MOST: u32 = 99999
 const INK: u32 = 0xeef2f8ff
 const QUIET: u32 = 0x8ba1c5ff
 const GOLD: u32 = 0xe8cf8fff
-const PAPER: u32 = 0x060c1bff
+const PAPER: u32 = 0x0d1426ff
+const FRAME: u32 = 0x8a7446ff
 const LOOK: keypad.Look = keypad.Look {}
 
 /// A message, or an amount where there is no text.
@@ -229,7 +230,7 @@ impl rend.play.Game for World {
     }
 
     fn draw(w: Self, before: Self, blend: u32, mut c: rend.Canvas) {
-        c.solid(rend.area(0, 0, w.stage.width, w.stage.height), 0x0a1122ff)
+        c.solid(rend.area(0, 0, w.stage.width, w.stage.height), LOOK.bed)
         let left = w.choice(0).x
         let wide = w.choice(0).w
         let top = w.stage.top + 24
@@ -238,9 +239,8 @@ impl rend.play.Game for World {
             let _ = c.words(FACE, "Ten messages with each keyboard.", rend.Words { x: left, y: top + 42, size: 16, color: QUIET })
             for i in 0..3i32 {
                 let a = w.choice(i)
-                c.solid(a, if i == 2 { 0x2a3855ff } else { 0xc5a059ff })
-                c.solid(rend.area(a.x + 1, a.y + 1, a.w - 2, a.h - 2), 0x16213cff)
-                c.centered(FACE, w.named(i), a.x + a.w / 2, a.y + 15, 18, if i == 2 { QUIET } else { INK })
+                keypad.plate(mut c, a, 10, if i == 2 { LOOK.side } else { LOOK.key })
+                c.centered(FACE, w.named(i), a.x + a.w / 2, a.y + 18, 18, if i == 2 { QUIET } else { INK })
             }
             for i in 0..2u64 { if w.scores[i].sent != 0 { result(mut c, w.scores[i], i == 0, left, w.choice(3).y + 8 + i.to_i32() * 74, wide) } }
             return
@@ -252,8 +252,8 @@ impl rend.play.Game for World {
         let over = b.y - 14 - FACE.height(text, wide, 24)
         let _ = c.words(FACE, "${w.at + 1} of ${WIRES.len()}", rend.Words { x: left, y: over - 24, size: 14, color: QUIET })
         let _ = c.paragraph(FACE, text, wide, rend.Words { x: left, y: over, size: 24, color: GOLD })
-        c.solid(b, 0xc5a059ff)
-        c.solid(rend.area(b.x + 1, b.y + 1, b.w - 2, b.h - 2), PAPER)
+        keypad.plate(mut c, b, 8, FRAME)
+        keypad.plate(mut c, rend.area(b.x + 1, b.y + 1, b.w - 2, b.h - 2), 7, PAPER)
         let blink = w.open() && w.tick % 64 < 36
         let words = w.line
         if w.priced() { words = keypad.Line {}; if w.price.value != 0 { words.set("${w.price.value}") } }
@@ -263,9 +263,8 @@ impl rend.play.Game for World {
         if !w.priced() {
             for i in 0..3i32 {
                 let a = w.chip(i)
-                c.solid(a, if i == 0 && w.phrases != 0 { 0xc5a059ff } else { 0x2a3855ff })
-                c.solid(rend.area(a.x + 1, a.y + 1, a.w - 2, a.h - 2), 0x16213cff)
-                c.centered(FACE, w.chipped(i), a.x + a.w / 2, a.y + 8, 14, if i == 0 { GOLD } else { INK })
+                keypad.plate(mut c, a, 16, LOOK.side)
+                c.centered(FACE, w.chipped(i), a.x + a.w / 2, a.y + 10, 14, if i == 0 { GOLD } else { LOOK.quiet })
             }
         }
         if w.priced() { w.pad.draw(mut c, w.plan(), FACE, LOOK, SIDES) } else { w.pad.draw(mut c, w.plan(), FACE, LOOK, PHRASES) }
@@ -280,7 +279,7 @@ fn World.chipped(w: World, i: i32) -> str { if i == 0 { if w.phrases != 0 { "Let
 /// How many letters a minute, and the mistakes that were sent.
 fn result(mut c: rend.Canvas, s: Score, keys: bool, x: i32, y: i32, wide: i32) {
     let speed = s.letters.to_u64() * 3600 / std.num.max(s.ticks, 1).to_u64()
-    c.solid(rend.area(x, y, wide, 64), 0x111b33ff)
+    keypad.plate(mut c, rend.area(x, y, wide, 64), 10, LOOK.side)
     let _ = c.words(FACE, if keys { "The game's keys" } else { "Your phone's keyboard" }, rend.Words { x: x + 12, y: y + 9, size: 14, color: QUIET })
     let _ = c.words(FACE, "$speed letters a minute", rend.Words { x: x + 12, y: y + 31, size: 18, color: INK })
     let _ = c.words(FACE, "${s.wrong} wrong", rend.Words { x: x + wide - 12, y: y + 31, size: 18, side: .Right, color: if s.wrong == 0 { INK } else { 0xef8b7fff } })
