@@ -1,4 +1,4 @@
-namespace kiln.deliver
+namespace kiln.measure
 
 // Packs the course of `./rend devices` into small apps for phones, without SDL, Gradle or an Xcode project.
 

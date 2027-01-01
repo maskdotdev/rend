@@ -1,4 +1,4 @@
-namespace kiln.deliver
+namespace kiln.measure
 
 // ./rend proof gathers what .rend and the exports hold about one candidate, prints it for a person or a program and
 // answers for a release gate. `note` adds what somebody saw on a device. Nothing here starts a game or a phone.
@@ -503,7 +503,7 @@ priv fn proof_note(root: str, cwd: str, args: [str]) -> str
         let path = kiln.base.path_resolve(cwd, file)
         tape = kiln.host.read_bytes(path)?
         // The replay runs in another process and another runtime than the one that recorded it.
-        let replay = kiln.base.parse_settings(recording_command(root, cwd, "replay", [asked.words[0].clone(), path])?.0)?
+        let replay = kiln.base.parse_settings(kiln.deliver.recording_command(root, cwd, "replay", [asked.words[0].clone(), path])?.0)?
         let row = std.json.object()
         row.push("sha256", kiln.base.string_value(kiln.base.sha256_hex(tape)))
         for name in ["hash", "outcome", "inputs", "seed"] { row.push(name.clone(), kiln.base.field(replay, name)) }

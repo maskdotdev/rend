@@ -1,4 +1,4 @@
-namespace kiln.deliver
+namespace kiln.measure
 
 priv fn proof_test_write(file: str, text: str) -> () needs { std.sys.Fs } fails { kiln.base.Invalid } {
     kiln.host.make_folder(std.path.parent(file) ?? "/")?

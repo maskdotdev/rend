@@ -1,0 +1,9 @@
+// Files that only a test needs.
+namespace kiln.fixtures
+
+/// A new file that may be started as a program.
+pub fn program(path: str, text: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let file = std.sys.Fs.open_mode_os(std.path.OsPath.from_str(path), .CreateNew, 0x1c0)?
+    defer std.sys.Fs.close_quiet(move file)
+    std.sys.Fs.write_all(file, std.bytes.of_str(text))?
+}

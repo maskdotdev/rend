@@ -1,4 +1,4 @@
-namespace kiln.deliver
+namespace kiln.measure
 
 // A made-up game in place of a module. After every tick each word of its world is the number of that tick, and its session and
 // its picture follow from it. Each spoiler changes one thing that a device could get wrong.

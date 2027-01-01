@@ -1,4 +1,4 @@
-namespace kiln.deliver
+namespace kiln.measure
 
 // How a measurement of ./rend pace holds up against the sustained target. Every number is counted again from the raw
 // rows. The command also writes a summary into the same file. This never reads it.

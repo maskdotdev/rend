@@ -1,5 +1,5 @@
 // The page of ./rend pace, for the browsers of this computer and those that open the printed address.
-namespace kiln.deliver
+namespace kiln.measure
 
 priv const PACE_ROWS: u64 = 48 << 20
 priv const PACE_PICTURE: u64 = 128 << 20

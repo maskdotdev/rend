@@ -1,6 +1,6 @@
 // What an export and its check leave behind for ./rend proof: a digest of the game, the computer, and a receipt that
 // belongs to exact packages.
-namespace kiln.deliver
+namespace kiln.measure
 
 priv const EVIDENCE_GAME: str = r#"{"sounds":{"table":"g/sounds.json","recordings":{"coin":"g/coin.ogg","bell":"g/bell.ogg"}},"music":{"tracks":[{"name":"calm","file":"g/calm.ogg","volume":0.5,"loopStart":2.0}]},"pictures":{"files":["g/a.webp"]}}"#
 

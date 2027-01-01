@@ -1,6 +1,6 @@
 // What ./rend pace counts after play has stopped. The receipt keeps the original rows too, so ./rend proof can make
 // its own count without trusting this summary.
-namespace kiln.deliver
+namespace kiln.measure
 
 priv fn pace_cell(row: std.json.Value, index: u64) -> f64 {
     let .Some(cell) = row.at_view(index) else { return 0.0 }

@@ -1,6 +1,6 @@
 // The developer Mac player writes rows, resources and Metal presentation receipts to a private file.
 // Its launch environment normally comes from Launch Services. Here we run the executable directly.
-namespace kiln.deliver
+namespace kiln.measure
 
 priv fn pace_mac(job: PaceJob) -> std.json.Value
     needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { kiln.base.Invalid } {

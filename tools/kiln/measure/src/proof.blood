@@ -1,4 +1,4 @@
-namespace kiln.deliver
+namespace kiln.measure
 
 // What a release candidate has shown on real devices. Each target climbs the same stages, and a stage counts only when
 // its evidence names the exact package or content and the hardware. What a simulator, a package check or a waiver says

@@ -270,7 +270,7 @@ test "real updates: foxfire in a browser, also when the updater is killed" {
         // TRIAL_SHELL sends commands on descriptor 3 and connects stdin to /dev/null.
         // Record the first command without answering. The pipe closes with the updater.
         let program = "${it.tree}/silent"
-        probe_program(program, r#"#!/bin/sh
+        kiln.fixtures.program(program, r#"#!/bin/sh
 exec cat -u <&3 >"$0.in"
 "#)?
         let command = std.sys.command("${it.tree}/rend")

@@ -1,4 +1,4 @@
-namespace kiln.deliver
+namespace kiln.measure
 
 priv fn pace_decimal(row: std.json.Value, key: str, digits: u64) -> str {
     kiln.play.report_fixed(kiln.play.report_number(row, key), digits)

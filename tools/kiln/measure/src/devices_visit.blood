@@ -1,4 +1,4 @@
-namespace kiln.deliver
+namespace kiln.measure
 
 // The devices of `./rend devices` that ask for the course: a browser on this computer, any browser that opens the page, and a
 // phone with the small app. One thread serves all of them. The others only build, start and close.

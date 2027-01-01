@@ -3,8 +3,8 @@ namespace kiln.players
 // What a decoder that stopped costs the portable player. tests/native-quads/loader.c has platform/export/pictures.c open the files of
 // an export without a card, and stops the interpreted decoder in a picture that nobody wants any more.
 
-/// Large enough for a coarse picture first, which a limit for their memory needs.
-priv const DECODER_LARGE: [str; 2] = ["tests/games/cove/atlas.png", "tests/games/telegraph/atlas.png"]
+/// Large enough for a coarse picture first, which a limit for their memory needs, and for more strips than wait for the card.
+priv const DECODER_LARGE: [str; 2] = ["tests/fixtures/stage/assets/atlas.png", "tests/games/telegraph/atlas.png"]
 
 priv fn decoder_said(root: str, limited: bool) -> str needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { kiln.base.Invalid } {
     let project = kiln.build.resolve_game(root, kiln.build.Found { name: "walk", home: "tests/games/walk" }, .None, false, true)?.project.clone()

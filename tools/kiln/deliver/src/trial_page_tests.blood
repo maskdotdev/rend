@@ -43,12 +43,6 @@ priv fn probe_shown(project: std.json.Value, color: u32) -> str {
     kiln.base.sha256_hex(bytes)
 }
 
-priv fn probe_program(path: str, text: str) needs { std.sys.Fs } fails { std.sys.IoError } {
-    let file = std.sys.Fs.open_mode_os(std.path.OsPath.from_str(path), .CreateNew, 0x1c0)?
-    defer std.sys.Fs.close_quiet(move file)
-    std.sys.Fs.write_all(file, std.bytes.of_str(text))?
-}
-
 /// Gives up on an empty picture sooner than a real trial does.
 priv fn probe_try(kind: str, ask: TrialAsk) -> Tried needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock } {
     try {
@@ -376,7 +370,7 @@ test "trial page: a browser that quits counts, and one that never opens a page d
         // The last save that was read stands.
         let last = page_save(mut p)?
         assert p.ended && last == .Some(8)
-        probe_program("${made.dir}/none", "#!/bin/sh\necho no screen >&2\nexit 3\n")?
+        kiln.fixtures.program("${made.dir}/none", "#!/bin/sh\necho no screen >&2\nexit 3\n")?
         let said = try { let _ = page_trial("chromium", "${made.dir}/none", ask)?; "it ran" } catch { Unshown { message } => message, kiln.base.Invalid { message } => "Invalid: $message" }
         assert said == "Cannot open a page in none. the browser ended by itself. no screen"
     }

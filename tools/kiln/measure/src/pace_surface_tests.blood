@@ -1,4 +1,4 @@
-namespace kiln.deliver
+namespace kiln.measure
 
 // The first callback can predate the first submission, the time origin in pace.h.
 priv const METAL_TIMES: str = r#"{"size":[1280,720],"refresh":120,"ticks":2,"hidden":false,"card":[2.25],"samples":[],

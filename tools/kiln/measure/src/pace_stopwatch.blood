@@ -1,6 +1,6 @@
 // Imports the stopwatch of platform/export/pace.h. Only the receipt of the measured package
 // supplies the required duration and the digest of the player. A device can veto a hardware claim.
-namespace kiln.deliver
+namespace kiln.measure
 
 priv const PACE_INCOMPLETE: str = "The measurement is incomplete"
 

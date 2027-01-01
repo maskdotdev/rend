@@ -232,7 +232,7 @@ priv fn share_secret(home: str) -> str needs { std.sys.Fs, std.sys.Random } fail
 }
 
 /// The games to offer, by the names that they are asked for or all that are here.
-priv fn share_games(root: str, cwd: str, asked: [str]) -> Vec<ShareGame> needs { std.sys.Fs, std.sys.Env } fails { kiln.base.Invalid } {
+pub fn share_games(root: str, cwd: str, asked: [str]) -> Vec<ShareGame> needs { std.sys.Fs, std.sys.Env } fails { kiln.base.Invalid } {
     let games: Vec<ShareGame> = []
     if asked.is_empty() {
         for name in kiln.build.discover(root)? { let found = kiln.build.find_game(root, root, name)?; games.push(ShareGame { name: found.name.clone(), home: found.home.clone() }) }
