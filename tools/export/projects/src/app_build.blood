@@ -94,7 +94,7 @@ priv fn app_build(root: str, given: std.json.Value, options: std.json.Value) -> 
 
     let quads = draw_truthy(field(field(project, "presentation"), "quads"))
     let compiler = if quads { app_compiler(root)? } else { "" }
-    let settings = kept_hash([project.encode(), "${ask.version} ${ask.qa} ${ask.preview} ${ask.updates} ${ask.practice}", kept_hash(kept_code(root, APP_CODE)?),
+    let settings = kept_hash([player_cache_settings(project), "${ask.version} ${ask.qa} ${ask.preview} ${ask.updates} ${ask.practice}", kept_hash(kept_code(root, APP_CODE)?),
         app_run("xcrun", ["clang", "--version"], root)?, app_run("xcrun", ["--show-sdk-version"], root)?, compiler.clone()])
     let title = explain_text(project, "title")
     let kind = if ask.qa { "qa" } else if ask.updates { "updates" } else { "mac" }

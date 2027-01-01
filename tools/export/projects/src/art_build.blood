@@ -43,7 +43,7 @@ priv fn art_build(root: str, project: std.json.Value) -> str
         }
         for file in packet_inputs(root, project, atlas)? { files.push("$root/$file") }
     }
-    let settings = project.encode()
+    let settings = player_cache_settings(project)
     let code = "${path_read("$root/rend")?}\0${kept_hash(kept_code(root, ART_CODE)?)}"
     let dir = kept_folder("$root/.rend/pixels/${explain_text(project, "name")}/art", explain_text(project, "title"),
         || kept_hash([settings.clone(), code.clone(), kept_contents(files)? ?? ""])[0..24].clone(),

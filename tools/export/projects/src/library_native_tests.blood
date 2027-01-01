@@ -7,9 +7,8 @@ namespace projects
 priv const OPENER_PLAY: str = r#"namespace play
 
 extern service Opener {
-    fn begin() -> u64 = "rend_opener_new"
-    fn strip(box: u64, data: [u8], first: u32, format: u32, mut out: [u32]) -> u32 = "rend_opener_strip"
-    fn close(box: u64) = "rend_opener_drop"
+    fn size() -> u64 = "rend_opener_size"
+    fn strip(@ptr mut own: [u64], data: [u8], first: u32, format: u32, mut out: [u32]) -> u32 = "rend_opener_strip"
 }
 
 struct Bad { what: str }
@@ -18,7 +17,7 @@ fn all(from: str, to: str, format: u32) needs { Opener, std.sys.Fs, std.sys.Cloc
     let file = std.sys.Fs.read(from)?
     let count = std.bytes.load_u32_le(file, 0).to_u64()
     let head = (4 + 20 * count + 15) & ~15
-    let box = Opener.begin()
+    let own = Vec.filled<u64>((Opener.size() + 7) / 8, 0)
     let out = Vec.filled<u32>(262144 / 64 * 85, 0)
     for i in 0..count {
         let at = head + std.bytes.load_u32_le(file, 4 + 12 * count + 8 * i).to_u64()
@@ -31,9 +30,12 @@ fn all(from: str, to: str, format: u32) needs { Opener, std.sys.Fs, std.sys.Cloc
         let spent = 0u64
         while y < high {
             let began = std.sys.Clock.now()
-            let rows = Opener.strip(box, data, if y == 0 { 1 } else { 0 }, format, mut out)
+            let rows = Opener.strip(mut own, data, if y == 0 { 1 } else { 0 }, format, mut out)
             spent += std.sys.Clock.now() - began
-            if rows == 0 { break }
+            if rows == 0 {
+                if Opener.strip(mut own, data, 0, format, mut out) != 0 { fail Bad { what: "picture $i continued after a failure" } }
+                break
+            }
             said.push_u32_le(rows)
             let words = 0u64
             for k in (format >> 4).to_u64()..4u64 { words += (wide * rows.to_u64() >> (2 * k).to_u32()) / (if format == 0 { 1 } else { 4 }) }
@@ -41,11 +43,10 @@ fn all(from: str, to: str, format: u32) needs { Opener, std.sys.Fs, std.sys.Cloc
             y += rows.to_u64()
         }
         // One more is refused, and so is every other after that.
-        if y >= high && (Opener.strip(box, data, 0, format, mut out) != 0 || Opener.strip(box, data, 0, format, mut out) != 0) { fail Bad { what: "picture $i goes on" } }
+        if y >= high && (Opener.strip(mut own, data, 0, format, mut out) != 0 || Opener.strip(mut own, data, 0, format, mut out) != 0) { fail Bad { what: "picture $i goes on" } }
         std.sys.Fs.write_atomic("$to/$i", said.view_of())?
         std.sys.Stdio.eprintln("$i $w x $h $format ${spent / 1000} us")
     }
-    Opener.close(box)
 }
 
 pub fn main() -> u8 {
@@ -57,9 +58,13 @@ pub fn main() -> u8 {
 "#
 
 /// The strips of every picture, a list for each. Prints how long they took.
-priv fn opener_strips(root: str, file: [u8], format: u32) -> Vec<Vec<u8>>
+priv fn opener_strips(root: str, file: [u8], format: u32, trap: bool = false) -> Vec<Vec<u8>>
     needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { Invalid } {
-    let library = kernel_built(root, kernel_opener(root, "native", true)?)?
+    let library = if trap {
+        let line = "    let real = std.num.min(rows, h - o.given)"
+        let faulty = album_opener(root, line, "$line\n    if first && w == 2047 { return data[data.len()].to_u32() }", true)?
+        "$faulty/opener.a"
+    } else { kernel_built(root, kernel_opener(root, "native", true)?)? }
     let files = Map.new<str, str>()
     files.insert("src/play.blood", OPENER_PLAY.clone())
     files.insert("package.blood", KERNEL_VIEW.replace("view", "play").replace("\"game_*\"", "\"opener_*\"").replace(".Stdio", ".Fs, .Env, .Clock, .Stdio"))
@@ -174,6 +179,24 @@ priv fn opener_lossy(file: [u8], width: u64, height: u64) -> Vec<u8> {
     all
 }
 
+/// One clear row in a valid zlib record. Empty stored blocks let it end exactly at the byte limit, or one byte past.
+priv fn opener_padded(width: u32, empty: u64) -> Vec<u8> {
+    let data = std.bytes.Bytes.new()
+    data.push_bytes([0x78, 1])
+    for _ in 0..empty { data.push_bytes([0, 0, 0, 255, 255]) }
+    let n = (4 * width + 1).to_u8()
+    data.push_bytes([1, n, 0, 255 - n, 255])
+    for _ in 0..n.to_u64() { data.push_byte(0) }
+    data.push_bytes([0, n, 0, 1]) // Adler-32 of n zero bytes
+    let page = std.bytes.Bytes.new()
+    page.push_str("RPI2")
+    page.push_u32_le(width)
+    page.push_u32_le(1)
+    page.push_u32_le(4)
+    stream_record(data.view_of(), mut page)
+    std.bytes.Bytes.into_vec(move page)
+}
+
 priv fn opener_checked() needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { Invalid } {
     let root = std.sys.Fs.resolve(".") ?? fail Invalid { message: "Run this from the repository" }
     let pages: Vec<Vec<u8>> = []
@@ -194,6 +217,14 @@ priv fn opener_checked() needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.s
     let file = library_joined(Vec.filled<u8>(12 * pages.len(), 0), pages)?
     let said = opener_strips(root, file, 0)?
     for i in 0..all.len() { assert opener_same(all[i], said[i], 0) }
+    let edge = [opener_padded(2, 55996), opener_padded(1, 55997), pages[0].clone()]
+    assert edge[0].len() == 24 + 280000 && edge[1].len() == 24 + 280001
+    let checked = opener_strips(root, library_joined(Vec.filled<u8>(36, 0), edge)?, 0)?
+    assert checked[0] == said[0] && checked[1].len() == 0 && checked[2] == said[0]
+    // A trap skips the ordinary error return. Even a direct caller must start the next picture with its first strip.
+    let pair = library_joined(Vec.filled<u8>(24, 0), [pages[5].clone(), pages[0].clone()])?
+    let stopped = opener_strips(root, pair, 0, true)?
+    assert stopped[0].len() == 0 && stopped[1] == said[0]
     for format in [4u32, 4 | 1 << 4, 4 | 2 << 4] {
         let packed = opener_strips(root, file, format)?
         for i in 0..all.len() { assert opener_same(all[i], packed[i], format) }
