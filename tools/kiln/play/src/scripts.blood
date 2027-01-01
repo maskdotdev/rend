@@ -99,8 +99,9 @@ priv fn script_steps(stage: ScriptStage, text: str, anew: bool = true) -> Vec<u8
     // The place of each finger that is down.
     let down: Vec<Option<u64>> = []
     for _ in 0..stage.fingers { down.push(.None) }
-    // The keyboard as the step before left it. Nobody knows that where a practice begins.
+    // The keyboard and the sticks as the step before left them. Nobody knows that where a practice begins.
     let told: Option<u64> = if anew { .Some(0) } else { .None }
+    let steered: Option<(u64, u64)> = if anew { .Some((0, 0)) } else { .None }
     let index: u64 = 0
     while steps.next_elem()? is .Some(item) {
         let step = kiln.base.canonical(item.decode<std.json.Value>()?)
@@ -126,7 +127,7 @@ priv fn script_steps(stage: ScriptStage, text: str, anew: bool = true) -> Vec<u8
         let batch: Vec<u64> = []
         if step.get_view("fingers") is .Some(list) { script_fingers(stage, mut down, list, index, mut batch)? }
         if step.get_view("wheel") is .Some(turn) { script_wheel(stage, turn, mut batch)? }
-        if step.get_view("axes") is .Some(given) { script_axes(stage, given, mut batch)? }
+        if step.get_view("axes") is .Some(given) { script_axes(stage, given, mut steered, mut batch)? }
         if stage.keyboard && told != .Some(held.keyboard) {
             for word in [kiln.build.STAGE_KEYBOARD, 1, held.keyboard] { batch.push(word) }
             told = .Some(held.keyboard)
@@ -241,6 +242,8 @@ pub fn script_keys(stage: ScriptStage, text: str) -> ScriptHeld fails { kiln.bas
     }
     let held = ScriptHeld {}
     for name in text.split("+") {
+        // A mask may stand beside names, since bits without a name have no other spelling.
+        if kiln.base.digits(name) { held.keys |= script_keys(stage, name)?.keys; continue }
         let known = false
         for key in stage.names {
             if key.name != name { continue }
@@ -334,7 +337,7 @@ priv fn script_wheel(stage: ScriptStage, turn: std.json.Value, mut batch: Vec<u6
 }
 
 // Both sticks and both triggers. They stay so until another step says otherwise, and what a step leaves out rests.
-priv fn script_axes(stage: ScriptStage, given: std.json.Value, mut batch: Vec<u64>) fails { kiln.base.Invalid } {
+priv fn script_axes(stage: ScriptStage, given: std.json.Value, mut steered: Option<(u64, u64)>, mut batch: Vec<u64>) fails { kiln.base.Invalid } {
     if !stage.axes { fail kiln.base.Invalid { message: "Add axes to export.json before using axes in --inputs." } }
     let bad = kiln.base.Invalid { message: "Give axes left and right as [x, y] from -127 to 127 and triggers as [left, right] from 0 to 127. Leave out what rests." }
     if !script_only(given, ["left", "right", "triggers"]) { fail bad }
@@ -347,6 +350,8 @@ priv fn script_axes(stage: ScriptStage, given: std.json.Value, mut batch: Vec<u6
             words[word] |= (script_half(value) & 255) << (shift + 8 * i).to_u32()
         }
     }
+    if steered == .Some((words[0], words[1])) { return } // the game hears only of a change
+    steered = .Some((words[0], words[1]))
     batch.push(kiln.build.STAGE_AXES)
     batch.push(2)
     for word in words { batch.push(word) }

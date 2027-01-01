@@ -65,6 +65,8 @@ let runAt, historyAt, previousAt, outAt, paceAt, wallAt, pixelsAt, artAt, artWor
 let session; // the pointer and length of each array a tick works on. A world counts SPAN elements
 let axesAt, axes, axesNews; // the controllers and a message, as engine/src/axes.blood keeps them for a host
 const apart = @KEYBOARD@ && project.keyboard;
+// Of the history only this much is for messages, so that no batch reaches the two words that say how the keys are.
+const BATCH = @KEYBOARD@ && HISTORY - 32 - 2 - (project.messages.server?.part ?? 0) - (project.pictures?.places ?? 0);
 let boardAt, board, boardNews; // the keys in a word of their own, as engine/src/keyboard.blood keeps them for a host
 let reelAt, reelWords; // where the game writes the newest piece of a recording in pieces
 let buffer, run, out, pace, events, picture, shaderHint; // the game's memory and our views of it
@@ -86,7 +88,7 @@ function look() {
   if (@PICTURES@) pictures.bind(buffer, historyAt);
   if (@PIECES@) pieces.bind(buffer, deskAt);
   if (@LIBRARY@) library.bind(buffer, libraryAt);
-  if (@MESSAGES@) messages.bind(buffer, historyAt, HISTORY - 32 - (@PICTURES@ ? project.pictures.places : 0));
+  if (@MESSAGES@) messages.bind(buffer, historyAt, @KEYBOARD@ ? BATCH : HISTORY - 32 - (@PICTURES@ ? project.pictures.places : 0));
   if (@SERVER@) server.bind(buffer, historyAt);
   run = new Uint32Array(buffer, runAt, WORDS);
   out = new Uint32Array(buffer, outAt, OUTPUTS);

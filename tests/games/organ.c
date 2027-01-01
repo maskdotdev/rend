@@ -129,10 +129,29 @@ int main(void) {
     p->seed = p->watch.seed;
     assert(restart(p) && next(p, 0, KEY_A) && next(p, 1, KEY_A | KEY_B));
     PRESS(D);
-    assert(p->source == PLAYER && next(p, 0, 0));
+    assert(p->source == PLAYER && next(p, 0, KEY_D) && next(p, 0, KEY_D));
     LIFT(D);
-    PRESS(D);
-    assert(next(p, 0, KEY_D));
+    // A key that the recording held too is lifted first, so that the rules see a press.
+    p->source = RECORDING;
+    assert(tape_open(&p->watch, file, bytes) && restart(p) && next(p, 0, KEY_A));
+    PRESS(A);
+    assert(p->source == PLAYER && next(p, 0, 0) && next(p, 0, KEY_A));
+    LIFT(A);
+    assert(next(p, 0, 0));
+
+    // V plays here. A paste does not, and only the shortcut of the platform saves. Neither takes over a replay.
+    PRESS(V);
+    assert(next(p, 0, 1 << 21) && !saves);
+    LIFT(V);
+    assert(next(p, 0, 0));
+    send(p, SDL_SCANCODE_V, SDL_KMOD_LCTRL, true, false);
+    LIFT(V);
+    assert(next(p, 0, 0) && !saves);
+    p->source = RECORDING;
+    send(p, SDL_SCANCODE_D, SDL_KMOD_LCTRL, true, false);
+    send(p, SDL_SCANCODE_LSHIFT, SDL_KMOD_LSHIFT, true, false);
+    assert(p->source == RECORDING && !p->down[SDL_SCANCODE_D] && !p->down[SDL_SCANCODE_LSHIFT]);
+    p->source = PLAYER;
     SDL_AppQuit(p, SDL_APP_SUCCESS);
     SDL_Quit();
     return 0;

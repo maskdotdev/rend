@@ -77,13 +77,27 @@ priv fn axes_rules(b: Bench, game: std.json.Value) -> Vec<u8> needs { std.sys.Fs
 }
 
 /// A script that pushes both sticks, its recording in a process of its own and a fork of it.
-priv fn axes_script(b: Bench, place: str) needs { std.sys.Fs, std.sys.Process } fails { Wrong } {
+priv fn axes_script(b: Bench, place: str) needs { std.sys.Fs, std.sys.Process, std.sys.Random } fails { Wrong } {
     write(b.kept("steps"), r#"[{"keys":"none","axes":{"left":[127,-64],"right":[0,90]},"ticks":9},{"keys":"none","axes":{"triggers":[0,127]},"ticks":2}]"#)?
     let run = b.report(["playtest", place.clone(), "--inputs", "steps", "--save", "run"])?
     same(metrics_of(run)?, "calls 2 x 1415 y 648", "The metrics of the script")?
     same(count(b.report(["replay", place.clone(), "run"])?, "hash")?, count(run, "hash")?, "The end of its replay")?
     let later = b.report(["fork", place.clone(), "run", "--at", "4", "--keys", "Space", "--recorded", "--save", "later"])?
     same(metrics_of(later)?, metrics_of(run)?, "The metrics of the fork")?
+    // A policy holds no stick, and whoever practices has their own. What stays the same is not told again.
+    b.set(place, [("policies", r#"["idle"]"#)])?
+    let game = b.project(place)?
+    let _ = b.report(["fork", place.clone(), "run", "--at", "4", "--keys", "none", "--policy", "idle", "--ticks", "7", "--save", "bot"])?
+    let told: Vec<Vec<u32>> = [[], pushed((0, 0), (0, 0), (0, 0)), []]
+    same([one.mail.clone() for one in tape_read(game, bytes_of(b.kept("bot"))?)?.ticks][4..].to_vec(), told, "What a policy takes over")?
+    write(b.kept("tries"), r#"[{"keys":"none"},{"keys":"none","axes":{"left":[9,0]},"ticks":2},{"keys":"none","axes":{"left":[9,0]}}]"#)?
+    let moments: Vec<(str, Vec<u32>)> = [("0", []), ("4", pushed((0, 0), (0, 0), (0, 0)))]
+    for (from, first) in moments {
+        let _ = b.report(["replay", place.clone(), "run", "--at", from.clone(), "--practice", "tries", "--save", "try$from"])?
+        let wanted: Vec<Vec<u32>> = [first.clone(), pushed((9, 0), (0, 0), (0, 0)), [], []]
+        let start = std.num.parse_u64(from) ?? 0
+        same([one.mail.clone() for one in tape_read(game, bytes_of(b.kept("try$from"))?)?.ticks][start..].to_vec(), wanted, "A practice from input $from")?
+    }
 }
 
 priv fn axes_portable(b: Bench, game: std.json.Value, bytes: [u8]) needs { std.sys.Fs, std.sys.Process, std.sys.Random, std.tasks.Tasks } fails { Wrong } {

@@ -514,6 +514,11 @@ static void read_flags(void) {
 
 #ifdef REND_KEYBOARD
 #include "pixel_keyboard.h"
+#define APART(code) apart_masks[code]
+#define APART_HELD(code) apart_held[code]
+#else
+#define APART(code) 0
+#define APART_HELD(code) 0
 #endif
 
 static void release_inputs(bool leaving) {
@@ -807,7 +812,10 @@ static void show_practice(void) {
         ? [NSString stringWithFormat:@"Recorded loss · R practice from input %u · [ ] earlier, later", practice_at]
         : [NSString stringWithFormat:@"Practice from input %u of %u · R retry · [ ] earlier, later · Esc recorded loss",
                                      practice_at, practice_length];
-    if (key_masks[kVK_ANSI_R] || key_masks[kVK_ANSI_LeftBracket] || key_masks[kVK_ANSI_RightBracket] || key_masks[kVK_Escape])
+    uint32_t taken = 0; // by the game, in either word
+    const unsigned short own[] = {kVK_ANSI_R, kVK_ANSI_LeftBracket, kVK_ANSI_RightBracket, kVK_Escape};
+    for (unsigned i = 0; i < 4; i++) taken |= key_masks[own[i]] | APART(own[i]);
+    if (taken)
         text = [@"Hold ⌥ · " stringByAppendingString:text];
     window.title = [NSString stringWithFormat:@"%@ · %@", @REND_DISPLAY, text];
     hint.string = text;
@@ -1413,13 +1421,6 @@ static void restored(void) {
 
 // Input
 
-#ifdef REND_KEYBOARD
-#define APART(code) apart_masks[code]
-#define APART_HELD(code) apart_held[code]
-#else
-#define APART(code) 0
-#define APART_HELD(code) 0
-#endif
 #if defined REND_SHIFT || defined REND_SAVER
 #define SHORTCUT_KEYS (NSEventModifierFlagCommand | NSEventModifierFlagControl | NSEventModifierFlagOption)
 #endif
@@ -1599,10 +1600,25 @@ enum { SHIFT_PLAYS = 0 };
     if (event.ARepeat || code >= HARDWARE_KEYS || (event.modifierFlags & NSEventModifierFlagCommand)) return;
     const uint32_t mask = key_masks[code] | APART(code); // Whether the game has this key. Each has one word.
 #ifndef REND_SAVER
+#ifdef SHORTCUT_KEYS
+    if (code == kVK_ANSI_V && !(event.modifierFlags & SHORTCUT_KEYS)) { save_replay(); return; } // A paste saves nothing.
+#else
     if (code == kVK_ANSI_V) { save_replay(); return; }
 #endif
+#endif
+#ifdef REND_KEYBOARD
+    // A key of the keyboard takes over and counts, as in a page.
+    if ((demo || watching) && APART(code)) {
+#ifdef SHORTCUT_KEYS
+        if (event.modifierFlags & SHORTCUT_KEYS) return;
+#endif
+        take_over(false);
+        board_press(code, 0);
+        return;
+    }
+#endif
     if (demo || watching) {
-        if (code == kVK_Escape || (mask && mask == REND_CONFIRM) || APART(code)) take_over(code == kVK_Escape);
+        if (code == kVK_Escape || (mask && mask == REND_CONFIRM)) take_over(code == kVK_Escape);
         return;
     }
 #ifdef REND_TYPED_PRACTICE

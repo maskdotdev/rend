@@ -388,6 +388,7 @@ priv fn single_values(files: Map<str, str>, project: std.json.Value, name: str, 
     out.insert("ENGINE", std.text.join(["${n}" for n in engine.view_of()], ", "))
     // What the world knows of the keyboard, by its place in the history.
     out.insert("KEYBOARD", "${if keyboard_mask(project) == 0 { 0u64 } else { history - rest + 1 }}")
+    out.insert("AXES", if kiln.base.flag(project, "axes") { "$STAGE_AXES" } else { "0" })
     out.insert("POINT", "${single_number(kiln.base.field(project, "controls"), "point")}")
     let order = if typed && check_hears(project) { SINGLE_ORDER.clone() } else { "" }
     out.insert("QUESTIONS", if typed { "if args[2] == \"trace\" { return question(t, args[2..])? }\n            if args[2] == \"why\" { return ask_why(t, args[2..])? }$order" }

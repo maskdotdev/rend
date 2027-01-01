@@ -236,7 +236,7 @@ priv fn explain_why(why: std.json.Value, game: str, file: str, mut lines: Vec<st
         let to = kiln.base.field(change, "to")
         lines.push("The last input whose change wins is $at, ${explain_time(at)}, ${if over > at { over - at } else { 0 }} before the end$gaps.")
         lines.push("Hold ${explain_press(to)} there and not ${explain_press(kiln.base.field(change, "from"))}, and $policy, playing on from there, ${explain_finish(kiln.base.field(change, "fork"))}. Prove it:")
-        lines.push("  ./rend fork $game ${kiln.base.shell_word(file)} --at $at --keys ${kiln.base.text(to, "names")} --policy $policy")
+        lines.push("  ./rend fork $game ${kiln.base.shell_word(file)} --at $at --keys ${explain_keys(to)} --policy $policy")
     }
     let open = kiln.base.field(why, "open")
     if !open.is_null() {
@@ -257,6 +257,13 @@ priv fn explain_time(tick: u64, per: u64 = 60) -> str { "${report_fixed(tick.to_
 
 /// How many ticks the world of this report has in a second. Only a room can have another number than 60.
 priv fn explain_per(report: std.json.Value) -> u64 { std.num.max(kiln.base.field(report, "ticksPerSecond").as_u64() ?? 60, 1) }
+
+/// The keys of both words as --keys takes them.
+priv fn explain_keys(input: std.json.Value) -> str {
+    let names = kiln.base.text(input, "names")
+    let apart = kiln.base.text(input, "keyboard")
+    if apart == "" || apart == "none" { names } else if names == "none" { apart } else { "$names+$apart" }
+}
 
 priv fn explain_press(input: std.json.Value) -> str {
     let names = kiln.base.text(input, "names")
