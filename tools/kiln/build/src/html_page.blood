@@ -103,10 +103,9 @@ priv fn html_page(root: str, dir: str, plan: HtmlPlan, imports: [HtmlImport], pa
         if file == "platform/web/pads.css" { own.insert("STAGE", "$hidden${if plan.typed { ", #note:not(.small)" } else { "" }}") }
         if file == "platform/web/screen-saver.css" {
             let screen = kiln.base.field(project, "screen")
-            for (name, side, i) in [("LEASTWIDE", "min", 0u64), ("LEASTHIGH", "min", 1), ("MOSTWIDE", "max", 0), ("MOSTHIGH", "max", 1)] {
+            for (name, side, i) in [("LEASTWIDE", "min", 0u64), ("LEASTHIGH", "min", 1), ("MOSTHIGH", "max", 1)] {
                 own.insert(name.clone(), kiln.base.item(kiln.base.field(screen, side), i).encode())
             }
-            own.insert("PIXEL", kiln.base.field(screen, "pixel").encode())
         }
         style = "$style${html_css(html_fill(file, kiln.host.read_text("$root/$file")?, own)?)}"
     }

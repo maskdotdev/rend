@@ -51,7 +51,7 @@ test "keys: only a page that follows the screen and binds V keeps a row for the 
         let compass = resolve_game(root, Found { name: "compass", home: "tests/games/compass" }, .None, false, true)?.project.clone()
         for (bindings, row) in [(r#"{"Space":1}"#, false), (r#"{"Space":1,"KeyV":2}"#, true)] {
             let page = kiln.host.read_text(html_build(root, kiln.base.with_field(compass, "bindings", kiln.fixtures.json(bindings)), std.json.object().finish())?)?
-            assert page.contains("--pixel:min(100cqw / 300,100cqh / 300,max(1px,100cqw / 1920,100cqh / 1440))") == row && page.contains("--save") == row
+            assert page.contains("--bar:((100cqh - 100cqw * 1440 / 300) / 2)") == row && page.contains("--save") == row
             assert !page.contains("#app #mark") && !page.contains("#app #practice")
         }
         // What only a playtest shows stays out of every other page.
