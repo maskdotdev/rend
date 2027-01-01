@@ -62,6 +62,8 @@ pub trait Game {
     fn wheel(mut w: Self, turn: Wheel) {}
     /// The sticks and triggers of a controller, once before step whenever they change. // with axes
     fn axes(mut w: Self, a: Axes) {} // with axes
+    /// The keys of the keyboard that are down, once before step whenever they change. // with keyboard
+    fn keyboard(mut w: Self, keys: u32) {} // with keyboard
     fn step(mut w: Self, input: Input)
     /// The picture for the quads, sprites and stage renderers. `blend` runs from 0 for `before` to 256 for `w`.
     /// Drawing cannot change either.
@@ -178,6 +180,7 @@ pub fn open<W: Game>(rules: Rules, seed: u32, profile: u32, version: u32, access
     } else {
         for note in mut h { note = 0 }
     }
+    keyboard_open(mut h) // with keyboard
     W.resize(mut r[0], size)
     if SERVER != 0 { begin<W>(mut r, mut h) }
 
@@ -215,6 +218,7 @@ pub fn practice(mut h: [u32], mut o: [u32], box: Inbox = Inbox {}) -> u32 {
     if o.len() != OUTPUT || h.len() != history(box) || o[rend.pixels.FORM] != rend.pixels.FORM_FULL ||
        o[rend.pixels.ACCESS] != rend.pixels.ACCESS_REPLAY || o[rend.pixels.FLAGS] & OVER != 0 { return 0 }
     for i in 0..NOTES { h[i] = 0 }
+    keyboard_practice(mut h) // with keyboard
     o[rend.pixels.HELD] = 0
     o[rend.pixels.KEYS] = 0
     o[rend.pixels.CUES] = 0
@@ -237,6 +241,7 @@ priv fn still(flags: u32) -> u32 {
 /// Takes a tick of a waiting run. Returns whether the run goes on with these keys.
 priv fn wake(quiet: u32, keys: u32, over: bool, mut o: [u32]) -> bool {
     let press = keys & (0xffffffff ^ (o[rend.pixels.HELD] | quiet)) != 0
+    let press = press || o[rend.pixels.HELD] & KEYBOARD_PRESS != 0 // with keyboard
     if !over && press { return true }
     if over { o[SETTLED] = std.num.min(o[SETTLED] + 1, SETTLE) }
     let again = over && press && o[SETTLED] == SETTLE
@@ -273,6 +278,7 @@ priv fn batch(box: Inbox, h: [u32], mut size: Screen, o: [u32], opening: bool = 
     let at = NOTES + 2 + box.words.to_u64()
     let end = at + h[NOTES].to_u64()
     if end > h.len() - PLACES - SERVER { return false }
+    if KEYBOARD != 0 && end > keyboard_at(h.len()) { return false } // with keyboard
     let count: u32 = 0
     let kinds: u32 = 0
     let points: u64 = 0
@@ -301,6 +307,8 @@ priv fn batch(box: Inbox, h: [u32], mut size: Screen, o: [u32], opening: bool = 
                 turns = at + 2
             } else if kind == AXES { // with axes
                 if opening || !valid_axes(h[at + 2..at + 2 + n]) { return false } // with axes
+            } else if kind == KEYBOARD_TOLD { // with keyboard
+                if opening || !valid_keyboard(h[at + 2..at + 2 + n]) { return false } // with keyboard
             } else if kind == TYPING {
                 if opening || !valid_line(h[at + 2..at + 2 + n]) { return false }
             } else if kind == PICTURES {
@@ -334,6 +342,9 @@ priv fn receive<W: Game>(box: Inbox, size: Screen, mut w: W, mut h: [u32], mut o
         } else if h[at] == AXES { // with axes
             axes<W>(mut w, h[at + 2..next]) // with axes
             o[rend.pixels.FLAGS] |= rend.pixels.DIRTY // with axes
+        } else if h[at] == KEYBOARD_TOLD { // with keyboard
+            keyboard<W>(mut w, h[at + 2], mut h) // with keyboard
+            o[rend.pixels.FLAGS] |= rend.pixels.DIRTY // with keyboard
         } else if TYPING != 0 && h[at] == TYPING { type_line<W>(mut w, h[at + 2..next]) }
         else if PICTURES != 0 && h[at] == PICTURES {
             let start = h.len() - PLACES
@@ -415,6 +426,7 @@ pub fn advance<W: Game>(rules: Rules, keys: u32, x: u32, y: u32, source: u32,
         if (input.keys | rules.keys) != rules.keys { return 0 }
     }
     let player = source == rend.pixels.SOURCE_PLAYER
+    if player && was & (rend.pixels.WAIT | OVER) != 0 && keyboard_press(box, mut h) { o[rend.pixels.HELD] |= KEYBOARD_PRESS } // with keyboard
     if player && was & (rend.pixels.WAIT | OVER) != 0 && !wake(rules.quiet, keys, was & OVER != 0, mut o) { return 1 }
 
     W.keep(r[0], mut p[0])

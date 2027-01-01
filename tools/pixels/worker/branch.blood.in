@@ -5,6 +5,8 @@ namespace worker_entry
 
 const BRANCH_TICKS: u32 = 14400 // what a policy plays when nobody chose a limit
 const POINT: u32 = @POINT@ // the keys that come with a chosen point
+const KEYBOARD: u64 = @KEYBOARD@ // where the notes say what the world knows of the keyboard, or 0
+const KEYBOARD_TOLD: u32 = 9
 
 /// The run just before one input. Only a branch needs the copies. No bot has played yet, so its notes are empty.
 struct Moment {
@@ -145,26 +147,58 @@ fn parting(at: u32, later: u32, answered: bool, message: str) -> str {
     "After the change at input ${at} the game refused the recorded input ${later}. ${message}. ${why}Nothing was saved.${stop} let a bot go on with --policy NAME instead of --recorded"
 }
 
-/// Replaces the input at `at`. Then the recorded inputs or a policy finish the run.
-fn fork(mut run: @PREFIX@RendRun, t: kiln.base.Recording, start: Moment, at: u32, press: kiln.base.Press, policy: Option<u32>,
+/// The message after which the world knows these keys of the keyboard, or nothing when it does.
+fn keyboard_told(notes: [u32], keys: u32) -> Vec<u32> {
+    if KEYBOARD == 0 || notes[KEYBOARD] == keys { [] } else { [KEYBOARD_TOLD, 1, keys] }
+}
+
+/// What the recording lets the world know of the keyboard with this batch, or what it knew before.
+fn keyboard_after(batch: [u32], before: u32) -> u32 {
+    let at: u64 = 0
+    while at < batch.len() {
+        if batch[at] == KEYBOARD_TOLD { return batch[at + 2] }
+        at += 2 + batch[at + 1].to_u64()
+    }
+    before
+}
+
+/// Plays a recorded input. The keys of the keyboard are the given ones, whatever the recording says of them.
+fn fork_step(mut run: @PREFIX@RendRun, mut tape: Tape, t: kiln.base.Recording, press: kiln.base.Press, keyboard: u32)@NEEDS@ fails { Refused } {
+    let recorded = t.data.view_of()[press.start..press.end]
+    if KEYBOARD == 0 {
+        replay_step(mut run, t, press)?
+        tape.append_first(press.keys, press.x, press.y, recorded, [])?
+        return
+    }
+    let batch: Vec<u32> = []
+    join(mut batch, recorded, [KEYBOARD_TOLD, 1, keyboard])
+    if run.notes[KEYBOARD] == keyboard { batch.truncate(batch.len() - 3) }
+    let count = deliver(mut run.notes, batch, false)?
+    if !run.advance(press.keys, press.x, press.y) { fail Refused { message: refused(run.notes, "The game refused rend_advance") } }
+    tape.append_first(press.keys, press.x, press.y, run.notes.view_of()[INBOX..INBOX + count], [])?
+}
+
+/// Replaces the input at `at`. Then the recorded inputs or a policy finish the run. A key of the keyboard is a state, so where its
+/// change stood in the replaced input, the next one brings it. A policy holds no such key.
+fn fork(mut run: @PREFIX@RendRun, t: kiln.base.Recording, start: Moment, at: u32, press: kiln.base.Press, keyboard: Option<u32>, policy: Option<u32>,
         limit: u32, save: str) -> str needs { std.sys.Fs@SERVICE@ } fails { Refused } {
     let tape = Tape { keep: save != "-", magic: t.magic, most: tape_most(t) }
     copy_prefix(mut tape, t, at)?
     start.restore(mut run, t, at)?
-    replay_step(mut run, t, press)?
-    tape.append_first(press.keys, press.x, press.y, t.data.view_of()[press.start..press.end], [])?
+    let recorded = if KEYBOARD == 0 { 0 } else { keyboard_after(t.data.view_of()[press.start..press.end], run.notes[KEYBOARD]) }
+    fork_step(mut run, mut tape, t, press, keyboard ?? recorded)?
     if policy is .Some(index) {
         while tape.length < limit && outcome(run)? == 0 {
             let keys = run.read_agent(index)@ERROR@
-            tick(mut run, mut tape, keys, 0, 0, [])?
+            tick(mut run, mut tape, keys, 0, 0, keyboard_told(run.notes, 0))?
         }
     } else {
         for later in at + 1..limit {
             let next = t.input(later)
-            try { replay_step(mut run, t, next)? } catch {
+            if KEYBOARD != 0 { recorded = keyboard_after(t.data.view_of()[next.start..next.end], recorded) }
+            try { fork_step(mut run, mut tape, t, next, recorded)? } catch {
                 Refused { message } => fail Refused { message: parting(at, later, next.end != next.start, message) },
             }
-            tape.append_first(next.keys, next.x, next.y, t.data.view_of()[next.start..next.end], [])?
         }
     }
     let ended = members(run_state(run)?)
@@ -236,7 +270,7 @@ fn attempt(mut g: Try, mut run: @PREFIX@RendRun, t: kiln.base.Recording, start: 
         let last = std.num.min(BRANCH_TICKS, TICKS - at)
         while !g.over && g.ticks < last {
             let keys = run.read_agent(index)@ERROR@
-            g.play(mut run, t, at, keys, 0, 0, [])?
+            g.play(mut run, t, at, keys, 0, 0, keyboard_told(run.notes, 0))?
         }
     }
     let ended = members(run_state(run)?)
@@ -272,9 +306,12 @@ fn branch(t: kiln.base.Recording, args: [str]) -> str needs { std.sys.Fs@SERVICE
     let limit = if policy.is_some() { std.num.min(tick + BRANCH_TICKS, TICKS) } else { t.length }
     let press = t.input(tick)
     let scripts: Vec<Vec<u32>> = []
+    let keyboard: Option<u32> = .None
     if forks {
         limit = chosen(args[2], "ticks", tick + 1, TICKS)? ?? limit
-        press.keys = chosen(args[4], "keys", 0, 0xffffffff)? ?? press.keys
+        let given = args[4].split(":")
+        press.keys = chosen(given[0], "keys", 0, 0xffffffff)? ?? press.keys
+        if given.len() == 2 { keyboard = chosen(given[1], "keys", 0, 0xffffffff)? }
         if args[5] != "-" || args[6] != "-" {
             press.x = chosen(args[5], "point X", 0, 0xffffffff)? ?? press.x
             press.y = chosen(args[6], "point Y", 0, 0xffffffff)? ?? press.y
@@ -298,7 +335,7 @@ fn branch(t: kiln.base.Recording, args: [str]) -> str needs { std.sys.Fs@SERVICE
         if policy.is_none() && limit > t.length {
             fail Refused { message: "The tick limit must be a whole number from ${tick + 1} to ${t.length}." }
         }
-        return fork(mut run, t, start, tick, press, policy, limit, save)?
+        return fork(mut run, t, start, tick, press, keyboard, policy, limit, save)?
     }
 
     let report = "{\"seed\":${t.seed},\"inputs\":${t.length},${members(run_state(run)?)}${pieces_json(t.reel)}"

@@ -309,7 +309,7 @@ priv fn html_values(plan: HtmlPlan, parts: HtmlParts, settings: str, payload: u6
         ("CONTINUOUS", kiln.base.truthy(kiln.base.field(messages, "continuous"))), ("PRACTICE", ask.practice), ("REELS", reels_seconds(project) > 0 && !ask.practice && !ask.playtest), ("BUTTONS", plan.pads), ("SHIFT", core_shift(project)), ("SAVER", core_saver(project)),
         ("SETTINGS", plan.panel), ("DETAIL", kiln.base.truthy(kiln.base.field(presentation, "detail"))), ("PREVIEW", ask.preview), ("PLAYTEST", ask.playtest), ("PACE", ask.pace), ("ONLINE", ask.online),
         ("SAVES", kiln.base.truthy(save) && !bounded), ("BOUNDED", bounded)] { out.insert(name.clone(), "$on") }
-    for name in ["WHEEL", "AXES", "FINGERS", "TYPING", "SCREEN", "SOUNDS", "MUSIC", "VIBRATION", "READER", "AUDIO"] {
+    for name in ["WHEEL", "AXES", "KEYBOARD", "FINGERS", "TYPING", "SCREEN", "SOUNDS", "MUSIC", "VIBRATION", "READER", "AUDIO"] {
         out.insert(name.clone(), "${kiln.base.truthy(kiln.base.field(project, std.text.lower(name)))}")
     }
     for name in ["TYPED", "PAD", "TOUCH"] {

@@ -123,6 +123,20 @@ priv fn inputs(raw: std.json.Value, base: std.json.Value, config: str, root: str
             engine += 4
         }
     }
+    if raw.get_view("keyboard") is .Some(keys) {
+        require_typed(typed, "keyboard", config)?
+        core_record(keys, "keyboard", [], config)?
+        if keys.len() < 1 || keys.len() > 128 { fail kiln.base.Invalid { message: "${config} needs 1 to 128 keys for keyboard" } }
+        for code in kiln.base.keys(keys) {
+            core_key_code(code)?
+            let bit = core_whole(kiln.base.field(keys, code), "one bit for $code in keyboard", 1, 1 << 30, config)?
+            if bit & (bit - 1) != 0 { fail kiln.base.Invalid { message: "${config} needs one bit for $code in keyboard, such as 1, 2 or 4" } }
+            if kiln.base.has(kiln.base.field(base, "bindings"), code) { fail kiln.base.Invalid { message: "${config} has $code in bindings and in keyboard. Keep one of them" } }
+        }
+        out.push("keyboard", keys.clone())
+        engine += 3
+        history += STAGE_KEYBOARD_KEPT
+    }
     if raw.get_view("typing") is .Some(t) {
         require_typed(typed, "typing", config)?
         core_record(t, "typing setting", ["fields", "bytes"], config)?

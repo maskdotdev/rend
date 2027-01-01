@@ -1,0 +1,13 @@
+{
+  "id": "games.test.organ", "title": "Organ", "display": "Organ", "description": "Play 31 keys at once, each with a bar of its own.",
+  "renderer": "quads", "width": 320, "height": 180,
+  "keys": 15, "bindings": { "Space": 1, "KeyX": 2 }, "controls": { "primary": 1, "secondary": 4, "point": 8 },
+  "keyboard": {
+    "KeyA": 1, "KeyB": 2, "KeyC": 4, "KeyD": 8, "KeyE": 16, "KeyF": 32, "KeyG": 64, "KeyH": 128,
+    "KeyI": 256, "KeyJ": 512, "KeyK": 1024, "KeyL": 2048, "KeyM": 4096, "KeyN": 8192, "KeyO": 16384, "KeyP": 32768,
+    "KeyQ": 65536, "KeyR": 131072, "KeyS": 262144, "KeyT": 524288, "KeyU": 1048576, "KeyV": 2097152, "KeyW": 4194304, "KeyY": 8388608,
+    "KeyZ": 16777216, "Digit1": 33554432, "Digit2": 67108864, "Digit3": 134217728, "Digit4": 268435456, "ShiftLeft": 536870912, "Enter": 1073741824
+  },
+  "axes": true, "metrics": { "calls": "sum", "struck": "sum", "down": "last" },
+  "tape": { "magic": ["ORG1"], "extension": "org" }
+}

@@ -636,10 +636,15 @@ priv fn lens_big_real(value: f64) -> std.bigint.BigInt {
 }
 
 /// The names of held keys, in a form that --keys takes back.
-pub fn key_names(project: std.json.Value, mask: u32) -> str {
+pub fn key_names(project: std.json.Value, mask: u32) -> str { names_in(project, ["controls", "bindings"], mask) }
+
+/// The same for the word of the keyboard.
+pub fn keyboard_names(project: std.json.Value, mask: u32) -> str { names_in(project, ["keyboard"], mask) }
+
+priv fn names_in(project: std.json.Value, groups: [str], mask: u32) -> str {
     let names: Vec<str> = []
     let left = mask.to_u64()
-    for group in ["controls", "bindings"] {
+    for group in groups {
         let named = kiln.base.field(project, group)
         for name in kiln.base.keys(named) {
             let bits = kiln.base.field(named, name).as_u64() ?? 0

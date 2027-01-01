@@ -44,13 +44,19 @@ enum {
 #else
 #define PREVIEW_AXES(X)
 #endif
+#ifdef REND_KEYBOARD
+#define PREVIEW_KEYBOARD(X) X(keyboard)
+#else
+#define PREVIEW_KEYBOARD(X)
+#endif
 #if defined REND_REELS && !defined REND_TYPED_PRACTICE
 #define PREVIEW_REEL(X) X(reel_size) X(reel) X(reel_note) X(reel_cut)
 #else
 #define PREVIEW_REEL(X)
 #endif
 #define PREVIEW_ENTRIES(X) X(open) X(advance) X(prepare) X(draw) X(agent) X(route) X(profile) \
-    X(buttons_at) X(buttons_draw) X(window_draw) PREVIEW_FACTS(X) PREVIEW_TYPING(X) PREVIEW_HANDS(X) PREVIEW_AXES(X) PREVIEW_REEL(X)
+    X(buttons_at) X(buttons_draw) X(window_draw) PREVIEW_FACTS(X) PREVIEW_TYPING(X) PREVIEW_HANDS(X) PREVIEW_AXES(X) \
+    PREVIEW_KEYBOARD(X) PREVIEW_REEL(X)
 
 typedef struct {
 #define X(name) __typeof__(&rend_##name) name;
@@ -107,6 +113,9 @@ static PreviewGame preview_game = {
 #define rend_axes_pad preview_game.axes_pad
 #define rend_axes_take preview_game.axes_take
 #define rend_axes_heard preview_game.axes_heard
+#endif
+#ifdef REND_KEYBOARD
+#define rend_keyboard preview_game.keyboard
 #endif
 #if defined REND_REELS && !defined REND_TYPED_PRACTICE
 #define rend_reel_size preview_game.reel_size

@@ -3,7 +3,7 @@ namespace kiln.deliver
 
 /// What a player is built with, so that changing one of these needs a new page or app. platform/web/pixel-preview.mjs
 /// decides the same for a page.
-priv const DEV_BUILT: [str; 33] = ["renderer", "frameWords", "id", "title", "display", "width", "height", "words", "history", "keys", "bindings",
+priv const DEV_BUILT: [str; 34] = ["renderer", "frameWords", "id", "title", "display", "width", "height", "words", "history", "keys", "bindings", "keyboard",
     "controls", "typed", "messages", "screen", "pictures", "audio", "save", "art", "sounds", "music", "vibration", "settings", "buttons", "reader",
     "typing", "demo", "pad", "touch", "backdrop", "tape", "pieces", "library"]
 /// The project that the app was started with, in the folder that it shares with the preview.

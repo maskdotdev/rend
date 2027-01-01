@@ -260,7 +260,9 @@ priv fn explain_per(report: std.json.Value) -> u64 { std.num.max(kiln.base.field
 
 priv fn explain_press(input: std.json.Value) -> str {
     let names = kiln.base.text(input, "names")
-    if kiln.base.has(input, "x") { "$names at ${kiln.base.text(input, "x")},${kiln.base.text(input, "y")}" } else { names }
+    let place = if kiln.base.has(input, "x") { " at ${kiln.base.text(input, "x")},${kiln.base.text(input, "y")}" } else { "" }
+    let apart = if kiln.base.has(input, "keyboard") { " and the keyboard ${kiln.base.text(input, "keyboard")}" } else { "" }
+    "$names$place$apart"
 }
 
 priv fn explain_held(input: std.json.Value) -> str {

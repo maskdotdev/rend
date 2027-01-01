@@ -172,6 +172,9 @@ priv fn player_tail(job: PlayerJob, defines: [str], call: str, owner: str, world
         out.push(player_export("rend_axes_take", "(mut a: [u32]) -> u32 { rend.play.axes_take(mut a) }"))
         out.push(player_export("rend_axes_heard", "(batch: [u32], mut a: [u32]) { rend.play.axes_heard(batch, mut a) }"))
     }
+    if player_asks(project, "keyboard") {
+        out.push(player_export("rend_keyboard", "(held: u32, h: [u32], mut k: [u32]) -> u32 { rend.play.keyboard_take(held, h, mut k) }"))
+    }
     if player_asks(project, "music") {
         out.push(player_export("rend_music", "(r: [World]) -> u32 { if r.len() == 1 { World.music(r[0]) } else { 0 } }"))
     }

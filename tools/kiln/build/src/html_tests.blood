@@ -96,12 +96,12 @@ test "the format of a recording enters the code of the page" {
 }
 
 test "messages of the engine have a kind and a length each" {
-    let project = std.json.Value.parse(r#"{"words":1,"width":320,"height":180,"keys":1,"tape":{"magic":["ABCD"],"profile":0},"fingers":3,"wheel":true,"axes":true,
+    let project = std.json.Value.parse(r#"{"words":1,"width":320,"height":180,"keys":1,"tape":{"magic":["ABCD"],"profile":0},"fingers":3,"wheel":true,"axes":true,"keyboard":{"KeyQ":1},
         "messages":{"words":8,"queue":4,"server":{"message":9}},"screen":{"kind":1,"words":7,"max":[1920,2048]},"save":{"words":5},
         "typing":{"kind":4,"words":6},"pictures":{"kind":3,"places":2}}"#)?
     let format = html_format(project)
-    assert kiln.base.field(format, "engine").encode() == r#"{"1":7,"2":3,"3":4,"4":6,"5":4,"6":9,"7":5,"8":2}"#
-    assert kiln.base.whole(format, "engineWords") == 56
+    assert kiln.base.field(format, "engine").encode() == r#"{"1":7,"2":3,"3":4,"4":6,"5":4,"6":9,"7":5,"8":2,"9":1}"#
+    assert kiln.base.whole(format, "engineWords") == 59
     assert kiln.base.whole(format, "width") == 1920 && kiln.base.whole(format, "yShift") == 11 && kiln.base.whole(format, "runShift") == 22
     assert kiln.base.whole(format, "first") == 7
 }

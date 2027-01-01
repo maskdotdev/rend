@@ -8,10 +8,10 @@ priv const CORE_WORDS: u64 = 4194304
 priv const CORE_NOTES: u64 = 32
 priv const CORE_TAPE_UNITS: u64 = 2048
 
-priv const CORE_SETTINGS: [str; 49] = ["title", "id", "renderer", "display", "description", "width", "height", "words",
+priv const CORE_SETTINGS: [str; 50] = ["title", "id", "renderer", "display", "description", "width", "height", "words",
     "history", "keys", "bindings", "controls", "audio", "save", "policies", "metrics", "tape", "observations",
     "downloadLimit", "compactWeb", "presentation", "presentations", "server", "sounds", "music", "vibration", "settings", "buttons",
-    "reader", "odds", "waits", "messages", "screen", "fingers", "wheel", "axes", "typing", "pictures", "pieces", "library", "art", "icon", "demo",
+    "reader", "odds", "waits", "messages", "screen", "fingers", "wheel", "axes", "keyboard", "typing", "pictures", "pieces", "library", "art", "icon", "demo",
     "pad", "touch", "backdrop", "recordedReplies", "recorder", "room"]
 priv const CORE_SWITCHES: [str; 7] = ["art", "icon", "demo", "pad", "touch", "backdrop", "recordedReplies"]
 priv const CORE_ACTIONS: [str; 9] = ["primary", "secondary", "point", "blur", "confirm", "left", "right", "up", "down"]
@@ -497,14 +497,19 @@ priv const CORE_KEYS: [(str, u64); 96] = [
     ("ArrowLeft", 123), ("ArrowRight", 124), ("ArrowDown", 125), ("ArrowUp", 126)
 ]
 
+/// Whether a game binds a key of the keyboard, in either word.
+priv fn core_binds(project: std.json.Value, code: str) -> bool {
+    kiln.base.has(kiln.base.field(project, "bindings"), code) || kiln.base.has(kiln.base.field(project, "keyboard"), code)
+}
+
 /// Whether a game binds a Shift key. Only then does a player listen to them.
 priv fn core_shift(project: std.json.Value) -> bool {
-    for code in CORE_SHIFTS { if kiln.base.has(kiln.base.field(project, "bindings"), code) { return true } }
+    for code in CORE_SHIFTS { if core_binds(project, code) { return true } }
     false
 }
 
 /// Whether a game takes V, which otherwise saves the recording. Its players then show another way to save.
-priv fn core_saver(project: std.json.Value) -> bool { kiln.base.has(kiln.base.field(project, "bindings"), "KeyV") }
+priv fn core_saver(project: std.json.Value) -> bool { core_binds(project, "KeyV") }
 
 pub fn core_key_code(code: str) -> u64 fails { kiln.base.Invalid } {
     for key in CORE_KEYS { if key.0 == code { return key.1 } }

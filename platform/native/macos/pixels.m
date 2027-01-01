@@ -153,7 +153,7 @@ static bool practice;                      // Set at launch and kept until exit.
 static bool at_loss;                       // The recorded end is on screen. Nothing moves there.
 static uint32_t stale_pad;                 // Controller input held since before this try.
 static CATextLayer *hint;
-#if defined REND_TYPING || defined REND_HANDS || defined REND_AXES
+#if defined REND_TYPING || defined REND_HANDS || defined REND_AXES || defined REND_KEYBOARD
 static uint32_t practice_words; // What the recording heard at that input, until the first press takes it.
 #endif
 #endif
@@ -512,11 +512,18 @@ static void read_flags(void) {
     fought = CACurrentMediaTime();
 }
 
+#ifdef REND_KEYBOARD
+#include "pixel_keyboard.h"
+#endif
+
 static void release_inputs(bool leaving) {
     memset(key_held, 0, sizeof key_held);
     mouse_held = false;
     pad_down = 0;
     rend_cancel(REND_BLUR, leaving, pace, PACE);
+#ifdef REND_KEYBOARD
+    board_release();
+#endif
 }
 
 #ifdef TAPE_BAG
@@ -821,7 +828,10 @@ static void practice_start(void) {
     // A waiting tick leaves this batch ready for the first changed input.
     PixelTape batch = checkpoint_input;
     history[ARRIVED] = tape_messages(&batch, practice_at, history + INBOX);
-#if defined REND_TYPING || defined REND_HANDS || defined REND_AXES
+#ifdef REND_KEYBOARD
+    board_strip();
+#endif
+#if defined REND_TYPING || defined REND_HANDS || defined REND_AXES || defined REND_KEYBOARD
     practice_words = history[ARRIVED];
 #endif
 #endif
@@ -971,13 +981,21 @@ static void tick(void) {
 #ifdef TAPE_BAG
     if (opening_due && !watching) n = deliver_opening(); // Again on every tick that waits for a press.
 #endif
-#if defined REND_TYPING || defined REND_HANDS || defined REND_AXES
+#if defined REND_TYPING || defined REND_HANDS || defined REND_AXES || defined REND_KEYBOARD
 #ifdef REND_TYPED_PRACTICE
     if (practice && !watching) n = history[ARRIVED] = practice_words;
     const bool own = source == PLAYER && !practice_words; // What the player types, turns and touches.
 #else
     const bool own = source == PLAYER;
 #endif
+#endif
+#ifdef REND_KEYBOARD
+    // While somebody practices, the input at the checkpoint brings its messages and the player their own keys.
+    bool apart = source == PLAYER;
+#ifdef REND_PREVIEW
+    apart = apart || preview_stepping;
+#endif
+    const uint32_t typed = apart ? board_look() : 0;
 #endif
 #if TAPE_QUEUE
 #ifdef REND_TYPED_PRACTICE
@@ -992,6 +1010,9 @@ static void tick(void) {
 #endif
 #ifdef REND_AXES
     if (own) n = axes_take();
+#endif
+#ifdef REND_KEYBOARD
+    n = board_add(typed);
 #endif
 #ifdef REND_TYPING
     const uint32_t told = n;
@@ -1016,6 +1037,9 @@ static void tick(void) {
         if (source == PLAYER && !fixed_seed) seed = arc4random();
         reset_game();
         if (source == PLAYER) pace[TAPS] |= keys;
+#ifdef REND_KEYBOARD
+        if (source == PLAYER) board[TAPS] |= board[BOARD_KEYS];
+#endif
         return;
     }
 #ifdef REND_QA
@@ -1052,7 +1076,7 @@ static void tick(void) {
         typing_read();
     }
 #endif
-#if defined REND_TYPED_PRACTICE && (defined REND_TYPING || defined REND_HANDS || defined REND_AXES)
+#if defined REND_TYPED_PRACTICE && (defined REND_TYPING || defined REND_HANDS || defined REND_AXES || defined REND_KEYBOARD)
     if (flags & RECORD && !watching) practice_words = 0;
 #endif
     if (watching && ++played == replay.length) {
@@ -1113,6 +1137,9 @@ static void practice_open(void) {
 // Between two ticks, and never under a press. A run without an input begins once more, so that it opens with this size.
 static void follow_window(void) {
     if (pace[TAPS] || mouse_held) return;
+#ifdef REND_KEYBOARD
+    if (board[TAPS]) return;
+#endif
     bool anew = !recording.length, live = !watching && (anew || !(flags & WAITING));
 #ifdef REND_TYPED_PRACTICE
     if (practice) { // It never records.
@@ -1386,6 +1413,13 @@ static void restored(void) {
 
 // Input
 
+#ifdef REND_KEYBOARD
+#define APART(code) apart_masks[code]
+#define APART_HELD(code) apart_held[code]
+#else
+#define APART(code) 0
+#define APART_HELD(code) 0
+#endif
 #if defined REND_SHIFT || defined REND_SAVER
 #define SHORTCUT_KEYS (NSEventModifierFlagCommand | NSEventModifierFlagControl | NSEventModifierFlagOption)
 #endif
@@ -1401,14 +1435,21 @@ static void shift_keys(unsigned short changed, NSEventModifierFlags all) {
         if (!(all & NSEventModifierFlagShift)) shift_down[i] = false;
         else if (all & 6) shift_down[i] = (all & sides[i].bit) != 0;
         else if (code == changed) shift_down[i] = !shift_down[i];
-        if (!shift_down[i]) key_held[code] = 0;
-        else if (code == changed && !key_held[code] && !(all & SHORTCUT_KEYS) && !demo && !watching) {
+        if (!shift_down[i]) {
+            key_held[code] = 0;
+#ifdef REND_KEYBOARD
+            apart_held[code] = 0;
+#endif
+        } else if (code == changed && !key_held[code] && !APART_HELD(code) && !(all & SHORTCUT_KEYS) && !demo && !watching) {
 #ifdef REND_TYPED_PRACTICE
             if (at_loss) continue;
 #endif
             key_held[code] = key_masks[code];
             // The second Shift on a bit holds it on. As a new press it would let go of a chord for a tick.
             pace[TAPS] |= key_masks[code] & ~key_held[sides[1 - i].code];
+#ifdef REND_KEYBOARD
+            board_press(code, apart_held[sides[1 - i].code]);
+#endif
         }
     }
 }
@@ -1556,12 +1597,12 @@ enum { SHIFT_PLAYS = 0 };
 - (void)keyDown:(NSEvent *)event { // Never passed on, because an unhandled key beeps.
     const unsigned short code = event.keyCode;
     if (event.ARepeat || code >= HARDWARE_KEYS || (event.modifierFlags & NSEventModifierFlagCommand)) return;
-    const uint32_t mask = key_masks[code];
+    const uint32_t mask = key_masks[code] | APART(code); // Whether the game has this key. Each has one word.
 #ifndef REND_SAVER
     if (code == kVK_ANSI_V) { save_replay(); return; }
 #endif
     if (demo || watching) {
-        if (code == kVK_Escape || (mask && mask == REND_CONFIRM)) take_over(code == kVK_Escape);
+        if (code == kVK_Escape || (mask && mask == REND_CONFIRM) || APART(code)) take_over(code == kVK_Escape);
         return;
     }
 #ifdef REND_TYPED_PRACTICE
@@ -1592,11 +1633,17 @@ enum { SHIFT_PLAYS = 0 };
         return;
     }
 #endif
+#ifdef REND_KEYBOARD
+    if (APART(code)) { board_press(code, 0); return; }
+#endif
     key_held[code] = mask;
     pace[TAPS] |= mask;
 }
 - (void)keyUp:(NSEvent *)event {
     if (event.keyCode < HARDWARE_KEYS) key_held[event.keyCode] = 0;
+#ifdef REND_KEYBOARD
+    if (event.keyCode < HARDWARE_KEYS) apart_held[event.keyCode] = 0;
+#endif
 }
 - (void)flagsChanged:(NSEvent *)event { // AppKit drops key-ups while Command is down.
     if (event.modifierFlags & NSEventModifierFlagCommand) release_inputs(false);

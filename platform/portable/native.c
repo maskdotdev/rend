@@ -68,6 +68,9 @@ bool vm_call(Game *game, Method method, uint32_t *c, size_t count, char *error) 
 #ifdef REND_AXES
         [VM_AXES_PAD] = 8, [VM_AXES_TAKE] = 2, [VM_AXES_HEARD] = 4,
 #endif
+#ifdef REND_KEYBOARD
+        [VM_KEYBOARD] = 5,
+#endif
 #ifdef REND_OPENING
         [VM_OPENING] = 6,
 #endif
@@ -118,6 +121,9 @@ bool vm_call(Game *game, Method method, uint32_t *c, size_t count, char *error) 
     case VM_AXES_PAD: rend_axes_pad((int32_t)c[0], (int32_t)c[1], (int32_t)c[2], (int32_t)c[3], (int32_t)c[4], (int32_t)c[5], S(6)); break;
     case VM_AXES_TAKE: result = rend_axes_take(S(0)); break;
     case VM_AXES_HEARD: rend_axes_heard(S(0), S(2)); break;
+#endif
+#ifdef REND_KEYBOARD
+    case VM_KEYBOARD: result = rend_keyboard(c[0], S(1), S(3)); break;
 #endif
 #ifdef REND_PIECES
 #ifdef REND_PIECES_TILES

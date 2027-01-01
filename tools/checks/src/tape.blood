@@ -41,6 +41,7 @@ priv fn format_of(project: std.json.Value) -> Format fails { Wrong } {
     engine[2] = whole(project, "fingers")
     if yes(project, "wheel") ?? false { engine[5] = 4 }
     if yes(project, "axes") ?? false { engine[8] = 2 }
+    if !lacks(project, "keyboard") { engine[9] = 1 }
     engine[6] = whole(project, "messages.server.message")
     engine[7] = whole(project, "save.words")
     let sized = whole(project, "screen.kind") > 0

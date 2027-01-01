@@ -64,6 +64,8 @@ const messages = @MESSAGES@ ? createMessages(project.messages, @SERVER@ ? server
 let runAt, historyAt, previousAt, outAt, paceAt, wallAt, pixelsAt, artAt, artWords = 0;
 let session; // the pointer and length of each array a tick works on. A world counts SPAN elements
 let axesAt, axes, axesNews; // the controllers and a message, as engine/src/axes.blood keeps them for a host
+const apart = @KEYBOARD@ && project.keyboard;
+let boardAt, board, boardNews; // the keys in a word of their own, as engine/src/keyboard.blood keeps them for a host
 let reelAt, reelWords; // where the game writes the newest piece of a recording in pieces
 let buffer, run, out, pace, events, picture, shaderHint; // the game's memory and our views of it
 let flags = 0; // those of the last tick, drawing has its own
@@ -91,6 +93,7 @@ function look() {
   if (@VARIANTS@) shaderHint = new Uint32Array(buffer, wallAt, 1);
   pace = new Uint32Array(buffer, paceAt, PACE);
   if (@AXES@) axes = new Uint32Array(buffer, axesAt, 9), axesNews = axes.subarray(5);
+  if (@KEYBOARD@) board = new Uint32Array(buffer, boardAt, 5), boardNews = board.subarray(2);
   if (@SOUNDS@ || @VIBRATION@) events = new Uint8Array(buffer, paceAt + PACE * 4, HEARD * 4);
   picture = @PACKETS@ ? new Uint32Array(buffer, pixelsAt, @FRAME@) : new ImageData(new Uint8ClampedArray(buffer, pixelsAt, PIXELS * 4), WIDTH, HEIGHT);
 }
@@ -219,6 +222,7 @@ function release(leaving = false) {
   if (@BUTTONS@) { screenPad?.clear(true); padded = 0; }
   pressing = false;
   ask("rend_cancel", BLUR, leaving, paceAt, PACE);
+  if (@KEYBOARD@) ask("rend_cancel", 0, 0, boardAt, 5);
   padLock = PAD_BUTTONS;
 }
 
@@ -299,6 +303,12 @@ function nextKeys() {
   for (const code of down) held |= bindings[code];
   for (const contact of contacts.values()) held |= contact.keys;
   return ask("rend_keys", held, out[HELD], POINT, paceAt, PACE);
+}
+
+// What is new about the keys in a word of their own, as the length of a message. `held` only comes from a step of the preview.
+function nextBoard(held) {
+  if (held === undefined) for (const code of down) held |= apart[code];
+  return ask("rend_keyboard", held, historyAt, HISTORY, boardAt, 5);
 }
 
 function locate(event) {
@@ -523,14 +533,17 @@ function step(delay, input, restoring) {
   }
   if (@MESSAGES@ && !watch) {
     messages.before(!demo && !input, input?.[3]);
+    // While somebody practices, the input at the checkpoint brings its messages and the player their own keys.
+    const typed = @KEYBOARD@ && !demo && (@PRACTICE@ || !input || input.length > 4) && nextBoard(input?.[4]);
     if (@BOUNDED@ && !input && !demo && !capture.length && opening) messages.add(opening, opening.length);
     // A run that is over takes nothing, and one that waits goes on only with a new press.
     if (@SERVER@ && !@PRACTICE@ && !demo && !input && !(flags & (WON | LOST)) &&
-        (!(flags & WAIT) || keys & ~(out[HELD] | POINT | BLUR))) server.queue(messages);
+        (!(flags & WAIT) || keys & ~(out[HELD] | POINT | BLUR) || @KEYBOARD@ && board[0])) server.queue(messages);
     if (@SCREEN@ && !input?.[3]) stage.queue(messages);
     if (@FINGERS@ && !demo && !input) fingers.queue(messages);
     if (@WHEEL@ && !demo && !input) wheel.queue(messages);
     if (@AXES@ && !demo && !input && game.rend_axes_take(axesAt, 9)) messages.add(axesNews, 4);
+    if (@KEYBOARD@ && typed) messages.add(boardNews, typed);
     if (@TYPING@ && !demo && !input && form.queue(messages)) {
       if (@PLAYTEST@) witness.private();
     }
@@ -546,6 +559,7 @@ function step(delay, input, restoring) {
     if (@TYPED@ && !seeded && !testing) seed = crypto.getRandomValues(new Uint32Array(1))[0];
     restart(saved);
     if (@TYPED@ && !demo) pace[TAPS] |= keys; // the press that asked for another run also begins it
+    if (@KEYBOARD@ && !demo) board[TAPS] |= board[4];
     return;
   }
   // Practice is disposable, so the game never asks to record or save it.
@@ -572,7 +586,7 @@ function step(delay, input, restoring) {
       if (@SERVER@) server.dispatch();
     }
   }
-  if (@PLAYTEST@ && flags & RECORD && !exhausted) witness.played(out[KEYS] & ~POINT, !!(flags & (WON | LOST)));
+  if (@PLAYTEST@ && flags & RECORD && !exhausted) witness.played(@KEYBOARD@ && board[4] || out[KEYS] & ~POINT, !!(flags & (WON | LOST)));
   if (@PRACTICE@ && watch && played < watch.length) return; // skip effects while seeking or verifying
   if (@SAVES@ && flags & SAVE) save();
   if (@BOUNDED@ && checkpoints && flags & SAVE) checkpoints.record(new Uint32Array(buffer, historyAt, HISTORY));
@@ -755,9 +769,9 @@ const frame = guard((now) => {
   const opening = @VARIANTS@ && !watch && !demo && !(flags & WAIT) && interval >= SMOOTH_BELOW && pictures.openingReady();
   const count = @VARIANTS@ && @TYPED@ && !@CONTINUOUS@ && !watch && !demo && !capture.length &&
     (flags & (WAIT | WON | LOST)) === WAIT ?
-    ask("rend_take_waiting", elapsed / 1000, paceAt, PACE) :
+    @KEYBOARD@ && board[TAPS] ? (game.rend_start(paceAt, PACE), 1) : ask("rend_take_waiting", elapsed / 1000, paceAt, PACE) :
     ask("rend_take", elapsed / 1000, opening, paceAt, PACE);
-  if (@SCREEN@ && count && !pace[TAPS] && !deferred && !(@FINGERS@ && fingers.busy) &&
+  if (@SCREEN@ && count && !pace[TAPS] && !(@KEYBOARD@ && board[TAPS]) && !deferred && !(@FINGERS@ && fingers.busy) &&
       !(@WHEEL@ && wheel.busy) && stage.resize(!watch && (!(flags & WAIT) || !capture.length))) {
     if (!capture.length) restart(saved, undefined, true);
     px = py = 0;
@@ -851,10 +865,16 @@ function settle() {
   dirty = true;
 }
 
+// The keys of the keyboard that were recorded with the first input are those of somebody else.
+function withoutBoard(batch) {
+  for (let i = 0; i < batch.length; i += 2 + batch[i + 1]) if (batch[i] === 9) return batch.filter((_, at) => at < i || at > i + 2);
+  return batch;
+}
+
 function retry() {
   const { tape, start } = practice, [, x, y, batch] = tape.at(start.at);
   practice.loss = false;
-  practice.first = batch && [0, 0, 0, batch];
+  practice.first = batch && [0, 0, 0, @KEYBOARD@ ? withoutBoard(batch) : batch];
   recall(start);
   call("rend_practice", historyAt, HISTORY, outAt, OUTPUTS);
   if (@PAD@) out[HELD] = padKeys; // a stick that is still held is no new press
@@ -934,7 +954,7 @@ function practiceBar() {
   bar.append(label);
   for (const [code, [key, name]] of Object.entries(practiceKeys)) {
     const button = document.createElement("button");
-    button.textContent = bindings[code] ? name : `${name} ${key}`; // a key that the game uses stays with the game
+    button.textContent = bindings[code] || @KEYBOARD@ && apart[code] ? name : `${name} ${key}`; // a key that the game uses stays with the game
     button.tabIndex = -1;
     button.style.cssText = "min-height:32px;padding:0 9px;border:1px solid #ffedcc55;border-radius:6px;background:#ffedcc18;" +
       "color:inherit;font:inherit;pointer-events:auto;touch-action:manipulation";
@@ -976,7 +996,7 @@ let mixed; // the recording that a reload cut short
 
 // Only the local preview imports this callback. Playback and single steps enter
 // the same tick as an ordinary recording. Never read or write the player's save.
-function control({ op, input, count, tape, hash, first }) {
+function control({ op, input, count, tape, hash, first, keyboard }) {
   if (persistent || demo || watch || !failure.hidden) throw Error("Start a seeded preview first.");
   if (op === "step" && !paused) throw Error("Pause before stepping.");
   if (op !== "status") {
@@ -1007,7 +1027,7 @@ function control({ op, input, count, tape, hash, first }) {
       }
     } else if (op === "step") {
       if (flags & DISPOSABLE) throw Error("Leave practice before stepping a recording.");
-      for (let i = 0; i < count; i++) step(0, input);
+      for (let i = 0; i < count; i++) step(0, @KEYBOARD@ ? [...input, undefined, keyboard] : input);
     }
     if (paused) draw(256);
   }
@@ -1052,6 +1072,11 @@ function install({ game: next, at, size }, paths) {
     axesAt = next.blood_alloc(axes.byteLength, 16) >>> 0;
     if (!axesAt) throw Error("Could not allocate the axes.");
     new Uint32Array(next.memory.buffer, axesAt, axes.length).set(axes);
+  }
+  if (@KEYBOARD@) {
+    boardAt = next.blood_alloc(board.byteLength, 16) >>> 0;
+    if (!boardAt) throw Error("Could not allocate the keyboard.");
+    new Uint32Array(next.memory.buffer, boardAt, board.length).set(board);
   }
   if (@READER@) {
     const page = next.blood_alloc(reader.size * 4, 16) >>> 0;
@@ -1181,7 +1206,7 @@ function attach() {
   }
   listen(window, "keydown", (event) => {
     if (@PLAYTEST@ && held) return;
-    const { code, repeat } = event, key = bindings[code], idle = demo || watch;
+    const { code, repeat } = event, key = @KEYBOARD@ && apart[code] || bindings[code], idle = demo || watch;
     if (event.ctrlKey || event.metaKey || event.altKey) return;
     if (@READER@ && reader.key(event)) return;
     if (!key && !navigatorKeys.has(code) && !(idle && code === "Escape")) return;
@@ -1204,7 +1229,8 @@ function attach() {
     }
     down.add(code);
     // The second Shift on a bit holds it on. As a new press it would let go of a chord for a tick.
-    pace[TAPS] |= @SHIFT@ && down.has(otherShift[code]) ? key & ~bindings[otherShift[code]] : key;
+    if (@KEYBOARD@ && apart[code]) board[TAPS] |= @SHIFT@ && down.has(otherShift[code]) ? key & ~apart[otherShift[code]] : key;
+    else pace[TAPS] |= @SHIFT@ && down.has(otherShift[code]) ? key & ~bindings[otherShift[code]] : key;
   });
   if (@MUSIC@) listen(window, "pointerup keydown", () => {
     if (!watch && !demo) music.unlock();
@@ -1274,6 +1300,7 @@ async function start() {
     [WORDS, HISTORY, WORDS, OUTPUTS, PACE + HEARD, WALL, @FRAME@].map((words) => allocate(Math.max(words, 1)));
   if (@REELS@) reelAt = allocate(reelWords = game.rend_reel_size());
   if (@AXES@) axesAt = allocate(9);
+  if (@KEYBOARD@) boardAt = allocate(5);
   const scratch = @VARIANTS@ && allocate(40);
   session = [runAt, SPAN, historyAt, HISTORY, previousAt, SPAN, outAt, OUTPUTS];
   if (@READER@) {
@@ -1332,8 +1359,8 @@ async function start() {
     if (!chosen && matchMedia("(pointer: coarse)").matches) ease(1), eased = 1 << 16;
     settings.toggle("Less motion", matchMedia("(prefers-reduced-motion: reduce)").matches, on => { calm = on ? 1 << 18 : 0; dirty = true; });
   }
-  if (@TYPED@) hints = createHints(@SHIFT@ ? { ...project, // Shift takes over no replay, so the words never name it
-    bindings: Object.fromEntries(Object.entries(bindings).filter(([code]) => !otherShift[code])) } : project);
+  if (@TYPED@) hints = createHints(@SHIFT@ || @KEYBOARD@ ? { ...project, // Shift takes over no replay, so the words never name it
+    bindings: Object.fromEntries(Object.entries(@KEYBOARD@ ? { ...bindings, ...apart } : bindings).filter(([code]) => !@SHIFT@ || !otherShift[code])) } : project);
   if (@BUTTONS@) {
     screenPad = createButtons({ keys: {}, change: guard(press) });
     createPads(project, screenPad);
@@ -1345,6 +1372,7 @@ async function start() {
     practicing: () => !!(flags & DISPOSABLE), hold: guard(hold) });
   pace.fill(0);
   if (@AXES@) axes.fill(0);
+  if (@KEYBOARD@) board.fill(0);
   if (@TYPED@) run.fill(0); // Blood stops at a bool of 7, even to reset it
   game.rend_start(paceAt, PACE);
   call("rend_prepare", artAt, artWords, wallAt, WALL);

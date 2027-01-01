@@ -323,7 +323,8 @@ priv fn single_values(files: Map<str, str>, project: std.json.Value, name: str, 
     // The facts of a server and what the world asks it for stand between the messages and the places of the pictures.
     let part = single_number(server, "part")
     let start = if inbox { SINGLE_NOTES + 2 + single_number(messages, "words") } else { 0u64 }
-    if start + places + part > history { fail kiln.base.Invalid { message: "${name} has no room for its messages" } }
+    let rest = history_rest(project)
+    if start + rest > history { fail kiln.base.Invalid { message: "${name} has no room for its messages" } }
     let opening: Vec<str> = []
     let initial = kiln.base.field(project, "initial")
     for i in 0..initial.len() { opening.push("${single_side(initial, i)}") }
@@ -371,6 +372,7 @@ priv fn single_values(files: Map<str, str>, project: std.json.Value, name: str, 
     engine[SCRIPT_FINGERS] = single_number(project, "fingers")
     if kiln.base.flag(project, "wheel") { engine[SCRIPT_WHEEL] = 4 }
     if kiln.base.flag(project, "axes") { engine[STAGE_AXES] = 2 }
+    if keyboard_mask(project) != 0 { engine[STAGE_KEYBOARD] = 1 }
     if !typing.is_null() { engine[single_number(typing, "kind")] = single_number(typing, "words") }
     if places != 0 { engine[single_number(kiln.base.field(project, "pictures"), "kind")] = 2 * places }
     engine[SINGLE_TOLD] = single_number(server, "message")
@@ -384,6 +386,8 @@ priv fn single_values(files: Map<str, str>, project: std.json.Value, name: str, 
     out.insert("MESSAGEWORDS", "${single_number(messages, "words")}")
     out.insert("FIRST", if saved != 0 { "${SINGLE_SAVED}" } else { "${single_number(screen, "kind")}" })
     out.insert("ENGINE", std.text.join(["${n}" for n in engine.view_of()], ", "))
+    // What the world knows of the keyboard, by its place in the history.
+    out.insert("KEYBOARD", "${if keyboard_mask(project) == 0 { 0u64 } else { history - rest + 1 }}")
     out.insert("POINT", "${single_number(kiln.base.field(project, "controls"), "point")}")
     let order = if typed && check_hears(project) { SINGLE_ORDER.clone() } else { "" }
     out.insert("QUESTIONS", if typed { "if args[2] == \"trace\" { return question(t, args[2..])? }\n            if args[2] == \"why\" { return ask_why(t, args[2..])? }$order" }
@@ -393,9 +397,9 @@ priv fn single_values(files: Map<str, str>, project: std.json.Value, name: str, 
     out.insert("YSHIFT", "${x_bits}")
     out.insert("RUNSHIFT", "${recording_shift(project)}")
     out.insert("INBOXAT", "${start}")
-    out.insert("INBOXROOM", "${if inbox { history - places - part - start } else { 0u64 }}")
+    out.insert("INBOXROOM", "${if inbox { history - rest - start } else { 0u64 }}")
     out.insert("PLACES", "${places}")
-    out.insert("REST", "${places + part}")
+    out.insert("REST", "${rest}")
     // A world of words hears nothing, so its recordings never come in pieces and its recorder does not link rend.
     out.insert("OPENED", if typed { "i == rend.pixels.ACCESS || i == rend.pixels.OPENED || i == rend.pixels.FORM" } else { "false" })
     if typed && reels_seconds(project) > 0 {

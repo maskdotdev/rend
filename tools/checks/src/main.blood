@@ -52,6 +52,8 @@ priv const USAGE: str = "Usage: ./tools/checks/run NAME [OPTIONS]
   tune-refusals          constants that ./rend tune refuses, in JSON and as text
   axes [--browser] [--portable]
                          both sticks and triggers of a controller from a browser or SDL to the rules
+  keyboard [--browser] [--portable]
+                         31 keys in a word of their own, and one gesture that everybody records alike
   wheel [--browser] [--portable]
                          the mouse wheel from a browser or SDL to the rules"
 
@@ -125,6 +127,7 @@ priv fn chosen(root: str, name: str, options: [str]) -> bool
         "starter" if known => starter(root, browser)?,
         "tune-refusals" if options.is_empty() => tune_refusals(root)?,
         "axes" if players => axes(root, browser, portable)?,
+        "keyboard" if players => keyboard(root, browser, portable)?,
         "wheel" if players => wheel(root, browser, portable)?,
         _ => return false,
     }

@@ -59,7 +59,12 @@ priv fn recording_args(q: Query) -> Vec<str> fails { kiln.base.Invalid } {
     let agent = q.mode == "fork" && !q.given.contains("recorded") && kiln.base.field(q.project, "policies").len() != 0
     let policy = if agent || choice.is_some() { "${play_policy(q.project, choice)?}" } else { "-" }
     let stage = script_stage(q.project)
-    let keys = if q.given.lookup("keys") is .Some(text) { "${script_keys(stage, text)?}" } else { "-" }
+    let keys = "-"
+    if q.given.lookup("keys") is .Some(text) {
+        let held = script_keys(stage, text)?
+        // The keys of the keyboard follow in a word of their own, where a game has one.
+        keys = if stage.keyboard { "${held.keys}:${held.keyboard}" } else { "${held.keys}" }
+    }
     let x = "-"
     let y = "-"
     if q.given.lookup("point") is .Some(text) {
@@ -99,7 +104,7 @@ priv fn review_run(root: str, exe: str, q: Query, mut args: Vec<str>) -> std.jso
         args.push(tape.clone())
         for i in 0..q.scripts.len() {
             let path = "$dir/steps-$i"
-            let steps = try { play_script(q.project, q.scripts[i])? } catch {
+            let steps = try { play_script(q.project, q.scripts[i], false)? } catch {
                 kiln.base.Invalid { message } => fail kiln.base.Invalid { message: message.replace("--inputs", "--practice") }
             }
             std.sys.Fs.write(path, steps)?

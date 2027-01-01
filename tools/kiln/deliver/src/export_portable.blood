@@ -214,6 +214,7 @@ priv fn portable_cmake(project: std.json.Value, atlases: bool, library: str, fil
     for row in rows { text = "${text}set(REND_${row.0} ${portable_on(row.1)})\n" }
     if kiln.base.field(portable_server(project), "facts").len() > 0 { text = "${text}set(REND_FACTS ON)\n" }
     if kiln.base.truthy(kiln.base.field(project, "axes")) { text = "${text}set(REND_AXES ON)\n" }
+    if kiln.build.keyboard_mask(project) != 0 { text = "${text}set(REND_KEYBOARD ON)\n" }
     if kiln.base.field(presentation, "repeats").len() > 0 { text = "${text}set(REND_REPEATS ON)\n" }
     if library != "" { text = "${text}set(REND_COMPILED \"$library\")\nset(REND_COMPILED_FILE $file)\n" }
     text
@@ -243,6 +244,10 @@ priv fn portable_header(project: std.json.Value, areas: [u64]) -> str fails { ki
         }
         let forecast = kiln.base.field(pictures, "forecast")
         if kiln.base.truthy(forecast) { out.push(("FORECAST", "{${kiln.build.portable_list(forecast, "", ",")}}")) }
+    }
+    if kiln.build.keyboard_mask(project) != 0 {
+        let given = kiln.base.field(project, "keyboard")
+        out.push(("KEYBOARD", "{${std.text.join(["[${portable_key(code)?}] = ${kiln.build.app_number(given, code, 0)}u" for code in kiln.base.keys(given)], ", ")}}"))
     }
     for one in kiln.build.app_server(project) { out.push((one.0.clone(), one.1.clone())) }
     out.push(("TOUCH", kiln.build.app_flag(kiln.base.truthy(kiln.base.field(project, "touch")))))

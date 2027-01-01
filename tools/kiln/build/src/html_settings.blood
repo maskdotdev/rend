@@ -22,7 +22,7 @@ priv fn html_client(mut out: std.json.ObjectBuilder, project: std.json.Value) {
         if kiln.base.truthy(kiln.base.field(project, name)) { out.push(name, .Bool { value: true }) }
     }
     if shown && !kiln.base.truthy(kiln.base.field(project, "art")) { out.push("art", .Bool { value: true }) }
-    for name in ["typing", "screen", "fingers"] { if kiln.base.truthy(kiln.base.field(project, name)) { out.push(name, kiln.base.field(project, name)) } }
+    for name in ["typing", "screen", "fingers", "keyboard"] { if kiln.base.truthy(kiln.base.field(project, name)) { out.push(name, kiln.base.field(project, name)) } }
     let messages = kiln.base.field(project, "messages")
     if kiln.base.truthy(messages) {
         let inbox = std.json.object()

@@ -1,0 +1,43 @@
+namespace organ
+
+/// Counts what it hears of the keyboard. KeyX or the second button of a controller ends the run.
+@derive(Copy) @repr(C)
+pub struct World {
+    tick: u32 = 0, keys: u32 = 0, calls: u32 = 0, over: u32 = 0,
+    down: u32 = 0, struck: u32 = 0, second: u32 = 0,
+    sticks: rend.play.Axes = rend.play.Axes {},
+    // What was down in the tick before.
+    before: u32 = 0
+}
+
+impl rend.play.Game for World {
+    fn reset(mut w: Self, seed: u32, profile: u32) { w = World {} }
+    fn keep(from: Self, mut to: Self) { to = from }
+    fn outcome(w: Self) -> u32 { w.over }
+    fn axes(mut w: Self, a: rend.play.Axes) { w.sticks = a }
+    fn keyboard(mut w: Self, keys: u32) {
+        w.calls += 1
+        w.down = keys
+    }
+    fn step(mut w: Self, input: rend.play.Input) {
+        if w.over != 0 { return }
+        w.tick += 1
+        w.keys = input.keys
+        w.struck += (w.down & ~w.before).popcount()
+        w.before = w.down
+        if input.keys & 4 != 0 { w.second += 1 }
+        if input.keys & 2 != 0 { w.over = 2 }
+    }
+    fn observe(w: Self, mut fields: [u32]) -> u32 {
+        fields[0] = w.calls
+        fields[1] = w.struck
+        fields[2] = w.down
+        3
+    }
+    fn draw(w: Self, before: Self, blend: u32, mut c: rend.Canvas) {
+        for i in 0..31i32 {
+            let tall = if w.down >> i.to_u32() & 1 != 0 { 120 } else { 60 }
+            c.solid(rend.area(5 + i * 10, 160 - tall, 8, tall), if tall == 120 { 0xffc060ff } else { 0x8090a0ff })
+        }
+    }
+}

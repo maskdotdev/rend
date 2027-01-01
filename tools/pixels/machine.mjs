@@ -131,7 +131,7 @@ export function connect(project, codec, game, { art, visual = false, interactive
   // A typed history starts with 32 bot notes, then the two lengths and the request and input buffers.
   const places = project.pictures && past.subarray(-project.pictures.places)
   const server = project.messages?.server, tail = history - (places?.length ?? 0) - (server?.part ?? 0)
-  const inbox = project.messages && past.subarray(34 + project.messages.words, tail)
+  const inbox = project.messages && past.subarray(34 + project.messages.words, tail - (project.keyboard ? 2 : 0))
   function deliver(batch) {
     if (batch !== undefined) {
       if (!inbox || !(batch instanceof Uint32Array) || batch.length > inbox.length) throw Error("Invalid message batch for this game.")
