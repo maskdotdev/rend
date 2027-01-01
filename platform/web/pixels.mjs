@@ -63,6 +63,7 @@ const server = @SERVER@ ? createServer(project, @ADAPTER@, fail, () => ask("rend
 const messages = @MESSAGES@ ? createMessages(project.messages, @SERVER@ ? server.connect : @ADAPTER@, fail) : null;
 let runAt, historyAt, previousAt, outAt, paceAt, wallAt, pixelsAt, artAt, artWords = 0;
 let session; // the pointer and length of each array a tick works on. A world counts SPAN elements
+let axesAt, axes; // the controllers as engine/src/axes.blood keeps them for a host
 let reelAt, reelWords; // where the game writes the newest piece of a recording in pieces
 let buffer, run, out, pace, events, picture, shaderHint; // the game's memory and our views of it
 let flags = 0; // those of the last tick, drawing has its own
@@ -89,6 +90,7 @@ function look() {
   out = new Uint32Array(buffer, outAt, OUTPUTS);
   if (@VARIANTS@) shaderHint = new Uint32Array(buffer, wallAt, 1);
   pace = new Uint32Array(buffer, paceAt, PACE);
+  if (@AXES@) axes = new Uint32Array(buffer, axesAt, 9);
   if (@SOUNDS@ || @VIBRATION@) events = new Uint8Array(buffer, paceAt + PACE * 4, HEARD * 4);
   picture = @PACKETS@ ? new Uint32Array(buffer, pixelsAt, @FRAME@) : new ImageData(new Uint8ClampedArray(buffer, pixelsAt, PIXELS * 4), WIDTH, HEIGHT);
 }
@@ -259,12 +261,18 @@ function heading(x, y, dead) {
 }
 
 function readPads() {
+  if (@AXES@) axes.fill(0, 0, 3);
   if (!project.pad || !focused || ((demo || watch) && !@TYPED@)) return 0;
   let pads, pressed = 0, keys = 0;
   try { pads = navigator.getGamepads?.(); } catch { return 0; }
   if (!pads) return 0;
   for (const pad of pads) {
     if (!pad?.connected || pad.mapping !== "standard") continue;
+    // Whoever types does not steer. WebAssembly takes anything that is no number as 0.
+    if (@AXES@ && !(@TYPING@ && document.activeElement?.closest("#fields"))) {
+      const [a, b, c, d] = pad.axes, { 6: left, 7: right } = pad.buttons, full = 32767;
+      ask("rend_axes_pad", a * full, b * full, c * full, d * full, left?.value * full, right?.value * full, axesAt, 9);
+    }
     for (let i = 0; i < 16; i++) if (pad.buttons[i]?.pressed) {
       pressed |= 1 << i;
       if (@VIBRATION@ && !(padLock & (1 << i))) vibration.device(pad);
@@ -409,6 +417,7 @@ function accept() {
 function restart(profile, first, resizing = false) {
   if (@FINGERS@) fingers.reset();
   if (@WHEEL@) wheel.reset();
+  if (@AXES@) axes.fill(0, 3, 5);
   if (@SCREEN@) {
     stage.open(watch ? watch.first ?? null : first);
     px = py = 0;
@@ -519,6 +528,7 @@ function step(delay, input, restoring) {
     if (@SCREEN@ && !input?.[3]) stage.queue(messages);
     if (@FINGERS@ && !demo && !input) fingers.queue(messages);
     if (@WHEEL@ && !demo && !input) wheel.queue(messages);
+    if (@AXES@ && !demo && !input && ask("rend_axes_take", axesAt, 9)) messages.add(axes.subarray(5), 4);
     if (@TYPING@ && !demo && !input && form.queue(messages)) {
       if (@PLAYTEST@) witness.private();
     }
@@ -545,6 +555,9 @@ function step(delay, input, restoring) {
   if (@FINGERS@) {
     if (flags & RECORD) fingers.consumed(messages.length, watch || input);
     else fingers.interrupt();
+  }
+  if (@AXES@ && flags & RECORD && messages.length) {
+    ask("rend_axes_heard", historyAt + 4 * (34 + project.messages.words), messages.length, axesAt, 9);
   }
   if (@MESSAGES@ && flags & RECORD && !demo && !watch && !input) {
     messages.consumed();
@@ -781,6 +794,7 @@ function remember() {
   const kept = { at: played, run: run.slice(), previous: new Uint32Array(buffer, previousAt, WORDS).slice(),
     history: new Uint32Array(buffer, historyAt, HISTORY).slice(), output: out.slice() };
   if (@SCREEN@) kept.stage = stage.first();
+  if (@AXES@) kept.axes = axes.slice(3, 5);
   if (@FINGERS@) {
     // The queue lists the recorded fingers that are still down here, each to be canceled. Keep them as down.
     messages.before(false);
@@ -805,6 +819,7 @@ function recall(kept) {
     history.set(kept.contacts, 34 + project.messages.words);
     fingers.consumed(kept.contacts.length, true);
   }
+  if (@AXES@) axes.set(kept.axes, 3);
   run.set(kept.run);
   new Uint32Array(buffer, previousAt, WORDS).set(kept.previous);
   history.set(kept.history);
@@ -1031,6 +1046,11 @@ function install({ game: next, at, size }, paths) {
   const clock = next.blood_alloc((PACE + HEARD) * 4, 16) >>> 0;
   if (!clock) throw Error("could not allocate the clock");
   new Uint32Array(next.memory.buffer, clock, PACE).set(pace);
+  if (@AXES@) {
+    axesAt = next.blood_alloc(axes.byteLength, 16) >>> 0;
+    if (!axesAt) throw Error("Could not allocate the axes.");
+    new Uint32Array(next.memory.buffer, axesAt, axes.length).set(axes);
+  }
   if (@READER@) {
     const page = next.blood_alloc(reader.size * 4, 16) >>> 0;
     if (!page) throw Error("Could not allocate the screen reader list.");
@@ -1251,6 +1271,7 @@ async function start() {
   [runAt, historyAt, previousAt, outAt, paceAt, wallAt, pixelsAt] =
     [WORDS, HISTORY, WORDS, OUTPUTS, PACE + HEARD, WALL, @FRAME@].map((words) => allocate(Math.max(words, 1)));
   if (@REELS@) reelAt = allocate(reelWords = game.rend_reel_size());
+  if (@AXES@) axesAt = allocate(9);
   const scratch = @VARIANTS@ && allocate(40);
   session = [runAt, SPAN, historyAt, HISTORY, previousAt, SPAN, outAt, OUTPUTS];
   if (@READER@) {
@@ -1321,6 +1342,7 @@ async function start() {
   if (@PLAYTEST@) witness = createWitness({ length: () => capture.length, encode: () => capture.encode(run),
     practicing: () => !!(flags & DISPOSABLE), hold: guard(hold) });
   pace.fill(0);
+  if (@AXES@) axes.fill(0);
   if (@TYPED@) run.fill(0); // Blood stops at a bool of 7, even to reset it
   game.rend_start(paceAt, PACE);
   call("rend_prepare", artAt, artWords, wallAt, WALL);

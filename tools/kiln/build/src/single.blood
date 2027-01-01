@@ -370,6 +370,7 @@ priv fn single_values(files: Map<str, str>, project: std.json.Value, name: str, 
     if !screen.is_null() { engine[1] = single_number(screen, "words") }
     engine[SCRIPT_FINGERS] = single_number(project, "fingers")
     if kiln.base.flag(project, "wheel") { engine[SCRIPT_WHEEL] = 4 }
+    if kiln.base.flag(project, "axes") { engine[STAGE_AXES] = 2 }
     if !typing.is_null() { engine[single_number(typing, "kind")] = single_number(typing, "words") }
     if places != 0 { engine[single_number(kiln.base.field(project, "pictures"), "kind")] = 2 * places }
     engine[SINGLE_TOLD] = single_number(server, "message")

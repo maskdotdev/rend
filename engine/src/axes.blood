@@ -1,0 +1,103 @@
+namespace rend.play
+
+// The sticks and triggers of a standard controller, for a project with `axes`. They are a state and no keys: the game hears of them
+// when they change, and a controller's buttons go on through `pad`.
+//
+// The second half is for the hosts, so that a page and every player follow the same rules. A host keeps AXES_HOST words. Each time it
+// looks at the controllers it writes zeros into the first three and calls axes_pad for each controller that somebody can use now.
+// Nobody can while another window has the focus or a text field has the keyboard, so then the sticks rest. Before a live tick it adds
+// what axes_take leaves from word 5. After a tick that counted it shows axes_heard the whole batch, also of a recording. Before a run
+// opens it writes zeros into words 3 and 4. A checkpoint keeps those two with its world.
+
+/// All the way to one side, or a trigger pulled through.
+pub const AXES_FULL: i32 = 127
+pub const AXES_HOST: u64 = 9
+const AXES: u32 = 8 // the kind of their message
+const AXES_RAW: i32 = 32767 // all the way, as a host measures it
+
+/// Each axis of a stick goes from -127 to 127, to the right and down. A trigger goes from 0 to 127. Nothing is cut off around the
+/// middle, so a stick at rest may say a little more than 0.
+@derive(Copy, Eq) @repr(C)
+pub struct Axes {
+    left_x: i32 = 0, left_y: i32 = 0, right_x: i32 = 0, right_y: i32 = 0, left_trigger: i32 = 0, right_trigger: i32 = 0
+}
+
+// Four signed bytes for the sticks, then one for each trigger. -128 would be further than all the way.
+fn valid_axes(data: [u32]) -> bool {
+    if data.len() != 2 || data[1] & 0xffff8080 != 0 { return false }
+    for i in 0..4u32 { if data[0] >> (8 * i) & 255 == 128 { return false } }
+    true
+}
+
+fn axes<W: Game>(mut w: W, data: [u32]) {
+    W.axes(mut w, Axes {
+        left_x: axes_byte(data[0]), left_y: axes_byte(data[0] >> 8), right_x: axes_byte(data[0] >> 16), right_y: axes_byte(data[0] >> 24),
+        left_trigger: axes_byte(data[1]), right_trigger: axes_byte(data[1] >> 8)
+    })
+}
+
+fn axes_byte(word: u32) -> i32 { ((word & 255) ^ 128).to_i32() - 128 }
+fn axes_half(word: u32) -> i32 { ((word & 65535) ^ 32768).to_i32() - 32768 }
+
+/// Adds one controller, each value from -32767 to 32767 and a trigger from 0. Of several controllers the stick that is pushed
+/// furthest counts and the trigger that is pulled furthest.
+pub fn axes_pad(left_x: i32, left_y: i32, right_x: i32, right_y: i32, left: i32, right: i32, mut a: [u32]) {
+    a[0] = axes_further(a[0], left_x, left_y)
+    a[1] = axes_further(a[1], right_x, right_y)
+    a[2] = axes_pair(std.num.max(axes_half(a[2]), left), std.num.max(axes_half(a[2] >> 16), right))
+}
+
+fn axes_further(was: u32, x: i32, y: i32) -> u32 {
+    let now = axes_pair(x, y)
+    if axes_reach(now) > axes_reach(was) { now } else { was }
+}
+
+fn axes_reach(pair: u32) -> u32 {
+    let x = axes_half(pair)
+    let y = axes_half(pair >> 16)
+    (x * x).to_u32() + (y * y).to_u32()
+}
+
+fn axes_pair(x: i32, y: i32) -> u32 {
+    let a = std.num.clamp(x, -AXES_RAW, AXES_RAW) & 65535
+    let b = std.num.clamp(y, -AXES_RAW, AXES_RAW) & 65535
+    a.to_u32() | b.to_u32() << 16
+}
+
+/// Leaves a message from word 5 when the world knows something else, and returns its length or 0.
+pub fn axes_take(mut a: [u32]) -> u32 {
+    let sticks = axes_steps(a[0], a[3]) | axes_steps(a[1], a[3] >> 16) << 16
+    let triggers = axes_steps(a[2], a[4])
+    if sticks == a[3] && triggers == a[4] { return 0 }
+    a[5] = AXES
+    a[6] = 2
+    a[7] = sticks
+    a[8] = triggers
+    4
+}
+
+fn axes_steps(raw: u32, known: u32) -> u32 {
+    let low = axes_step(axes_half(raw), axes_byte(known)) & 255
+    let high = axes_step(axes_half(raw >> 16), axes_byte(known >> 8)) & 255
+    low.to_u32() | high.to_u32() << 8
+}
+
+// The nearest step. Between two of them the known one stays, or a trembling stick would fill a recording.
+fn axes_step(raw: i32, known: i32) -> i32 {
+    let at = raw * AXES_FULL
+    let off = at - known * AXES_RAW
+    if off > -AXES_RAW * 3 / 4 && off < AXES_RAW * 3 / 4 { return known }
+    (at + if at < 0 { -(AXES_RAW / 2) } else { AXES_RAW / 2 }) / AXES_RAW
+}
+
+/// The world took this batch. It now knows what the batch says.
+pub fn axes_heard(batch: [u32], mut a: [u32]) {
+    let at: u64 = 0
+    while at < batch.len() {
+        if batch[at] == AXES {
+            a[3] = batch[at + 2]
+            a[4] = batch[at + 3]
+        }
+        at += 2 + batch[at + 1].to_u64()
+    }
+}

@@ -114,6 +114,15 @@ priv fn inputs(raw: std.json.Value, base: std.json.Value, config: str, root: str
             engine += 6
         }
     }
+    if raw.get_view("axes") is .Some(axes) {
+        require_typed(typed, "axes", config)?
+        if !axes.is_bool() { fail kiln.base.Invalid { message: "${config} needs true or false for axes" } }
+        if axes.as_bool() ?? false {
+            if !kiln.base.flag(base, "pad") { fail kiln.base.Invalid { message: "${config} needs pad for axes" } }
+            out.push("axes", axes.clone())
+            engine += 4
+        }
+    }
     if raw.get_view("typing") is .Some(t) {
         require_typed(typed, "typing", config)?
         core_record(t, "typing setting", ["fields", "bytes"], config)?

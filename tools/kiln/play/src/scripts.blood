@@ -4,7 +4,7 @@ namespace kiln.play
 
 priv const SCRIPT_FILE: u64 = 2097152 // more than an hour that changes input on every tick
 priv const SCRIPT_TICKS: u64 = 216000 // one hour at 60 ticks per second
-// The kinds of the engine messages, as in engine/src/fingers.blood and engine/src/wheel.blood.
+// The kinds of the engine messages, as in engine/src/fingers.blood, wheel.blood and axes.blood.
 
 priv struct ScriptKey { name: str, mask: u64 }
 
@@ -19,6 +19,7 @@ priv struct ScriptStage {
     reach: (u64, u64),
     fingers: u64,
     wheel: bool,
+    axes: bool,
     // The kind of a typed line and its most bytes, or no bytes without typing.
     typing: u64,
     bytes: u64,
@@ -65,6 +66,7 @@ pub fn script_stage(project: std.json.Value) -> ScriptStage {
         reach: ((largest.at(0) ?? .Null).as_u64() ?? width, (largest.at(1) ?? .Null).as_u64() ?? height),
         fingers: kiln.base.field(project, "fingers").as_u64() ?? 0,
         wheel: kiln.base.field(project, "wheel").as_bool() ?? false,
+        axes: kiln.base.flag(project, "axes"),
         typing: kiln.base.field(typing, "kind").as_u64() ?? 0,
         bytes: kiln.base.field(typing, "bytes").as_u64() ?? 0,
     }
@@ -114,6 +116,7 @@ priv fn script_steps(stage: ScriptStage, text: str) -> Vec<u8> fails { kiln.base
         let batch: Vec<u64> = []
         if step.get_view("fingers") is .Some(list) { script_fingers(stage, mut down, list, index, mut batch)? }
         if step.get_view("wheel") is .Some(turn) { script_wheel(stage, turn, mut batch)? }
+        if step.get_view("axes") is .Some(given) { script_axes(stage, given, mut batch)? }
         if step.get_view("typed") is .Some(edit) { script_typed(stage, edit, mut batch)? }
         // What happens once belongs to the first tick of the step.
         if batch.len() > 0 {
@@ -134,7 +137,7 @@ priv fn script_words(mut out: std.bytes.Bytes, words: [u64]) {
 
 // Checks the types of a step and returns its keys as text.
 priv fn script_shape(step: std.json.Value, index: u64) -> str fails { kiln.base.Invalid } {
-    let good = script_only(step, ["keys", "point", "ticks", "fingers", "wheel", "typed"])
+    let good = script_only(step, ["keys", "point", "ticks", "fingers", "wheel", "axes", "typed"])
     if step.get_view("point") is .Some(point) { good = good && point.as_str().is_some() }
     let keys: Option<str> = match kiln.base.field(step, "keys") {
         .Str { value } => .Some(value.clone()),
@@ -311,6 +314,25 @@ priv fn script_wheel(stage: ScriptStage, turn: std.json.Value, mut batch: Vec<u6
     batch.push(2)
     batch.push(x | (y << 12) | (if pinch { 1 << 24 } else { 0 }))
     batch.push(script_half(across) | (script_half(down) << 16))
+}
+
+// Both sticks and both triggers. They stay so until another step says otherwise, and what a step leaves out rests.
+priv fn script_axes(stage: ScriptStage, given: std.json.Value, mut batch: Vec<u64>) fails { kiln.base.Invalid } {
+    if !stage.axes { fail kiln.base.Invalid { message: "Add axes to export.json before using axes in --inputs." } }
+    let bad = kiln.base.Invalid { message: "Give axes left and right as [x, y] from -127 to 127 and triggers as [left, right] from 0 to 127. Leave out what rests." }
+    if !script_only(given, ["left", "right", "triggers"]) { fail bad }
+    let words: [u64; 2] = [0; 2]
+    for (name, word, shift, least) in [("left", 0u64, 0u64, -127i64), ("right", 0, 16, -127), ("triggers", 1, 0, 0)] {
+        let .Some(pair) = given.get_view(name) else { continue }
+        if !pair.is_array() || pair.len() != 2 { fail bad }
+        for i in 0..2u64 {
+            let .Some(value) = script_within(pair.at(i) ?? .Null, least, 127) else { fail bad }
+            words[word] |= (script_half(value) & 255) << (shift + 8 * i).to_u32()
+        }
+    }
+    batch.push(kiln.build.STAGE_AXES)
+    batch.push(2)
+    for word in words { batch.push(word) }
 }
 
 // The low 16 bits of a move.

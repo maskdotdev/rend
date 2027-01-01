@@ -213,6 +213,7 @@ priv fn portable_cmake(project: std.json.Value, atlases: bool, library: str, fil
     let text = ""
     for row in rows { text = "${text}set(REND_${row.0} ${portable_on(row.1)})\n" }
     if kiln.base.field(portable_server(project), "facts").len() > 0 { text = "${text}set(REND_FACTS ON)\n" }
+    if kiln.base.truthy(kiln.base.field(project, "axes")) { text = "${text}set(REND_AXES ON)\n" }
     if kiln.base.field(presentation, "repeats").len() > 0 { text = "${text}set(REND_REPEATS ON)\n" }
     if library != "" { text = "${text}set(REND_COMPILED \"$library\")\nset(REND_COMPILED_FILE $file)\n" }
     text

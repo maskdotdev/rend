@@ -31,6 +31,8 @@ test "diagnose: compiler errors name the author's files, line and next step" {
 
         let found = diagnose("/repo", "/games", "check", "./Über mine", text)
         assert found.target == "/games/Über mine" && found.cause == "unbound_name: missing_speed"
+        let unasked = diagnose("/repo", "/games", "check", "./Über mine", text.replace("missing_speed", "rend.play.Axes"))
+        assert unasked.next == "Add \"axes\": true to export.json and run the same command again" && unasked.place.is_some()
         let reply = std.json.Value.parse(diagnose_json(found))?
         assert kiln.base.field(reply, "ok").as_bool() == .Some(false) && kiln.base.field(reply, "feature").as_str() == .Some("check")
         assert kiln.base.field(reply, "file").as_str() == .Some("/games/Über mine/src/nest.blood")

@@ -1,0 +1,215 @@
+// ./tools/checks/run axes [--browser] [--portable]
+// Steers with one stick and aims with the other. Both sticks and triggers have to reach the rules apart from the keys, only when they
+// change, and rest whenever nobody holds the controller, in the machine, in pages and in the portable player.
+namespace checks
+
+/// Both sticks and triggers in a message.
+priv fn pushed(left: (i32, i32), right: (i32, i32), triggers: (u32, u32)) -> Vec<u32> {
+    let sides = [left.0, left.1, right.0, right.1]
+    let sticks: u32 = 0
+    for i in 0..4 { sticks |= (sides[i] & 255).to_u32() << (8 * i).to_u32() }
+    [8, 2, sticks, triggers.0 | triggers.1 << 8]
+}
+
+priv fn axes(root: str, browser: bool, portable: bool)
+    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.tasks.Tasks } fails { Wrong } {
+    let b = bench_open(root, "axes", browser)?
+    defer bench_close(b)
+    b.home = b.outside.clone()
+    let place = b.fixture("gimbal")?
+    for value in ["1", "\"true\"", "null"] { b.never(place, [("axes", value.clone())], "axes")? }
+    b.never(place, [("words", "2")], "typed world for axes")?
+    b.never(place, [("pad", "false")], "needs pad for axes")?
+    let off = b.with(place, [("axes", "false")])?
+    let online = b.with(place, [("messages", r#"{ "words": 1, "queue": 1, "continuous": true }"#)])?
+    let game = b.with(place, [])?
+    same("${count(off, "history")?} ${count(game, "history")?} ${count(online, "history")?}", "32 38 42", "The words beside the world")?
+
+    let bytes = axes_rules(b, game)?
+    axes_script(b, place)?
+    say("Settings, both sticks, both triggers, refusals, script, fork and replay passed.")
+    if portable {
+        axes_portable(b, game, bytes)?
+        say("The portable player with a virtual controller passed as machine code and in the interpreter.")
+    }
+    if browser {
+        let typed = b.with(b.fixture("guestbook")?, [("axes", "true")])?
+        let pages = [b.page(game, "")?, b.page(online, "")?, b.page(typed, "")?, b.page(game, with_tape(bytes))?]
+        axes_page(b, "chromium", pages, game, typed)?
+        axes_page(b, "webkit", pages, game, typed)?
+        axes_rematch(b, game)?
+        say("The controller in Chromium and WebKit passed, also in tries from a recorded loss.")
+    }
+}
+
+/// What the world hears, what it refuses, and a recording that ends with a pushed stick.
+priv fn axes_rules(b: Bench, game: std.json.Value) -> Vec<u8> needs { std.sys.Fs, std.sys.Process, std.sys.Random } fails { Wrong } {
+    let world = b.machine(game)?
+    let aim = pushed((-127, 127), (1, -1), (127, 3))
+    match try { world.reset(7, aim)? } {
+        .Ok(_) => fail Wrong { message: "A recording began with a stick" },
+        .Err(Wrong { message }) => need(message.contains("refused"), message)?,
+    }
+    world.reset(7, [])?
+    let tape = tape_new(game, 7)?
+    for mail in [aim, [], pushed((0, 0), (-50, 0), (0, 9)), []] {
+        world.tick(0, 0, 0, mail)?
+        tape.add(0, 0, 0, mail)?
+    }
+    same(world.state(), [4, 0, 2, 0, 0, 0, signed(-50), 0, 0, 9, 1280 - 30, 720 + 30], "The world after both sticks")?
+    let bytes = tape.encode(world.state())
+    world.replay(tape_read(game, bytes)?)?
+
+    let bad: Vec<Vec<u32>> = [[8, 0], [8, 1, 0], [8, 2, 128, 0], [8, 2, 0x80000000, 0], [8, 2, 0, 128], [8, 2, 0, 0x8000], [8, 2, 0, 0x10000], [9, 2, 0, 0]]
+    for one in bad { world.refuses(one)? }
+    // A correct checksum does not make a stick go further than all the way.
+    let forged = tape_new(game, 7)?
+    forged.add(0, 0, 0, [8, 2, 128, 0])?
+    match try { world.replay(tape_read(game, forged.encode(world.state()))?)? } {
+        .Ok(_) => fail Wrong { message: "A recording with an impossible stick was played" },
+        .Err(Wrong { message }) => need(message.contains("refused"), message)?,
+    }
+    match try { tape.add(0, 0, 0, [8, 3, 0, 0, 0])? } {
+        .Ok(_) => fail Wrong { message: "A recording took too many axes" },
+        .Err(Wrong { message }) => need(message.contains("too long"), message)?,
+    }
+    bytes
+}
+
+/// A script that pushes both sticks, its recording in a process of its own and a fork of it.
+priv fn axes_script(b: Bench, place: str) needs { std.sys.Fs, std.sys.Process } fails { Wrong } {
+    write(b.kept("steps"), r#"[{"keys":"none","axes":{"left":[127,-64],"right":[0,90]},"ticks":9},{"keys":"none","axes":{"triggers":[0,127]},"ticks":2}]"#)?
+    let run = b.report(["playtest", place.clone(), "--inputs", "steps", "--save", "run"])?
+    same(metrics_of(run)?, "calls 2 x 1415 y 648", "The metrics of the script")?
+    same(count(b.report(["replay", place.clone(), "run"])?, "hash")?, count(run, "hash")?, "The end of its replay")?
+    let later = b.report(["fork", place.clone(), "run", "--at", "4", "--keys", "Space", "--recorded", "--save", "later"])?
+    same(metrics_of(later)?, metrics_of(run)?, "The metrics of the fork")?
+}
+
+priv fn axes_portable(b: Bench, game: std.json.Value, bytes: [u8]) needs { std.sys.Fs, std.sys.Process, std.sys.Random, std.tasks.Tasks } fails { Wrong } {
+    let (dir, library) = b.player_parts(game)?
+    for mode in ["native", "interpreter"] {
+        b.hosted(dir, library, mode, "tests/games/axes.c", ["-DREND_AXES"])?
+        b.again(dir, mode, bytes)?
+    }
+}
+
+/// What the browser says of its controllers from now on, each as the values of its axes and of its triggers.
+priv fn hold(mut c: Browser, pads: str) needs { std.sys.Clock } fails { Wrong } {
+    let _ = c.look("(navigator.getGamepads=()=>$pads.map(p=>p&&{connected:true,mapping:'standard',axes:p[0],buttons:Array.from({length:17},(_,i)=>({pressed:i===p[2],value:i===6?p[1][0]:i===7?p[1][1]:0}))}),0)")?
+}
+
+/// The calls that the world heard, then both sticks and triggers.
+priv fn heard_of(world: [u32]) -> Vec<i32> { [world[i].to_i32() for i in [2u64, 4, 5, 6, 7, 8, 9]] }
+
+priv fn axes_page(b: Bench, name: str, pages: [str], game: std.json.Value, typed: std.json.Value)
+    needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Random } fails { Wrong } {
+    let c = stage_open(b, name, 1280, 720)?
+    defer browser_close(move c)
+    c.play(pages[0], "test&seed=7")?
+    // A stick is no press. The first tick of the run hears of it.
+    hold(mut c, "[[[0,0,1,0],[0,0]]]")?
+    same(c.advance(2)?[0], 0, "Ticks before the start in $name")?
+    c.press("Space")?
+    same(heard_of(c.advance(1)?), [1, 0, 0, 127, 0, 0, 0], "A stick pushed before the start in $name")?
+    same(c.advance(3)?[2], 1, "Calls while nothing changes in $name")?
+    hold(mut c, "[null,[[-1,.5,0,-1],[.25,1]]]")?
+    let both = c.advance(1)?
+    same(heard_of(both), [2, -127, 63, 0, -127, 32, 127], "Both sticks and triggers in $name")?
+    same(both[1], 4 | 32, "The keys of the left stick in $name")?
+    // A stick that trembles, one that says too much, and a button.
+    hold(mut c, "[[[-.998,.498,.002,-1.5],[.251,1],0]]")?
+    let calm = c.advance(3)?
+    same(heard_of(calm)[0], 2, "Calls while a stick trembles in $name")?
+    same(calm[1], 1 | 4 | 32, "The keys of a button and the stick in $name")?
+    // Two controllers, then one without a second stick and triggers, then one that the browser does not know, then none.
+    hold(mut c, "[[[.1,0,0,1],[0,.5]],[[0,1,.2,0],[1,0]]]")?
+    same(heard_of(c.advance(1)?), [3, 0, 127, 0, 127, 127, 63], "Two controllers in $name")?
+    let _ = c.look("(navigator.getGamepads=()=>[{connected:true,mapping:'standard',axes:[1,NaN],buttons:[]}],0)")?
+    same(heard_of(c.advance(1)?), [4, 127, 0, 0, 0, 0, 0], "A controller with one stick in $name")?
+    let _ = c.look("(navigator.getGamepads=()=>[{connected:true,mapping:'',axes:[1,1,1,1],buttons:[]},{connected:false,mapping:'standard',axes:[1,1,1,1],buttons:[]}],0)")?
+    same(heard_of(c.advance(1)?), [5, 0, 0, 0, 0, 0, 0], "Unknown controllers in $name")?
+    hold(mut c, "[[[0,0,0,-1],[0,0]]]")?
+    same(heard_of(c.advance(1)?), [6, 0, 0, 0, -127, 0, 0], "The controller again in $name")?
+    // The run waits while another window has the focus. Whoever goes on without the controller's window steers nothing.
+    let _ = c.look("(window.dispatchEvent(new Event('blur')),0)")?
+    same(c.advance(2)?[2], 6, "Calls while the game waits in $name")?
+    c.press("Space")?
+    same(heard_of(c.advance(1)?), [7, 0, 0, 0, 0, 0, 0], "The sticks without the focus in $name")?
+    let _ = c.look("(window.dispatchEvent(new Event('focus')),0)")?
+    let state = c.advance(1)?
+    same(heard_of(state), [8, 0, 0, 0, -127, 0, 0], "The sticks with the focus in $name")?
+    let bytes = c.saved()?
+    let tape = tape_read(game, bytes)?
+    same(tape.ticks[0].mail, pushed((0, 0), (127, 0), (0, 0)), "The first stick in the recording of $name")?
+    let world = b.machine(game)?
+    world.replay(tape)?
+    same(world.state(), state, "The world of the page in $name")?
+    // Another run begins at rest and hears of a stick that is still pushed.
+    c.press("KeyX")?
+    need(c.advance(1)?[3] == 2, "The run in $name did not end")?
+    let _ = c.advance(40)?
+    c.press("Space")?
+    same(heard_of(c.advance(2)?), [1, 0, 0, 0, -127, 0, 0], "The sticks of the next run in $name")?
+
+    // A run that never waits hears at once that nobody steers.
+    c.play(pages[1], "test&seed=7")?
+    hold(mut c, "[[[0,0,1,0],[0,0]]]")?
+    same(heard_of(c.advance(1)?), [1, 0, 0, 127, 0, 0, 0], "A stick in a run that never waits in $name")?
+    let _ = c.look("(window.dispatchEvent(new Event('blur')),0)")?
+    same(heard_of(c.advance(2)?), [2, 0, 0, 0, 0, 0, 0], "The sticks without the focus in a run that never waits in $name")?
+
+    // Nobody steers while they type. The recording says what the game heard.
+    c.play(pages[2], "test&seed=7")?
+    hold(mut c, "[[[0,0,1,0],[0,0]]]")?
+    c.press("Space")?
+    let _ = c.advance(1)?
+    let _ = c.look("(document.querySelector('#fields input').focus(),0)")?
+    let _ = c.advance(2)?
+    let _ = c.look("(document.activeElement.blur(),0)")?
+    let _ = c.advance(2)?
+    let said: Vec<Vec<u32>> = []
+    for one in tape_read(typed, c.saved()?)?.ticks { if one.mail.len() > 0 && one.mail[0] == 8 { said.push(one.mail[..4].to_vec()) } }
+    same(said, [pushed((0, 0), (127, 0), (0, 0)), pushed((0, 0), (0, 0), (0, 0)), pushed((0, 0), (127, 0), (0, 0))], "The sticks beside a text field in $name")?
+
+    // A recording ignores the stick until somebody takes over, and then only their own counts.
+    c.play(pages[3], "test&seed=7")?
+    hold(mut c, "[[[0,0,0,1],[0,0]]]")?
+    same(heard_of(c.advance(3)?), [2, 0, 0, -50, 0, 0, 9], "The sticks of a recording in $name")?
+    same(c.advance(3)?[2], 2, "Calls after the recording in $name")?
+    c.press("Space")?
+    same(heard_of(c.advance(1)?), [3, 0, 0, 0, 127, 0, 0], "The sticks of whoever takes over in $name")?
+}
+
+/// Each try from a recorded loss begins with the sticks of its moment, and then only those of the player count.
+priv fn axes_rematch(b: Bench, game: std.json.Value) needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Random } fails { Wrong } {
+    let world = b.machine(game)?
+    world.reset(7, [])?
+    let tape = tape_new(game, 7)?
+    for i in 0..10u64 {
+        let keys: u32 = if i == 0 { 1 } else if i == 9 { 2 } else { 0 }
+        let mail: Vec<u32> = if i == 1 { pushed((0, 0), (-50, 0), (0, 9)) } else { [] }
+        world.tick(keys, 0, 0, mail)?
+        tape.add(keys, 0, 0, mail)?
+    }
+    let loss = with_tape(tape.encode(world.state()))
+    let late = b.page(game, "{\"rematch\":true,\"at\":5,${loss[1..]}")?
+    let early = b.page(game, "{\"rematch\":true,\"at\":1,${loss[1..]}")?
+    let c = stage_open(b, "chromium", 640, 360)?
+    defer browser_close(move c)
+    c.play(late, "test")?
+    for pads in ["[]", "[[[0,0,0,1],[1,0]]]", "[]"] {
+        hold(mut c, pads)?
+        same(heard_of(c.advance(2)?), [1, 0, 0, -50, 0, 0, 9], "The sticks before a try")?
+        c.press("Space")?
+        same(heard_of(c.advance(2)?), if pads == "[]" { [2, 0, 0, 0, 0, 0, 0] } else { [2, 0, 0, 0, 127, 127, 0] }, "The sticks of a try")?
+        c.press("KeyR")?
+    }
+    // The input at the checkpoint brings what the recording heard with it. The player's own sticks follow a tick later.
+    c.play(early, "test")?
+    hold(mut c, "[]")?
+    same(c.advance(1)?[2], 0, "Calls before the first stick of the recording")?
+    c.press("Space")?
+    same(heard_of(c.advance(1)?), [1, 0, 0, -50, 0, 0, 9], "The recorded sticks at the checkpoint")?
+    same(heard_of(c.advance(1)?), [2, 0, 0, 0, 0, 0, 0], "The player's own after them")?
+}

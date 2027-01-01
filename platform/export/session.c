@@ -71,9 +71,17 @@ typedef struct {
 } Turn;
 #endif
 
+#ifdef REND_AXES
+enum { AXES = 9, AXES_KNOWN = 3, AXES_MESSAGE = 5 }; // What engine/src/axes.blood keeps for a host, and where.
+#endif
+
 typedef struct {
     Game *game;
     Slice run, history, previous, output, wall, frame, art, pace;
+#ifdef REND_AXES
+    Slice axes;
+    bool away; // Another window has the focus.
+#endif
 #ifdef REND_OPENING
     Slice clears;
     bool presented;
@@ -222,6 +230,9 @@ static bool load_game(Player *p) {
 #ifdef REND_OPENING
         BUFFER(clears, CLEAR_WORDS) &&
 #endif
+#ifdef REND_AXES
+        BUFFER(axes, AXES) &&
+#endif
         BUFFER(run, SESSION_WORDS) && BUFFER(history, SESSION_HISTORY) &&
         BUFFER(previous, SESSION_WORDS) && BUFFER(output, OUTPUTS) && BUFFER(pace, PACE) &&
         BUFFER(wall, wall) && BUFFER(frame, SESSION_FRAME_WORDS) &&
@@ -369,6 +380,9 @@ static int ready(Player *p) {
 #endif
 
 static bool restart(Player *p) {
+#ifdef REND_AXES
+    memset(vm_view(p->game, p->axes) + AXES_KNOWN, 0, (AXES_MESSAGE - AXES_KNOWN) * sizeof(uint32_t));
+#endif
 #ifdef TAPE_WHEEL
     memset(p->turns, 0, sizeof p->turns);
 #endif
@@ -603,6 +617,14 @@ static bool step(Player *p) {
 #ifdef TAPE_WHEEL
     if (p->source == PLAYER) n += queue_wheel(p, h + INBOX + n);
 #endif
+#ifdef REND_AXES
+    if (p->source == PLAYER) {
+        const uint32_t news = CALL(VM_AXES_TAKE, PART(p->axes));
+        h = vm_view(p->game, p->history);
+        memcpy(h + INBOX + n, vm_view(p->game, p->axes) + AXES_MESSAGE, news * sizeof *h);
+        n += news;
+    }
+#endif
 #ifdef REND_STREAM
     if (p->source != RECORDING) n += pictures_arrivals(p->pictures, wanted(p), h + INBOX + n);
 #endif
@@ -643,6 +665,12 @@ static bool step(Player *p) {
 #endif
 #ifdef TAPE_FINGERS
         consumed_contacts(p, h + INBOX, n);
+#endif
+#ifdef REND_AXES
+        if (n) {
+            CALL(VM_AXES_HEARD, p->history.at + INBOX * (uint32_t)sizeof *h, n, PART(p->axes));
+            h = vm_view(p->game, p->history);
+        }
 #endif
         if (p->source == PLAYER) {
             p->used = p->count = 0;
@@ -710,6 +738,14 @@ static uint32_t heading(float x, float y, float dead) {
 
 static void pads(Player *p) {
     SDL_Gamepad *pad = p->controller;
+#ifdef REND_AXES
+    memset(vm_view(p->game, p->axes), 0, AXES_KNOWN * sizeof(uint32_t));
+    if (pad && !p->away) {
+        uint32_t now[6];
+        for (int i = 0; i < 6; ++i) now[i] = (uint32_t)(int32_t)SDL_GetGamepadAxis(pad, (SDL_GamepadAxis)i); // Sticks, then triggers.
+        CALL(VM_AXES_PAD, now[0], now[1], now[2], now[3], now[4], now[5], PART(p->axes));
+    }
+#endif
     if (!pad || p->source != PLAYER) return;
     static const SDL_GamepadButton buttons[] = {
         SDL_GAMEPAD_BUTTON_SOUTH, SDL_GAMEPAD_BUTTON_EAST, SDL_GAMEPAD_BUTTON_WEST, SDL_GAMEPAD_BUTTON_NORTH,
@@ -1173,7 +1209,12 @@ SDL_AppResult SDL_AppEvent(void *state, SDL_Event *event) {
         case SDL_EVENT_WINDOW_EXPOSED: p->dirty = true; break;
         case SDL_EVENT_WINDOW_DISPLAY_CHANGED:
         case SDL_EVENT_DISPLAY_CURRENT_MODE_CHANGED: follow_display(p); break;
+#ifdef REND_AXES
+        case SDL_EVENT_WINDOW_FOCUS_GAINED: p->away = false; break;
+        case SDL_EVENT_WINDOW_FOCUS_LOST: p->away = true; leave(p); break;
+#else
         case SDL_EVENT_WINDOW_FOCUS_LOST: leave(p); break;
+#endif
         case SDL_EVENT_WILL_ENTER_BACKGROUND:
         case SDL_EVENT_WINDOW_MINIMIZED: p->suspended = true; leave(p); break;
         case SDL_EVENT_DID_ENTER_FOREGROUND:

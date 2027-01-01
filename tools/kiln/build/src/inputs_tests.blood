@@ -29,6 +29,15 @@ test "the inbox accounts for every engine and game message and picture place" {
         assert configured(r#"{"renderer":"quads","pictures":{"places":1,"files":["a.webp"],"fonts":true,"blocks":true}}"#)? ==
             "game cannot use pictures.blocks for font masks"
         assert configured(r#"{"wheel":false}"#)? == r#"{"history":32}"#
+        assert configured(r#"{"axes":false}"#)? == r#"{"history":32}"#
+        assert configured(r#"{"axes":1}"#)? == "game needs true or false for axes"
+        // The buttons of a controller and its sticks come from one device.
+        assert configured(r#"{"axes":true}"#)? == "game needs pad for axes"
+        let raw = std.json.Value.parse(r#"{"axes":true}"#)?
+        let padded = std.json.Value.parse(r#"{"typed":true,"pad":true,"width":320,"height":200,"history":32}"#)?
+        let steered = try { inputs(raw, padded, "game", "/work", "games/x")?.encode() }
+            catch { kiln.base.Invalid { message } => message }
+        assert steered == r#"{"axes":true,"messages":{"words":0,"queue":0,"engineWords":4},"history":38}"#
         // 32 words of its own, 2 + 4 of the inbox, 23 of the facts with their heading of 2, and what a server keeps in the history.
         kiln.fixtures.put_file("/work/games/x/page.mjs", "adapter")?
         let served = std.json.Value.parse(configured(r#"{"messages":{"words":4,"queue":2,"adapter":"page.mjs","connection":true,"requests":3,"facts":{"goods":{"rows":5,"words":2},"openGate":{"words":1}}}}"#)?)?

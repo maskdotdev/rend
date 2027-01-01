@@ -60,6 +60,8 @@ pub trait Game {
     fn fingers(mut w: Self, list: [Finger]) {}
     /// The turns since the last tick, once for scrolling and once for pinching.
     fn wheel(mut w: Self, turn: Wheel) {}
+    /// The sticks and triggers of a controller, once before step whenever they change. // with axes
+    fn axes(mut w: Self, a: Axes) {} // with axes
     fn step(mut w: Self, input: Input)
     /// The picture for the quads, sprites and stage renderers. `blend` runs from 0 for `before` to 256 for `w`.
     /// Drawing cannot change either.
@@ -297,6 +299,8 @@ priv fn batch(box: Inbox, h: [u32], mut size: Screen, o: [u32], opening: bool = 
                 points = at + 2
             } else if kind == WHEEL && !opening {
                 turns = at + 2
+            } else if kind == AXES { // with axes
+                if opening || !valid_axes(h[at + 2..at + 2 + n]) { return false } // with axes
             } else if kind == TYPING {
                 if opening || !valid_line(h[at + 2..at + 2 + n]) { return false }
             } else if kind == PICTURES {
@@ -327,6 +331,9 @@ priv fn receive<W: Game>(box: Inbox, size: Screen, mut w: W, mut h: [u32], mut o
         else if WHEEL != 0 && h[at] == WHEEL {
             wheel<W>(mut w, h[at + 2..next])
             o[rend.pixels.FLAGS] |= rend.pixels.DIRTY
+        } else if h[at] == AXES { // with axes
+            axes<W>(mut w, h[at + 2..next]) // with axes
+            o[rend.pixels.FLAGS] |= rend.pixels.DIRTY // with axes
         } else if TYPING != 0 && h[at] == TYPING { type_line<W>(mut w, h[at + 2..next]) }
         else if PICTURES != 0 && h[at] == PICTURES {
             let start = h.len() - PLACES

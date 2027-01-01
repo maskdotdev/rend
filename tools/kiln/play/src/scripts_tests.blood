@@ -1,6 +1,6 @@
 namespace kiln.play
 
-priv const SCRIPT_GAME: str = r#"{"width":390,"height":844,"keys":13,"bindings":{"Space":1,"KeyA":4},"controls":{"primary":1,"secondary":0,"point":8},"screen":{"min":[300,300],"max":[1024,2048]},"fingers":2,"wheel":true,"typing":{"fields":2,"bytes":16,"kind":3,"words":7}}"#
+priv const SCRIPT_GAME: str = r#"{"width":390,"height":844,"keys":13,"bindings":{"Space":1,"KeyA":4},"controls":{"primary":1,"secondary":0,"point":8},"screen":{"min":[300,300],"max":[1024,2048]},"fingers":2,"wheel":true,"axes":true,"typing":{"fields":2,"bytes":16,"kind":3,"words":7}}"#
 priv const SCRIPT_PLAIN: str = r#"{"width":320,"height":200,"keys":1,"bindings":{},"controls":{}}"#
 
 // The words of a script separated by spaces, or why it was refused.
@@ -59,6 +59,18 @@ test "a wheel turn and typed text happen on the first tick, after fingers" {
         assert scripted(r#"[{"keys":"none","typed":{"field":4294967295,"text":"","state":"left"}}]"#)? == "1 0 0 0 5 3 3 4294967295 2 0"
         assert scripted(r#"[{"keys":"none","typed":{"field":1,"text":"a"},"wheel":{"x":0,"y":0,"across":1,"down":0,"pinch":false},"fingers":[[0,0,0]]}]"#)?
             == "1 0 0 0 13 2 1 0 5 2 0 1 3 4 1 0 1 97"
+    }
+}
+
+test "both sticks and triggers of a step last until another says otherwise" {
+    provide { std.sys.MemFs } {
+        assert scripted(r#"[{"keys":"KeyA","axes":{"left":[-127,1],"right":[0,127],"triggers":[3,127]},"ticks":3},{"keys":0,"axes":{"right":[-1,0]}},{"keys":0,"axes":{}}]"#)?
+            == "1 4 0 0 4 8 2 2130706817 32515 2 4 0 0 0 1 0 0 0 4 8 2 16711680 0 1 0 0 0 4 8 2 0 0"
+        assert scripted_for(SCRIPT_PLAIN, r#"[{"keys":0,"axes":{}}]"#)? == "Add axes to export.json before using axes in --inputs."
+        for bad in ["null", "[]", r#"{"left":[1]}"#, r#"{"left":[1,2,3]}"#, r#"{"left":3}"#, r#"{"left":[128,0]}"#, r#"{"right":[0,-128]}"#, r#"{"right":[0,0.5]}"#,
+            r#"{"triggers":[-1,0]}"#, r#"{"triggers":[0,128]}"#, r#"{"left":[0,null]}"#, r#"{"middle":[0,0]}"#] {
+            assert scripted(r#"[{"keys":0,"axes":N}]"#.replace("N", bad))?.starts_with("Give axes left and right as [x, y]")
+        }
     }
 }
 

@@ -73,7 +73,7 @@ pub fn resolve_settings(raw: std.json.Value, config: str, location: Location, re
         copy_field(mut out, if kiln.base.has(input, key) { input } else { base }, key)
     }
     for key in ["music", "settings", "reader"] { copy_field(mut out, extra, key) }
-    for key in ["screen", "fingers", "wheel", "typing", "pictures", "pieces", "library", "messages", "recorder", "room"] { copy_field(mut out, input, key) }
+    for key in ["screen", "fingers", "wheel", "axes", "typing", "pictures", "pieces", "library", "messages", "recorder", "room"] { copy_field(mut out, input, key) }
     for key in ["frameWords", "frameSpan", "presentation"] { copy_field(mut out, views.selected, key) }
     Resolved { project: out.finish(), renderers: views.renderers }
 }

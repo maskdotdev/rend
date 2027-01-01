@@ -125,6 +125,12 @@ test "portable: pictures that repeat are compiled only for a game that has some"
     assert used.replace("set(REND_REPEATS ON)\n", "") == unused && used != unused
 }
 
+test "portable: the sticks of a controller are compiled only for a game with axes" {
+    let unused = portable_cmake(kiln.fixtures.moth("{}"), false, "", "")
+    let used = portable_cmake(kiln.fixtures.moth(r#"{"axes":true}"#), false, "", "")
+    assert used.replace("set(REND_AXES ON)\n", "") == unused && used != unused
+}
+
 test "portable: Shift and V reach only a game that binds them" {
     let plain = portable_said("{}", [])
     assert !plain.contains("_SHIFT") && !plain.contains("_SAVER")

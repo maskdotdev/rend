@@ -140,6 +140,9 @@ typedef struct {
 #ifdef REND_HANDS
     hands_Hands hands;
 #endif
+#ifdef REND_AXES
+    uint32_t axes[2]; // What this world knows of the controllers.
+#endif
 } Moment;
 static PixelTape checkpoint_input; // Borrows the replay with its cursor at the checkpoint.
 static size_t replay_bytes;
@@ -150,7 +153,7 @@ static bool practice;                      // Set at launch and kept until exit.
 static bool at_loss;                       // The recorded end is on screen. Nothing moves there.
 static uint32_t stale_pad;                 // Controller input held since before this try.
 static CATextLayer *hint;
-#if defined REND_TYPING || defined REND_HANDS
+#if defined REND_TYPING || defined REND_HANDS || defined REND_AXES
 static uint32_t practice_words; // What the recording heard at that input, until the first press takes it.
 #endif
 #endif
@@ -535,6 +538,9 @@ static uint32_t deliver_opening(void) {
 #ifdef REND_HANDS
 #include "pixel_hands.h"
 #endif
+#ifdef REND_AXES
+#include "pixel_axes.h"
+#endif
 
 #if defined REND_REELS && !defined REND_TYPED_PRACTICE
 #define REND_REEL
@@ -557,6 +563,9 @@ static void reset_game(void) {
 #endif
 #ifdef REND_HANDS
     hands_open(watching ? &replay : hands_from);
+#endif
+#ifdef REND_AXES
+    axes_open();
 #endif
 #ifdef TAPE_BAG
     if (watching) opening_words = tape_first(&replay, TAPE_BAG, opening);
@@ -766,6 +775,9 @@ static void keep_moment(Moment *to) {
 #ifdef REND_HANDS
     to->hands = hands;
 #endif
+#ifdef REND_AXES
+    memcpy(to->axes, axes + AXES_KNOWN, sizeof to->axes);
+#endif
 }
 
 static void restore_moment(const Moment *from) {
@@ -776,6 +788,9 @@ static void restore_moment(const Moment *from) {
 #ifdef REND_HANDS
     [trackpad removeAllObjects]; // A finger that is still down has to land again.
     hands = from->hands;
+#endif
+#ifdef REND_AXES
+    memcpy(axes + AXES_KNOWN, from->axes, sizeof from->axes);
 #endif
 }
 
@@ -806,7 +821,7 @@ static void practice_start(void) {
     // A waiting tick leaves this batch ready for the first changed input.
     PixelTape batch = checkpoint_input;
     history[ARRIVED] = tape_messages(&batch, practice_at, history + INBOX);
-#if defined REND_TYPING || defined REND_HANDS
+#if defined REND_TYPING || defined REND_HANDS || defined REND_AXES
     practice_words = history[ARRIVED];
 #endif
 #endif
@@ -858,6 +873,9 @@ static void practice_rebuild(uint32_t at) {
 #elif defined TAPE_BAG
         history[ARRIVED] = tape_first(&source, TAPE_BAG, history + INBOX);
 #endif
+#ifdef REND_AXES
+        axes_open();
+#endif
         must("rend_open", rend_open(source.seed, source.profile, source.version, REPLAY, SESSION));
     }
     for (uint32_t i = begin; i < at; i++) {
@@ -866,9 +884,15 @@ static void practice_rebuild(uint32_t at) {
 #ifdef TAPE_MESSAGE_WORDS
         history[ARRIVED] = tape_messages(&source, i, history + INBOX);
 #endif
+#ifdef REND_AXES
+        const uint32_t heard = history[ARRIVED]; // The tick takes it.
+#endif
         must("rend_advance", rend_advance(keys, x, y, RECORDING, SESSION));
 #ifdef REND_HANDS
         hands_heard(history[ARRIVED], true);
+#endif
+#ifdef REND_AXES
+        axes_heard(heard);
 #endif
     }
     practice_at = at;
@@ -947,7 +971,7 @@ static void tick(void) {
 #ifdef TAPE_BAG
     if (opening_due && !watching) n = deliver_opening(); // Again on every tick that waits for a press.
 #endif
-#if defined REND_TYPING || defined REND_HANDS
+#if defined REND_TYPING || defined REND_HANDS || defined REND_AXES
 #ifdef REND_TYPED_PRACTICE
     if (practice && !watching) n = history[ARRIVED] = practice_words;
     const bool own = source == PLAYER && !practice_words; // What the player types, turns and touches.
@@ -965,6 +989,9 @@ static void tick(void) {
 #endif
 #ifdef REND_HANDS
     n = hands_take(own);
+#endif
+#ifdef REND_AXES
+    if (own) n = axes_take();
 #endif
 #ifdef REND_TYPING
     const uint32_t told = n;
@@ -1016,13 +1043,16 @@ static void tick(void) {
     if (flags & RECORD) hands_heard(n, !own);
     else hands_interrupt();
 #endif
+#ifdef REND_AXES
+    if (flags & RECORD) axes_heard(n);
+#endif
 #ifdef REND_TYPING
     if (flags & RECORD) {
         if (n > told) typing_taken();
         typing_read();
     }
 #endif
-#if defined REND_TYPED_PRACTICE && (defined REND_TYPING || defined REND_HANDS)
+#if defined REND_TYPED_PRACTICE && (defined REND_TYPING || defined REND_HANDS || defined REND_AXES)
     if (flags & RECORD && !watching) practice_words = 0;
 #endif
     if (watching && ++played == replay.length) {

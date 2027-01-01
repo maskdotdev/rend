@@ -20,9 +20,13 @@ static inline void pixel_audio_set_paused(bool paused) { (void)paused; }
 
 // Bits 0-15 are the buttons of a standard gamepad in the browser's order.
 // The left stick follows as left, right, up and down.
-enum { PAD_BUTTONS = 16, PAD_STICK = 16 };
+enum { PAD_BUTTONS = 16, PAD_STICK = 16, PADS = 4 };
 #if REND_PAD
 uint32_t pixel_pad(void);
 #else
 static inline uint32_t pixel_pad(void) { return 0; }
+#endif
+#ifdef REND_AXES
+// Each pad's left and right stick, to the right and down from -32767 to 32767, then both triggers from 0. A free slot has zeros.
+void pixel_pad_axes(int32_t axes[PADS][6]);
 #endif
