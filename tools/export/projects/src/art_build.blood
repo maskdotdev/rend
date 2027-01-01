@@ -82,7 +82,7 @@ priv fn art_warn(root: str, project: std.json.Value, atlas: str) needs { std.sys
     let given = kiln.base.field(presentation, "fragment").len()
     for i in files.fragment.len() - given..files.fragment.len() { own.push(files.fragment[i].clone()) }
     for file in own {
-        for line in noise_lines(path_read("$root/$file")?) {
+        for line in kiln.shade.noise_lines(path_read("$root/$file")?) {
             std.sys.Stdio.eprintln("$file:$line: Noise from fract(sin(...)) differs between graphics cards. docs/drawing.md has one from whole numbers under \"A shader of your own\".")
         }
     }

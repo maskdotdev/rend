@@ -1,6 +1,6 @@
 // The part of a translated shader that is the same for all of them. Its steps are fixed,
 // so that every computer draws the same pixels.
-namespace projects
+namespace kiln.shade
 
 /// A shader works on a square of 2 x 2 pixels at once, one in each lane: top left, top right, bottom left and bottom
 /// right. A bool in each lane, called a mask, says which pixels take part.
@@ -129,7 +129,7 @@ priv fn shade_mod(x: simd<f32, 4>, y: simd<f32, 4>) -> simd<f32, 4> { x - y * sh
 @inline
 priv fn shade_mix(a: simd<f32, 4>, b: simd<f32, 4>, t: simd<f32, 4>) -> simd<f32, 4> { a * (shade_f(1.0) - t) + b * t }
 @inline
-priv fn shade_step(edge: simd<f32, 4>, x: simd<f32, 4>) -> simd<f32, 4> { std.simd.f32x4.select(x >= edge, shade_f(1.0), shade_f(0.0)) }
+pub fn shade_step(edge: simd<f32, 4>, x: simd<f32, 4>) -> simd<f32, 4> { std.simd.f32x4.select(x >= edge, shade_f(1.0), shade_f(0.0)) }
 @inline
 priv fn shade_smoothstep(a: simd<f32, 4>, b: simd<f32, 4>, x: simd<f32, 4>) -> simd<f32, 4> {
     let t = shade_clamp((x - a) / (b - a), shade_f(0.0), shade_f(1.0))
@@ -252,7 +252,7 @@ priv fn shade_smooth(start: f32, dx: f32, dy: f32, across: simd<f32, 4>, down: s
 "#
 
 /// What a game with packets gives its shader. shade_quads.blood has the same for quads.
-priv const SHADE_PACKETS: str = r#"
+priv const PACKETS: str = r#"
 /// A picture with 0xAABBGGRR for each texel, in rows from the top. It holds width * height of them and at least one.
 /// It is read between its texels when `smooth`. Outside it, the nearest texel at its edge is read.
 @derive(Copy)

@@ -5,7 +5,7 @@ namespace projects
 
 /// Runs a vertex shader for one packet and says where it lies, what its first pixel gets or why it was refused.
 priv fn shade_placed(vertex: str, packet: str) -> str needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { kiln.base.Invalid, std.sys.IoError } {
-    let code = "${shade_compile(shade_material("void main(){ oColor=vec4(1.); }"))?}${shade_vertex([("test.vert", vertex.clone())])?}"
+    let code = "${kiln.shade.compile(kiln.fixtures.shader("void main(){ oColor=vec4(1.); }"))?}${kiln.shade.vertex([("test.vert", vertex.clone())])?}"
     let ran = shade_program("placed", "$code${SHADE_PLACE.replace("PACKET", packet)}", "--dev")?
     if ran.status == 0 && !ran.killed { ran.out.trim().clone() } else { "${ran.status} ${ran.err}" }
 }

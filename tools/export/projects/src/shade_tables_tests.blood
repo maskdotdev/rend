@@ -153,10 +153,14 @@ pub fn main() -> u8 {
 "#
 
 test "long arrays give every lane its own place, and the nearest end outside" {
-    provide { std.sys.Host } { assert shade_run("tables", shade_material(shade_tables_text()), SHADE_TABLES_WANTED) == "ok" }
+    provide { std.sys.Host } { assert shade_run("tables", kiln.fixtures.shader(shade_tables_text()), SHADE_TABLES_WANTED) == "ok" }
 }
 
 /// How many variables a shader makes, each of which costs the compiler some depth.
+/// The source, or what was wrong.
+priv fn shade_told(text: str) -> str {
+    try { kiln.shade.compile(kiln.fixtures.shader(text))? } catch { kiln.base.Invalid { message } => "refused $message" }
+}
 priv fn shade_lets(text: str) -> u64 { shade_told(text).split("    let ").len() }
 
 priv fn shade_table_read(count: u64, times: u64) -> str {
@@ -179,7 +183,7 @@ test "a shader without a long array has no table" {
 }
 
 test "a vertex shader keeps its tables apart from those of the pixels" {
-    let made = shade_vertex([("test.vert", "uniform vec2 uStage; in uvec4 aRect;
+    let made = kiln.shade.vertex([("test.vert", "uniform vec2 uStage; in uvec4 aRect;
 const float WIDE[9]=float[9](${shade_numbers_text(9, ".")});
 void main(){ gl_Position=vec4(WIDE[int(aRect.x)]/uStage,0.,1.); }")])?
     assert made.contains("const vertex_table0: [u32; 9]") && !made.contains("shade_table")

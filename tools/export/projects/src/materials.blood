@@ -48,7 +48,7 @@ priv fn material_read(root: str, own: str, name: str, home: str) -> MaterialPack
     if kiln.base.has(raw, "shader") {
         let shader = kiln.base.text(raw, "shader")
         if shader.starts_with("@") || !is_file(shader, ["frag"]) { fail draw_bad(config, "needs the name of a .frag file in its folder for shader") }
-        if shade_reserved(name) { fail draw_bad(config, "cannot have a shader, as its function would be called $name and GLSL keeps that word for itself. Choose another name for the package") }
+        if kiln.shade.reserved(name) { fail draw_bad(config, "cannot have a shader, as its function would be called $name and GLSL keeps that word for itself. Choose another name for the package") }
         let path = kiln.base.path_join(home, shader)
         path_inside(root, path, own)?
         count = media_integer(kiln.base.field(raw, "materials"), 1, MATERIAL_MOST) ?? fail draw_bad(config, "needs materials, how many its shader has, from 1 to $MATERIAL_MOST")
@@ -68,7 +68,7 @@ priv fn material_value(value: std.json.Value) -> bool { value is .Bool { .. } ||
 priv fn material_names(name: str, path: str, text: str) -> bool fails { kiln.base.Invalid } {
     let kept: Vec<str> = []
     let line = 0u64
-    for raw in shade_uncommented(text).split("\n") {
+    for raw in kiln.shade.uncommented(text).split("\n") {
         line += 1
         let bare = raw.trim()
         if !bare.starts_with("#") { kept.push(raw.clone()); continue }
@@ -76,7 +76,7 @@ priv fn material_names(name: str, path: str, text: str) -> bool fails { kiln.bas
         let words = bare[1..].trim().split(" ")
         if words[0] == "define" && words.len() > 1 { material_own(name, words[1].split("(")[0], "$path:$line")? }
     }
-    let tokens = shade_scan([(path.clone(), std.text.join(kept, "\n"))])?.tokens
+    let tokens = kiln.shade.scan([(path.clone(), std.text.join(kept, "\n"))])?.tokens
     let depth = 0i64
     let value = false // behind an equals sign
     let found = false
@@ -206,7 +206,7 @@ priv fn material_constant(mut files: Map<str, str>, path: str, name: str, usual:
     let line = "const $name = $usual"
     let at = text.find(line) ?? text.len()
     let end = at + line.len()
-    if at == text.len() || end < text.len() && shade_word(text.byte(end)) { fail kiln.base.Invalid { message: "$path needs the line '$line', where a build writes what its rend.json says" } }
+    if at == text.len() || end < text.len() && kiln.shade.word(text.byte(end)) { fail kiln.base.Invalid { message: "$path needs the line '$line', where a build writes what its rend.json says" } }
     files.insert(path.clone(), "${text[..at]}const $name = $value${text[end..]}")
 }
 

@@ -1,0 +1,1189 @@
+// Turns a shader that read.blood has read into Blood. Each number of a GLSL value becomes a variable of its own
+// with one lane for each of four neighboring pixels, and each GLSL function a function. Pixels that take another way
+// through the code are masked.
+namespace kiln.shade
+
+/// One number in each lane: a name in the generated code or, with `known`, a constant with these bits.
+priv struct Cell { text: str, base: Base, known: bool = false, bits: u32 = 0 }
+
+@derive(Copy, Eq)
+priv enum RegionKind { Function, If, Loop, Turn, Choice }
+
+/// Code that only some pixels run. `mask` names their mask, or is "" for all of them. `early` says that a pixel may
+/// leave a function before its end.
+priv struct Region { kind: RegionKind, mask: str, early: bool }
+
+/// A function with the constant numbers that this version of it is made for.
+priv struct Version { key: str, name: str, to: u64, fixed: Map<u64, Cell> }
+
+priv struct Writer {
+    out: std.bytes.Bytes,
+    depth: u64 = 1,
+    names: u64 = 0,
+    cells: Map<u64, Vec<Cell>>,
+    pictures: Map<u64, str>,
+    regions: Vec<Region> = [],
+    result: Vec<Cell> = [],
+    gone: str = "",
+    versions: Vec<Version> = [],
+    loops: Map<str, str>,
+    tables: Map<str, str>,
+    arrays: Map<u64, str>,
+    vertex: bool = false,
+}
+
+/// The longest array that has a variable for each number and is read by comparing the index with every place. A longer one
+/// is a single array in Blood, and only the places that the lanes name are touched. Blood resolves some 500 lets in one
+/// chain of blocks, so nothing here may take a let for each place.
+priv const SHORT: u64 = 8
+
+/// Translates a fragment shader, whose parts are pairs of a file name and its text, into the source of a file in
+/// `namespace worker_entry` with fn shade_pixel(p: ShadeInputs) -> u32. What Rend cannot draw exactly is Invalid with
+/// its file and line.
+pub fn compile(parts: [(str, str)]) -> str fails { kiln.base.Invalid } { emit(read(parts)?, PACKETS) }
+
+/// Writes what was read. `inputs` has the source of ShadeInputs and of what reads its pictures.
+pub fn emit(r: Reader, inputs: str) -> str {
+    let names = std.text.join([one.clone() for one in r.files], ", ").replace("\n", " ")
+    let head = "// Made by ./rend from $names. Do not edit.\nnamespace worker_entry\n"
+    "$head$SHADE_RUNTIME$inputs${entry(r)}${functions(r, false)}"
+}
+
+/// The functions of a shader. Those of a `vertex` shader have names of their own, so both can be in one file.
+priv fn functions(r: Reader, vertex: bool) -> str {
+    let w = Writer { out: std.bytes.Bytes.new(), cells: Map.new<u64, Vec<Cell>>(), pictures: Map.new<u64, str>(), loops: Map.new<str, str>(), tables: Map.new<str, str>(), arrays: Map.new<u64, str>(), vertex }
+    let main = r.main
+    w.versions.push(Version { key: "$main", name: "${side(w)}_main", to: main, fixed: Map.new<u64, Cell>() })
+    let next = 0u64
+    while next < w.versions.len() {
+        function(mut w, r, next)
+        next = next + 1
+    }
+    let Writer { out, loops, tables, .. } = move w
+    let guards = std.bytes.Bytes.new()
+    for name in loops.keys() {
+        guards.push_str("\n/// ${loops.lookup(name) ?? ""}: this loop turns more than 65,536 times for one pixel.\nfn $name(turns: u32) { assert turns <= 65536u32 }\n")
+    }
+    for table in tables.keys() { guards.push_str("\nconst ${tables.lookup(table) ?? ""}: $table\n") }
+    "${guards.into_str_lossy()}${out.into_str_lossy()}"
+}
+
+priv fn side(w: Writer) -> str { if w.vertex { "vertex" } else { "shade" } }
+priv fn side_type(w: Writer) -> str { if w.vertex { "Vertex" } else { "Shade" } }
+
+/// The uniforms, inputs and outputs that a shader declares, so that a host can tell what it needs.
+pub fn declares(parts: [(str, str)]) -> Vec<str> fails { kiln.base.Invalid } {
+    let r = read(parts)?
+    [v.name.clone() for v in r.vars if v.host && v.name != "gl_FragCoord"]
+}
+
+// ---- Around the shader ----
+
+priv fn lane_type(base: Base) -> str {
+    match base {
+        .Int => "simd<i32, 4>",
+        .Uint => "simd<u32, 4>",
+        .Bool => "simd<bool, 4>",
+        _ => "simd<f32, 4>",
+    }
+}
+
+/// How many cells a value has.
+priv fn size(of: Type) -> u64 {
+    if of.base == .Void { 0 } else { of.n * (if of.count > 0 { of.count } else { 1 }) }
+}
+
+/// One picture, or a stack of them.
+priv fn picture_type(of: Type) -> str { if of.n == 2 { "ShadePictures" } else { "ShadePicture" } }
+
+/// ShadeLanes with just what this shader reads, and the functions that fill it for a square of pixels.
+priv fn entry(r: Reader) -> str {
+    let fields = std.bytes.Bytes.new()
+    let fill = std.bytes.Bytes.new()
+    let smooth = false
+    for v in r.vars {
+        if !v.host || !v.used || !v.fixed { continue }
+        if v.of.base == .Sampler {
+            fields.push_str("    ${v.name}: ${picture_type(v.of)},\n")
+            fill.push_str("        ${v.name}: p.${v.name},\n")
+            continue
+        }
+        for i in 0..v.of.n {
+            let from = if v.of.n == 1 { "p.${v.name}" } else { "p.${v.name}[$i]" }
+            let value = if v.name == "gl_FragCoord" && i < 2 { if i == 0 { "x" } else { "shade_f(p.frame_height) - y" } }
+                else if v.name == "vLocal" || v.name == "vTexel" || v.name == "vAt" || v.name == "vSpot" {
+                    smooth = true
+                    "shade_smooth(p.${v.name}[$i], p.${v.name}_dx[$i], p.${v.name}_dy[$i], across, down)"
+                }
+                else if v.of.base == .Int { "shade_i($from)" }
+                else if v.of.base == .Uint { "shade_u($from)" }
+                else { "shade_f($from)" }
+            fields.push_str("    ${v.name}_$i: ${lane_type(v.of.base)},\n")
+            fill.push_str("        ${v.name}_$i: $value,\n")
+        }
+    }
+    let empty = fields.len() == 0
+    if empty {
+        fields.push_str("    none: bool,\n")
+        fill.push_str("        none: true,\n")
+    }
+    let far = if smooth { "    let across = x - shade_f(p.left)\n    let down = y - shade_f(p.top)\n" } else { "" }
+    let gone = r.functions[r.main].discards
+    let clear = if gone { "        let gone = c.gone\n        if gone.lane(i) { return [0.0, 0.0, 0.0, 0.0] }\n" } else { "" }
+    let one = if r.functions[r.main].slopes {
+        // Neighbors matter, so the whole square is worked out for its one pixel.
+        "    let lane = (shade_column(p) & 1u32) + (shade_row(p) & 1u32) * 2u32\n    shade_lane(shade_around(p), lane.to_u64())\n"
+    } else {
+        // No pixel looks at another, so every lane is this one and all of them go the same way.
+        "    shade_lane(shade_main(shade_lanes(p, shade_f(p.gl_FragCoord[0]), shade_f(p.frame_height - p.gl_FragCoord[1]))), 0)\n"
+    }
+    "
+/// What the shader reads, in each of four pixels.
+@derive(Copy)
+priv struct ShadeLanes {
+${fields.into_str_lossy()}}
+
+/// `x` and `y` are the middle of each pixel, with y growing downward.
+@inline
+priv fn shade_lanes(p: ShadeInputs, x: simd<f32, 4>, y: simd<f32, 4>) -> ShadeLanes {
+$far    ShadeLanes {
+${fill.into_str_lossy()}    }
+}
+
+@inline
+priv fn shade_column(p: ShadeInputs) -> u32 { p.gl_FragCoord[0].to_u32() }
+@inline
+priv fn shade_row(p: ShadeInputs) -> u32 { (p.frame_height - p.gl_FragCoord[1]).to_u32() }
+
+/// Runs the shader on the square around a pixel, which starts at an even column and an even row from the top.
+@inline
+priv fn shade_around(p: ShadeInputs) -> ShadeMain {
+    let x = shade_f((shade_column(p) & 0xfffffffeu32).to_f32()) + std.simd.f32x4.from_array([0.5, 1.5, 0.5, 1.5])
+    let y = shade_f((shade_row(p) & 0xfffffffeu32).to_f32()) + std.simd.f32x4.from_array([0.5, 0.5, 1.5, 1.5])
+    shade_main(shade_lanes(p, x, y))
+}
+
+@inline
+priv fn shade_lane(c: ShadeMain, i: u64) -> [f32; 4] {
+    let r = c.r
+    let g = c.g
+    let b = c.b
+    let a = c.a
+${clear.replace("        ", "    ")}    [shade_unit(r.lane(i)), shade_unit(g.lane(i)), shade_unit(b.lane(i)), shade_unit(a.lane(i))]
+}
+
+/// The color of one pixel from 0 to 1 with straight alpha, before it is rounded.
+priv fn shade_color(p: ShadeInputs) -> [f32; 4] {
+$one}
+
+/// The colors of the square around a pixel for the price of one: top left, top right, bottom left and bottom right.
+/// The caller leaves out those that the packet does not cover.
+priv fn shade_square(p: ShadeInputs) -> [[f32; 4]; 4] {
+    let c = shade_around(p)
+    [shade_lane(c, 0), shade_lane(c, 1), shade_lane(c, 2), shade_lane(c, 3)]
+}
+"
+}
+
+// ---- Lines and cells ----
+
+priv fn line(mut w: Writer, text: str) {
+    for _ in 0..w.depth { w.out.push_str("    ") }
+    w.out.push_str(text)
+    w.out.push_str("\n")
+}
+
+/// A name that nothing else has.
+priv fn fresh(mut w: Writer, stem: str) -> str {
+    w.names = w.names + 1
+    "$stem${w.names}"
+}
+
+priv fn keep(mut w: Writer, base: Base, text: str) -> Cell {
+    let name = fresh(mut w, "t")
+    line(mut w, "let $name = $text")
+    Cell { text: name, base }
+}
+
+priv fn known(base: Base, bits: u32) -> Cell {
+    let text = match base {
+        .Int => "shade_i(${bits.to_i32()})",
+        .Uint => "shade_u(${bits})",
+        .Bool => "shade_b(${bits != 0})",
+        _ => {
+            let x = std.f32.from_bits(bits)
+            if x.is_finite() { "shade_f($x)" } else { "shade_f(std.f32.from_bits($bits))" }
+        },
+    }
+    Cell { text, base, known: true, bits }
+}
+priv fn number(x: f32) -> Cell { known(.Float, x.to_bits()) }
+priv fn zero(base: Base) -> Cell { known(base, 0) }
+
+/// Two cells and a sign between them, worked out now if both are known.
+@overflow(wrap)
+priv fn operation(mut w: Writer, op: str, a: Cell, b: Cell) -> Cell {
+    if a.known && b.known {
+        if a.base == .Float {
+            let x = std.f32.from_bits(a.bits)
+            let y = std.f32.from_bits(b.bits)
+            match op {
+                "+" => return number(x + y),
+                "-" => return number(x - y),
+                "*" => return number(x * y),
+                "/" => return number(x / y),
+                _ => {},
+            }
+        } else if a.base != .Bool {
+            match op {
+                "+" => return known(a.base, a.bits + b.bits),
+                "-" => return known(a.base, a.bits - b.bits),
+                "*" => return known(a.base, a.bits * b.bits),
+                _ => {},
+            }
+        }
+    }
+    let base = match op { "<" | ">" | "<=" | ">=" | "==" | "!=" => Base.Bool, _ => a.base }
+    keep(mut w, base, "${a.text} $op ${b.text}")
+}
+
+priv fn shade_not(mut w: Writer, a: Cell) -> Cell {
+    if a.known { return known(.Bool, if a.bits == 0 { 1 } else { 0 }) }
+    keep(mut w, .Bool, "!${a.text}")
+}
+/// && of two masks, where a known one decides now.
+priv fn shade_and(mut w: Writer, a: Cell, b: Cell) -> Cell {
+    if a.known { return if a.bits != 0 { b.clone() } else { zero(.Bool) } }
+    if b.known { return if b.bits != 0 { a.clone() } else { zero(.Bool) } }
+    keep(mut w, .Bool, "${a.text} & ${b.text}")
+}
+priv fn shade_or(mut w: Writer, a: Cell, b: Cell) -> Cell {
+    let x = shade_not(mut w, a)
+    let y = shade_not(mut w, b)
+    let both = shade_and(mut w, x, y)
+    shade_not(mut w, both)
+}
+
+priv fn suffix(base: Base) -> str {
+    match base { .Int => "i", .Uint => "u", .Bool => "b", _ => "f" }
+}
+priv fn pick(mut w: Writer, m: Cell, a: Cell, b: Cell) -> Cell {
+    if m.known { return if m.bits != 0 { a.clone() } else { b.clone() } }
+    keep(mut w, a.base, "shade_pick_${suffix(a.base)}(${m.text}, ${a.text}, ${b.text})")
+}
+
+/// Calls a function of the runtime, whose name starts with shade_.
+priv fn use(mut w: Writer, base: Base, name: str, args: [Cell]) -> Cell {
+    let list = std.text.join([one.text.clone() for one in args], ", ")
+    keep(mut w, base, "shade_$name($list)")
+}
+
+/// New variables, with these values or 0.
+priv fn locals(mut w: Writer, stem: str, of: Type, from: [Cell]) -> Vec<Cell> {
+    let name = fresh(mut w, "${stem}_")
+    let out: Vec<Cell> = []
+    for i in 0..size(of) {
+        let start = if from.len() > 0 { from[i].text.clone() } else { zero(of.base).text }
+        line(mut w, "let ${name}_$i = $start")
+        out.push(Cell { text: "${name}_$i", base: of.base })
+    }
+    out
+}
+
+/// A variable of its own for each cell that can still change.
+priv fn copies(mut w: Writer, stem: str, from: [Cell]) -> Vec<Cell> {
+    let name = fresh(mut w, "${stem}_")
+    let out: Vec<Cell> = []
+    for i in 0..from.len() {
+        if from[i].known {
+            out.push(from[i].clone())
+        } else {
+            line(mut w, "let ${name}_$i = ${from[i].text}")
+            out.push(Cell { text: "${name}_$i", base: from[i].base })
+        }
+    }
+    out
+}
+
+/// One array for a long value, with these numbers or 0, and its name.
+priv fn array(mut w: Writer, stem: str, of: Type, from: [Cell]) -> str {
+    let name = fresh(mut w, "${stem}_")
+    let start = if from.len() > 0 { std.text.join([one.text.clone() for one in from], ", ") } else { "${zero(of.base).text}; ${size(of)}" }
+    line(mut w, "let $name = [$start]")
+    name
+}
+priv fn places(name: str, of: Type) -> Vec<Cell> { [Cell { text: "$name[$i]", base: of.base } for i in 0..size(of)] }
+
+/// The array that holds a long variable, or "" for anything else.
+priv fn array_of(w: Writer, r: Reader, e: u64) -> str { if r.exprs[e].k == .Name { w.arrays.lookup(r.exprs[e].var) ?? "" } else { "" } }
+
+priv fn all_known(cells: [Cell]) -> bool {
+    for one in cells { if !one.known { return false } }
+    true
+}
+
+/// Gives a variable its first value. What never changes stays as known as it is, so that whatever it decides is decided now.
+priv fn start(mut w: Writer, r: Reader, var: u64, from: [Cell]) {
+    let v = r.vars[var].clone()
+    if v.of.count <= SHORT {
+        w.cells.insert(var, if v.fixed { copies(mut w, v.name, from) } else { locals(mut w, v.name, v.of, from) })
+        return
+    }
+    let same = v.fixed || !v.written && from.len() > 0
+    if same && all_known(from) {
+        w.cells.insert(var, [one.clone() for one in from])
+        return
+    }
+    let name = array(mut w, v.name, v.of, from)
+    let cells = places(name, v.of)
+    if same { for i in 0..cells.len() { if from[i].known { cells[i] = from[i].clone() } } }
+    w.cells.insert(var, cells)
+    w.arrays.insert(var, name)
+}
+
+// ---- Masks ----
+
+priv fn now(w: Writer) -> str { if w.regions.len() == 0 { "" } else { w.regions[w.regions.len() - 1].mask.clone() } }
+priv fn now_or_all(w: Writer) -> str {
+    let now = now(w)
+    if now == "" { "shade_b(true)" } else { now }
+}
+
+/// Stores a value for the pixels that run.
+priv fn assign(mut w: Writer, to: Cell, from: Cell) {
+    let now = now(w)
+    let value = if now == "" { from.text.clone() } else { "shade_pick_${suffix(to.base)}($now, ${from.text}, ${to.text})" }
+    line(mut w, "${to.text} = $value")
+}
+
+/// Starts code for the pixels in `mask`, which is skipped if there are none. shade_end ends it.
+priv fn begin(mut w: Writer, kind: RegionKind, mask: str) {
+    let own = fresh(mut w, "m")
+    line(mut w, "let $own = $mask")
+    line(mut w, "if shade_any($own) {")
+    w.depth = w.depth + 1
+    w.regions.push(Region { kind, mask: own, early: false })
+}
+priv fn end(mut w: Writer) {
+    w.regions.truncate(w.regions.len() - 1)
+    w.depth = w.depth - 1
+    line(mut w, "}")
+}
+
+/// Takes the pixels in `going` out of every region from the nearest of this kind on.
+priv fn leave(mut w: Writer, kind: RegionKind, going: str) {
+    let from = 0u64
+    for i in 0..w.regions.len() { if w.regions[i].kind == kind { from = i } }
+    let left = fresh(mut w, "g")
+    line(mut w, "let $left = !$going")
+    for i in from..w.regions.len() {
+        let mask = w.regions[i].mask.clone()
+        if mask != "" { line(mut w, "$mask = $mask & $left") }
+    }
+}
+
+// ---- Functions ----
+
+/// Whether a function must know which pixels call it: those alone may turn its loops, leave the picture, change an
+/// output or, where neighbors are compared, change a variable.
+priv fn masked(r: Reader, to: u64) -> bool {
+    let f = r.functions[to].clone()
+    f.loops || f.discards || f.touches || f.slopes
+}
+
+/// The version of a function for a call. One that uses pow is made anew for each small whole number that it gets, since
+/// a power that is known is multiplied out.
+priv fn version(mut w: Writer, r: Reader, to: u64, given: [Vec<Cell>]) -> u64 {
+    let key = "$to"
+    let fixed = Map.new<u64, Cell>()
+    if r.functions[to].powers {
+        for i in 0..given.len() {
+            let p = r.functions[to].params[i]
+            if p.out || r.vars[p.var].written { continue }
+            for k in 0..given[i].len() {
+                if times(given[i][k]) == 0 { continue }
+                key = "$key,$i.$k=${given[i][k].bits}"
+                fixed.insert(i * 64 + k, given[i][k].clone())
+            }
+        }
+    }
+    for i in 0..w.versions.len() { if w.versions[i].key == key { return i } }
+    let at = w.versions.len()
+    w.versions.push(Version { key, name: "${side(w)}_fn${at}_${r.functions[to].name}", to, fixed })
+    at
+}
+
+/// What the shader gives back: a color or, from a vertex shader, a position and what it says about the quad.
+priv fn outputs(r: Reader) -> Vec<u64> { [i for i in 0..r.vars.len() if r.vars[i].host && !r.vars[i].fixed] }
+
+/// The name and type of each number in these outputs.
+priv fn output_fields(r: Reader, outputs: [u64]) -> Vec<(str, str)> {
+    let out: Vec<(str, str)> = []
+    for i in outputs {
+        let v = r.vars[i].clone()
+        for k in 0..v.of.n { out.push((if v.name == "oColor" { ["r", "g", "b", "a"][k].clone() } else { "${v.name}_$k" }, lane_type(v.of.base))) }
+    }
+    out
+}
+
+/// Writes one version of a function.
+priv fn function(mut w: Writer, r: Reader, version: u64) {
+    let to = w.versions[version].to
+    let name = w.versions[version].name.clone()
+    let f = r.functions[to].clone()
+    let main = to == r.main
+    let outputs = if main || f.touches { outputs(r) } else { [] }
+    let sent = output_fields(r, outputs)
+    w.cells = Map.new<u64, Vec<Cell>>()
+    w.pictures = Map.new<u64, str>()
+    w.arrays = Map.new<u64, str>()
+    w.regions = []
+    w.depth = 1
+    w.names = 0
+    w.gone = ""
+    for i in 0..r.vars.len() {
+        if !r.vars[i].host { continue }
+        if r.vars[i].of.base == .Sampler {
+            w.pictures.insert(i, "h.${r.vars[i].name}")
+        } else if r.vars[i].fixed {
+            w.cells.insert(i, [Cell { text: "h.${r.vars[i].name}_$k", base: r.vars[i].of.base } for k in 0..r.vars[i].of.n])
+        }
+    }
+
+    // What goes in.
+    let takes: Vec<str> = ["h: ${side_type(w)}Lanes"]
+    let masked = !main && masked(r, to)
+    if masked { takes.push("m: simd<bool, 4>") }
+    let given: Vec<Vec<Cell>> = []
+    for i in 0..f.params.len() {
+        let p = f.params[i]
+        let cells: Vec<Cell> = []
+        if p.of.base == .Sampler {
+            takes.push("s$i: ${picture_type(p.of)}")
+            w.pictures.insert(p.var, "s$i")
+        } else if p.into {
+            for k in 0..p.of.n {
+                if w.versions[version].fixed.lookup(i * 64 + k) is .Some(cell) {
+                    cells.push(cell)
+                } else {
+                    takes.push("a${i}_$k: ${lane_type(p.of.base)}")
+                    cells.push(Cell { text: "a${i}_$k", base: p.of.base })
+                }
+            }
+        }
+        given.push(cells)
+    }
+    if !main { for k in 0..sent.len() { takes.push("o$k: ${sent[k].1}") } }
+
+    // What comes back.
+    let back: Vec<(str, str)> = []
+    for k in 0..size(f.of) { back.push(("v$k", lane_type(f.of.base))) }
+    for i in 0..f.params.len() {
+        let p = f.params[i]
+        if p.out { for k in 0..p.of.n { back.push(("p${i}_$k", lane_type(p.of.base))) } }
+    }
+    back.append_cloned(sent)
+    if f.discards { back.push(("gone", "simd<bool, 4>")) }
+    let kind = back_name(r, w, version)
+    if back.len() > 0 {
+        let fields = std.text.join(["${one.0}: ${one.1}" for one in back], ", ")
+        w.out.push_str("\n@derive(Copy)\nstruct $kind { $fields }")
+    }
+    w.out.push_str("\n/// ${f.name} at ${place(r.files, f.at).replace("\n", " ")}\n@overflow(wrap)\n")
+    w.out.push_str("fn $name(${std.text.join(takes, ", ")})${if back.len() > 0 { " -> $kind" } else { "" }} {\n")
+
+    let list = r.steps[f.body].list.clone()
+    let early = f.discards
+    for i in 0..list.len() {
+        let last = i + 1 == list.len()
+        early = early || r.steps[list[i]].jumps && !(last && r.steps[list[i]].s == .Return)
+    }
+    let mask = if masked { "m" } else { "" }
+    if early {
+        mask = fresh(mut w, "m")
+        line(mut w, "let $mask = ${if masked { "m" } else { "shade_b(true)" }}")
+    }
+    if f.discards {
+        w.gone = "gone"
+        line(mut w, "let gone = shade_b(false)")
+    }
+    // The constants are the same for every pixel.
+    w.regions.push(Region { kind: .Function, mask: "", early: false })
+    for var in constants(r, f.uses) {
+        let from = eval(mut w, r, r.vars[var].init)
+        start(mut w, r, var, from)
+    }
+    for i in 0..f.params.len() {
+        let p = f.params[i]
+        if p.of.base == .Sampler { continue }
+        let changes = r.vars[p.var].written || p.out
+        let cells = if changes { locals(mut w, stem(r.vars[p.var].name), p.of, given[i]) } else { given[i].clone() }
+        w.cells.insert(p.var, cells)
+    }
+    let k = 0u64
+    for output in outputs {
+        let v = r.vars[output].clone()
+        let start: Vec<Cell> = []
+        for _ in 0..v.of.n {
+            if !main { start.push(Cell { text: "o$k", base: v.of.base }) }
+            k += 1
+        }
+        let cells = locals(mut w, v.name, v.of, start)
+        w.cells.insert(output, cells)
+    }
+    w.result = if f.of.base == .Void { [] } else { locals(mut w, "result", f.of, []) }
+    w.regions = [Region { kind: .Function, mask, early }]
+    steps(mut w, r, list)
+
+    if back.len() > 0 {
+        let values: Vec<str> = [one.text.clone() for one in w.result]
+        for p in f.params { if p.out { for cell in w.cells.lookup(p.var) ?? [] { values.push(cell.text.clone()) } } }
+        for output in outputs { for cell in w.cells.lookup(output) ?? [] { values.push(cell.text.clone()) } }
+        if f.discards { values.push("gone") }
+        let fields: Vec<str> = []
+        for i in 0..back.len() { fields.push("${back[i].0}: ${values[i]}") }
+        line(mut w, "$kind { ${std.text.join(fields, ", ")} }")
+    }
+    w.out.push_str("}\n")
+}
+
+priv fn back_name(r: Reader, w: Writer, version: u64) -> str {
+    if w.versions[version].to == r.main { "${side_type(w)}Main" } else { "${side_type(w)}Back$version" }
+}
+
+/// A parameter without a name still needs one in Blood.
+priv fn stem(name: str) -> str { if name.starts_with(" ") { "unnamed" } else { name.clone() } }
+
+/// These constants and those they are made from, in the order of their declaration.
+priv fn constants(r: Reader, uses: [u64]) -> Vec<u64> {
+    let wanted: Vec<bool> = [false for _ in 0..r.vars.len()]
+    let open: Vec<u64> = [one for one in uses]
+    let next = 0u64
+    while next < open.len() {
+        let var = open[next]
+        next = next + 1
+        if wanted[var] { continue }
+        wanted[var] = true
+        for one in r.vars[var].uses { open.push(one) }
+    }
+    [i for i in 0..r.vars.len() if wanted[i]]
+}
+
+// ---- Statements ----
+
+/// Writes statements one after another. Once some pixels may have left, the rest is skipped if none remain.
+priv fn steps(mut w: Writer, r: Reader, list: [u64]) {
+    let open = 0u64
+    for i in 0..list.len() {
+        write_step(mut w, r, list[i])
+        let now = now(w)
+        if r.steps[list[i]].jumps && i + 1 < list.len() && now != "" {
+            line(mut w, "if shade_any($now) {")
+            w.depth = w.depth + 1
+            open = open + 1
+        }
+    }
+    for _ in 0..open {
+        w.depth = w.depth - 1
+        line(mut w, "}")
+    }
+}
+
+priv fn write_step(mut w: Writer, r: Reader, s: u64) {
+    let one = r.steps[s].clone()
+    match one.s {
+        .Block => steps(mut w, r, one.list),
+        .Let => {
+            let from = if one.e == NONE { [] } else { eval(mut w, r, one.e) }
+            start(mut w, r, one.var, from)
+        },
+        .Set => {
+            let from = eval(mut w, r, one.e)
+            set(mut w, r, one.to, from)
+        },
+        .Call => { let _ = eval(mut w, r, one.e) },
+        .Return => {
+            if one.e != NONE {
+                let from = eval(mut w, r, one.e)
+                for i in 0..from.len() {
+                    let to = w.result[i].clone()
+                    assign(mut w, to, from[i])
+                }
+            }
+            let last = w.regions.len() - 1
+            let inner = w.regions[last].kind != .Function || w.regions[last].early
+            let now = now(w)
+            if now != "" && inner { leave(mut w, .Function, now) }
+        },
+        .Break => {
+            let now = now(w)
+            leave(mut w, .Loop, now)
+        },
+        .Continue => {
+            let now = now(w)
+            leave(mut w, .Turn, now)
+        },
+        .Discard => {
+            let now = now_or_all(w)
+            let gone = w.gone.clone()
+            line(mut w, "$gone = $gone | $now")
+            leave(mut w, .Function, now)
+        },
+        .If => {
+            let c = eval(mut w, r, one.e)[0].clone()
+            if c.known {
+                let taken = if c.bits != 0 { one.a } else { one.b }
+                if taken != NONE { write_step(mut w, r, taken) }
+                return
+            }
+            let now = now(w)
+            let with = if now == "" { "" } else { "$now & " }
+            let rest = ""
+            if one.b != NONE {
+                rest = fresh(mut w, "m")
+                line(mut w, "let $rest = $with!${c.text}")
+            }
+            begin(mut w, .If, "$with${c.text}")
+            write_step(mut w, r, one.a)
+            end(mut w)
+            if one.b != NONE {
+                begin(mut w, .If, rest)
+                write_step(mut w, r, one.b)
+                end(mut w)
+            }
+        },
+        .Loop => write_loop(mut w, r, one),
+    }
+}
+
+priv fn write_loop(mut w: Writer, r: Reader, one: Step) {
+    for s in one.first { write_step(mut w, r, s) }
+    let mask = fresh(mut w, "m")
+    let turns = fresh(mut w, "turns")
+    let now = now_or_all(w)
+    line(mut w, "let $mask = $now")
+    line(mut w, "let $turns = 0u32")
+    line(mut w, "while shade_any($mask) {")
+    w.depth = w.depth + 1
+    w.regions.push(Region { kind: .Loop, mask: mask.clone(), early: false })
+    if one.e != NONE {
+        let c = eval(mut w, r, one.e)[0].clone()
+        line(mut w, "$mask = $mask & ${c.text}")
+        line(mut w, "if !shade_any($mask) { break }")
+    }
+    line(mut w, "$turns = $turns + 1u32")
+    let guard = guard(mut w, r, one.at)
+    line(mut w, "$guard($turns)")
+    begin(mut w, .Turn, mask)
+    write_step(mut w, r, one.a)
+    end(mut w)
+    for s in one.list { write_step(mut w, r, s) }
+    w.regions.truncate(w.regions.len() - 1)
+    w.depth = w.depth - 1
+    line(mut w, "}")
+}
+
+/// The function that stops a loop which never ends. A trap names it, so its name holds the file and line.
+priv fn guard(mut w: Writer, r: Reader, at: At) -> str {
+    let place = place(r.files, at)
+    let name = std.bytes.Bytes.new()
+    for i in 0..place.len() { name.push_byte(if word(place.byte(i)) { place.byte(i) } else { '_' }) }
+    // Two files may only differ in signs, so the number of the file is in the name too.
+    let whole = "${side(w)}_endless_${at.file}_${name.into_str_lossy()}"
+    w.loops.insert(whole.clone(), place.replace("\n", " "))
+    whole
+}
+
+/// Stores a value in a variable or a part of it.
+priv fn set(mut w: Writer, r: Reader, to: u64, move from: Vec<Cell>) {
+    let base = to
+    while r.exprs[base].k != .Name { base = r.exprs[base].a }
+    let var = r.exprs[base].var
+    let target = w.cells.lookup(var) ?? []
+    // In p.xy = p.yx the first store must not reach the second.
+    let array = array_of(w, r, base)
+    let copy = ""
+    for i in 0..from.len() {
+        let own = NONE
+        for k in 0..target.len() { if target[k].text == from[i].text { own = k } }
+        if own == NONE { continue }
+        if array == "" {
+            from[i] = keep(mut w, from[i].base, from[i].text.clone())
+            continue
+        }
+        // One copy of a long array serves all of them.
+        if copy == "" { copy = keep(mut w, from[i].base, array).text }
+        from[i] = Cell { text: "$copy[$own]", base: from[i].base }
+    }
+    let parts: Vec<Option<Cell>> = [.Some(one.clone()) for one in from]
+    set_part(mut w, r, to, parts)
+}
+
+/// Works out the whole variable with the new parts in it. Only those are stored.
+priv fn set_part(mut w: Writer, r: Reader, e: u64, parts: [Option<Cell>]) {
+    if r.exprs[e].k == .Name {
+        let target = w.cells.lookup(r.exprs[e].var) ?? []
+        for i in 0..target.len() { if parts[i] is .Some(cell) { assign(mut w, target[i], cell) } }
+        return
+    }
+    let a = r.exprs[e].a
+    let n = r.exprs[e].of.n
+    let whole: Vec<Option<Cell>> = Vec.filled(size(r.exprs[a].of), .None)
+    if r.exprs[e].k == .Pick {
+        for i in 0..parts.len() { whole[r.exprs[e].picks[i]] = parts[i].clone() }
+    } else if r.exprs[e].known is .Some(k) {
+        for i in 0..parts.len() { whole[k.to_u64() * n + i] = parts[i].clone() }
+    } else {
+        let at = eval(mut w, r, r.exprs[e].b)[0].clone()
+        let array = array_of(w, r, a)
+        if array != "" {
+            scatter(mut w, array, r.exprs[a].of, at, parts)
+            return
+        }
+        let old = eval(mut w, r, a)
+        for i in 0..whole.len() {
+            if parts[i % n] is .Some(cell) {
+                let here = operation(mut w, "==", at, known(at.base, (i / n).to_u32()))
+                whole[i] = .Some(pick(mut w, here, cell, old[i]))
+            }
+        }
+    }
+    set_part(mut w, r, a, whole)
+}
+
+// ---- Expressions ----
+
+priv fn calls(r: Reader, e: u64) -> bool {
+    if r.exprs[e].k == .Call { return true }
+    for part in parts(r, e) { if calls(r, part) { return true } }
+    false
+}
+
+/// Works an expression out for the pixels in `mask` alone if it calls something, since that may turn in a loop.
+priv fn apart(mut w: Writer, r: Reader, mask: Cell, e: u64) -> Vec<Cell> {
+    if !calls(r, e) { return eval(mut w, r, e) }
+    let to = locals(mut w, "choice", r.exprs[e].of, [])
+    let now = now(w)
+    begin(mut w, .Choice, if now == "" { mask.text.clone() } else { "$now & ${mask.text}" })
+    let from = eval(mut w, r, e)
+    for i in 0..to.len() { assign(mut w, to[i], from[i]) }
+    end(mut w)
+    to
+}
+
+priv fn wide(cells: [Cell], i: u64) -> Cell { cells[if cells.len() == 1 { 0 } else { i }].clone() }
+
+priv fn convert(mut w: Writer, cell: Cell, to: Base) -> Cell {
+    let from = cell.base
+    if from == to { return cell.clone() }
+    if to == .Bool { return operation(mut w, "!=", cell, zero(from)) }
+    if from == .Bool {
+        let one = if to == .Float { number(1.0) } else { known(to, 1) }
+        return pick(mut w, cell, one, zero(to))
+    }
+    if to == .Float {
+        if cell.known { return number(if from == .Int { cell.bits.to_i32().to_f32() } else { cell.bits.to_f32() }) }
+        return keep(mut w, to, "std.simd.${if from == .Int { "i32x4" } else { "u32x4" }}.to_f32(${cell.text})")
+    }
+    if from == .Float { return keep(mut w, to, "std.simd.f32x4.to_${if to == .Int { "i32" } else { "u32" }}(${cell.text})") }
+    if cell.known { return known(to, cell.bits) }
+    use(mut w, to, if to == .Int { "to_i" } else { "to_u" }, [cell.clone()])
+}
+
+priv fn sum(mut w: Writer, cells: [Cell]) -> Cell {
+    let sum = cells[0].clone()
+    for i in 1..cells.len() { sum = operation(mut w, "+", sum, cells[i]) }
+    sum
+}
+priv fn dot(mut w: Writer, a: [Cell], b: [Cell]) -> Cell {
+    let parts: Vec<Cell> = []
+    for i in 0..a.len() { parts.push(operation(mut w, "*", a[i], b[i])) }
+    sum(mut w, parts)
+}
+/// Whether every pair of cells is equal.
+priv fn same(mut w: Writer, a: [Cell], b: [Cell]) -> Cell {
+    let same = equal(mut w, a[0], b[0])
+    for i in 1..a.len() {
+        let next = equal(mut w, a[i], b[i])
+        same = shade_and(mut w, same, next)
+    }
+    same
+}
+priv fn equal(mut w: Writer, a: Cell, b: Cell) -> Cell {
+    if a.base != .Bool { return operation(mut w, "==", a, b) }
+    keep(mut w, .Bool, "!(${a.text} ^ ${b.text})")
+}
+
+/// Arithmetic on one pair of cells.
+priv fn arithmetic(mut w: Writer, op: str, a: Cell, b: Cell) -> Cell {
+    if a.base != .Float {
+        if op == "/" { return use(mut w, a.base, "div_${suffix(a.base)}", [a.clone(), b.clone()]) }
+        if op == "%" { return use(mut w, a.base, "rem_${suffix(a.base)}", [a.clone(), b.clone()]) }
+        if op == "<<" || op == ">>" {
+            // Only the last five bits of a distance count, as in WebAssembly.
+            let by = convert(mut w, b, a.base)
+            return operation(mut w, op, a, by)
+        }
+    }
+    operation(mut w, op, a, b)
+}
+
+/// The cells of an expression.
+priv fn eval(mut w: Writer, r: Reader, e: u64) -> Vec<Cell> {
+    let x = r.exprs[e].clone()
+    match x.k {
+        .Number => [known(x.of.base, x.value)],
+        .Name => w.cells.lookup(x.var) ?? [],
+        .Sampler => [],
+        .Pick => {
+            let from = eval(mut w, r, x.a)
+            [from[i].clone() for i in x.picks]
+        },
+        .Item => eval_item(mut w, r, x),
+        .One => {
+            let out: Vec<Cell> = []
+            for cell in eval(mut w, r, x.a) {
+                let zero = zero(cell.base)
+                if x.op == "!" { out.push(shade_not(mut w, cell)) }
+                else if x.op == "~" { out.push(operation(mut w, "^", cell, known(cell.base, 0xffffffff))) }
+                else if cell.base != .Float { out.push(operation(mut w, "-", zero, cell)) }
+                else if cell.known { out.push(known(.Float, cell.bits ^ 0x80000000)) }
+                else { out.push(use(mut w, .Float, "neg", [cell.clone()])) }
+            }
+            out
+        },
+        .Two => eval_two(mut w, r, x),
+        .Choose => {
+            let c = eval(mut w, r, x.c)[0].clone()
+            if c.known { return eval(mut w, r, if c.bits != 0 { x.a } else { x.b }) }
+            let a = apart(mut w, r, c, x.a)
+            let other = if calls(r, x.b) { shade_not(mut w, c) } else { c.clone() }
+            let b = apart(mut w, r, other, x.b)
+            let out: Vec<Cell> = []
+            for i in 0..a.len() { out.push(pick(mut w, c, a[i], b[i])) }
+            out
+        },
+        .Make => {
+            let from: Vec<Cell> = []
+            for arg in x.args {
+                for cell in eval(mut w, r, arg) { from.push(convert(mut w, cell, x.of.base)) }
+            }
+            [wide(from, i) for i in 0..x.of.n]
+        },
+        .Array => {
+            let out: Vec<Cell> = []
+            for arg in x.args { for cell in eval(mut w, r, arg) { out.push(cell.clone()) } }
+            out
+        },
+        .Diagonal => {
+            let cell = eval(mut w, r, x.args[0])[0].clone()
+            [if i % (x.of.side + 1) == 0 { cell.clone() } else { number(0.0) } for i in 0..x.of.n]
+        },
+        .Sample => eval_sample(mut w, r, x),
+        .Call => eval_call(mut w, r, x),
+        .Built => eval_built(mut w, r, x),
+    }
+}
+
+priv fn eval_item(mut w: Writer, r: Reader, x: Expr) -> Vec<Cell> {
+    let from = eval(mut w, r, x.a)
+    let n = x.of.n
+    if x.known is .Some(k) { return [from[k.to_u64() * n + i].clone() for i in 0..n] }
+    // Outside an array anything may come. Here it is the nearest end.
+    let at = eval(mut w, r, x.b)[0].clone()
+    if from.len() / n > SHORT { return gather(mut w, from, n, at, array_of(w, r, x.a)) }
+    let there: Vec<Cell> = []
+    for k in 1..from.len() / n { there.push(operation(mut w, ">=", at, known(at.base, k.to_u32()))) }
+    let out: Vec<Cell> = []
+    for i in 0..n {
+        let found = from[i].clone()
+        for k in 1..from.len() / n { found = pick(mut w, there[k - 1], from[k * n + i], found) }
+        out.push(found)
+    }
+    out
+}
+
+/// The nearest place in a long array for each lane, as an index in Blood.
+priv fn nearest(mut w: Writer, at: Cell, rows: u64) -> Vec<str> {
+    let row = use(mut w, at.base, "min_${suffix(at.base)}", [at.clone(), known(at.base, (rows - 1).to_u32())])
+    if at.base == .Int { row = use(mut w, .Int, "max_i", [row, zero(.Int)]) }
+    ["${row.text}.lane($k)${if at.base == .Int { ".to_u32()" } else { "" }}.to_u64()" for k in 0..4]
+}
+
+/// Reads parts with `n` numbers from a long value, which is in `array` if it has one. Outside, the nearest end counts.
+priv fn gather(mut w: Writer, from: [Cell], n: u64, at: Cell, array: str) -> Vec<Cell> {
+    let base = from[0].base
+    let kind = match base { .Int => "i32", .Uint => "u32", .Bool => "bool", _ => "f32" }
+    let rows = from.len() / n
+    let lanes = nearest(mut w, at, rows)
+    let known = all_known(from)
+    let list = array.clone()
+    if !known && list == "" { list = keep(mut w, base, "[${std.text.join([one.text.clone() for one in from], ", ")}]").text }
+    let out: Vec<Cell> = []
+    for i in 0..n {
+        if known { list = table(mut w, [from[k * n + i].clone() for k in 0..rows], kind) }
+        let parts: Vec<str> = []
+        for k in 0u64..4 {
+            let one = if known { "$list[${lanes[k]}]" } else { "$list[${index(lanes[k], n, i)}].lane($k)" }
+            parts.push(if known && base == .Float { "std.f32.from_bits($one)" } else { one })
+        }
+        out.push(keep(mut w, base, "std.simd.${kind}x4.from_array([${std.text.join(parts, ", ")}])"))
+    }
+    out
+}
+priv fn index(row: str, n: u64, i: u64) -> str { if n == 1 { row.clone() } else { "$row * $n + $i" } }
+
+/// Stores these parts in the place of a long array that each lane names. Nothing is stored outside it.
+priv fn scatter(mut w: Writer, array: str, of: Type, at: Cell, parts: [Option<Cell>]) {
+    let inside = operation(mut w, "<", at, known(at.base, of.count.to_u32()))
+    if at.base == .Int {
+        let above = operation(mut w, ">=", at, zero(.Int))
+        inside = shade_and(mut w, inside, above)
+    }
+    let now = now(w)
+    if now != "" { inside = shade_and(mut w, inside, Cell { text: now, base: .Bool }) }
+    let lanes = nearest(mut w, at, of.count)
+    for i in 0..parts.len() {
+        if parts[i] is .Some(cell) {
+            for k in 0u64..4 {
+                let to = "$array[${index(lanes[k], of.n, i)}]"
+                let one = std.text.join(["${lane == k}" for lane in 0u64..4], ", ")
+                line(mut w, "$to = shade_pick_${suffix(of.base)}(${inside.text} & std.simd.boolx4.from_array([$one]), ${cell.text}, $to)")
+            }
+        }
+    }
+}
+
+/// The name of a constant with these known numbers. Fractions are stored as their bits, so that none is rounded.
+priv fn table(mut w: Writer, cells: [Cell], kind: str) -> str {
+    let base = cells[0].base
+    let list = [match base { .Int => "${one.bits.to_i32()}", .Bool => "${one.bits != 0}", _ => "${one.bits}" } for one in cells]
+    let table = "[${if base == .Float { "u32" } else { kind }}; ${cells.len()}] = [${std.text.join(list, ", ")}]"
+    if w.tables.lookup(table) is .Some(name) { return name }
+    let name = "${side(w)}_table${w.tables.len()}"
+    w.tables.insert(table, name.clone())
+    name
+}
+
+priv fn eval_two(mut w: Writer, r: Reader, x: Expr) -> Vec<Cell> {
+    let a = eval(mut w, r, x.a)
+    let left = r.exprs[x.a].of
+    let right = r.exprs[x.b].of
+    if x.op == "&&" {
+        let b = apart(mut w, r, a[0], x.b)
+        return [shade_and(mut w, a[0], b[0])]
+    }
+    if x.op == "||" {
+        let rest = if calls(r, x.b) { shade_not(mut w, a[0]) } else { a[0].clone() }
+        let b = apart(mut w, r, rest, x.b)
+        return [shade_or(mut w, a[0], b[0])]
+    }
+    let b = eval(mut w, r, x.b)
+    if x.op == "*" && (left.side > 0 || right.side > 0) && a.len() > 1 && b.len() > 1 { return product(mut w, left, a, b) }
+    if x.op == "^^" { return [operation(mut w, "^", a[0], b[0])] }
+    if x.op == "==" || x.op == "!=" {
+        let same = same(mut w, a, b)
+        return [if x.op == "==" { same } else { shade_not(mut w, same) }]
+    }
+    let out: Vec<Cell> = []
+    for i in 0..x.of.n {
+        let one = wide(a, i)
+        let two = wide(b, i)
+        out.push(arithmetic(mut w, x.op, one, two))
+    }
+    out
+}
+
+/// Matrix times matrix, matrix times column or row times matrix, with columns one after another.
+priv fn product(mut w: Writer, left: Type, a: [Cell], b: [Cell]) -> Vec<Cell> {
+    let side = if left.side > 0 { left.side } else { left.n }
+    let rows = if left.side > 0 { side } else { 1 }
+    let out: Vec<Cell> = []
+    for column in 0..b.len() / side {
+        for row in 0..rows {
+            let parts: Vec<Cell> = []
+            for i in 0..side { parts.push(operation(mut w, "*", a[if left.side > 0 { i * side + row } else { i }], b[column * side + i])) }
+            out.push(sum(mut w, parts))
+        }
+    }
+    out
+}
+
+priv fn eval_sample(mut w: Writer, r: Reader, x: Expr) -> Vec<Cell> {
+    let picture = w.pictures.lookup(x.var) ?? ""
+    if x.op == "textureSize" {
+        return [
+            keep(mut w, .Int, "shade_i($picture.width.to_i32())"),
+            keep(mut w, .Int, "shade_i($picture.height.to_i32())"),
+        ]
+    }
+    let place = eval(mut w, r, x.a)
+    let name = fresh(mut w, "t")
+    let level = if x.op == "textureLod" { ", ${eval(mut w, r, x.b)[0].text}" } else { "" }
+    let how = if place.len() == 3 { "layer" } else if x.op == "texture" { "texture" } else if x.op == "textureLod" { "level" } else { "texel" }
+    let at = std.text.join([one.text.clone() for one in place], ", ")
+    line(mut w, "let $name = shade_$how($picture, $at$level)")
+    [Cell { text: "$name.$part", base: .Float } for part in ["r", "g", "b", "a"]]
+}
+
+priv fn eval_call(mut w: Writer, r: Reader, x: Expr) -> Vec<Cell> {
+    let f = r.functions[x.to].clone()
+    let given: Vec<Vec<Cell>> = []
+    for i in 0..x.args.len() {
+        given.push(if f.params[i].into && f.params[i].of.base != .Sampler { eval(mut w, r, x.args[i]) } else { [] })
+    }
+    let version = version(mut w, r, x.to, given)
+    let args: Vec<str> = ["h"]
+    if masked(r, x.to) { args.push(now_or_all(w)) }
+    for i in 0..given.len() {
+        if f.params[i].of.base == .Sampler { args.push(w.pictures.lookup(r.exprs[x.args[i]].var) ?? "") }
+        for k in 0..given[i].len() { if !w.versions[version].fixed.contains(i * 64 + k) { args.push(given[i][k].text.clone()) } }
+    }
+    let outputs = if f.touches { outputs(r) } else { [] }
+    let sent = output_fields(r, outputs)
+    let output: Vec<Cell> = []
+    for one in outputs { output.append_cloned(w.cells.lookup(one) ?? []) }
+    for cell in output { args.push(cell.text.clone()) }
+    let call = "${w.versions[version].name}(${std.text.join(args, ", ")})"
+    let outs = false
+    for p in f.params { outs = outs || p.out }
+    if f.of.base == .Void && !outs && !f.touches && !f.discards {
+        line(mut w, call)
+        return []
+    }
+    let back = fresh(mut w, "t")
+    line(mut w, "let $back = $call")
+    for i in 0..output.len() {
+        line(mut w, "${output[i].text} = $back.${sent[i].0}")
+    }
+    for i in 0..f.params.len() {
+        if !f.params[i].out { continue }
+        let from: Vec<Cell> = [Cell { text: "$back.p${i}_$k", base: f.params[i].of.base } for k in 0..f.params[i].of.n]
+        set(mut w, r, x.args[i], from)
+    }
+    if f.discards {
+        let gone = w.gone.clone()
+        line(mut w, "$gone = $gone | $back.gone")
+        leave(mut w, .Function, "$back.gone")
+    }
+    [Cell { text: "$back.v$k", base: f.of.base } for k in 0..size(f.of)]
+}
+
+/// The whole number from 1 to 16 that a cell is known to be, or 0.
+priv fn times(cell: Cell) -> u64 {
+    if !cell.known || cell.base != .Float { return 0 }
+    let x = std.f32.from_bits(cell.bits)
+    if x >= 1.0 && x <= 16.0 && x == x.floor() { x.to_u64() } else { 0 }
+}
+
+/// GLSL leaves a negative base open. Compilers multiply when the exponent is a small whole number, and games rely on it.
+priv fn multiplied(mut w: Writer, x: Cell, times: u64) -> Cell {
+    if times == 1 { return x.clone() }
+    if times % 2 == 1 {
+        let less = multiplied(mut w, x, times - 1)
+        return operation(mut w, "*", less, x)
+    }
+    let half = multiplied(mut w, x, times / 2)
+    operation(mut w, "*", half, half)
+}
+
+priv fn eval_built(mut w: Writer, r: Reader, x: Expr) -> Vec<Cell> {
+    let args: Vec<Vec<Cell>> = []
+    for arg in x.args { args.push(eval(mut w, r, arg)) }
+    let base = r.exprs[x.args[0]].of.base
+    let size = args[0].len()
+    let out: Vec<Cell> = []
+    match x.op {
+        "any" => {
+            let all = args[0][0].clone()
+            for i in 1..size { all = shade_or(mut w, all, args[0][i]) }
+            return [all]
+        },
+        "all" => {
+            let all = args[0][0].clone()
+            for i in 1..size { all = shade_and(mut w, all, args[0][i]) }
+            return [all]
+        },
+        "length" => {
+            let sum = dot(mut w, args[0], args[0])
+            return [use(mut w, .Float, "sqrt", [sum])]
+        },
+        "distance" => {
+            for i in 0..size { out.push(operation(mut w, "-", args[0][i], args[1][i])) }
+            let sum = dot(mut w, out, out)
+            return [use(mut w, .Float, "sqrt", [sum])]
+        },
+        "dot" => return [dot(mut w, args[0], args[1])],
+        "normalize" => {
+            let sum = dot(mut w, args[0], args[0])
+            let by = use(mut w, .Float, "inversesqrt", [sum])
+            for i in 0..size { out.push(operation(mut w, "*", args[0][i], by)) }
+            return out
+        },
+        "reflect" => {
+            let sum = dot(mut w, args[1], args[0])
+            let by = operation(mut w, "*", number(2.0), sum)
+            for i in 0..size {
+                let part = operation(mut w, "*", by, args[1][i])
+                out.push(operation(mut w, "-", args[0][i], part))
+            }
+            return out
+        },
+        "cross" => {
+            for i in 0u64..3 {
+                let j = (i + 1) % 3
+                let k = (i + 2) % 3
+                let one = operation(mut w, "*", args[0][j], args[1][k])
+                let two = operation(mut w, "*", args[1][j], args[0][k])
+                out.push(operation(mut w, "-", one, two))
+            }
+            return out
+        },
+        _ => {},
+    }
+    for i in 0..x.of.n {
+        let part: Vec<Cell> = [wide(arg, i) for arg in args]
+        out.push(eval_part(mut w, x.op, base, part))
+    }
+    out
+}
+
+/// One number of a built-in function that works on each on its own.
+priv fn eval_part(mut w: Writer, name: str, base: Base, part: [Cell]) -> Cell {
+    match name {
+        "lessThan" => operation(mut w, "<", part[0], part[1]),
+        "lessThanEqual" => operation(mut w, "<=", part[0], part[1]),
+        "greaterThan" => operation(mut w, ">", part[0], part[1]),
+        "greaterThanEqual" => operation(mut w, ">=", part[0], part[1]),
+        "equal" => equal(mut w, part[0], part[1]),
+        "notEqual" => {
+            let same = equal(mut w, part[0], part[1])
+            shade_not(mut w, same)
+        },
+        "not" => shade_not(mut w, part[0]),
+        "floatBitsToUint" => use(mut w, .Uint, "bits", part),
+        "floatBitsToInt" => {
+            let bits = use(mut w, .Uint, "bits", part)
+            convert(mut w, bits, .Int)
+        },
+        "uintBitsToFloat" => use(mut w, .Float, "from_bits", part),
+        "intBitsToFloat" => {
+            let bits = convert(mut w, part[0], .Uint)
+            use(mut w, .Float, "from_bits", [bits])
+        },
+        "pow" => {
+            let times = times(part[1])
+            if times > 0 { multiplied(mut w, part[0], times) } else { use(mut w, .Float, "pow", part) }
+        },
+        "atan" => use(mut w, .Float, if part.len() == 2 { "atan2" } else { "atan" }, part),
+        "roundEven" => use(mut w, .Float, "round", part),
+        "mix" => if part[2].base == .Bool { pick(mut w, part[2], part[1], part[0]) } else { use(mut w, .Float, "mix", part) },
+        "clamp" => {
+            if base == .Float { return use(mut w, base, "clamp", part) }
+            let low = use(mut w, base, "max_${suffix(base)}", [part[0].clone(), part[1].clone()])
+            use(mut w, base, "min_${suffix(base)}", [low, part[2].clone()])
+        },
+        // The rest is in the runtime under the same name, with a letter for whole numbers.
+        _ => use(mut w, base, if base == .Float { name.clone() } else { "${name}_${suffix(base)}" }, part),
+    }
+}

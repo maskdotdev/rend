@@ -2,21 +2,21 @@
 // shader gets. This runs it for the four corners of a packet, one in each lane, and finds the pixels between them.
 //
 // The CPU draws upright rectangles only. A packet that the shader turns or bends is refused while it is drawn.
-namespace projects
+namespace kiln.shade
 
 /// Translates a vertex shader, for the file of the fragment shader that goes with it.
-priv fn shade_vertex(parts: [(str, str)]) -> str fails { kiln.base.Invalid } {
-    let hosts: Vec<ShadeHost> = []
-    for one in SHADE_HOSTS { if one.way == "uniform" { hosts.push(ShadeHost { name: one.name.clone(), way: one.way.clone(), kind: one.kind.clone(), flat: false }) } }
-    for name in ["aRect", "aSource", "aStyle"] { hosts.push(ShadeHost { name: name.clone(), way: "in", kind: "uvec4", flat: false }) }
-    let r = shade_read_with(parts, ShadeGiven { hosts: move hosts, ready: [("gl_VertexID", shade_type(.Int, 1)), ("gl_Position", shade_type(.Float, 4))], open: true })?
+pub fn vertex(parts: [(str, str)]) -> str fails { kiln.base.Invalid } {
+    let hosts: Vec<Host> = []
+    for one in HOSTS { if one.way == "uniform" { hosts.push(Host { name: one.name.clone(), way: one.way.clone(), kind: one.kind.clone(), flat: false }) } }
+    for name in ["aRect", "aSource", "aStyle"] { hosts.push(Host { name: name.clone(), way: "in", kind: "uvec4", flat: false }) }
+    let r = read_with(parts, Given { hosts: move hosts, ready: [("gl_VertexID", shade_type(.Int, 1)), ("gl_Position", shade_type(.Float, 4))], open: true })?
     let given = ""
-    for host in SHADE_HOSTS {
+    for host in HOSTS {
         if host.way != "in" { continue }
-        let at = shade_find(r, host.name)
-        if at == SHADE_NONE || !r.vars[at].out { continue }
+        let at = find(r, host.name)
+        if at == NONE || !r.vars[at].out { continue }
         let v = r.vars[at].clone()
-        if shade_type_name(v.of) != host.kind || v.flat != host.flat {
+        if type_name(v.of) != host.kind || v.flat != host.flat {
             fail kiln.base.Invalid { message: "${r.files[0]}: ${host.name} must be ${if host.flat { "a flat" } else { "a smooth" }} ${host.kind}" }
         }
         for k in 0..v.of.n {
@@ -38,7 +38,7 @@ priv fn shade_vertex(parts: [(str, str)]) -> str fails { kiln.base.Invalid } {
             let from = if v.name == "gl_VertexID" { "std.simd.i32x4.from_array([0, 1, 2, 3])" }
                 else if v.name.starts_with("a") { "shade_u(packet[${(if v.name == "aRect" { 0 } else if v.name == "aSource" { 4 } else { 8 }) + k}])" }
                 else { "shade_f(p.${v.name}${if v.of.n == 1 { "" } else { "[$k]" }})" }
-            fields = "$fields    ${v.name}_$k: ${shade_lane_type(v.of.base)},\n"
+            fields = "$fields    ${v.name}_$k: ${lane_type(v.of.base)},\n"
             filled = "$filled        ${v.name}_$k: $from,\n"
         }
     }
@@ -46,7 +46,7 @@ priv fn shade_vertex(parts: [(str, str)]) -> str fails { kiln.base.Invalid } {
         fields = "    none: bool,\n"
         filled = "        none: true,\n"
     }
-    "$SHADE_VERTEX${shade_functions(r, true)}".replace("    // FIELDS\n", fields).replace("        // FILLED\n", filled).replace("    // GIVEN\n", given)
+    "$SHADE_VERTEX${functions(r, true)}".replace("    // FIELDS\n", fields).replace("        // FILLED\n", filled).replace("    // GIVEN\n", given)
 }
 
 /// What stands around it. The corners are those of the strip: top left, top right, bottom left and bottom right.

@@ -213,8 +213,8 @@ priv fn art_imports(source: str) -> Vec<str> {
     let out: Vec<str> = []
     for word in ["from", "import"] {
         for start in art_words(text, word) {
-            let at = noise_gap(text, start + word.len())
-            if at < text.len() && text[at] == 40 { at = noise_gap(text, at + 1) }
+            let at = kiln.shade.noise_gap(text, start + word.len())
+            if at < text.len() && text[at] == 40 { at = kiln.shade.noise_gap(text, at + 1) }
             if at + 1 >= text.len() || text[at] != 34 && text[at] != 39 || text[at + 1] != 46 { continue }
             let end = at + 1
             while end < text.len() && text[end] != 34 && text[end] != 39 { end += 1 }
@@ -228,5 +228,5 @@ priv fn art_imports(source: str) -> Vec<str> {
 priv fn art_words(text: [u8], word: str) -> Vec<u64> {
     let bytes = std.bytes.of_str(word)
     if text.len() < bytes.len() { return [] }
-    [at for at in 0..text.len() - bytes.len() + 1 if text[at] == bytes[0] && text[at..at + bytes.len()] == bytes && (at == 0 || !noise_word(text[at - 1]))]
+    [at for at in 0..text.len() - bytes.len() + 1 if text[at] == bytes[0] && text[at..at + bytes.len()] == bytes && (at == 0 || !kiln.shade.noise_word(text[at - 1]))]
 }

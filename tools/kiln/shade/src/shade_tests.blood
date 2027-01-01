@@ -1,20 +1,14 @@
-namespace projects
+namespace kiln.shade
 
 // What the translator accepts, what it refuses and with which line. shade_native_tests.blood runs what it writes.
 
-/// Three lines, so that the text of a test starts at line 4, as in tests/shade/scenes.mjs.
-priv const SHADE_TEST_HEAD: str = r#"uniform sampler2D uLake; uniform sampler2D uAtlas; uniform float uTime; uniform vec4 uMaterial;
-in vec2 vLocal; in vec2 vTexel; flat in int vKind; flat in vec4 vColor;
-out vec4 oColor;
-"#
 
-priv fn shade_material(text: str) -> Vec<(str, str)> { [("test.frag", "$SHADE_TEST_HEAD$text")] }
 
 /// The source, or what was wrong.
 priv fn shade_tried(parts: [(str, str)]) -> str {
-    try { shade_compile(parts)? } catch { kiln.base.Invalid { message } => "refused $message" }
+    try { compile(parts)? } catch { kiln.base.Invalid { message } => "refused $message" }
 }
-priv fn shade_told(text: str) -> str { shade_tried(shade_material(text)) }
+priv fn shade_told(text: str) -> str { shade_tried(kiln.fixtures.shader(text)) }
 /// The same for statements, the first of which is on line 5.
 priv fn shade_told_inside(text: str) -> str { shade_told("void main(){\n$text\noColor=vec4(1.); }") }
 
@@ -65,7 +59,7 @@ test "what stands outside a function is refused with its line" {
 }
 
 test "a line counts within its own file" {
-    let told = shade_tried([("a.frag", "$SHADE_TEST_HEAD\n\n"), ("b.frag", "void main(){\n  oColor = vec4(gone);\n}")])
+    let told = shade_tried([("a.frag", "${kiln.fixtures.SHADE_TEST_HEAD}\n\n"), ("b.frag", "void main(){\n  oColor = vec4(gone);\n}")])
     assert told.starts_with("refused b.frag:2: nothing here is called gone")
 }
 
@@ -80,6 +74,6 @@ test "the source has the agreed interface and names its files" {
 }
 
 test "a host learns what a shader declares" {
-    let names = shade_declares(shade_material("uniform vec2 uStage;\nvoid main(){ oColor=vec4(gl_FragCoord.xy/uStage,0.,1.); }"))?
+    let names = declares(kiln.fixtures.shader("uniform vec2 uStage;\nvoid main(){ oColor=vec4(gl_FragCoord.xy/uStage,0.,1.); }"))?
     assert std.text.join(names, " ") == "uLake uAtlas uTime uMaterial vLocal vTexel vKind vColor oColor uStage"
 }

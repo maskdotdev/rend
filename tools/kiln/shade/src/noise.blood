@@ -1,8 +1,8 @@
-namespace projects
+namespace kiln.shade
 
 /// The lines of a shader with `fract(sin(...) * 43758.5)`, the usual noise from a sine. It differs between graphics
 /// cards, because they round a sine of a large number differently. Other spellings pass unseen.
-priv fn noise_lines(shader: str) -> Vec<u64> {
+pub fn noise_lines(shader: str) -> Vec<u64> {
     let text = noise_code(shader)
     let lines: Vec<u64> = []
     let line = 1u64
@@ -49,13 +49,13 @@ priv fn noise_factor(text: [u8], from: u64) -> f64 {
     std.num.parse_f64("0${std.text.from_utf8_lossy(text[start..end])}") ?? 0.0
 }
 
-priv fn noise_gap(text: [u8], from: u64) -> u64 {
+pub fn noise_gap(text: [u8], from: u64) -> u64 {
     let at = from
     while at < text.len() && (text[at] == 32 || text[at] >= 9 && text[at] <= 13) { at += 1 }
     at
 }
 
-priv fn noise_word(c: u8) -> bool { std.text.is_ascii_alnum(c) || c == 95 }
+pub fn noise_word(c: u8) -> bool { std.text.is_ascii_alnum(c) || c == 95 }
 
 /// The shader with blanks for its comments. Every line keeps its number.
 priv fn noise_code(shader: str) -> Vec<u8> {

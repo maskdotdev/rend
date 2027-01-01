@@ -1,4 +1,4 @@
-namespace projects
+namespace kiln.shade
 
 // What the translation to Metal says and refuses. tests/shade/metal.mjs compiles it for every shader of this repository
 // and tests/pixels/metal.mjs compares its pictures with those of a browser.
@@ -131,4 +131,25 @@ test "a request names its parts like the page of a browser does" {
     assert metal_types(kiln.base.field(given, "attributes")) == [("b", "vec2"), ("a", "uvec4")]
     assert metal_parts(kiln.base.field(given, "fragment")) == [("f", "t")]
     assert metal_parts(vertex).is_empty()
+}
+
+test "repeats: a shader reads a stack only at a level that it names" {
+    let job = metal_test_job("uniform highp sampler2DArray uStack;", "void main() { oColor = textureLod(uStack, vec3(vAt, 1.0), 0.5); }")
+    job.samplers = ["uAtlas", "uStack"]
+    job.stacks = ["uStack"]
+    let text = metal_told(job)
+    // Only the vertex shader asks how large one is, for the places in it.
+    let vertex = job.vertex[0].1.clone()
+    let cut = vertex.rfind("}") ?? 0
+    job.vertex = [("a.vert", "uniform highp sampler2DArray uStack;\n${vertex[..cut]}gl_Position.xy /= vec2(textureSize(uStack, 0).xy); }")]
+    let sized = metal_told(job)
+    for part in ["(int3(", ".pixels.get_width(), ", ".pixels.get_array_size()).xy)"] { assert sized.contains(part) }
+    job.vertex = [("a.vert", vertex.clone())]
+    for part in ["texture2d_array<float> texture1 [[texture(1)]]", "rend_layer(", "struct Pictures"] { assert text.contains(part) }
+    assert !metal_inside("").contains("Pictures")
+    for call in ["texture(uStack, vec3(vAt, 1.0))", "textureLod(uStack, vAt, 0.0)", "texelFetch(uStack, ivec3(0), 0)", "vec4(textureSize(uStack, 0).x)"] {
+        job.fragment = [("a.frag", job.fragment[0].1.replace("textureLod(uStack, vec3(vAt, 1.0), 0.5)", call))]
+        assert metal_told(job) == "refused a.frag:3: read a sampler2DArray with textureLod, a vec3 and a level"
+        job.fragment = [("a.frag", job.fragment[0].1.replace(call, "textureLod(uStack, vec3(vAt, 1.0), 0.5)"))]
+    }
 }

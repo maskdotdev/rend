@@ -17,23 +17,23 @@ priv fn shade_quads(root: str, project: std.json.Value, block: [u8]) -> str need
 
 /// The same for the parts of a shader. The pages from `letters` on have only one number for each texel.
 priv fn shade_material_file(parts: [(str, str)], pages: u64, letters: u64) -> str fails { kiln.base.Invalid } {
-    let hosts: Vec<ShadeHost> = []
+    let hosts: Vec<kiln.shade.Host> = []
     for (name, way, kind) in [("uTime", "uniform", "float"), ("uStage", "uniform", "vec2"), ("uScreen", "uniform", "vec2"), ("uAtlas", "uniform", "sampler2D"),
         ("uBack", "uniform", "sampler2D"), ("vAt", "in", "vec4"), ("vEdges", "in", "vec4"), ("oColor", "out", "vec4")] {
-        hosts.push(ShadeHost { name: name.clone(), way: way.clone(), kind: kind.clone(), flat: false })
+        hosts.push(kiln.shade.Host { name: name.clone(), way: way.clone(), kind: kind.clone(), flat: false })
     }
-    for (name, kind) in [("vQuad", "uvec4"), ("vPage", "uint"), ("vSize", "vec3"), ("vSheet", "vec2")] { hosts.push(ShadeHost { name: name.clone(), way: "in", kind: kind.clone(), flat: true }) }
+    for (name, kind) in [("vQuad", "uvec4"), ("vPage", "uint"), ("vSize", "vec3"), ("vSheet", "vec2")] { hosts.push(kiln.shade.Host { name: name.clone(), way: "in", kind: kind.clone(), flat: true }) }
     let fields = ""
     let filled = ""
     for i in 1..pages {
-        hosts.push(ShadeHost { name: "uPage$i", way: "uniform", kind: "sampler2D", flat: false })
+        hosts.push(kiln.shade.Host { name: "uPage$i", way: "uniform", kind: "sampler2D", flat: false })
         fields = "$fields    uPage$i: ShadePicture,\n"
         filled = "$filled        uPage$i: shade_page(pages, $i, ${i >= letters}),\n"
     }
     let repeats = false
     for part in parts { repeats = repeats || part.1.contains(SHADE_REPEATS_LINE) }
     if repeats {
-        hosts.push(ShadeHost { name: "uRepeats", way: "uniform", kind: "sampler2DArray", flat: false })
+        hosts.push(kiln.shade.Host { name: "uRepeats", way: "uniform", kind: "sampler2DArray", flat: false })
         fields = "$fields    uRepeats: ShadePictures,\n"
         filled = "$filled        uRepeats: shade_pictures(view.repeats, view.repeats.len().to_u32(), view.side.to_u32()),\n"
     }
@@ -42,25 +42,25 @@ priv fn shade_material_file(parts: [(str, str)], pages: u64, letters: u64) -> st
     let named = shade_says(parts, SHADE_LIBRARY_LINE)
     for (name, there, one) in [("uPieces", pieces, "PAINTED, art.atlas, false, 1"), ("uBeside", beside, "PAINTED, art.beside, true, 1")] {
         if !there { continue }
-        hosts.push(ShadeHost { name: name.clone(), way: "uniform", kind: "sampler2DArray", flat: false })
+        hosts.push(kiln.shade.Host { name: name.clone(), way: "uniform", kind: "sampler2DArray", flat: false })
         fields = "$fields    $name: ShadePictures,\n"
         filled = "$filled        $name: shade_own(art, q.page == $one),\n"
     }
     if named {
-        hosts.push(ShadeHost { name: "uLibrary", way: "uniform", kind: "sampler2D", flat: false })
+        hosts.push(kiln.shade.Host { name: "uLibrary", way: "uniform", kind: "sampler2D", flat: false })
         fields = "$fields    uLibrary: ShadePicture,\n"
         filled = "$filled        uLibrary: shade_own(art, q.page == NAMED, art.atlas, false, 4).one,\n"
     }
     let values = false
     for part in parts { values = values || part.1.contains(SHADE_VALUES_LINE) }
     if values {
-        for name in ["vValues", "vMore"] { hosts.push(ShadeHost { name: name.clone(), way: "in", kind: "uvec4", flat: true }) }
-        hosts.push(ShadeHost { name: "vSpot", way: "in", kind: "vec2", flat: false })
+        for name in ["vValues", "vMore"] { hosts.push(kiln.shade.Host { name: name.clone(), way: "in", kind: "uvec4", flat: true }) }
+        hosts.push(kiln.shade.Host { name: "vSpot", way: "in", kind: "vec2", flat: false })
         fields = "$fields    vValues: [u32; 4],\n    vMore: [u32; 4],\n    vSpot: [f32; 2],\n    vSpot_dx: [f32; 2],\n    vSpot_dy: [f32; 2],\n"
         filled = "$filled$SHADE_VALUES"
     }
-    let r = shade_read_with(parts, ShadeGiven { hosts: move hosts, ready: [("gl_FragCoord", shade_type(.Float, 4))], levels: true })?
-    if shade_find(r, "oColor") == SHADE_NONE { fail kiln.base.Invalid { message: "${r.files[0]}: there is no out vec4 oColor" } }
+    let r = kiln.shade.read_with(parts, kiln.shade.Given { hosts: move hosts, ready: [("gl_FragCoord", kiln.shade.shade_type(.Float, 4))], levels: true })?
+    if kiln.shade.find(r, "oColor") == kiln.shade.NONE { fail kiln.base.Invalid { message: "${r.files[0]}: there is no out vec4 oColor" } }
     let inputs = SHADE_QUADS.replace("    // PAGES\n", fields).replace("        // FILLED\n", filled)
     if repeats { inputs = "$inputs$SHADE_REPEATS" }
     if pieces || beside || named {
@@ -76,7 +76,7 @@ priv fn shade_material_file(parts: [(str, str)], pages: u64, letters: u64) -> st
         inputs = stage_first(inputs, "    let level = if q.flags & FINE == 0 {", "    let level = if q.flags & FINE == 0 || q.page == PAINTED {")
     }
     if values { inputs = stage_first(inputs, "const VALUES: u64 = 0", "const VALUES: u64 = $DRAW_VALUE_SLOTS") }
-    stage_first(shade_emit(r, inputs), "namespace worker_entry", "namespace quads")
+    stage_first(kiln.shade.emit(r, inputs), "namespace worker_entry", "namespace quads")
 }
 
 /// What quads.frag declares only for a game with pictures that repeat.

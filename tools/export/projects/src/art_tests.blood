@@ -10,10 +10,10 @@ test "noise from a sine is named with its line" {
     * 1e4); }
 float wave(float x) { return fract(sin(x) * 2.0) + fract(sin(x)) + sin(fract(x)) * 500.0; }
 "#
-    assert noise_lines(usual) == [2, 6]
-    assert noise_lines(usual.replace("\n", "\r\n")) == [2, 6]
+    assert kiln.shade.noise_lines(usual) == [2, 6]
+    assert kiln.shade.noise_lines(usual.replace("\n", "\r\n")) == [2, 6]
     for harmless in ["", "fract(sin(x", "defract(sin(x) * 900.0)", "/* fract(sin(x) * 900.0) */", "fract(sin(x) * 99.0)"] {
-        assert noise_lines(harmless).is_empty()
+        assert kiln.shade.noise_lines(harmless).is_empty()
     }
 }
 
@@ -25,7 +25,7 @@ priv fn check_shader_noise(dir: str) -> u64 needs { std.sys.Fs } fails { kiln.ba
             checked += check_shader_noise(path)?
         } else {
             assert entry.kind is .File
-            assert noise_lines(path_read(path)?).is_empty()
+            assert kiln.shade.noise_lines(path_read(path)?).is_empty()
             checked += 1
         }
     }

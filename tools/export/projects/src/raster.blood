@@ -27,8 +27,8 @@ priv fn raster_program(root: str, project: std.json.Value) -> RasterProgram need
     for value in packet_material(root, kiln.base.field(project, "presentation"), files.material, sprites)? {
         terms.push("std.f32.from_bits(${value.to_bits()}u32)")
     }
-    let code = shade_compile(parts)?
-    if own { code = "$code${shade_vertex([(files.vertex.clone(), std.text.from_utf8_lossy(vertex))])?}" }
+    let code = kiln.shade.compile(parts)?
+    if own { code = "$code${kiln.shade.vertex([(files.vertex.clone(), std.text.from_utf8_lossy(vertex))])?}" }
     RasterProgram { code, smooth, material: "[${std.text.join(terms, ",")}]", own }
 }
 

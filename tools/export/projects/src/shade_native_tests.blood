@@ -60,7 +60,7 @@ pub fn main() -> u8 {
 /// Translates a shader, adds the harness and these checks and runs it all. Returns "ok" or what went wrong.
 priv fn shade_run(name: str, parts: [(str, str)], checks: str) -> str needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
     try {
-        let made = shade_compile(parts)?
+        let made = kiln.shade.compile(parts)?
         let ran = shade_program(name, "$made$SHADE_HARNESS$checks", "--release")?
         if ran.status == 0 && !ran.killed { "ok" } else { "${ran.status} ${ran.err}" }
     } catch {
@@ -86,11 +86,11 @@ test "draw.frag and plain.frag give the pinned pixels" {
 }
 
 test "each part of the language agrees with the same material written for one pixel" {
-    provide { std.sys.Host } { assert shade_run("materials", shade_material(SHADE_MATERIALS), SHADE_WANTED) == "ok" }
+    provide { std.sys.Host } { assert shade_run("materials", kiln.fixtures.shader(SHADE_MATERIALS), SHADE_WANTED) == "ok" }
 }
 
 test "what GLSL says of numbers, parts and calls holds" {
-    provide { std.sys.Host } { assert shade_run("facts", shade_material(SHADE_FACTS), SHADE_ALL_TRUE) == "ok" }
+    provide { std.sys.Host } { assert shade_run("facts", kiln.fixtures.shader(SHADE_FACTS), SHADE_ALL_TRUE) == "ok" }
 }
 
 test "a material that pulses flashes" {
@@ -103,7 +103,7 @@ test "a material that pulses flashes" {
 
 test "a loop that never ends stops the program and names its line" {
     provide { std.sys.Host } {
-        let ran = shade_run("forever", shade_material("void main(){\nfloat a=0.;\nwhile(a<1.) a*=.5;\noColor=vec4(a); }"), SHADE_ONCE)
+        let ran = shade_run("forever", kiln.fixtures.shader("void main(){\nfloat a=0.;\nwhile(a<1.) a*=.5;\noColor=vec4(a); }"), SHADE_ONCE)
         assert ran.contains("shade_endless_0_test_frag_6")
     }
 }
@@ -116,14 +116,14 @@ test "the noise of the documentation follows from whole numbers alone" {
         assert from > 0
         let noise = code[..(code.find("\n}") ?? 0) + 2]
         let main = "void main(){ oColor=vec4(vec3(noise(uvec2(gl_FragCoord.xy)+uvec2(7u,4000000000u))),1.); }"
-        assert shade_run("noise", shade_material("$noise\n$main"), SHADE_NOISE) == "ok"
+        assert shade_run("noise", kiln.fixtures.shader("$noise\n$main"), SHADE_NOISE) == "ok"
     }
 }
 
 test "a wrong pixel is noticed" {
     provide { std.sys.Host } {
-        assert shade_run("right", shade_material("void main(){ oColor=vec4(1.); }"), SHADE_ONCE) == "ok"
-        let ran = shade_run("wrong", shade_material("void main(){ oColor=vec4(vec3(.996),1.); }"), SHADE_ONCE)
+        assert shade_run("right", kiln.fixtures.shader("void main(){ oColor=vec4(1.); }"), SHADE_ONCE) == "ok"
+        let ran = shade_run("wrong", kiln.fixtures.shader("void main(){ oColor=vec4(vec3(.996),1.); }"), SHADE_ONCE)
         assert ran.contains("assertion_failed") && ran.contains("worker_entry.main")
     }
 }
