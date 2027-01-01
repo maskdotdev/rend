@@ -490,11 +490,12 @@ priv fn hall_without(b: Bench, lab: QuicLab, sound: str, job: u64) -> Ran needs 
 /// Where a container finds the packages, and what it is made from. Work side by side cannot ask the system for either.
 priv struct QuicLab { packages: str, image: str }
 
-/// Tests one of the packages in a container of its own.
+/// Tests one of the packages in a container of its own. It copies the packages, because Blood takes only those of its own
+/// user, who is root there and on Linux somebody else here.
 priv fn room_quic(lab: QuicLab, place: str, package: str, word: str) -> Ran needs { std.sys.Process } fails { Wrong } {
     ran("docker", [
-        "run", "--rm", "--init", "--name", "rend-net-rooms-check-${std.sys.Process.pid()}-${std.path.file_name(place) ?? ""}", "--network", "none", "-v", "${lab.packages}:/root/.cache/blood/v1/pkgs:ro", "-v", "$place:/stage:ro",
-        lab.image.clone(), "sh", "-c", "cp -r /stage /lab && cd /lab && BLOOD_NO_VERDICT_CACHE=1 blood test $package -k '$word' --format=compact"
+        "run", "--rm", "--init", "--name", "rend-net-rooms-check-${std.sys.Process.pid()}-${std.path.file_name(place) ?? ""}", "--network", "none", "-v", "${lab.packages}:/packages:ro", "-v", "$place:/stage:ro",
+        lab.image.clone(), "sh", "-c", "mkdir -p /root/.cache/blood/v1 && cp -r /packages /root/.cache/blood/v1/pkgs && cp -r /stage /lab && cd /lab && BLOOD_NO_VERDICT_CACHE=1 blood test $package -k '$word' --format=compact"
     ], place, [])?
 }
 
@@ -570,8 +571,8 @@ priv fn room_mac(root: str) needs { std.sys.Fs, std.sys.Env, std.sys.Process, st
     let packages = "${std.os.env("HOME") ?? ""}/.cache/blood/v1/pkgs"
     let name = "rend-net-rooms-mac-${std.sys.Process.pid()}"
     let image = room_image(root)?
-    let made = ran("docker", ["run", "--rm", "--init", "--name", name.clone(), "--network", "none", "-v", "$packages:/root/.cache/blood/v1/pkgs:ro", "-v", "$served:/stage", image.clone(), "sh", "-ec",
-        "cp -r /stage /lab; cd /lab; blood build echo.main --release -o /stage/out/echo --frozen; openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes -keyout /stage/papers/key.pem -out /stage/papers/cert.pem -days 2 -subj /CN=room.test -addext subjectAltName=DNS:room.test"], root, [])?
+    let made = ran("docker", ["run", "--rm", "--init", "--name", name.clone(), "--network", "none", "-v", "$packages:/packages:ro", "-v", "$served:/stage", image.clone(), "sh", "-ec",
+        "mkdir -p /root/.cache/blood/v1 && cp -r /packages /root/.cache/blood/v1/pkgs; cp -r /stage /lab; cd /lab; blood build echo.main --release -o /stage/out/echo --frozen; openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes -keyout /stage/papers/key.pem -out /stage/papers/cert.pem -days 2 -subj /CN=room.test -addext subjectAltName=DNS:room.test"], root, [])?
     need(made.code == 0, "The server for the calls did not compile:\n${made.out}${made.err}")?
 
     let base = 0u64

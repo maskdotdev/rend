@@ -36,7 +36,8 @@ fn start(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, s
     let packages = "${home}/.cache/blood/v1/pkgs"
     let here = ask("pwd", [])?
     stage()?
-    // The container cannot fetch anything, so the packages have to be here.
+    // The container cannot fetch anything, so the packages have to be here. It copies them, because Blood takes only those of
+    // its own user, who is root there and on Linux somebody else here.
     let fetch = std.sys.command(ask("./rend", ["blood-path"])?)
     fetch.args = ["pkg", "fetch", "--frozen"]
     std.sys.in_dir(mut fetch, "${here}/${STAGE}")
@@ -47,8 +48,8 @@ fn start(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, s
     let c = std.sys.command("docker")
     for w in [
         "run", "--rm", "--init", "--name", "rend-net-run", "--network", "none", "--cap-add", "NET_ADMIN", "--cap-add", "SYS_ADMIN",
-        "-v", "${packages}:/root/.cache/blood/v1/pkgs:ro", "-v", "${here}/${STAGE}:/stage:ro", "-v", "${here}/${OUT}:/out", IMAGE.clone(), "sh", "-c",
-        "cp -r /stage /lab && cd /lab/lab && blood build --release -o /tmp/lab --frozen >&2 && exec /tmp/lab \"$$@\"", "lab"
+        "-v", "${packages}:/packages:ro", "-v", "${here}/${STAGE}:/stage:ro", "-v", "${here}/${OUT}:/out", IMAGE.clone(), "sh", "-c",
+        "mkdir -p /root/.cache/blood/v1 && cp -r /packages /root/.cache/blood/v1/pkgs && cp -r /stage /lab && cd /lab/lab && blood build --release -o /tmp/lab --frozen >&2 && exec /tmp/lab \"$$@\"", "lab"
     ] { std.sys.arg(mut c, w) }
     for w in words { std.sys.arg(mut c, w) }
     c.stdout = .Inherit

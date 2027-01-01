@@ -140,7 +140,7 @@ fn evening(what: str, words: Vec<str>, here: str, browsers: str) -> u8 needs { s
     if !built {
         std.sys.Stdio.eprintln("Building the lab's program")
         let _ = ask("sh", ["-c", "rm -f ${folder}/lab-*"])?
-        let _ = ask("docker", ["run", "--rm", "--name", "rend-net-browser-build", "--network", "none", "-v", "${packages()?}:/root/.cache/blood/v1/pkgs:ro", "-v", "${here}/${STAGE}:/stage:ro", "-v", "${folder}:/made", IMAGE.clone(), "sh", "-c", "cp -r /stage /lab && cd /lab/lab && blood build --release -o /made/lab.new --frozen"])?
+        let _ = ask("docker", ["run", "--rm", "--name", "rend-net-browser-build", "--network", "none", "-v", "${packages()?}:/packages:ro", "-v", "${here}/${STAGE}:/stage:ro", "-v", "${folder}:/made", IMAGE.clone(), "sh", "-c", "mkdir -p /root/.cache/blood/v1 && cp -r /packages /root/.cache/blood/v1/pkgs && cp -r /stage /lab && cd /lab/lab && blood build --release -o /made/lab.new --frozen"])?
         let _ = ask("mv", ["${folder}/lab.new", lab.clone()])?
     }
     let c = std.sys.command("docker")

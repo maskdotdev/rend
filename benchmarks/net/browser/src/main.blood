@@ -50,7 +50,8 @@ fn start(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, s
     let words: Vec<str> = if what == "quick" { ["measure", "seeds=1", "loss=20"] } else { [what.clone()] }
     for a in args { if a.contains("=") { words.push(a.clone()) } }
     stage()?
-    // The container cannot fetch anything, so all of it has to be here.
+    // The container cannot fetch anything, so all of it has to be here. It copies the packages, because Blood takes only those
+    // of its own user, who is root there and on Linux somebody else here.
     let here = ask("pwd", [])?
     let browsers = "${here}/${HOME}/browsers"
     for b in BROWSERS { fetch(b, browsers)? }
@@ -64,7 +65,7 @@ fn start(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, s
     for w in ["run", "--rm", "--init", "--name", "rend-net-browser-run", "--cap-add", "NET_ADMIN", "--cap-add", "SYS_ADMIN", "--shm-size", "1g"] { std.sys.arg(mut c, w) }
     if outside { for p in published(what == "certificates") { std.sys.arg(mut c, "-p"); std.sys.arg(mut c, p) } } else { for w in ["--network", "none"] { std.sys.arg(mut c, w) } }
     for w in [
-        "-v", "${packages()?}:/root/.cache/blood/v1/pkgs:ro", "-v", "${here}/${STAGE}:/stage:ro", "-v", "${here}/${OUT}:/out",
+        "-v", "${packages()?}:/packages:ro", "-v", "${here}/${STAGE}:/stage:ro", "-v", "${here}/${OUT}:/out",
         "-v", "${browsers}/${BROWSERS[0].folder()}:/chromium:ro", "-v", "${browsers}/${BROWSERS[1].folder()}:/firefox:ro", IMAGE.clone(), "sh", "-c", if what == "patch" { PATCH.clone() } else { BUILD.clone() }, "lab"
     ] { std.sys.arg(mut c, w) }
     for w in words { std.sys.arg(mut c, w) }
@@ -73,13 +74,13 @@ fn start(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, s
 }
 
 /// Builds the lab and the module of the page side by side, and then does what it was told.
-const BUILD: str = r#"cp -r /stage /lab && mkdir /tmp/page && cp /lab/transport.mjs /tmp/page/ || exit 1
+const BUILD: str = r#"mkdir -p /root/.cache/blood/v1 && cp -r /packages /root/.cache/blood/v1/pkgs && cp -r /stage /lab && mkdir /tmp/page && cp /lab/transport.mjs /tmp/page/ || exit 1
 (cd /lab/page && blood build --release --target wasm32-unknown-unknown --emit cdylib -o /tmp/page/page.wasm --frozen) >&2 & page=$!
 (cd /lab/lab && blood build --release -o /tmp/lab --frozen) >&2 && wait $page && exec /tmp/lab "$@""#
 
 /// Without the patch's look at the session, a stream of an unknown one would pass. Its tests have to notice that.
 /// The library is alone in its workspace here, because five of its tests open real lines and the others there may not call C.
-const PATCH: str = r#"cp -r /stage /lab && cd /lab && sed -i 's/members: .*/members: ["quic", "h3"]/' workspace.blood && blood test h3 --format=compact > /tmp/sound 2>&1; tail -1 /tmp/sound; grep -q '^ok ' /tmp/sound || { grep -E '^refused|  fail ' /tmp/sound | cut -c1-300; exit 1; }
+const PATCH: str = r#"mkdir -p /root/.cache/blood/v1 && cp -r /packages /root/.cache/blood/v1/pkgs && cp -r /stage /lab && cd /lab && sed -i 's/members: .*/members: ["quic", "h3"]/' workspace.blood && blood test h3 --format=compact > /tmp/sound 2>&1; tail -1 /tmp/sound; grep -q '^ok ' /tmp/sound || { grep -E '^refused|  fail ' /tmp/sound | cut -c1-300; exit 1; }
 sed -i 's/if !state_wt_session_open(s, number) {/if false {/' h3/webtransport.blood && ! cmp -s h3/webtransport.blood /stage/h3/webtransport.blood || exit 1
 blood test h3 --format=compact > /tmp/broken 2>&1; grep -E ' passed=[0-9]+ failed=[1-9]' /tmp/broken && echo 'The tests noticed a server that takes streams of unknown sessions'"#
 
