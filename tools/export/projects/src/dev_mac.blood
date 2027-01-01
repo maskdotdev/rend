@@ -3,23 +3,23 @@
 namespace projects
 
 /// A new folder that only its owner may read. Other previews have theirs beside it.
-priv fn dev_folder(root: str, prefix: str) -> str needs { std.sys.Fs, std.sys.Random } fails { Invalid } {
+priv fn dev_folder(root: str, prefix: str) -> str needs { std.sys.Fs, std.sys.Random } fails { kiln.base.Invalid } {
     let parent = "$root/.rend/pixels"
     build_make(parent)?
-    let random = std.sys.Random.bytes(6) ?? fail Invalid { message: "This computer gave no random numbers" }
+    let random = std.sys.Random.bytes(6) ?? fail kiln.base.Invalid { message: "This computer gave no random numbers" }
     let folder = "$parent/$prefix${std.enc.hex_str(random)}"
-    try { std.sys.Fs.create_dir_mode(folder, 0x1c0)? } catch { std.sys.IoError { kind, .. } => fail path_failure(kind, "mkdir", folder) }
+    try { std.sys.Fs.create_dir_mode(folder, 0x1c0)? } catch { std.sys.IoError { kind, .. } => fail kiln.base.path_failure(kind, "mkdir", folder) }
     folder
 }
 
 /// Starts the app that waits. In a room it can be the next one of the same player.
-priv fn dev_launch(mut s: Dev, mut run: DevRun) needs { std.sys.Fs, std.sys.Env, std.sys.Process } fails { Invalid } {
+priv fn dev_launch(mut s: Dev, mut run: DevRun) needs { std.sys.Fs, std.sys.Env, std.sys.Process } fails { kiln.base.Invalid } {
     let bundle = s.bundle.clone()
     s.bundle = ""
     build_write("${s.home}/$DEV_LAUNCHED", s.current.project.encode())?
     let folder = "$bundle/Contents/MacOS"
     let programs = path_list(folder)?
-    if programs.is_empty() { fail Invalid { message: "$folder has no program" } }
+    if programs.is_empty() { fail kiln.base.Invalid { message: "$folder has no program" } }
     let command = std.sys.command("$folder/${programs[0].name}")
     let seat = dev_app_seat(s)
     for arg in ["--seed", "${s.seed}"] { std.sys.arg(mut command, arg) }
@@ -46,7 +46,7 @@ priv fn dev_packed_app(mut s: Dev, revision: str, made: str, wrong: str, again: 
 
 /// Puts the app that waits in the place of the one that runs. Both are the same player, so the one before has to go first.
 /// Whoever uses it through ./rend live may finish.
-priv fn dev_app_again(mut s: Dev, mut run: DevRun) needs { std.sys.Fs, std.sys.Env, std.sys.Process } fails { Invalid } {
+priv fn dev_app_again(mut s: Dev, mut run: DevRun) needs { std.sys.Fs, std.sys.Env, std.sys.Process } fails { kiln.base.Invalid } {
     if s.bundle == "" || dev_pinned(s) { return }
     if dev_runs(run, .App) { dev_app_leaves(mut run); return }
     dev_launch(mut s, mut run)?
@@ -59,7 +59,7 @@ priv fn dev_app_leaves(mut run: DevRun) needs { std.sys.Process } {
 }
 
 /// Hands a build to the app. The build has put its files into the folder already.
-priv fn dev_deliver(mut s: Dev, built: DevBuilt) needs { std.sys.Fs } fails { Invalid } {
+priv fn dev_deliver(mut s: Dev, built: DevBuilt) needs { std.sys.Fs } fails { kiln.base.Invalid } {
     let revision = built.next.revision.clone()
     if built.refused != "" { dev_report(mut s, "native", revision, built.refused); return }
     build_write("${s.home}/next.tmp", revision)?
@@ -69,20 +69,20 @@ priv fn dev_deliver(mut s: Dev, built: DevBuilt) needs { std.sys.Fs } fails { In
 }
 
 /// Removes the files of a revision that nobody will load any more.
-priv fn dev_discard(s: Dev, revision: str) needs { std.sys.Fs } fails { Invalid } {
+priv fn dev_discard(s: Dev, revision: str) needs { std.sys.Fs } fails { kiln.base.Invalid } {
     if s.home == "" || revision == "" { return }
     for kind in [".dylib", ".art"] { build_clear("${s.home}/$revision$kind")? }
 }
 
 /// Reads what the app says about the last revision.
-priv fn dev_receive(mut s: Dev) needs { std.sys.Fs, std.sys.Clock } fails { Invalid } {
+priv fn dev_receive(mut s: Dev) needs { std.sys.Fs, std.sys.Clock } fails { kiln.base.Invalid } {
     let now = std.sys.Clock.now()
     if s.home == "" || now < s.asked + DEV_HEAR { return }
     s.asked = now
     let text = build_kept_text("${s.home}/receipt")? ?? return
     let lines = text.split("\n")
     let revision = lines[0].clone()
-    if revision == s.heard || !runs_hex(revision, 12) { return }
+    if revision == s.heard || !kiln.base.is_hex(revision, 12) { return }
     let why = if lines.len() > 1 { lines[1].clone() } else { "" }
     s.heard = revision.clone()
     s.refused = why.clone()

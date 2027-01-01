@@ -1,6 +1,6 @@
 namespace brush
 
-pub fn load(path: str) -> projects.Texture needs { std.sys.Fs } fails { projects.Invalid } {
+pub fn load(path: str) -> projects.Texture needs { std.sys.Fs } fails { kiln.base.Invalid } {
     let bytes = projects.recipe_read(path)?
     if !path.ends_with(".webp") { return projects.texture_png(bytes, path)? }
     let src = projects.recipe_webp(path, bytes)?
@@ -17,7 +17,7 @@ pub fn load(path: str) -> projects.Texture needs { std.sys.Fs } fails { projects
     src
 }
 
-pub fn trim(src: projects.Texture, threshold: u32) -> (u64,u64,u64,u64) fails { projects.Invalid } {
+pub fn trim(src: projects.Texture, threshold: u32) -> (u64,u64,u64,u64) fails { kiln.base.Invalid } {
     let left = src.width
     let top = src.height
     let right = 0u64
@@ -31,7 +31,7 @@ pub fn trim(src: projects.Texture, threshold: u32) -> (u64,u64,u64,u64) fails { 
             bottom = y+1
         }
     }
-    if right == 0 { fail projects.Invalid { message: "Empty sprite at alpha threshold $threshold" } }
+    if right == 0 { fail kiln.base.Invalid { message: "Empty sprite at alpha threshold $threshold" } }
     (left, top, right-left, bottom-top)
 }
 
@@ -79,8 +79,8 @@ pub fn resized(src: projects.Texture, x: u64, y: u64, w: u64, h: u64, dw: u64, d
     out
 }
 
-pub fn fit(mut dst: projects.Texture, src: projects.Texture, x: u64, y: u64, w: u64, h: u64, pad: u64, threshold: u32) fails { projects.Invalid } {
-    if 2*pad >= w || 2*pad >= h { fail projects.Invalid { message: "No room inside the sprite padding" } }
+pub fn fit(mut dst: projects.Texture, src: projects.Texture, x: u64, y: u64, w: u64, h: u64, pad: u64, threshold: u32) fails { kiln.base.Invalid } {
+    if 2*pad >= w || 2*pad >= h { fail kiln.base.Invalid { message: "No room inside the sprite padding" } }
     let (sx,sy,sw,sh) = trim(src,threshold)?
     let scale = std.f64.min((w-2*pad).to_f64()/sw.to_f64(), (h-2*pad).to_f64()/sh.to_f64())
     let dw = std.num.max(1u64,(sw.to_f64()*scale+0.5).to_u64())

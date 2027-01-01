@@ -46,17 +46,17 @@ priv fn check_report(parts: [CheckPart], game: str, rules: str, seed: u64, profi
         let findings = std.buf.new<std.json.Value>()
         for one in part.findings {
             let out = std.json.object()
-            out.push("problem", string_value(one.problem))
-            out.push("sure", string_value(one.sure))
+            out.push("problem", kiln.base.string_value(one.problem))
+            out.push("sure", kiln.base.string_value(one.sure))
             out.push("commands", core_list(one.commands))
             if one.more > 0 { out.push("more", std.json.Value.from_u64(one.more)) }
             findings.push(out.finish())
         }
         let status = if !part.findings.is_empty() { "broken" } else if !part.tried.is_empty() { "clear" } else { "not checked" }
         let out = std.json.object()
-        out.push("id", string_value(part.id))
-        out.push("title", string_value(part.title))
-        out.push("status", string_value(status))
+        out.push("id", kiln.base.string_value(part.id))
+        out.push("title", kiln.base.string_value(part.title))
+        out.push("status", kiln.base.string_value(status))
         out.push("tried", core_list(part.tried))
         out.push("findings", .List { items: findings })
         out.push("notes", core_list(part.notes))
@@ -66,11 +66,11 @@ priv fn check_report(parts: [CheckPart], game: str, rules: str, seed: u64, profi
     }
     let out = std.json.object()
     out.push("format", std.json.Value.from_u64(1))
-    out.push("game", string_value(game))
-    if rules != "" { out.push("rules", string_value(rules)) }
+    out.push("game", kiln.base.string_value(game))
+    if rules != "" { out.push("rules", kiln.base.string_value(rules)) }
     out.push("seed", std.json.Value.from_u64(seed))
     out.push("passed", .Bool { value: passed })
-    out.push("meaning", string_value(CHECK_MEANING))
+    out.push("meaning", kiln.base.string_value(CHECK_MEANING))
     out.push("checks", .List { items: checks })
     out.push("ms", std.json.Value.from_u64(ms))
     out.finish()
@@ -78,30 +78,30 @@ priv fn check_report(parts: [CheckPart], game: str, rules: str, seed: u64, profi
 
 /// The report for a person.
 priv fn check_explain(report: std.json.Value) -> str {
-    let game = explain_text(report, "game")
-    let checks = field(report, "checks")
+    let game = kiln.base.text(report, "game")
+    let checks = kiln.base.field(report, "checks")
     let broken = 0u64
-    for i in 0..checks.len() { if explain_text(explain_item(checks, i), "status") == "broken" { broken += 1 } }
+    for i in 0..checks.len() { if kiln.base.text(kiln.base.item(checks, i), "status") == "broken" { broken += 1 } }
     let lines: Vec<str> = []
-    if field(report, "passed").as_bool() ?? false { lines.push("${game}: not found broken. That does not mean it is good.") }
+    if kiln.base.field(report, "passed").as_bool() ?? false { lines.push("${game}: not found broken. That does not mean it is good.") }
     else { lines.push("${game}: BROKEN. ${check_plural(broken, "check")} found a problem.") }
     lines.push("")
     for i in 0..checks.len() {
-        let one = explain_item(checks, i)
-        let status = explain_text(one, "status")
+        let one = kiln.base.item(checks, i)
+        let status = kiln.base.text(one, "status")
         let word = if status == "broken" { "BROKEN" } else if status == "clear" { "ok" } else { "not checked" }
-        lines.push("$word · ${explain_text(one, "title")}")
-        let findings = field(one, "findings")
+        lines.push("$word · ${kiln.base.text(one, "title")}")
+        let findings = kiln.base.field(one, "findings")
         for j in 0..findings.len() {
-            let found = explain_item(findings, j)
+            let found = kiln.base.item(findings, j)
             let more = explain_count(found, "more")
             let others = if more > 0 { " ${check_plural(more, "other run")} did the same." } else { "" }
-            lines.push("  ! ${explain_text(found, "problem")}$others")
-            lines.push("    How sure: ${explain_text(found, "sure")}.")
-            for command in check_strings(field(found, "commands")) { lines.push("    $command") }
+            lines.push("  ! ${kiln.base.text(found, "problem")}$others")
+            lines.push("    How sure: ${kiln.base.text(found, "sure")}.")
+            for command in check_strings(kiln.base.field(found, "commands")) { lines.push("    $command") }
         }
-        for key in ["tried", "notes"] { for text in check_strings(field(one, key)) { lines.push("  $text") } }
-        for text in check_strings(field(one, "unchecked")) { lines.push("  Not checked: $text") }
+        for key in ["tried", "notes"] { for text in check_strings(kiln.base.field(one, key)) { lines.push("  $text") } }
+        for text in check_strings(kiln.base.field(one, "unchecked")) { lines.push("  Not checked: $text") }
     }
     lines.push("")
     lines.push("${report_fixed(report_number(report, "ms") / 1000.0, 1)} s")
@@ -110,7 +110,7 @@ priv fn check_explain(report: std.json.Value) -> str {
 
 priv fn check_strings(list: std.json.Value) -> Vec<str> {
     let out: Vec<str> = []
-    for i in 0..list.len() { out.push(explain_item(list, i).as_str() ?? "") }
+    for i in 0..list.len() { out.push(kiln.base.item(list, i).as_str() ?? "") }
     out
 }
 

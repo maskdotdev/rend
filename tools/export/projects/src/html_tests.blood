@@ -11,9 +11,9 @@ priv fn html_noise(size: u64) -> Vec<u8> {
 }
 
 // What these answer, or why they refuse.
-priv fn html_filled(text: str, values: Map<str, str>) -> str { try { html_fill("a.html", text, values)? } catch { Invalid { message } => message } }
-priv fn html_exported(module: str, name: str) -> str { try { html_export("m.mjs", module, name)? } catch { Invalid { message } => message } }
-priv fn html_taped(project: std.json.Value, source: str) -> str { try { html_tape(project, source)? } catch { Invalid { message } => message } }
+priv fn html_filled(text: str, values: Map<str, str>) -> str { try { html_fill("a.html", text, values)? } catch { kiln.base.Invalid { message } => message } }
+priv fn html_exported(module: str, name: str) -> str { try { html_export("m.mjs", module, name)? } catch { kiln.base.Invalid { message } => message } }
+priv fn html_taped(project: std.json.Value, source: str) -> str { try { html_tape(project, source)? } catch { kiln.base.Invalid { message } => message } }
 
 // The two sums come from the reference writer in tests/riftfall/embed.mjs and from Node's own base64. That file checks
 // that both readers of a page open the first text.
@@ -25,19 +25,19 @@ test "a page can hold any bytes as text" {
     for n in [4095u64, 4096, 8191, 8192, 65539] { sizes.push(n) }
     for n in sizes {
         packed.update(std.bytes.of_str(html_embed(data[0..n])))
-        let text = html_base64(data[0..n])
+        let text = kiln.base.base64(data[0..n])
         usual.update(std.bytes.of_str(text))
-        if n <= 8192 { assert html_unbase64(text) == .Some(data[0..n].to_vec()) }
+        if n <= 8192 { assert kiln.base.unbase64(text) == .Some(data[0..n].to_vec()) }
     }
-    assert build_hex(packed.finish()) == "6de503bbafe18237ebb8dd9d"
-    assert build_hex(usual.finish()) == "b9e1a7893933e1134f732db6"
-    for text in ["A", "AA", "AAA", "AB==", "AAB=", "A===", "AA=A", "AAA\n", "AAAA=AAA", "å==="] { assert html_unbase64(text).is_none() }
+    assert kiln.base.short_hex(packed.finish()) == "6de503bbafe18237ebb8dd9d"
+    assert kiln.base.short_hex(usual.finish()) == "b9e1a7893933e1134f732db6"
+    for text in ["A", "AA", "AAA", "AB==", "AAB=", "A===", "AA=A", "AAA\n", "AAAA=AAA", "å==="] { assert kiln.base.unbase64(text).is_none() }
 }
 
 test "deflated bytes come back" {
     for size in [0u64, 1, 70000] {
         let raw = html_noise(size)
-        assert html_inflated(html_deflate(raw), size) == raw
+        assert html_inflated(kiln.base.deflated(raw), size) == raw
     }
 }
 
@@ -99,10 +99,10 @@ test "the format of a recording enters the code of the page" {
     assert html_taped(project, source.replace("keysWide", "runShift")) ==
         "const { Tape, openTape, worldHash } = (function pixelTape(format) {\n  const x = 12 + 21, myformat = 1\n  return information.words\n})();\n"
     let format = html_format(project)
-    assert field(format, "names") == string_value("ABCD or ABCE")
-    assert field(format, "magics").encode() == "[1145258561,1162035777]"
-    assert typed_whole(format, "yShift") == 11
-    assert !has(format, "engine")
+    assert kiln.base.field(format, "names") == kiln.base.string_value("ABCD or ABCE")
+    assert kiln.base.field(format, "magics").encode() == "[1145258561,1162035777]"
+    assert kiln.base.whole(format, "yShift") == 11
+    assert !kiln.base.has(format, "engine")
 }
 
 test "messages of the engine have a kind and a length each" {
@@ -110,10 +110,10 @@ test "messages of the engine have a kind and a length each" {
         "messages":{"words":8,"queue":4,"server":{"message":9}},"screen":{"kind":1,"words":7,"max":[1920,2048]},"save":{"words":5},
         "typing":{"kind":4,"words":6},"pictures":{"kind":3,"places":2}}"#)?
     let format = html_format(project)
-    assert field(format, "engine").encode() == r#"{"1":7,"2":3,"3":4,"4":6,"5":4,"6":9,"7":5}"#
-    assert typed_whole(format, "engineWords") == 52
-    assert typed_whole(format, "width") == 1920 && typed_whole(format, "yShift") == 11 && typed_whole(format, "runShift") == 22
-    assert typed_whole(format, "first") == 7
+    assert kiln.base.field(format, "engine").encode() == r#"{"1":7,"2":3,"3":4,"4":6,"5":4,"6":9,"7":5}"#
+    assert kiln.base.whole(format, "engineWords") == 52
+    assert kiln.base.whole(format, "width") == 1920 && kiln.base.whole(format, "yShift") == 11 && kiln.base.whole(format, "runShift") == 22
+    assert kiln.base.whole(format, "first") == 7
 }
 
 priv fn html_json(text: str) -> std.json.Value { std.json.Value.parse(text) ?? .Null }
@@ -121,7 +121,7 @@ priv fn html_told(project: str, options: str) -> str {
     try {
         let ask = html_asked(html_json(project), html_json(options))?
         "${ask.demo} ${ask.practice} ${ask.at} ${match ask.tape { .Some(tape) => tape.len(), .None => 0 }}"
-    } catch { Invalid { message } => message }
+    } catch { kiln.base.Invalid { message } => message }
 }
 
 test "a page refuses options that make no sense together" {
@@ -149,7 +149,7 @@ test "the order of its options does not make another page" {
 }
 
 /// The plan of a page for a game with these settings, without a file to read.
-priv fn html_planned(project: str, options: str) -> HtmlPlan needs { std.sys.Fs } fails { Invalid } {
+priv fn html_planned(project: str, options: str) -> HtmlPlan needs { std.sys.Fs } fails { kiln.base.Invalid } {
     let game = html_json(project)
     html_plan("/work", game, html_asked(game, html_json(options))?)?
 }
@@ -232,10 +232,10 @@ test "only the predicted preview of an adaptive page stands before its start" {
             let made = html_pictures("/work", plan, pages, "", "")?
             assert html_ids(made.text) == first
             assert html_ids(std.text.join(made.late, "")) == late
-            assert field(made.settings, "previews").encode() == "[\"mip1\",\"mip2\"]"
+            assert kiln.base.field(made.settings, "previews").encode() == "[\"mip1\",\"mip2\"]"
             // A site has them as files and nothing to order.
             let site = html_pictures("/work", plan, pages, "", "/work/out")?
-            assert site.text == "" && site.late.is_empty() && field(site.settings, "paths").len() == 2
+            assert site.text == "" && site.late.is_empty() && kiln.base.field(site.settings, "paths").len() == 2
         }
     }
 }
@@ -254,7 +254,7 @@ test "an ordered shader needs less to sort its materials" {
     for (lines, wanted) in [("", "materials"), ("#define REND_ORDERED 1\n", "orderedMaterials"), ("#define REND_ORDERED 1\n#define REND_SPLIT 3\n", "materials"),
         (" #define REND_ORDERED 1\n", "materials"), ("#define REND_ORDERED 10\n", "materials")] {
         provide { std.sys.MemFs } {
-            media_put("/work/examples/a", "{\"one.frag\":\"float a;\\n\",\"two.frag\":${string_value("$lines// end\n").encode()}}")?
+            media_put("/work/examples/a", "{\"one.frag\":\"float a;\\n\",\"two.frag\":${kiln.base.string_value("$lines// end\n").encode()}}")?
             let plan = html_planned(r#"{"home":"examples/a","presentation":{"quads":64,"fragment":["one.frag","two.frag"]}}"#, "{}")?
             assert plan.arrange == wanted
         }
@@ -282,7 +282,7 @@ test "a page hears nothing of the settings for developers" {
 }
 
 priv fn html_listed(source: str) -> str {
-    try { std.text.join(html_reads("sound.mjs", source)?, ",") } catch { Invalid { message } => message }
+    try { std.text.join(html_reads("sound.mjs", source)?, ",") } catch { kiln.base.Invalid { message } => message }
 }
 
 test "sounds without an end name the fields that they follow" {
@@ -293,11 +293,11 @@ test "sounds without an end name the fields that they follow" {
     for source in ["export const reads = names\n", "export const reads = [speed]", "export const reads = [1]", "const reads = []\nexport { reads }\n",
         "export let reads = [\"speed\"]"] { assert html_listed(source) == unread }
     let out = std.json.object()
-    let refused = try { html_extras(mut out, html_json(r#"{"sounds":{"table":"a/sound.mjs"},"fields":{"x":1}}"#), ["x", "y"])?; "" } catch { Invalid { message } => message }
+    let refused = try { html_extras(mut out, html_json(r#"{"sounds":{"table":"a/sound.mjs"},"fields":{"x":1}}"#), ["x", "y"])?; "" } catch { kiln.base.Invalid { message } => message }
     assert refused == "a/sound.mjs reads 'y', which is no u32, i32 or f32 at the top of a typed World"
 }
 
-priv fn html_told_of(project: str, preview: bool) -> str { std.text.join(core_keys(html_draw_errors(html_json(project), preview)), "") }
+priv fn html_told_of(project: str, preview: bool) -> str { std.text.join(kiln.base.keys(html_draw_errors(html_json(project), preview)), "") }
 
 test "a page explains the refusals that its game can meet" {
     assert html_told_of("{}", false) == "12347"
@@ -306,9 +306,9 @@ test "a page explains the refusals that its game can meet" {
     provide { std.sys.Host } {
         // The tools in JavaScript say the same.
         let machine = path_read("tools/pixels/machine.mjs")?
-        for i in 0..TYPED_DRAW.len() { assert machine.contains("  ${i + 1}: ${string_value(TYPED_DRAW[i]).encode()},") }
-        assert machine.contains("  0xffffffff: ${string_value(TYPED_ASKS_MORE).encode()},")
-        assert machine.contains("  0xfffffffe: ${string_value(TYPED_ASKS_LONG).encode()},")
+        for i in 0..TYPED_DRAW.len() { assert machine.contains("  ${i + 1}: ${kiln.base.string_value(TYPED_DRAW[i]).encode()},") }
+        assert machine.contains("  0xffffffff: ${kiln.base.string_value(TYPED_ASKS_MORE).encode()},")
+        assert machine.contains("  0xfffffffe: ${kiln.base.string_value(TYPED_ASKS_LONG).encode()},")
     }
 }
 
@@ -318,7 +318,7 @@ test "recordings travel behind a list of their names and sizes" {
         let raw = html_recorded("/work", html_json(r#"{"hit":"a/b.mp3","fall":"a/c.mp3"}"#))?
         let list = r#"[["hit",4],["fall",3]]"#
         assert raw.len() == 4 + list.len() + 7
-        assert packet_u32(raw, 0) == list.len()
+        assert kiln.base.u32_at(raw, 0) == list.len()
         assert std.text.from_utf8_lossy(raw[4..]) == "${list}fourxyz"
     }
 }
@@ -328,7 +328,7 @@ test "a converted page is kept, and a damaged one is made again" {
         let pages = Pages { folder: "/work/.rend/pages", code: "one" }
         let png = packet_empty(64, 64)
         let small = pages_get(pages, .Smaller, png)?
-        assert packet_has(small, 0, "RIFF")
+        assert kiln.base.has_text(small, 0, "RIFF")
         let kept = path_list(pages.folder)?
         assert kept.len() == 1
         let file = "${pages.folder}/${kept[0].name}"
@@ -344,7 +344,7 @@ test "a converted page is kept, and a damaged one is made again" {
             assert player_bytes(file)? == whole
         }
         // The kept answer counts, and nothing is encoded twice.
-        let other = pages_sum([1, 2, 3])
+        let other = kiln.base.sha256([1, 2, 3])
         other.append_copy([1u8, 2, 3])
         std.sys.Fs.write(file, other)?
         assert pages_get(pages, .Smaller, png)? == [1u8, 2, 3]
@@ -352,7 +352,7 @@ test "a converted page is kept, and a damaged one is made again" {
 }
 
 priv fn html_paged(atlas: [u8]) -> str {
-    try { std.text.join(["${page.len()}" for page in pages_list(atlas)?], " ") } catch { Invalid { message } => message }
+    try { std.text.join(["${page.len()}" for page in pages_list(atlas)?], " ") } catch { kiln.base.Invalid { message } => message }
 }
 
 test "an atlas names its pages" {
@@ -373,7 +373,7 @@ priv fn html_pictured(file: str, bytes: [u8]) -> str {
     try {
         let size = pages_sides(file, bytes)?
         "${size.0} ${size.1} ${pages_area(size)}"
-    } catch { Invalid { message } => message }
+    } catch { kiln.base.Invalid { message } => message }
 }
 
 test "a page refuses a picture that no player can show" {
@@ -399,7 +399,7 @@ test "music comes from the project and never through a link" {
             std.sys.Fs.symlink("/work/a/b.mp3", "/work/a/link.mp3")?
             for (file, wanted) in [("a/b.mp3", "fine"), ("a/link.mp3", "Supply a music file at a/link.mp3 without links."), ("a", "Supply a music file at a without links."),
                 ("a/none.mp3", "Supply a music file at a/none.mp3 without links.")] {
-                assert (try { music_file("/work", file)?; "fine" } catch { Invalid { message } => message }) == wanted
+                assert (try { music_file("/work", file)?; "fine" } catch { kiln.base.Invalid { message } => message }) == wanted
             }
         }
     }

@@ -40,7 +40,7 @@ priv const SHADE_SHORT: u64 = 8
 /// Translates a fragment shader, whose parts are pairs of a file name and its text, into the source of a file in
 /// `namespace worker_entry` with fn shade_pixel(p: ShadeInputs) -> u32. What Rend cannot draw exactly is Invalid with
 /// its file and line.
-priv fn shade_compile(parts: [(str, str)]) -> str fails { Invalid } { shade_emit(shade_read(parts)?, SHADE_PACKETS) }
+priv fn shade_compile(parts: [(str, str)]) -> str fails { kiln.base.Invalid } { shade_emit(shade_read(parts)?, SHADE_PACKETS) }
 
 /// Writes what was read. `inputs` has the source of ShadeInputs and of what reads its pictures.
 priv fn shade_emit(r: ShadeReader, inputs: str) -> str {
@@ -72,7 +72,7 @@ priv fn shade_side(w: ShadeWriter) -> str { if w.vertex { "vertex" } else { "sha
 priv fn shade_side_type(w: ShadeWriter) -> str { if w.vertex { "Vertex" } else { "Shade" } }
 
 /// The uniforms, inputs and outputs that a shader declares, so that a host can tell what it needs.
-priv fn shade_declares(parts: [(str, str)]) -> Vec<str> fails { Invalid } {
+priv fn shade_declares(parts: [(str, str)]) -> Vec<str> fails { kiln.base.Invalid } {
     let r = shade_read(parts)?
     [v.name.clone() for v in r.vars if v.host && v.name != "gl_FragCoord"]
 }

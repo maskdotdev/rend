@@ -8,12 +8,12 @@ priv const PIECE_USUAL: u64 = 60
 priv const CODEC_MOST: u64 = 1 << 20
 
 // The lengths here are the engine messages in a recording, including kind and count.
-priv fn screen_size(screen: std.json.Value, config: str, width: u64, height: u64) -> std.json.Value fails { Invalid } {
+priv fn screen_size(screen: std.json.Value, config: str, width: u64, height: u64) -> std.json.Value fails { kiln.base.Invalid } {
     core_record(screen, "screen setting", ["min", "max", "pixel"], config)?
-    let small = field(screen, "min")
-    let large = field(screen, "max")
+    let small = kiln.base.field(screen, "min")
+    let large = kiln.base.field(screen, "max")
     if !small.is_array() || !large.is_array() || small.len() != 2 || large.len() != 2 {
-        fail Invalid { message: "${config} needs screen.min and screen.max as [width, height]" }
+        fail kiln.base.Invalid { message: "${config} needs screen.min and screen.max as [width, height]" }
     }
     for i in 0..2u64 {
         let size = if i == 0 { width } else { height }
@@ -22,7 +22,7 @@ priv fn screen_size(screen: std.json.Value, config: str, width: u64, height: u64
     }
     let pixel = screen.get("pixel") ?? std.json.Value.from_u64(1)
     let n = pixel.as_f64() ?? 0.0
-    if n < 0.25 || n > 16.0 { fail Invalid { message: "${config} needs screen.pixel from 0.25 to 16 CSS pixels" } }
+    if n < 0.25 || n > 16.0 { fail kiln.base.Invalid { message: "${config} needs screen.pixel from 0.25 to 16 CSS pixels" } }
     let out = std.json.object()
     out.push("min", small)
     out.push("max", large)
@@ -32,14 +32,14 @@ priv fn screen_size(screen: std.json.Value, config: str, width: u64, height: u64
     out.finish()
 }
 
-priv fn require_typed(typed: bool, name: str, config: str) fails { Invalid } {
-    if !typed { fail Invalid { message: "${config} needs a typed world for ${name}" } }
+priv fn require_typed(typed: bool, name: str, config: str) fails { kiln.base.Invalid } {
+    if !typed { fail kiln.base.Invalid { message: "${config} needs a typed world for ${name}" } }
 }
 
-priv fn inputs(raw: std.json.Value, base: std.json.Value, config: str, root: str, home: str) -> std.json.Value needs { std.sys.Fs } fails { Invalid } {
-    let typed = field(base, "typed").as_bool() ?? false
-    let renderer = field(raw, "renderer").as_str() ?? ""
-    let history = field(base, "history").as_u64() ?? 0
+priv fn inputs(raw: std.json.Value, base: std.json.Value, config: str, root: str, home: str) -> std.json.Value needs { std.sys.Fs } fails { kiln.base.Invalid } {
+    let typed = kiln.base.field(base, "typed").as_bool() ?? false
+    let renderer = kiln.base.field(raw, "renderer").as_str() ?? ""
+    let history = kiln.base.field(base, "history").as_u64() ?? 0
     let words = 0u64
     let queue = 0u64
     let engine = 0u64
@@ -48,47 +48,47 @@ priv fn inputs(raw: std.json.Value, base: std.json.Value, config: str, root: str
     if raw.get_view("messages") is .Some(m) {
         require_typed(typed, "messages", config)?
         core_record(m, "messages setting", ["words", "queue", "continuous", "adapter", "connection", "codec", "requests", "facts"], config)?
-        words = core_whole(field(m, "words"), "messages.words", 1, 1024, config)?
-        queue = core_whole(field(m, "queue"), "messages.queue", 1, 64, config)?
+        words = core_whole(kiln.base.field(m, "words"), "messages.words", 1, 1024, config)?
+        queue = core_whole(kiln.base.field(m, "queue"), "messages.queue", 1, 64, config)?
         let continuous = m.get("continuous") ?? .Bool { value: false }
-        if !continuous.is_bool() { fail Invalid { message: "${config} needs true or false for messages.continuous" } }
+        if !continuous.is_bool() { fail kiln.base.Invalid { message: "${config} needs true or false for messages.continuous" } }
         inbox.push("words", std.json.Value.from_u64(words))
         inbox.push("queue", std.json.Value.from_u64(queue))
         inbox.push("continuous", continuous)
         if m.get_view("adapter") is .Some(v) {
             let adapter = v.as_str() ?? ""
             if !is_file(adapter, ["mjs"]) || adapter.starts_with("@") || !local_file(root, home, adapter) {
-                fail Invalid { message: "${config} needs messages.adapter to name a local .mjs file without links" }
+                fail kiln.base.Invalid { message: "${config} needs messages.adapter to name a local .mjs file without links" }
             }
-            inbox.push("adapter", string_value(source_path(home, adapter)))
+            inbox.push("adapter", kiln.base.string_value(source_path(home, adapter)))
         }
         if m.get_view("connection") is .Some(v) {
-            if !v.is_bool() { fail Invalid { message: "${config} needs true or false for messages.connection" } }
+            if !v.is_bool() { fail kiln.base.Invalid { message: "${config} needs true or false for messages.connection" } }
             if v.as_bool() ?? false {
-                if m.get_view("adapter").is_none() { fail Invalid { message: "${config} needs messages.adapter for messages.connection" } }
+                if m.get_view("adapter").is_none() { fail kiln.base.Invalid { message: "${config} needs messages.adapter for messages.connection" } }
                 inbox.push("connection", v.clone())
             }
         }
         if m.get_view("codec") is .Some(v) {
             core_record(v, "messages.codec setting", ["input", "output"], config)?
-            if m.get_view("adapter").is_none() { fail Invalid { message: "${config} needs messages.adapter for messages.codec" } }
+            if m.get_view("adapter").is_none() { fail kiln.base.Invalid { message: "${config} needs messages.adapter for messages.codec" } }
             let codec = std.json.object()
             for side in ["input", "output"] {
-                codec.push(side, std.json.Value.from_u64(core_whole(field(v, side), "messages.codec.$side", 1, CODEC_MOST, config)?))
+                codec.push(side, std.json.Value.from_u64(core_whole(kiln.base.field(v, side), "messages.codec.$side", 1, CODEC_MOST, config)?))
             }
             inbox.push("codec", codec.finish())
         }
         if facts_settings(m, words, config)? is .Some(server) {
             // The facts arrive like any other message of the engine. The rest of their words end the history.
-            let message = field(server, "message").as_u64() ?? 0
+            let message = kiln.base.field(server, "message").as_u64() ?? 0
             if message > 0 { engine += 2 + message }
-            history += field(server, "part").as_u64() ?? 0
+            history += kiln.base.field(server, "part").as_u64() ?? 0
             inbox.push("server", server)
         }
     }
     if raw.get_view("room") is .Some(asked) {
         require_typed(typed, "room", config)?
-        if has(raw, "messages") { fail Invalid { message: "${config} cannot have messages beside room. A room brings its own" } }
+        if kiln.base.has(raw, "messages") { fail kiln.base.Invalid { message: "${config} cannot have messages beside room. A room brings its own" } }
         out.push("room", room_joined(root, home, asked, config)?)
         words = ROOM_NEWS
         queue = ROOM_WAITS
@@ -97,8 +97,8 @@ priv fn inputs(raw: std.json.Value, base: std.json.Value, config: str, root: str
         inbox.push("continuous", .Bool { value: true })
     }
     if raw.get_view("screen") is .Some(screen) {
-        if !typed || renderer != "quads" { fail Invalid { message: "${config} needs a typed world and the quads renderer for screen" } }
-        out.push("screen", screen_size(screen, config, field(base,"width").as_u64() ?? 0, field(base,"height").as_u64() ?? 0)?)
+        if !typed || renderer != "quads" { fail kiln.base.Invalid { message: "${config} needs a typed world and the quads renderer for screen" } }
+        out.push("screen", screen_size(screen, config, kiln.base.field(base,"width").as_u64() ?? 0, kiln.base.field(base,"height").as_u64() ?? 0)?)
         engine += 8
     }
     if raw.get_view("fingers") is .Some(fingers) {
@@ -108,7 +108,7 @@ priv fn inputs(raw: std.json.Value, base: std.json.Value, config: str, root: str
     }
     if raw.get_view("wheel") is .Some(wheel) {
         require_typed(typed, "wheel", config)?
-        if !wheel.is_bool() { fail Invalid { message: "${config} needs true or false for wheel" } }
+        if !wheel.is_bool() { fail kiln.base.Invalid { message: "${config} needs true or false for wheel" } }
         if wheel.as_bool() ?? false {
             out.push("wheel", wheel.clone())
             engine += 6
@@ -117,8 +117,8 @@ priv fn inputs(raw: std.json.Value, base: std.json.Value, config: str, root: str
     if raw.get_view("typing") is .Some(t) {
         require_typed(typed, "typing", config)?
         core_record(t, "typing setting", ["fields", "bytes"], config)?
-        let fields = core_whole(field(t, "fields"), "typing.fields", 1, 64, config)?
-        let bytes = core_whole(field(t, "bytes"), "typing.bytes", 1, 4096, config)?
+        let fields = core_whole(kiln.base.field(t, "fields"), "typing.fields", 1, 64, config)?
+        let bytes = core_whole(kiln.base.field(t, "bytes"), "typing.bytes", 1, 4096, config)?
         let size = 3 + (bytes + 3) / 4
         engine += 2 + size
         let typing = std.json.object()
@@ -129,54 +129,54 @@ priv fn inputs(raw: std.json.Value, base: std.json.Value, config: str, root: str
         out.push("typing", typing.finish())
     }
     if raw.get_view("pictures") is .Some(p) {
-        if !typed || renderer != "quads" { fail Invalid { message: "${config} needs a typed world and the quads renderer for pictures" } }
+        if !typed || renderer != "quads" { fail kiln.base.Invalid { message: "${config} needs a typed world and the quads renderer for pictures" } }
         core_record(p, "pictures setting", ["places", "files", "fonts", "blocks", "bake", "mipFirst", "prefetch", "residencyMiB"], config)?
-        let places = core_whole(field(p, "places"), "pictures.places", 1, 13, config)?
-        let atlas = field(field(raw, "presentation"), "atlas")
+        let places = core_whole(kiln.base.field(p, "places"), "pictures.places", 1, 13, config)?
+        let atlas = kiln.base.field(kiln.base.field(raw, "presentation"), "atlas")
         let first = if atlas.is_array() { atlas.len() } else { 1u64 }
-        if places + first > 14 { fail Invalid { message: "${config} needs at most 14 atlas pages and picture places together" } }
+        if places + first > 14 { fail kiln.base.Invalid { message: "${config} needs at most 14 atlas pages and picture places together" } }
         let bad = "${config} needs pictures.files to list PNG or WebP files numbered from 1"
-        let .List { items } = field(p,"files") else { fail Invalid { message: bad.clone() } }
-        if items.len() == 0 || items.len() > 0x3fffffff { fail Invalid { message: bad.clone() } }
+        let .List { items } = kiln.base.field(p,"files") else { fail kiln.base.Invalid { message: bad.clone() } }
+        if items.len() == 0 || items.len() > 0x3fffffff { fail kiln.base.Invalid { message: bad.clone() } }
         let files = std.buf.new<std.json.Value>()
         for item in items.view_of() {
             let file = item.as_str() ?? ""
-            if !is_file(file, ["png", "webp"]) { fail Invalid { message: bad.clone() } }
-            files.push(string_value(source_path(home, file)))
+            if !is_file(file, ["png", "webp"]) { fail kiln.base.Invalid { message: bad.clone() } }
+            files.push(kiln.base.string_value(source_path(home, file)))
         }
         let pictures = std.json.object()
         let blocks = draw_switch(p, "blocks", config, "pictures.blocks")?
         if p.get_view("bake") is .Some(mode) {
             let smaller = (mode.as_str() ?? "") == "smaller"
             if !smaller && !(mode.as_bool() is .Some(_)) {
-                fail Invalid { message: "${config} needs true, false or smaller for pictures.bake" }
+                fail kiln.base.Invalid { message: "${config} needs true, false or smaller for pictures.bake" }
             }
             if smaller || (mode.as_bool() ?? false) {
-                if !blocks { fail Invalid { message: "${config} needs pictures.blocks for pictures.bake" } }
+                if !blocks { fail kiln.base.Invalid { message: "${config} needs pictures.blocks for pictures.bake" } }
                 pictures.push("bake", mode.clone())
             }
         }
         let early = draw_switch(p,"mipFirst",config,"pictures.mipFirst")?
         if early {
-            if !draw_truthy(field(p,"bake")) { fail Invalid { message: "${config} needs pictures.bake for pictures.mipFirst" } }
+            if !kiln.base.truthy(kiln.base.field(p,"bake")) { fail kiln.base.Invalid { message: "${config} needs pictures.bake for pictures.mipFirst" } }
             pictures.push("mipFirst", .Bool { value: true })
         }
         // Compile an authored route to a direct lookup. Zero is the startup
         // prediction. A missed guess can never request a place in the world.
         if p.get_view("residencyMiB") is .Some(ceiling) {
-            if !early { fail Invalid { message: "${config} needs pictures.mipFirst for pictures.residencyMiB" } }
+            if !early { fail kiln.base.Invalid { message: "${config} needs pictures.mipFirst for pictures.residencyMiB" } }
             let limit = core_whole(ceiling,"pictures.residencyMiB",1,512,config)?
             pictures.push("residencyMiB",std.json.Value.from_u64(limit))
         }
         if p.get_view("prefetch") is .Some(route) {
             if !early || !route.is_array() || route.len() == 0 || route.len() > items.len() {
-                fail Invalid { message: "${config} needs pictures.mipFirst and a nonempty route of unique file numbers for pictures.prefetch" }
+                fail kiln.base.Invalid { message: "${config} needs pictures.mipFirst and a nonempty route of unique file numbers for pictures.prefetch" }
             }
             let next = Vec.filled<u64>(items.len()+1,0)
             let prev = 0u64
             for i in 0..route.len() {
                 let file = core_whole(route.at(i) ?? .Null,"pictures.prefetch",1,items.len(),config)?
-                if file == prev || next[file] != 0 { fail Invalid { message: "${config} repeats a file in pictures.prefetch" } }
+                if file == prev || next[file] != 0 { fail kiln.base.Invalid { message: "${config} repeats a file in pictures.prefetch" } }
                 next[prev] = file
                 prev = file
             }
@@ -186,9 +186,9 @@ priv fn inputs(raw: std.json.Value, base: std.json.Value, config: str, root: str
         }
         if blocks { pictures.push("blocks", .Bool { value: true }) }
         if draw_switch(p, "fonts", config, "pictures.fonts")? {
-            if blocks { fail Invalid { message: "${config} cannot use pictures.blocks for font masks" } }
-            if !draw_truthy(field(field(raw, "presentation"), "squares")) {
-                fail Invalid { message: "${config} needs presentation.squares for pictures.fonts" }
+            if blocks { fail kiln.base.Invalid { message: "${config} cannot use pictures.blocks for font masks" } }
+            if !kiln.base.truthy(kiln.base.field(kiln.base.field(raw, "presentation"), "squares")) {
+                fail kiln.base.Invalid { message: "${config} needs presentation.squares for pictures.fonts" }
             }
             pictures.push("fonts", .Bool { value: true })
         }
@@ -200,13 +200,13 @@ priv fn inputs(raw: std.json.Value, base: std.json.Value, config: str, root: str
         engine += 2 + 2 * places
         history += places
     }
-    if has(raw, "pieces") { out.push("pieces", pieces_settings(raw, typed, config, root, home)?) }
-    if has(raw, "library") { out.push("library", library_settings(raw, typed, config, root, home)?) }
+    if kiln.base.has(raw, "pieces") { out.push("pieces", pieces_settings(raw, typed, config, root, home)?) }
+    if kiln.base.has(raw, "library") { out.push("library", library_settings(raw, typed, config, root, home)?) }
     // An opening save occupies the first engine batch. The reply slot holds a
     // canonical snapshot, but there is no user message queue or per-tick request.
-    if field(base, "save").get_view("words") is .Some(bound) {
+    if kiln.base.field(base, "save").get_view("words") is .Some(bound) {
         if engine > 0 || queue > 0 {
-            fail Invalid { message: "$config cannot combine bounded saves with other message inputs yet" }
+            fail kiln.base.Invalid { message: "$config cannot combine bounded saves with other message inputs yet" }
         }
         words = bound.as_u64() ?? 0
         engine = 2 + words
@@ -220,13 +220,13 @@ priv fn inputs(raw: std.json.Value, base: std.json.Value, config: str, root: str
         out.push("messages", inbox.finish())
         history += 2 + words + queue * (2 + words) + engine
     }
-    let tape = field(base, "tape")
-    if has(tape, "pieces") || has(raw, "room") {
+    let tape = kiln.base.field(base, "tape")
+    if kiln.base.has(tape, "pieces") || kiln.base.has(raw, "room") {
         require_typed(typed, "tape.pieces", config)?
-        if engine == 0 && queue == 0 { fail Invalid { message: "${config} needs messages beside tape.pieces. Without them an hour fits into one recording" } }
-        let seconds = if has(tape, "pieces") { core_whole(field(tape, "pieces"), "tape.pieces", PIECE_LEAST, PIECE_MOST, config)? } else { PIECE_USUAL }
+        if engine == 0 && queue == 0 { fail kiln.base.Invalid { message: "${config} needs messages beside tape.pieces. Without them an hour fits into one recording" } }
+        let seconds = if kiln.base.has(tape, "pieces") { core_whole(kiln.base.field(tape, "pieces"), "tape.pieces", PIECE_LEAST, PIECE_MOST, config)? } else { PIECE_USUAL }
         let cut = std.json.object()
-        for key in core_keys(tape) { if key != "pieces" { cut.push(key, field(tape, key)) } }
+        for key in kiln.base.keys(tape) { if key != "pieces" { cut.push(key, kiln.base.field(tape, key)) } }
         cut.push("pieces", std.json.Value.from_u64(seconds))
         out.push("tape", cut.finish())
     }
@@ -240,10 +240,10 @@ priv fn inputs(raw: std.json.Value, base: std.json.Value, config: str, root: str
 
 /// How far back a bug report goes and the memory for it. Somebody who does very much in every tick fills it sooner. Whether
 /// both fit depends on the size of the world, which only its build knows.
-priv fn recorder_setting(asked: std.json.Value, config: str) -> std.json.Value fails { Invalid } {
+priv fn recorder_setting(asked: std.json.Value, config: str) -> std.json.Value fails { kiln.base.Invalid } {
     core_record(asked, "recorder setting", ["minutes", "memoryKiB"], config)?
-    let minutes: u64 = if has(asked, "minutes") { core_whole(field(asked, "minutes"), "recorder.minutes", 1, 60, config)? } else { 3 }
-    let memory: u64 = if has(asked, "memoryKiB") { core_whole(field(asked, "memoryKiB"), "recorder.memoryKiB", 16, 65536, config)? } else { 1024 }
+    let minutes: u64 = if kiln.base.has(asked, "minutes") { core_whole(kiln.base.field(asked, "minutes"), "recorder.minutes", 1, 60, config)? } else { 3 }
+    let memory: u64 = if kiln.base.has(asked, "memoryKiB") { core_whole(kiln.base.field(asked, "memoryKiB"), "recorder.memoryKiB", 16, 65536, config)? } else { 1024 }
     let out = std.json.object()
     out.push("minutes", std.json.Value.from_u64(minutes))
     out.push("memoryKiB", std.json.Value.from_u64(memory))

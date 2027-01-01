@@ -1,2 +1,2 @@
 Package { name: "opening", caps: [.Fs, .Stdio, .Env, .Clock, .Process, .Scheduler, .Net, .Random], entry: "opening.main",
-    deps: [Dep { name: "projects", caps: [.Fs, .Stdio, .Env, .Clock, .Process, .Scheduler, .Net, .Random] }] }
+    deps: [Dep { name: "kiln.base" }, Dep { name: "projects", caps: [.Fs, .Stdio, .Env, .Clock, .Process, .Scheduler, .Net, .Random] }] }

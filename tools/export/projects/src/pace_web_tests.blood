@@ -3,22 +3,22 @@ namespace projects
 test "pace: browser rows survive intact but host fields cannot come from the page" {
     let text = r#"{"rows":[[17.125,1,2,3,4]],"card":[0.25],"gpu":"test\nGPU","size":[640,480],"quick":true,"hidden":false,"pictured":true,"ticks":60,"screen":[1280,960],"ratio":2,"build":"wrong","on":"mac","host":{"physical":true},"replay":{"hash":7,"ticks":64},"startup":{"firstPicture":54,"clock":"\tstart","other":2}}"#
     let found = pace_web_read(std.bytes.of_str(text), "Page\nbrowser", "actual", false)?
-    assert explain_text(found, "agent") == "Pagebrowser" && explain_text(found, "gpu") == "testGPU"
-    assert explain_text(found, "build") == "actual" && !has(found, "host") && !has(found, "on") && !has(found, "replay")
-    assert typed_flag(found, "quick") && typed_flag(found, "pictured") && !typed_flag(found, "hidden")
-    assert field(found, "rows").encode() == "[[17.125,1,2,3,4]]"
-    assert field(found, "card").encode() == "[0.25]"
-    assert field(found, "size").encode() == "[640,480]" && field(found, "screen").encode() == "[1280,960]"
+    assert kiln.base.text(found, "agent") == "Pagebrowser" && kiln.base.text(found, "gpu") == "testGPU"
+    assert kiln.base.text(found, "build") == "actual" && !kiln.base.has(found, "host") && !kiln.base.has(found, "on") && !kiln.base.has(found, "replay")
+    assert kiln.base.flag(found, "quick") && kiln.base.flag(found, "pictured") && !kiln.base.flag(found, "hidden")
+    assert kiln.base.field(found, "rows").encode() == "[[17.125,1,2,3,4]]"
+    assert kiln.base.field(found, "card").encode() == "[0.25]"
+    assert kiln.base.field(found, "size").encode() == "[640,480]" && kiln.base.field(found, "screen").encode() == "[1280,960]"
     assert report_number(found, "ticks") == 60.0 && report_number(found, "ratio") == 2.0
-    let startup = field(found, "startup")
-    assert report_number(startup, "firstPicture") == 54.0 && explain_text(startup, "clock") == "start" && !has(startup, "other")
+    let startup = kiln.base.field(found, "startup")
+    assert report_number(startup, "firstPicture") == 54.0 && kiln.base.text(startup, "clock") == "start" && !kiln.base.has(startup, "other")
     let replay = pace_web_read(std.bytes.of_str(text), "", "", true)?
-    assert report_number(field(replay, "replay"), "hash") == 7.0
+    assert report_number(kiln.base.field(replay, "replay"), "hash") == 7.0
 }
 
 test "pace: no result from empty, malformed or incomplete browser rows" {
     let good = r#"{"rows":[[17,1,2,3,4]],"card":[2],"size":[640,480],"hidden":false}"#
-    assert !typed_flag(pace_web_read(std.bytes.of_str(good), "", "", false)?, "hidden")
+    assert !kiln.base.flag(pace_web_read(std.bytes.of_str(good), "", "", false)?, "hidden")
     for (from, to) in [
         ("[17,1,2,3,4]", ""), ("17,1", "17"), ("17,1", "17,null"), ("17,1", "17,-1"), ("17,1", "0,1"),
         ("[2]", "[true]"), ("[2]", "false"), ("false", "null"), ("[640,480]", "[640]"), ("[640,480]", "[640,0]"), ("[640,480]", "[640,1.2]"),

@@ -24,7 +24,7 @@ priv fn marked_pose(mut c: projects.Texture, pose: projects.Texture, x: i64, sty
 
 // Legions reuses just the first row. The next three rows hold the ranks.
 priv fn army(mut c: projects.Texture, mut inputs: Vec<str>, source: str, legion: bool)
-    -> (projects.Texture, projects.Texture) needs { std.sys.Fs } fails { projects.Invalid } {
+    -> (projects.Texture, projects.Texture) needs { std.sys.Fs } fails { kiln.base.Invalid } {
     let defenders = ["breaker", "ranger", "cinder"]
     let invaders = ["phase_skitterer", "goblin-archer-v1", "hobgoblin-v1"]
     let unit = "$source/structures/citadel-units"
@@ -46,7 +46,7 @@ priv fn army(mut c: projects.Texture, mut inputs: Vec<str>, source: str, legion:
             let file = "$unit/${defenders[kind]}-frame-attack-v3.webp"
             attack = brush.load(tracked(mut inputs, file))?
             if attack.width != 1120 || attack.height != 1120 {
-                fail projects.Invalid { message: "Expected a 1120 x 1120 Frame attack sheet in $file" }
+                fail kiln.base.Invalid { message: "Expected a 1120 x 1120 Frame attack sheet in $file" }
             }
         }
         for pose in 0..5 {

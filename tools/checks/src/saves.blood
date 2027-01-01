@@ -60,7 +60,7 @@ priv fn sack(dir: str, game: str = SATCHEL) -> projects.Saves needs { std.sys.Fs
     for _ in 0..100 {
         match try { projects.saves_open(dir, game)? } {
             .Ok(s) => return move s,
-            .Err(projects.Invalid { message }) => if !message.contains("already open") { fail Wrong { message: message.clone() } },
+            .Err(kiln.base.Invalid { message }) => if !message.contains("already open") { fail Wrong { message: message.clone() } },
         }
         let _ = try {
             let held = std.sys.Fs.open("$dir/lock", .Read)?
@@ -74,14 +74,14 @@ priv fn sack(dir: str, game: str = SATCHEL) -> projects.Saves needs { std.sys.Fs
 /// `saved 7`, or why not.
 priv fn put_in(s: projects.Saves, slot: str, head: u64, words: [u32]) -> str needs { std.sys.Fs } {
     try { "saved ${projects.saves_commit(s, slot, head, words)?}" } catch {
-        projects.Invalid { message } => message
+        kiln.base.Invalid { message } => message
         projects.Stale { message } => "Stale. $message"
     }
 }
 
 /// `5 of 6: 2 4 9` and what was skipped, `nothing`, or why not.
 priv fn taken(s: projects.Saves, slot: str, through: u32) -> str needs { std.sys.Fs } {
-    let found = try { projects.saves_load(s, slot, through)? } catch { projects.Invalid { message } => return message }
+    let found = try { projects.saves_load(s, slot, through)? } catch { kiln.base.Invalid { message } => return message }
     let .Some(save) = found else { return "nothing" }
     let lines: Vec<str> = [full(save.generation, save.head, save.words)]
     for line in save.skipped { lines.push(line.clone()) }
@@ -139,7 +139,7 @@ priv fn six(dir: str) needs { std.sys.Fs } fails { Wrong } {
 
 /// What becomes of the save `7` in a build that gives these answers.
 priv fn upgrade_of(ask: Vec<u32> -> Vec<u32>) -> str {
-    try { shown(projects.saves_upgrade([7], ask)?) } catch { projects.Invalid { message } => message }
+    try { shown(projects.saves_upgrade([7], ask)?) } catch { kiln.base.Invalid { message } => message }
 }
 
 // ---- The parts ----
@@ -166,7 +166,7 @@ priv fn saves_kept(home: str) -> str needs { std.sys.Fs } fails { Wrong } {
         same(taken(s, "one", EVERY), full(2, 2, BIG), "What the faster window saved")?
         match try { projects.saves_open(dir, SATCHEL)? } {
             .Ok(other) => { projects.saves_close(move other); fail Wrong { message: "The saves were opened twice" } }
-            .Err(projects.Invalid { message }) => need(message.contains("already open"), message)?
+            .Err(kiln.base.Invalid { message }) => need(message.contains("already open"), message)?
         }
         same(put_in(s, "two", 0, BIG), "saved 1", "Another slot")?
     }
@@ -486,7 +486,7 @@ priv fn carried(mut m: Machine, start: [u32], dir: str) -> Carried needs { std.s
 priv fn upgraded(mut m: Machine, words: [u32]) -> str {
     try {
         shown(projects.saves_upgrade(words, { batch => m.reset(0, [])?; m.tick(0, 0, 0, batch)?; m.request() })?)
-    } catch { projects.Invalid { message } => message, Wrong { message } => message }
+    } catch { kiln.base.Invalid { message } => message, Wrong { message } => message }
 }
 
 priv fn saves_played(mut b: Bench, home: str, older: str, newer: str) -> str

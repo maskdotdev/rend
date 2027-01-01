@@ -8,7 +8,7 @@ pub struct Witness { m: WasmModule, agent: u64, seat: RunsSeat, build: str }
 
 /// The rules of a game as they are now, in a folder or by name.
 pub fn witness(root: str, game: str) -> Witness
-    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { Invalid } {
+    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { kiln.base.Invalid } {
     let found = find_game(root, root, game)?
     let project = resolve_game(root, found, renderer_for(root, found), false, true)?.project.clone()
     let folder = player_checked(root, project, "web", "press")?
@@ -22,22 +22,22 @@ pub fn witness(root: str, game: str) -> Witness
 pub fn Witness.rules(w: Witness) -> str { w.build.clone() }
 
 /// Starts a run of a game that hears no messages.
-pub fn Witness.open(mut w: Witness, seed: u32, profile: u32) fails { Invalid } {
+pub fn Witness.open(mut w: Witness, seed: u32, profile: u32) fails { kiln.base.Invalid } {
     let version = w.seat.game.version
     runs_open(w.m, mut w.seat, seed, profile, version, [])?
 }
 
 /// Plays one tick with these keys and the pointer in the corner.
-pub fn Witness.step(mut w: Witness, keys: u32) fails { Invalid } { runs_step(w.m, mut w.seat, Press { keys, x: 0, y: 0, start: 0, end: 0 }, [])? }
+pub fn Witness.step(mut w: Witness, keys: u32) fails { kiln.base.Invalid } { runs_step(w.m, mut w.seat, kiln.base.Press { keys, x: 0, y: 0, start: 0, end: 0 }, [])? }
 
 /// The keys that a policy would press now.
-pub fn Witness.keys(mut w: Witness, policy: u32) -> u32 fails { Invalid } {
+pub fn Witness.keys(mut w: Witness, policy: u32) -> u32 fails { kiln.base.Invalid } {
     let r = w.seat.room
     runs_call(w.m, mut w.seat.machine, "rend_agent", w.agent, [r.world.at, w.seat.game.span, policy.to_u64(), r.past.at, r.past.words])?.to_u32()
 }
 
 /// "running", "win" or "loss".
-pub fn Witness.outcome(mut w: Witness) -> str fails { Invalid } { runs_outcome(w.m, mut w.seat)? }
+pub fn Witness.outcome(mut w: Witness) -> str fails { kiln.base.Invalid } { runs_outcome(w.m, mut w.seat)? }
 
 pub fn Witness.world(w: Witness) -> Vec<u32> {
     let at = w.seat.room.world.at
@@ -59,7 +59,7 @@ pub struct Reeled { pub pieces: Vec<Vec<u8>>, pub worlds: Vec<Vec<u32>> }
 
 /// Plays these ticks in the module of a page and has it write the pieces.
 pub fn witness_reel(root: str, game: str, seed: u32, moves: [Moved]) -> Reeled
-    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { Invalid } {
+    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { kiln.base.Invalid } {
     let found = find_game(root, root, game)?
     let project = resolve_game(root, found, renderer_for(root, found), false, true)?.project.clone()
     let folder = player_checked(root, project, "web", "")?
@@ -67,7 +67,7 @@ pub fn witness_reel(root: str, game: str, seed: u32, moves: [Moved]) -> Reeled
     let m = wasm_read(bytes)?
     let w = Witness { agent: 0, m, seat: runs_seat(m, bytes, html_sized(project, folder)?, [], false)?, build: "" }
     let size = witness_asks(mut w, "rend_reel_size", [])?
-    let (reel, news) = (picture_room(w.m, mut w.seat.machine, size)?, picture_room(w.m, mut w.seat.machine, typed_whole(project, "history"))?)
+    let (reel, news) = (picture_room(w.m, mut w.seat.machine, size)?, picture_room(w.m, mut w.seat.machine, kiln.base.whole(project, "history"))?)
     w.open(seed, 0)?
     let r = w.seat.room
     let state = [r.world.at, r.world.words, r.past.at, r.past.words, r.answer.at, r.answer.words, reel.at, reel.words]
@@ -75,7 +75,7 @@ pub fn witness_reel(root: str, game: str, seed: u32, moves: [Moved]) -> Reeled
     let out = Reeled { pieces: [], worlds: [w.world()] }
     let open = false
     for one in moves {
-        runs_step(w.m, mut w.seat, Press { keys: one.keys, x: one.x, y: one.y, start: 0, end: 0 }, one.words)?
+        runs_step(w.m, mut w.seat, kiln.base.Press { keys: one.keys, x: one.x, y: one.y, start: 0, end: 0 }, one.words)?
         out.worlds.push(w.world())
         for i in 0..one.words.len() { std.bytes.store_u32_le_slice(mut w.seat.machine.memory, news.at + 4 * i, one.words[i]) }
         open = witness_asks(mut w, "rend_reel_note", [one.keys.to_u64(), one.x.to_u64(), one.y.to_u64(), news.at, one.words.len(), reel.at, reel.words])? == 0
@@ -89,11 +89,11 @@ pub fn witness_reel(root: str, game: str, seed: u32, moves: [Moved]) -> Reeled
 
 priv fn joined_u64(first: [u64], more: [u64]) -> Vec<u64> { let all = first.to_vec(); for one in more { all.push(one) }; all }
 
-priv fn witness_asks(mut w: Witness, name: str, given: [u64]) -> u64 fails { Invalid } {
+priv fn witness_asks(mut w: Witness, name: str, given: [u64]) -> u64 fails { kiln.base.Invalid } {
     runs_call(w.m, mut w.seat.machine, name, module_export(w.m, name)?, given)? & 0xffff_ffff
 }
 
-priv fn witness_cut(mut w: Witness, reel: ModulePart) -> Vec<u8> fails { Invalid } {
+priv fn witness_cut(mut w: Witness, reel: ModulePart) -> Vec<u8> fails { kiln.base.Invalid } {
     let r = w.seat.room
     let words = witness_asks(mut w, "rend_reel_cut", [r.world.at, r.world.words, reel.at, reel.words])?
     w.seat.machine.memory[reel.at..reel.at + 4 * words].to_vec()

@@ -10,13 +10,13 @@ priv struct ExportFirst { name: str, art: Vec<u8>, play: Vec<str> }
 priv struct ExportOpened { sizes: std.json.Value, module: Vec<u8>, art: Vec<u8>, exe: str }
 
 priv fn export_verify(job: ExportJob)
-    needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Process, std.sys.Clock, std.tasks.Tasks } fails { Invalid, std.sys.IoError } {
+    needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Process, std.sys.Clock, std.tasks.Tasks } fails { kiln.base.Invalid, std.sys.IoError } {
     let options = job.options
     let names = export_folders(job.release)?
     if names.is_empty() {
-        fail Invalid { message: "No exports in ${job.release}. Run ./rend export ${job.called} --version ${options.version} first." }
+        fail kiln.base.Invalid { message: "No exports in ${job.release}. Run ./rend export ${job.called} --version ${options.version} first." }
     }
-    let policies = field(job.project, "policies").len()
+    let policies = kiln.base.field(job.project, "policies").len()
     let lines = 1 + (policies + 1) * options.runs * (MODULE_TICKS / MODULE_MARK)
     let folder = export_scratch(job.root, "check")?
     defer { let _ = try build_clear(folder) }
@@ -26,8 +26,8 @@ priv fn export_verify(job: ExportJob)
     for name in names {
         let dir = "${job.release}/$name"
         let info = export_receipt("$dir/receipt.json")?
-        let target = export_receipted(job.project, options.version, name, info) ?? fail Invalid { message: "Unexpected receipt in $dir" }
-        let artifact = "$dir/${explain_text(info, "file")}"
+        let target = export_receipted(job.project, options.version, name, info) ?? fail kiln.base.Invalid { message: "Unexpected receipt in $dir" }
+        let artifact = "$dir/${kiln.base.text(info, "file")}"
         let opened = export_opened(job, target, info, artifact, "$folder/$name")?
         try {
             export_measured(name, target, info, opened.sizes)?
@@ -36,42 +36,42 @@ priv fn export_verify(job: ExportJob)
             let spent = export_ms(std.sys.Clock.now() - start)
             export_need(play.len() == lines, "$name stopped after ${play.len()} of $lines marks")?
             if first is .Some(known) {
-                export_need(export_alike(opened.art, known.art, draw_truthy(field(field(job.project, "presentation"), "quads"))),
+                export_need(export_alike(opened.art, known.art, kiln.base.truthy(kiln.base.field(kiln.base.field(job.project, "presentation"), "quads"))),
                     "$name and ${known.name} contain different art")?
                 export_agrees(job.project, known, play)?
             } else { first = .Some(ExportFirst { name: name.clone(), art: opened.art, play }) }
             let own = std.json.object()
-            own.push("target", string_value(name))
-            own.push("sha256", field(info, "sha256"))
+            own.push("target", kiln.base.string_value(name))
+            own.push("sha256", kiln.base.field(info, "sha256"))
             packages.push((move own).finish())
             if options.json { results.push(export_result(name, artifact, info, spent)) }
             else { std.sys.Stdio.write_out("$name passed in $spent ms of play\n")? }
         } catch {
-            Invalid { message } => fail Invalid { message: "$artifact: $message" },
+            kiln.base.Invalid { message } => fail kiln.base.Invalid { message: "$artifact: $message" },
             std.sys.IoError { kind, path } => fail std.sys.IoError { kind, path },
         }
     }
     let .Some(known) = first else { return }
     let ticks = (policies + 1) * options.runs * MODULE_TICKS
     let rules = std.text.split_whitespace(known.play[0])[1].clone()
-    let hash = export_sha(std.bytes.of_str(std.text.join(known.play, "\n")))[0..16].clone()
+    let hash = kiln.base.sha256_hex(std.bytes.of_str(std.text.join(known.play, "\n")))[0..16].clone()
     let play = std.json.object()
     play.push("runs", std.json.Value.from_u64(options.runs))
     play.push("ticks", std.json.Value.from_u64(ticks))
     play.push("rules", std.json.Value.parse(rules) ?? .Null)
-    play.push("hash", string_value(hash))
+    play.push("hash", kiln.base.string_value(hash))
     let played = (move play).finish()
-    let game = explain_text(job.project, "name")
+    let game = kiln.base.text(job.project, "name")
     let at = std.time.format_rfc3339(std.sys.Clock.wall())
-    let _ = computer_keep(job.root, game, at, export_replayed(job, at, played, media_list(move packages)), [])?
+    let _ = computer_keep(job.root, game, at, export_replayed(job, at, played, kiln.base.list_value(move packages)), [])?
     if !options.json {
         std.sys.Stdio.write_out("$ticks ticks per package under rules $rules. Play hash $hash.\n")?
         return
     }
     let out = std.json.object()
-    out.push("game", field(job.project, "name"))
+    out.push("game", kiln.base.field(job.project, "name"))
     out.push("version", std.json.Value.from_u64(options.version))
-    out.push("results", media_list(move results))
+    out.push("results", kiln.base.list_value(move results))
     out.push("play", played)
     std.sys.Stdio.write_out("${(move out).finish().encode()}\n")?
 }
@@ -80,10 +80,10 @@ priv fn export_verify(job: ExportJob)
 priv fn export_replayed(job: ExportJob, at: str, play: std.json.Value, packages: std.json.Value) -> std.json.Value
     needs { std.sys.Fs, std.sys.Env, std.sys.Process } {
     let out = std.json.object()
-    out.push("schema", string_value("rend.replay.1"))
-    out.push("game", field(job.project, "name"))
+    out.push("schema", kiln.base.string_value("rend.replay.1"))
+    out.push("game", kiln.base.field(job.project, "name"))
     out.push("version", std.json.Value.from_u64(job.options.version))
-    out.push("at", string_value(at))
+    out.push("at", kiln.base.string_value(at))
     out.push("host", computer_here())
     out.push("revision", computer_revision(job.root))
     out.push("play", play)
@@ -93,9 +93,9 @@ priv fn export_replayed(job: ExportJob, at: str, play: std.json.Value, packages:
 
 priv fn export_result(name: str, artifact: str, info: std.json.Value, spent: str) -> std.json.Value {
     let out = std.json.object()
-    out.push("target", string_value(name))
-    out.push("artifact", string_value(artifact))
-    for key in ["sha256", "downloadBytes", "compressedBytes"] { out.push(key, field(info, key)) }
+    out.push("target", kiln.base.string_value(name))
+    out.push("artifact", kiln.base.string_value(artifact))
+    for key in ["sha256", "downloadBytes", "compressedBytes"] { out.push(key, kiln.base.field(info, key)) }
     out.push("playMs", std.json.Value.parse(spent) ?? .Null)
     (move out).finish()
 }
@@ -111,76 +111,76 @@ priv fn export_ms(ns: u64) -> str {
 /// Reads what a receipt is for, or none when it is not the receipt of this folder, game and version.
 priv fn export_receipted(project: std.json.Value, version: u64, name: str, info: std.json.Value) -> Option<ExportTarget> {
     let page = name == "web" || name == "online"
-    let portable = explain_text(info, "player") == "portable"
-    let target = if portable { explain_text(info, "target") } else if page { name.clone() } else { "macos" }
-    let arch = if portable { explain_text(info, "arch") } else if page { "wasm32" } else { "arm64" }
+    let portable = kiln.base.text(info, "player") == "portable"
+    let target = if portable { kiln.base.text(info, "target") } else if page { name.clone() } else { "macos" }
+    let arch = if portable { kiln.base.text(info, "arch") } else if page { "wasm32" } else { "arm64" }
     let player = if portable { "portable" } else { "" }
     let key = export_key(target, arch, if target == "macos" && arch == "arm64" { player } else { "" })
-    let file = export_named(explain_text(project, "title"), target)
+    let file = export_named(kiln.base.text(project, "title"), target)
     let texts = [("format", EXPORT_FORMAT), ("target", target.clone()), ("arch", arch.clone()), ("file", file)]
-    for text in texts { if explain_text(info, text.0) != text.1 { return .None } }
+    for text in texts { if kiln.base.text(info, text.0) != text.1 { return .None } }
     for field_name in ["id", "renderer", "controls"] {
-        if !export_same(field(info, field_name), field(project, field_name)) { return .None }
+        if !export_same(kiln.base.field(info, field_name), kiln.base.field(project, field_name)) { return .None }
     }
-    let hash = explain_text(info, "sha256")
+    let hash = kiln.base.text(info, "sha256")
     let hex = true
     for i in 0..hash.len() { if !export_hex(hash.byte(i)) { hex = false } }
-    if name != key || portable && page || !portable && has(info, "player") || typed_whole(info, "version") != version ||
+    if name != key || portable && page || !portable && kiln.base.has(info, "player") || kiln.base.whole(info, "version") != version ||
         hash.len() != 64 || !hex { return .None }
     .Some(ExportTarget { name: target, arch, player, key })
 }
 
 /// Opens a package of any kind. `folder` gets what has to be unpacked.
 priv fn export_opened(job: ExportJob, target: ExportTarget, info: std.json.Value, artifact: str, folder: str) -> ExportOpened
-    needs { std.sys.Fs, std.sys.Process } fails { Invalid } {
+    needs { std.sys.Fs, std.sys.Process } fails { kiln.base.Invalid } {
     if target.arch == "wasm32" {
-        let parts = export_open(job.project, target.name, job.options.version, artifact, explain_text(info, "sha256"))?
+        let parts = export_open(job.project, target.name, job.options.version, artifact, kiln.base.text(info, "sha256"))?
         return ExportOpened { sizes: parts.sizes, module: parts.module, art: parts.art, exe: "" }
     }
     if target.player == "portable" {
-        return export_inside(job.project, target, artifact, explain_text(info, "sha256"), draw_truthy(field(info, "compiled")), false, false)?
+        return export_inside(job.project, target, artifact, kiln.base.text(info, "sha256"), kiln.base.truthy(kiln.base.field(info, "compiled")), false, false)?
     }
     build_make(folder)?
-    let app = export_app_open(job.root, job.project, job.options.version, artifact, explain_text(info, "sha256"), folder)?
+    let app = export_app_open(job.root, job.project, job.options.version, artifact, kiln.base.text(info, "sha256"), folder)?
     ExportOpened { sizes: app.sizes, module: [], art: app.art, exe: app.exe }
 }
 
 /// Compares what was measured with the receipt. Releases from before 29 December 2026 name no compressor, and later ones
 /// may name an earlier one. Theirs packs a page a few percent larger or smaller than ours, so there these sizes only have
 /// to be close.
-priv fn export_measured(name: str, target: ExportTarget, info: std.json.Value, sizes: std.json.Value) fails { Invalid } {
-    let older = target.arch == "wasm32" && !export_same(field(info, "compressor"), field(sizes, "compressor"))
-    for key in core_keys(sizes) {
-        let wanted = field(info, key)
-        if export_same(wanted, field(sizes, key)) || key == "opening" && !has(info, key) { continue }
+priv fn export_measured(name: str, target: ExportTarget, info: std.json.Value, sizes: std.json.Value) fails { kiln.base.Invalid } {
+    let older = target.arch == "wasm32" && !export_same(kiln.base.field(info, "compressor"), kiln.base.field(sizes, "compressor"))
+    for key in kiln.base.keys(sizes) {
+        let wanted = kiln.base.field(info, key)
+        if export_same(wanted, kiln.base.field(sizes, key)) || key == "opening" && !kiln.base.has(info, key) { continue }
         if older && key == "compressor" { continue }
-        if older && core_among(["compressedBytes", "shellBytes", "contentBytes"], key) {
-            let here = typed_whole(sizes, key)
-            let there = typed_whole(info, key)
+        if older && kiln.base.among(["compressedBytes", "shellBytes", "contentBytes"], key) {
+            let here = kiln.base.whole(sizes, key)
+            let there = kiln.base.whole(info, key)
             let most = std.num.max(here, there)
             if most - std.num.min(here, there) <= most / 10 { continue }
         }
-        fail Invalid { message: "$name $key differs from the receipt" }
+        fail kiln.base.Invalid { message: "$name $key differs from the receipt" }
     }
 }
 
 priv fn export_played(job: ExportJob, opened: ExportOpened, folder: str) -> Vec<str>
-    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.tasks.Tasks } fails { Invalid } {
+    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.tasks.Tasks } fails { kiln.base.Invalid } {
     if opened.exe == "" {
-        let lanes = std.num.max(1u64, build_number(std.os.env("REND_PROCESSORS") ?? "1"))
+        let lanes = std.num.max(1u64, kiln.base.loose_number(std.os.env("REND_PROCESSORS") ?? "1"))
         return module_play(job.project, opened.module, opened.art, job.options.runs, lanes)?
     }
     export_app_play(job.root, job.project, opened, job.options.runs, folder)?
 }
 
 /// Says where the first run that went another way did so.
-priv fn export_agrees(project: std.json.Value, known: ExportFirst, play: [str]) fails { Invalid } {
+priv fn export_agrees(project: std.json.Value, known: ExportFirst, play: [str]) fails { kiln.base.Invalid } {
     for i in 0..play.len() {
         if play[i] == known.play[i] { continue }
         let words = std.text.split_whitespace(play[i])
-        if words.len() != 4 { fail Invalid { message: "diverged from ${known.name}, which plays by other rules" } }
-        let policy = build_number(words[0])
-        let who = if policy < field(project, "policies").len() { typed_policy(project, policy) } else { "random input" }
-        fail Invalid { message: "diverged from ${known.name} by tick ${words[2]} of seed ${words[1]}, $who" }
+        if words.len() != 4 { fail kiln.base.Invalid { message: "diverged from ${known.name}, which plays by other rules" } }
+        let policy = kiln.base.loose_number(words[0])
+        let who = if policy < kiln.base.field(project, "policies").len() { typed_policy(project, policy) } else { "random input" }
+        fail kiln.base.Invalid { message: "diverged from ${known.name} by tick ${words[2]} of seed ${words[1]}, $who" }
     }
 }

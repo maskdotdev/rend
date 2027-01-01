@@ -3,7 +3,7 @@ namespace projects
 priv const KEPT_HOME: str = "/r/.rend/pixels/game/art"
 
 /// What builds left behind, finished or not.
-priv fn kept_left() -> str needs { std.sys.Fs } fails { Invalid } { std.text.join([entry.name.clone() for entry in path_list(KEPT_HOME)?], " ") }
+priv fn kept_left() -> str needs { std.sys.Fs } fails { kiln.base.Invalid } { std.text.join([entry.name.clone() for entry in path_list(KEPT_HOME)?], " ") }
 
 test "a build is kept under its name and made once" {
     provide { std.sys.Host } {
@@ -13,13 +13,13 @@ test "a build is kept under its name and made once" {
                 assert kept_folder(KEPT_HOME, "Moth", || "one", { dir => made += 1; build_write("$dir/art", "a")? })? == "$KEPT_HOME/one"
             }
             assert made == 1 && path_read("$KEPT_HOME/one/art")? == "a"
-            let failed = try { kept_folder(KEPT_HOME, "Moth", || "two", { dir => build_write("$dir/art", "a")?; fail Invalid { message: "No paint" } })? }
-                catch { Invalid { message } => message }
+            let failed = try { kept_folder(KEPT_HOME, "Moth", || "two", { dir => build_write("$dir/art", "a")?; fail kiln.base.Invalid { message: "No paint" } })? }
+                catch { kiln.base.Invalid { message } => message }
             assert failed == "No paint" && kept_left()? == "one"
             // An input changed while it was read.
             let asked = 0u32
             let changed = try { kept_folder(KEPT_HOME, "Moth", || { asked += 1; "three $asked" }, { dir => build_write("$dir/art", "a")? })? }
-                catch { Invalid { message } => message }
+                catch { kiln.base.Invalid { message } => message }
             assert changed == "Moth changed during the build. Run it again." && kept_left()? == "one"
         }
     }
@@ -45,7 +45,7 @@ test "a hash tells lists apart that read the same when joined" {
 }
 
 priv fn kernel_said(text: str, function: str) -> str {
-    try { kernel_export(text, function, "rend_$function")? } catch { Invalid { message } => message }
+    try { kernel_export(text, function, "rend_$function")? } catch { kiln.base.Invalid { message } => message }
 }
 
 test "a program exports the functions that a host calls and no private twin" {
@@ -72,9 +72,9 @@ test "every program can be put together from this repository" {
             assert (stream.files.lookup("src/upload.blood") ?? "").contains("@export(\"rend_detail_wait\")\npub fn detail_wait(")
             assert stream.target == match target { "scalar" => "portable", "windows-arm64" => target, _ => "native" }
         }
-        let said = try { let _ = kernel_stream(root, "toaster", false, false, false)?; "" } catch { Invalid { message } => message }
+        let said = try { let _ = kernel_stream(root, "toaster", false, false, false)?; "" } catch { kiln.base.Invalid { message } => message }
         assert said == "Cannot compile the picture decoder for 'toaster'"
-        let other = try { kernel_command(root, ["strips", "blocks,shiny"])? } catch { Invalid { message } => message }
+        let other = try { kernel_command(root, ["strips", "blocks,shiny"])? } catch { kiln.base.Invalid { message } => message }
         assert other == "Unknown variant 'shiny'"
     }
 }

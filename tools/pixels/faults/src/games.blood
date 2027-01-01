@@ -175,7 +175,7 @@ pub struct Fault { pub id: str, pub says: str, pub count: u64 = 1, pub stops: bo
 pub fn Game.again(g: Game, file: str) -> projects.Repeated
     needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock, std.sys.Stdio } fails { Wrong } {
     let bytes = try { std.sys.Fs.read("${g.root}/$file")? } catch { e => fail wrong(e, file) }
-    try { projects.moves_again(g.root, g.home, bytes)? } catch { projects.Invalid { message } => fail bad(message) }
+    try { projects.moves_again(g.root, g.home, bytes)? } catch { kiln.base.Invalid { message } => fail bad(message) }
 }
 
 /// Expects this check to be broken and no other. The commands of its findings must show it again.

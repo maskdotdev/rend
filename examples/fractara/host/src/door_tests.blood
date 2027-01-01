@@ -64,7 +64,7 @@ priv fn door_read(fd: std.os.Fd) -> str needs { std.sys.Net } {
 }
 
 priv fn door_collect(mut d: Door) -> Vec<DoorEvent>
-    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Fs, std.sys.Random } fails { projects.Invalid } {
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Fs, std.sys.Random } fails { kiln.base.Invalid } {
     let events: Vec<DoorEvent> = []
     for _ in 0..8 { for event in d.poll(1000)? { events.push(event.clone()) } }
     events
@@ -104,7 +104,7 @@ test "door: the page receives a key and load, sends a receipt and loses the key 
 }
 
 priv fn door_ending(move d: Door, b: std.os.Fd)
-    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Fs, std.sys.Random } fails { projects.Invalid, std.sys.IoError } {
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Fs, std.sys.Random } fails { kiln.base.Invalid, std.sys.IoError } {
     defer door_shut(move d)
     let ask = "POST /api HTTP/1.1\r\nHost: ${d.url[7..]}\r\nAuthorization: Bearer control\r\nContent-Type: application/json\r\nContent-Length: 13\r\n\r\n{\"op\":\"stop\"}"
     std.sys.Net.send(b, std.bytes.of_str(ask))?
@@ -114,7 +114,7 @@ priv fn door_ending(move d: Door, b: std.os.Fd)
     d.reply(heard[0].id, obj([("ok", .Bool { value: true })]))
 }
 
-priv fn door_control() -> (Door, std.os.Fd) needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { projects.Invalid, std.sys.IoError } {
+priv fn door_control() -> (Door, std.os.Fd) needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { kiln.base.Invalid, std.sys.IoError } {
     let d = door_open("/r", "/objects", "control", 0, false)?
     errdefer door_shut(move d)
     let b = door_wire(d)?

@@ -2,31 +2,31 @@ namespace projects
 
 // OpenType sfnt, Unicode cmap 4/12, horizontal metrics and TrueType glyf.
 // Read only the characters used by the atlas. Never execute hint programs.
-priv fn tt_bad() -> Invalid { packet_invalid("Invalid or unsupported TrueType outline font") }
-pub fn tt_u16(src: [u8], pos: u64) -> u64 fails { Invalid } {
+priv fn tt_bad() -> kiln.base.Invalid { kiln.base.invalid("Invalid or unsupported TrueType outline font") }
+pub fn tt_u16(src: [u8], pos: u64) -> u64 fails { kiln.base.Invalid } {
     if pos+2 > src.len() { fail tt_bad() }
     std.bytes.load_u16_be(src,pos).to_u64()
 }
-pub fn tt_u32(src: [u8], pos: u64) -> u64 fails { Invalid } {
+pub fn tt_u32(src: [u8], pos: u64) -> u64 fails { kiln.base.Invalid } {
     if pos+4 > src.len() { fail tt_bad() }
     std.bytes.load_u32_be(src,pos).to_u64()
 }
 priv fn tt_signed(x: u64) -> i64 { (x^32768).to_i64()-32768 }
-priv fn tt_table(src: [u8], tag: str) -> [u8] fails { Invalid } {
+priv fn tt_table(src: [u8], tag: str) -> [u8] fails { kiln.base.Invalid } {
     let count = tt_u16(src,4)?
     if count > 4096 || 12+16*count > src.len() { fail tt_bad() }
     for i in 0..count {
         let at = 12+i*16
-        if packet_has(src,at,tag) {
+        if kiln.base.has_text(src,at,tag) {
             let offset = tt_u32(src,at+8)?
             let size = tt_u32(src,at+12)?
             if offset+size > src.len() { fail tt_bad() }
             return src[offset..offset+size]
         }
     }
-    fail packet_invalid("TrueType font needs a $tag table")
+    fail kiln.base.invalid("TrueType font needs a $tag table")
 }
-pub fn tt_cmap(data: [u8]) -> [u8] fails { Invalid } {
+pub fn tt_cmap(data: [u8]) -> [u8] fails { kiln.base.Invalid } {
     let count = tt_u16(data,2)?
     let start = 0u64
     for i in 0..count {
@@ -43,7 +43,7 @@ pub fn tt_cmap(data: [u8]) -> [u8] fails { Invalid } {
     if start+size > data.len() { fail tt_bad() }
     data[start..start+size]
 }
-pub fn tt_id(map: [u8], code: u64) -> u64 fails { Invalid } {
+pub fn tt_id(map: [u8], code: u64) -> u64 fails { kiln.base.Invalid } {
     if tt_u16(map,0)? == 12 {
         let count = tt_u32(map,12)?
         if count > map.len()/12 { fail tt_bad() }
@@ -74,10 +74,10 @@ pub fn tt_id(map: [u8], code: u64) -> u64 fails { Invalid } {
 
 priv struct TTPoint { x: f64, y: f64, on: bool }
 priv struct TTShape { points: Vec<TTPoint>, ends: Vec<u64>, parts: u64 = 0 }
-priv fn tt_offset(loc: [u8], wide: bool, id: u64) -> u64 fails { Invalid } {
+priv fn tt_offset(loc: [u8], wide: bool, id: u64) -> u64 fails { kiln.base.Invalid } {
     if wide { tt_u32(loc,4*id)? } else { 2*tt_u16(loc,2*id)? }
 }
-priv fn tt_glyph(loc: [u8], glyf: [u8], wide: bool, id: u64, depth: u64, mut shape: TTShape) fails { Invalid } {
+priv fn tt_glyph(loc: [u8], glyf: [u8], wide: bool, id: u64, depth: u64, mut shape: TTShape) fails { kiln.base.Invalid } {
     if depth > 12 || shape.parts >= 128 { fail tt_bad() }
     shape.parts += 1
     let start = tt_offset(loc,wide,id)?
@@ -199,7 +199,7 @@ priv fn tt_row(y: f64, limit: u64) -> u64 {
     let row = std.f64.ceil(y*8.0-0.5)
     if row < 0.0 { 0 } else if row > limit.to_f64() { limit } else { row.to_u64() }
 }
-priv fn tt_edge(mut grid: TTRows, a: TTPoint, b: TTPoint) fails { Invalid } {
+priv fn tt_edge(mut grid: TTRows, a: TTPoint, b: TTPoint) fails { kiln.base.Invalid } {
     let start = tt_row(a.y,grid.rows.len())
     let end = tt_row(b.y,grid.rows.len())
     if start == end { return }
@@ -217,7 +217,7 @@ priv fn tt_edge(mut grid: TTRows, a: TTPoint, b: TTPoint) fails { Invalid } {
 priv fn tt_end(p: TTPoint, q: TTPoint) -> TTPoint {
     if p.on { p } else { TTPoint { x:(p.x+q.x)*0.5, y:(p.y+q.y)*0.5, on:true } }
 }
-priv fn tt_outline(mut grid: TTRows, shape: TTShape) fails { Invalid } {
+priv fn tt_outline(mut grid: TTRows, shape: TTShape) fails { kiln.base.Invalid } {
     let base = 0u64
     for end in shape.ends.view_of() {
         for i in base..end {
@@ -244,7 +244,7 @@ priv fn tt_outline(mut grid: TTRows, shape: TTShape) fails { Invalid } {
         base = end
     }
 }
-priv fn tt_mask(shape: TTShape, w: u64, h: u64, mut data: std.bytes.Bytes) fails { Invalid } {
+priv fn tt_mask(shape: TTShape, w: u64, h: u64, mut data: std.bytes.Bytes) fails { kiln.base.Invalid } {
     let grid = TTRows { rows: [] }
     for _ in 0..h*8 { grid.rows.push([]) }
     tt_outline(mut grid,shape)?
@@ -279,7 +279,7 @@ priv fn tt_mask(shape: TTShape, w: u64, h: u64, mut data: std.bytes.Bytes) fails
     }
     if (w*h)%2 != 0 { data.push_byte(byte) }
 }
-priv fn tt_font(src: [u8], size: u64, mut data: std.bytes.Bytes) fails { Invalid } {
+priv fn tt_font(src: [u8], size: u64, mut data: std.bytes.Bytes) fails { kiln.base.Invalid } {
     if tt_u32(src,0)? != 65536 { fail tt_bad() }
     let head = tt_table(src,"head")?
     let units = tt_u16(head,18)?

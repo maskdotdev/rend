@@ -15,11 +15,11 @@ priv struct DeviceKind { agent: str, physical: bool }
 
 priv fn device_here() -> DeviceKind needs { std.sys.Fs, std.sys.Env, std.sys.Process } {
     let here = computer_here()
-    DeviceKind { agent: "${explain_text(here, "model")}, ${explain_text(here, "os")}", physical: typed_flag(here, "physical") }
+    DeviceKind { agent: "${kiln.base.text(here, "model")}, ${kiln.base.text(here, "os")}", physical: kiln.base.flag(here, "physical") }
 }
 
 /// What adb is connected to. An emulator is an Android device and no phone.
-priv fn device_android_kind() -> DeviceKind needs { std.sys.Process } fails { Invalid } {
+priv fn device_android_kind() -> DeviceKind needs { std.sys.Process } fails { kiln.base.Invalid } {
     let told: Vec<str> = []
     for name in ["ro.product.manufacturer", "ro.product.model", "ro.build.version.release", "ro.boot.qemu", "ro.kernel.qemu"] {
         told.push(device_do("adb", ["shell", "getprop", name.clone()], "/")?.trim().clone())
@@ -33,10 +33,10 @@ priv fn device_wsl() -> bool needs { std.sys.Fs, std.sys.Env } {
 }
 
 /// A new folder that Windows programs can read, as this side sees it.
-priv fn device_windows_folder(name: str) -> str needs { std.sys.Fs, std.sys.Process, std.sys.Clock } fails { Invalid } {
+priv fn device_windows_folder(name: str) -> str needs { std.sys.Fs, std.sys.Process, std.sys.Clock } fails { kiln.base.Invalid } {
     // cmd.exe needs a working directory that Windows has too.
     let told = device_do("/mnt/c/Windows/System32/cmd.exe", ["/c", "echo %TEMP%"], "/mnt/c")?.trim().clone()
-    if told.len() < 3 || told[1..3] != ":\\" { fail Invalid { message: "Windows named no folder for temporary files" } }
+    if told.len() < 3 || told[1..3] != ":\\" { fail kiln.base.Invalid { message: "Windows named no folder for temporary files" } }
     let folder = "${device_do("wslpath", ["-u", told], "/")?.trim()}/$name${std.sys.Process.pid()}-${std.sys.Clock.now()}"
     build_make(folder)?
     folder
@@ -44,7 +44,7 @@ priv fn device_windows_folder(name: str) -> str needs { std.sys.Fs, std.sys.Proc
 
 /// What a tool says, or why it cannot be used here.
 priv fn device_ask_tool(program: str, args: Vec<str>, missing: str) -> str needs { std.sys.Process } fails { DeviceSkip } {
-    try { device_do(program, args, "/")? } catch { Invalid { .. } => fail DeviceSkip { message: missing.clone() } }
+    try { device_do(program, args, "/")? } catch { kiln.base.Invalid { .. } => fail DeviceSkip { message: missing.clone() } }
 }
 
 /// The one running device that may be used, or the one that `variable` names.
@@ -57,12 +57,12 @@ priv fn device_choose(found: [str], variable: str, kind: str) -> str needs { std
 
 priv fn device_simulator() -> str needs { std.sys.Env, std.sys.Process } fails { DeviceSkip } {
     let text = device_ask_tool("xcrun", ["simctl", "list", "devices", "booted", "-j"], "Xcode cannot list simulators.")?
-    let all = field(std.json.Value.parse(text) ?? .Null, "devices")
+    let all = kiln.base.field(std.json.Value.parse(text) ?? .Null, "devices")
     let found: Vec<str> = []
-    for system in core_keys(all) {
+    for system in kiln.base.keys(all) {
         if !system.contains(".iOS-") { continue }
-        let phones = field(all, system)
-        for i in 0..phones.len() { found.push(explain_text(phones.at(i) ?? .Null, "udid")) }
+        let phones = kiln.base.field(all, system)
+        for i in 0..phones.len() { found.push(kiln.base.text(phones.at(i) ?? .Null, "udid")) }
     }
     device_choose(found, "REND_IOS_UDID", "iOS simulator")?
 }
@@ -78,15 +78,15 @@ priv fn device_iphones() -> Map<str, DeviceKind> needs { std.sys.Fs, std.sys.Env
 }
 
 priv fn device_iphones_in(told: std.json.Value) -> Map<str, DeviceKind> {
-    let all = field(field(told, "result"), "devices")
+    let all = kiln.base.field(kiln.base.field(told, "result"), "devices")
     let found = Map.new<str, DeviceKind>()
     for i in 0..all.len() {
         let one = all.at(i) ?? .Null
-        let (made, link) = (field(one, "hardwareProperties"), field(one, "connectionProperties"))
-        if explain_text(made, "reality") == "physical" && explain_text(made, "platform") == "iOS" && explain_text(link, "pairingState") == "paired" && explain_text(link, "tunnelState") != "unavailable" {
-            let (kind, system) = (explain_text(made, "productType"), explain_text(field(one, "deviceProperties"), "osVersionNumber"))
-            let name = explain_text(made, "marketingName")
-            found.insert(explain_text(made, "udid"), DeviceKind { agent: "${if name == "" { kind } else { name }} ($kind), iOS ${if system == "" { "unknown" } else { system }}", physical: true })
+        let (made, link) = (kiln.base.field(one, "hardwareProperties"), kiln.base.field(one, "connectionProperties"))
+        if kiln.base.text(made, "reality") == "physical" && kiln.base.text(made, "platform") == "iOS" && kiln.base.text(link, "pairingState") == "paired" && kiln.base.text(link, "tunnelState") != "unavailable" {
+            let (kind, system) = (kiln.base.text(made, "productType"), kiln.base.text(kiln.base.field(one, "deviceProperties"), "osVersionNumber"))
+            let name = kiln.base.text(made, "marketingName")
+            found.insert(kiln.base.text(made, "udid"), DeviceKind { agent: "${if name == "" { kind } else { name }} ($kind), iOS ${if system == "" { "unknown" } else { system }}", physical: true })
         }
     }
     found
@@ -100,7 +100,7 @@ priv fn device_need_phone() needs { std.sys.Process } fails { DeviceSkip } {
 
 /// Builds the course for a device and brings it there.
 priv fn device_open(job: DeviceJob, device: str) -> DeviceProgram
-    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { Invalid, DeviceSkip } {
+    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { kiln.base.Invalid, DeviceSkip } {
     let root = job.root.clone()
     match device {
         "native" => {
@@ -148,7 +148,7 @@ priv fn device_open(job: DeviceJob, device: str) -> DeviceProgram
                 fail DeviceSkip { message: "it was built, but not signed. Name your signing identity in REND_IOS_IDENTITY and a provisioning profile for org.rend.course.* in REND_IOS_PROFILE, or sign $unsigned yourself" }
             }
             let phone = device_choose([udid.clone() for udid in phones.keys()], "REND_IOS_UDID", "iPhone")?
-            let on = phones.lookup(phone) ?? fail Invalid { message: "the iPhone went away" }
+            let on = phones.lookup(phone) ?? fail kiln.base.Invalid { message: "the iPhone went away" }
             let app = device_iphone(job, false, .Some(DeviceSigning { identity, profile }))?
             let id = device_apple_id(job.name)
             let _ = device_do("xcrun", ["devicectl", "device", "install", "app", "--device", phone.clone(), app], "/")?
@@ -165,7 +165,7 @@ priv fn device_shut(program: DeviceProgram) needs { std.sys.Fs, std.sys.Process 
 
 /// What a program says, without the lines that whatever starts an app may add. With a tick it is the world after that tick, one
 /// word on each line, and otherwise one line of JSON.
-priv fn device_ask(program: DeviceProgram, tick: Option<u32>) -> str needs { std.sys.Process } fails { Invalid } {
+priv fn device_ask(program: DeviceProgram, tick: Option<u32>) -> str needs { std.sys.Process } fails { kiln.base.Invalid } {
     let command = std.sys.command(program.command)
     for arg in program.args { std.sys.arg(mut command, arg) }
     if tick is .Some(n) { std.sys.arg(mut command, "$n") }
@@ -173,8 +173,8 @@ priv fn device_ask(program: DeviceProgram, tick: Option<u32>) -> str needs { std
     std.sys.timeout(mut command, program.limit * SERVE_SECOND)
     let done = try { std.sys.Process.run_status(command)? } catch {
         std.sys.IoError { kind, .. } => {
-            if kind == .TimedOut { fail Invalid { message: "no answer within ${program.limit} s" } }
-            fail path_failure(kind, "spawn", program.command)
+            if kind == .TimedOut { fail kiln.base.Invalid { message: "no answer within ${program.limit} s" } }
+            fail kiln.base.path_failure(kind, "spawn", program.command)
         }
     }
     let own: Vec<str> = []
@@ -183,23 +183,23 @@ priv fn device_ask(program: DeviceProgram, tick: Option<u32>) -> str needs { std
         if text.starts_with("{") || (tick.is_some() && course_unhex(text).is_some()) { own.push(text.clone()) }
     }
     if !own.is_empty() && own[0].starts_with("{") { return own[0].clone() }
-    if done.status != (.Code { code: 0 }) { fail Invalid { message: if done.stderr.trim() == "" { "the program failed" } else { done.stderr.trim().clone() } } }
-    if own.is_empty() { fail Invalid { message: "the program ended without a word" } }
+    if done.status != (.Code { code: 0 }) { fail kiln.base.Invalid { message: if done.stderr.trim() == "" { "the program failed" } else { done.stderr.trim().clone() } } }
+    if own.is_empty() { fail kiln.base.Invalid { message: "the program ended without a word" } }
     std.text.join(own, "\n")
 }
 
-priv fn device_world(program: DeviceProgram, tick: u32, words: u64) -> Vec<u32> needs { std.sys.Process } fails { Invalid } {
+priv fn device_world(program: DeviceProgram, tick: u32, words: u64) -> Vec<u32> needs { std.sys.Process } fails { kiln.base.Invalid } {
     let text = device_ask(program, .Some(tick))?
     if text.starts_with("{") { let _ = course_said(text)? }
     let world: Vec<u32> = [course_unhex(line) ?? 0 for line in text.split("\n")]
-    if world.len() != words { fail Invalid { message: "the device sent a world of another size" } }
+    if world.len() != words { fail kiln.base.Invalid { message: "the device sent a world of another size" } }
     world
 }
 
 /// A tick after which the world of a program is not the one here, and what differs there. Usually it is the first one. A world
 /// that parts, meets again and parts once more may give the later one.
 priv fn device_locate(job: DeviceJob, program: DeviceProgram, parting: CourseParting) -> Option<DeviceFirst>
-    needs { std.sys.Fs, std.sys.Process } fails { Invalid } {
+    needs { std.sys.Fs, std.sys.Process } fails { kiln.base.Invalid } {
     let here = course_worlds(job.project, job.module, job.plan, job.art, parting.after, parting.before)?
     let words = job.plan.words.to_u64()
     let (low, high) = (parting.after + 1, parting.before)
@@ -211,13 +211,13 @@ priv fn device_locate(job: DeviceJob, program: DeviceProgram, parting: CoursePar
 }
 
 /// The first field or word that is not the same in two worlds.
-priv fn device_difference(job: DeviceJob, tick: u32, here: [u32], there: [u32]) -> Option<DeviceFirst> needs { std.sys.Fs } fails { Invalid } {
+priv fn device_difference(job: DeviceJob, tick: u32, here: [u32], there: [u32]) -> Option<DeviceFirst> needs { std.sys.Fs } fails { kiln.base.Invalid } {
     let word = 0u64
     while word < here.len() && here[word] == there[word] { word += 1 }
     if word == here.len() { return .None }
-    if typed_flag(job.project, "typed") {
+    if kiln.base.flag(job.project, "typed") {
         let types = typed_layouts(path_read("${job.folder}/game.h")?)
-        for lens in read_lenses(types, "${job.name}_World", 0, field(job.project, "facts"))?.fields {
+        for lens in read_lenses(types, "${job.name}_World", 0, kiln.base.field(job.project, "facts"))?.fields {
             if !lens.same(here, there) { return .Some(DeviceFirst { tick, field: lens.path.clone(), word: .None, here: lens.value(here), there: lens.value(there) }) }
         }
     }
@@ -243,13 +243,13 @@ priv fn device_work(desk: DeviceDesk, device: str, news: std.sync.Channel<Device
             let found = course_said(device_ask(program, .None)?)?
             let judged = devices_entry(job, desk.draw, device, found, .None)
             if judged.differs is .Some(parting) {
-                if core_among(parting.parts, "world") { judged = devices_entry(job, desk.draw, device, found, device_locate(job, program, parting)?) }
+                if kiln.base.among(parting.parts, "world") { judged = devices_entry(job, desk.draw, device, found, device_locate(job, program, parting)?) }
             }
             judged.agent = entry.agent.clone()
             judged.physical = entry.physical
             entry = judged
         } catch {
-            Invalid { message } => entry.error = device_reason(message),
+            kiln.base.Invalid { message } => entry.error = device_reason(message),
             DeviceSkip { message } => entry.skipped = message.clone(),
         }
         let _ = news.send(.Entry { entry })

@@ -87,7 +87,7 @@ test "lagoon: the tile is what this file makes" {
 priv const LAGOON_SIDE: u64 = 128 // texels of a piece
 
 /// Everything the painter makes, as the atlas of a game without painted pieces: the color of a piece and then its distance.
-priv fn lagoon_atlas(root: str, project: std.json.Value) -> Texture needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { Invalid } {
+priv fn lagoon_atlas(root: str, project: std.json.Value) -> Texture needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { kiln.base.Invalid } {
     let bytes = player_bytes(kernel_built(root, kernel_pieces(root, project)?)?)?
     let m = wasm_read(bytes)?
     let tile = player_bytes("$root/$LAGOON_TILE")?
@@ -136,26 +136,26 @@ priv fn lagoon_flat(list: [u8]) -> Vec<u8> {
 priv struct Lagoon { game: Pond, flat: Pond, url: str }
 
 /// As if its export.json asked for all of this and the boat had a lamp.
-priv fn lagoon_night(root: str, project: std.json.Value) -> std.json.Value needs { std.sys.Fs } fails { Invalid } {
+priv fn lagoon_night(root: str, project: std.json.Value) -> std.json.Value needs { std.sys.Fs } fails { kiln.base.Invalid } {
     let home = "tests/games/lagoon"
     let asked = path_read("$root/$home/export.json")?
     let wanted = std.json.Value.parse(asked.replace("\"reach\": 48", "\"reach\": 48, \"look\": \"night.frag\"").replace("\"atlas\":", "\"values\": true, \"atlas\":")) ?? .Null
     let given = presentations(wanted, "g.json", Location { root: root.clone(), home: home.clone() }, "quads")?.selected.clone()
     let out = project.clone()
-    for key in core_keys(given) { out = pond_with(out, key, field(given, key)) }
+    for key in kiln.base.keys(given) { out = pond_with(out, key, kiln.base.field(given, key)) }
     let pictures = std.json.Value.parse(r#"["@tests/games/quilt/grain.png","@tests/games/quilt/weave.png"]"#) ?? .Null
-    out = pond_with(out, "presentation", pond_with(field(out, "presentation"), "repeats", pictures))
+    out = pond_with(out, "presentation", pond_with(kiln.base.field(out, "presentation"), "repeats", pictures))
     let file = "$home/src/lagoon.blood"
     let text = path_read("$root/$file")?
     let mark = "        // The boat, from above.\n"
-    if text.split(mark).len() != 2 { fail Invalid { message: "$file has no '$mark' any more" } }
+    if text.split(mark).len() != 2 { fail kiln.base.Invalid { message: "$file has no '$mark' any more" } }
     let edits = std.json.object()
-    edits.push(file, string_value(text.replace(mark, "        c.value(0, 240 | 185 << 16)\n        c.value(1, 110 - w.tick % 32 | 40 << 16)\n        c.value(5, 0xffb84860)\n$mark")))
+    edits.push(file, kiln.base.string_value(text.replace(mark, "        c.value(0, 240 | 185 << 16)\n        c.value(1, 110 - w.tick % 32 | 40 << 16)\n        c.value(5, 0xffb84860)\n$mark")))
     pond_with(out, "edits", edits.finish())
 }
 
 /// With `night` the game has a look of its own, pictures that repeat and numbers for each picture.
-priv fn lagoon_build(root: str, dir: str, night: bool = false) -> Lagoon needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { Invalid } {
+priv fn lagoon_build(root: str, dir: str, night: bool = false) -> Lagoon needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { kiln.base.Invalid } {
     let project = resolve_game(root, Found { name: "lagoon", home: "tests/games/lagoon" }, .None, false, true)?.project.clone()
     if night { project = lagoon_night(root, project)? }
     let url = "file://${html_build(root, project, std.json.object().finish())?}?seed=3&test"
@@ -165,24 +165,24 @@ priv fn lagoon_build(root: str, dir: str, night: bool = false) -> Lagoon needs {
     packet_publish("$dir/atlas.png", png_file(lagoon_atlas(root, project)?)?)?
     // The cove has the same stage and the same reach.
     let flat = cove_build(root)?
-    if night { flat = Pond { project: without_keys(project, ["pieces"]), ..move flat } }
-    let shown = pond_with(field(flat.project, "presentation"), "atlas", string_value("@${path_relative(root, "$dir/atlas.png")}"))
+    if night { flat = Pond { project: kiln.base.without(project, ["pieces"]), ..move flat } }
+    let shown = pond_with(kiln.base.field(flat.project, "presentation"), "atlas", kiln.base.string_value("@${kiln.base.path_relative(root, "$dir/atlas.png")}"))
     Lagoon { game: move game, flat: Pond { project: pond_with(flat.project, "presentation", shown), ..move flat }, url }
 }
 
 /// What a page with this world has to show, painted without a page, a card or a painted piece. `seen` is its list. It may stand
 /// between two ticks, so the water is painted at its step.
-priv fn lagoon_wanted(l: Lagoon, world: [u8], tier: u64, seen: [u8]) -> Vec<u8> needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { Invalid } {
+priv fn lagoon_wanted(l: Lagoon, world: [u8], tier: u64, seen: [u8]) -> Vec<u8> needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { kiln.base.Invalid } {
     let reel = l.game.reel([])?
     for at in [reel.seat.room.world.at, reel.seat.room.before.at] { reel.seat.machine.memory.copy_from_slice(at, world, 0, world.len()) }
     let list = picture_drawn(l.game.module, mut reel.seat, reel.view, 256 | tier << 16)?
-    if pond_kinds(seen) != pond_kinds(list) { fail Invalid { message: "The page is at another moment" } }
+    if pond_kinds(seen) != pond_kinds(list) { fail kiln.base.Invalid { message: "The page is at another moment" } }
     for i in 0..module_word(list, 0, 32) {
         let at = POND_WHOLE + 8 * i
-        for word in 0..3u64 { if module_word(seen, 0, at + word) != module_word(list, 0, at + word) { fail Invalid { message: "The page shows another place" } } }
+        for word in 0..3u64 { if module_word(seen, 0, at + word) != module_word(list, 0, at + word) { fail kiln.base.Invalid { message: "The page shows another place" } } }
         if module_word(list, 0, at + 7) & 255 < 128 { continue }
         let (own, page) = (module_word(list, 0, at + 5), module_word(seen, 0, at + 5))
-        if own >> 11 != page >> 11 || (own % 2048 + 2049 - page % 2048) % 2048 > 2 { fail Invalid { message: "The water of the page is at step ${page % 2048} and not ${own % 2048}" } }
+        if own >> 11 != page >> 11 || (own % 2048 + 2049 - page % 2048) % 2048 > 2 { fail kiln.base.Invalid { message: "The water of the page is at step ${page % 2048} and not ${own % 2048}" } }
         std.bytes.store_u32_le_slice(mut list, 4 * (at + 5), page.to_u32())
     }
     l.flat.paint([lagoon_flat(list)], pond_view([480, 320]))?[0].clone()
@@ -190,7 +190,7 @@ priv fn lagoon_wanted(l: Lagoon, world: [u8], tier: u64, seen: [u8]) -> Vec<u8> 
 
 // A recording uses the painter that the browser comparison replaces with a single atlas.
 // Keep one painter across both places and all detail choices as replay does for a sheet.
-priv fn lagoon_replayed(l: Lagoon) needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { Invalid } {
+priv fn lagoon_replayed(l: Lagoon) needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { kiln.base.Invalid } {
     let reel = l.game.reel([])?
     let pieces: Vec<Vec<u8>> = []
     let flat: Vec<Vec<u8>> = []
@@ -222,12 +222,12 @@ test "lagoon: replay samples painted pieces beside repeating pictures exactly li
 }
 
 /// Until the painters have finished what shows and what shows soon, without letting time pass for the game.
-priv fn lagoon_rest(mut c: Chrome, tab: str) needs { std.sys.Process, std.sys.Clock } fails { Invalid } {
+priv fn lagoon_rest(mut c: Chrome, tab: str) needs { std.sys.Process, std.sys.Clock } fails { kiln.base.Invalid } {
     c.until(tab, "advance(1, 0); (p => String(p.unfinished === 0 && p.painting === 0 && p.empty === 0 && p.used >= 4))(rendPieces())", "true")?
     let _ = c.ask(tab, "advance(2, 0)")?
 }
 
-priv fn lagoon_play(root: str, dir: str, mut c: Chrome, night: bool) needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { Invalid } {
+priv fn lagoon_play(root: str, dir: str, mut c: Chrome, night: bool) needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { kiln.base.Invalid } {
     let l = lagoon_build(root, dir, night)?
     let tab = chrome_visit(mut c, l.url, [480, 320], true)?
     for (round, code, ticks) in [(1u64, "ArrowRight", 40u64), (2, "", 90), (3, "ArrowRight", 151)] {
@@ -249,8 +249,8 @@ priv fn lagoon_play(root: str, dir: str, mut c: Chrome, night: bool) needs { std
     std.sys.Stdio.eprintln("pieces: ${c.say(tab, "JSON.stringify(rendPieces())")?}")
 }
 
-priv fn lagoon_shown(night: bool, kind: str = "chromium") -> (str, str) needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { Invalid } {
-    let root = std.sys.Fs.resolve(".") catch { _ => fail Invalid { message: "There is no folder" } }
+priv fn lagoon_shown(night: bool, kind: str = "chromium") -> (str, str) needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { kiln.base.Invalid } {
+    let root = std.sys.Fs.resolve(".") catch { _ => fail kiln.base.Invalid { message: "There is no folder" } }
     let dir = "$root/.rend/qa/lagoon-$night-$kind-${std.sys.Process.pid()}"
     build_make(dir)?
     let c = chrome_open(kind)?

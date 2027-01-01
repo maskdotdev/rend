@@ -17,7 +17,7 @@ float wave(float x) { return fract(sin(x) * 2.0) + fract(sin(x)) + sin(fract(x))
     }
 }
 
-priv fn check_shader_noise(dir: str) -> u64 needs { std.sys.Fs } fails { Invalid } {
+priv fn check_shader_noise(dir: str) -> u64 needs { std.sys.Fs } fails { kiln.base.Invalid } {
     let checked = 0u64
     for entry in path_list(dir)? {
         let path = "$dir/${entry.name}"

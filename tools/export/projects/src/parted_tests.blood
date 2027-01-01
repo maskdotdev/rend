@@ -72,9 +72,9 @@ test "parted: equal numbers with other bits are not called the same" {
     against_see(mut s, parted_game(), 0, [1, 0], [1, 0], [0, 0], [0, 0])
     against_see(mut s, parted_game(), 1, [1, 0], [1, 0x80000000], [], [])
     let report = against_text(s, .None)
-    assert field(report, "worlds").is_null()
-    assert field(report, "bits").encode() == r#"{"tick":1,"word":1,"field":"f","words":[0,2147483648]}"#
-    assert parted_bits(field(report, "bits"), 0, "here", "in the other")
+    assert kiln.base.field(report, "worlds").is_null()
+    assert kiln.base.field(report, "bits").encode() == r#"{"tick":1,"word":1,"field":"f","words":[0,2147483648]}"#
+    assert parted_bits(kiln.base.field(report, "bits"), 0, "here", "in the other")
         == "No field reads differently, but the worlds first differ in bits at moment 1: word 1, f, is 0 here and 2147483648 in the other"
 }
 

@@ -7,24 +7,24 @@ priv const PIECES_STILL: str = "(p => p.unfinished === 0 && p.painting === 0 && 
 struct PieceGame { project: std.json.Value, bytes: Vec<u8>, module: WasmModule, url: str }
 
 /// The museum, with some lines of its files changed, or the mosaic with the tiles of a server.
-priv fn pieces_game(root: str, changes: [(str, str, str)] = [], server: str = "", blocks: bool = false, library: str = "", side: u64 = 0) -> PieceGame needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { Invalid } {
+priv fn pieces_game(root: str, changes: [(str, str, str)] = [], server: str = "", blocks: bool = false, library: str = "", side: u64 = 0) -> PieceGame needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { kiln.base.Invalid } {
     let name = if server == "" { "museum" } else { "mosaic" }
     let project = resolve_game(root, Found { name: name.clone(), home: "tests/games/$name" }, .None, false, true)?.project.clone()
-    if server != "" { project = pond_with(project, "pieces", std.json.Value.parse(field(project, "pieces").encode().replace("stones/", "$server/stones/")) ?? .Null) }
-    if blocks { project = pond_with(project, "pieces", pond_with(field(project, "pieces"), "blocks", .Bool { value: true })) }
-    if side != 0 { project = pond_with(project, "pieces", pond_with(field(project, "pieces"), "side", std.json.Value.from_u64(side))) }
+    if server != "" { project = pond_with(project, "pieces", std.json.Value.parse(kiln.base.field(project, "pieces").encode().replace("stones/", "$server/stones/")) ?? .Null) }
+    if blocks { project = pond_with(project, "pieces", pond_with(kiln.base.field(project, "pieces"), "blocks", .Bool { value: true })) }
+    if side != 0 { project = pond_with(project, "pieces", pond_with(kiln.base.field(project, "pieces"), "side", std.json.Value.from_u64(side))) }
     // The reference needs the same fourteen finished drawers as the compressed page. Each 512-square RGBA place with drafts costs 1.25 MiB.
-    if side == 512 && !blocks { project = pond_with(project, "pieces", pond_with(field(project, "pieces"), "memoryMiB", std.json.Value.from_u64(20))) }
+    if side == 512 && !blocks { project = pond_with(project, "pieces", pond_with(kiln.base.field(project, "pieces"), "memoryMiB", std.json.Value.from_u64(20))) }
     if library != "" { project = pond_with(project, "library", std.json.Value.parse(library) ?? .Null) }
     let texts = Map.new<str, str>()
     for (file, from, to) in changes {
         let path = "tests/games/$name/$file"
         let text = texts.lookup(path) ?? path_read("$root/$path")?
-        if !text.contains(from) { fail Invalid { message: "$path has no '$from' any more" } }
+        if !text.contains(from) { fail kiln.base.Invalid { message: "$path has no '$from' any more" } }
         texts.insert(path, text.replace(from, to))
     }
     let edits = std.json.object()
-    for path in texts.keys() { edits.push(path, string_value(texts.lookup(path) ?? "")) }
+    for path in texts.keys() { edits.push(path, kiln.base.string_value(texts.lookup(path) ?? "")) }
     if changes.len() != 0 { project = pond_with(project, "edits", edits.finish()) }
     let url = "file://${html_build(root, project, std.json.object().finish())?}?seed=5&test"
     let dir = player_checked(root, project, "web", "press")?
@@ -33,44 +33,44 @@ priv fn pieces_game(root: str, changes: [(str, str, str)] = [], server: str = ""
 }
 
 /// The hash of the world after these keys, played without a page and without a painter.
-fn PieceGame.world(g: PieceGame, keys: [(u32, u64)]) -> u32 fails { Invalid } {
+fn PieceGame.world(g: PieceGame, keys: [(u32, u64)]) -> u32 fails { kiln.base.Invalid } {
     let tape = pond_tape(PIECES_WIDE)
     tape.seed = 5
     tape.data = []
     tape.until = 0
     let reel = picture_reel(g.module, g.bytes, g.project, [], tape, true)?
-    for (held, ticks) in keys { for _ in 0..ticks { runs_step(g.module, mut reel.seat, Press { keys: held, x: 0, y: 0, start: 0, end: 0 }, [])? } }
+    for (held, ticks) in keys { for _ in 0..ticks { runs_step(g.module, mut reel.seat, kiln.base.Press { keys: held, x: 0, y: 0, start: 0, end: 0 }, [])? } }
     runs_hash(reel.seat)
 }
 
-priv fn pieces_world(mut c: Chrome, tab: str) -> u32 needs { std.sys.Process } fails { Invalid } {
+priv fn pieces_world(mut c: Chrome, tab: str) -> u32 needs { std.sys.Process } fails { kiln.base.Invalid } {
     let words = chrome_words(mut c, tab, "rendTest.snapshot()")?
     module_fold_words(2166136261, words, 0, words.len() / 4)
 }
 
 /// Let the painters work without moving the game. An idle desk can start the next
 /// batch on the very next frame. Include the two frames that present the result.
-priv fn pieces_rest(mut c: Chrome, tab: str, what: str, places: u64 = 10) needs { std.sys.Process, std.sys.Clock } fails { Invalid } {
+priv fn pieces_rest(mut c: Chrome, tab: str, what: str, places: u64 = 10) needs { std.sys.Process, std.sys.Clock } fails { kiln.base.Invalid } {
     let end = std.sys.Clock.now() + 20 * SERVE_SECOND
     let quiet = 0u32
     loop {
         let now = c.ask(tab, "advance(1, 0); rendPieces()")?
-        if field(now, "unfinished").as_u64() == .Some(0) && field(now, "painting").as_u64() == .Some(0) && (field(now, "used").as_u64() ?? 0) >= places {
+        if kiln.base.field(now, "unfinished").as_u64() == .Some(0) && kiln.base.field(now, "painting").as_u64() == .Some(0) && (kiln.base.field(now, "used").as_u64() ?? 0) >= places {
             quiet += 1
             if quiet == 3 { break }
         } else { quiet = 0 }
-        if std.sys.Clock.now() > end { fail Invalid { message: "$what never came to rest: ${now.encode()}" } }
+        if std.sys.Clock.now() > end { fail kiln.base.Invalid { message: "$what never came to rest: ${now.encode()}" } }
         std.sys.Clock.sleep(std.time.millis(4))
     }
 }
 
 /// Compares a page at rest with what the processor paints for its world.
-fn PieceGame.agrees(g: PieceGame, root: str, mut c: Chrome, tab: str, what: str, wide: [u64] = PIECES_WIDE) needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { Invalid } {
+fn PieceGame.agrees(g: PieceGame, root: str, mut c: Chrome, tab: str, what: str, wide: [u64] = PIECES_WIDE) needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { kiln.base.Invalid } {
     pond_agrees(what, g.paint(root, chrome_words(mut c, tab, "rendTest.snapshot()")?, wide)?, chrome_look(mut c, tab)?, wide[0])?
 }
 
 /// The picture of these words of a world, painted without any player.
-fn PieceGame.paint(g: PieceGame, root: str, world: [u8], wide: [u64] = PIECES_WIDE) -> Vec<u8> needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { Invalid } {
+fn PieceGame.paint(g: PieceGame, root: str, world: [u8], wide: [u64] = PIECES_WIDE) -> Vec<u8> needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { kiln.base.Invalid } {
     let tape = pond_tape(wide)
     tape.data = []
     tape.until = 0
@@ -91,28 +91,28 @@ priv fn pieces_bare(picture: [u8]) -> u64 {
     n
 }
 
-priv fn pieces_walk(root: str, mut c: Chrome) needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { Invalid } {
+priv fn pieces_walk(root: str, mut c: Chrome) needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { kiln.base.Invalid } {
     let g = pieces_game(root)?
     let tab = chrome_visit(mut c, g.url, PIECES_WIDE, true)?
     chrome_hold(mut c, tab, "ArrowRight")?
     // The very first picture shows empty drawers. The rims around them are of the same wood.
-    let first = html_unbase64(c.say(tab, "advance(1); new Uint8Array(rendTest.pixels()).toBase64()")?) ?? []
+    let first = kiln.base.unbase64(c.say(tab, "advance(1); new Uint8Array(rendTest.pixels()).toBase64()")?) ?? []
     let start = pieces_bare(first)
-    if start < 100_000 { fail Invalid { message: "The first picture waited for its pieces, only $start pixels are bare" } }
+    if start < 100_000 { fail kiln.base.Invalid { message: "The first picture waited for its pieces, only $start pixels are bare" } }
     let seen = ""
     let end = std.sys.Clock.now() + 20 * SERVE_SECOND
     while seen == "" {
         seen = c.say(tab, "advance(1, 0); rendPieces().empty ? '' : (advance(1, 0), new Uint8Array(rendTest.pixels()).toBase64())")?
-        if std.sys.Clock.now() > end { fail Invalid { message: "No draft came" } }
+        if std.sys.Clock.now() > end { fail kiln.base.Invalid { message: "No draft came" } }
     }
-    let draft = html_unbase64(seen) ?? []
+    let draft = kiln.base.unbase64(seen) ?? []
     pieces_rest(mut c, tab, "the start")?
     let final = chrome_look(mut c, tab)?
     let by = pond_apart(draft, final, PIECES_WIDE[0])
     std.sys.Stdio.eprintln("${by.off} pixels changed from the draft to the finished pieces")
-    if by.off < 2000 { fail Invalid { message: "No draft came before the finished pieces" } }
+    if by.off < 2000 { fail kiln.base.Invalid { message: "No draft came before the finished pieces" } }
     let rims = pieces_bare(final)
-    if rims > 11_000 { fail Invalid { message: "$rims pixels of a finished picture are bare" } }
+    if rims > 11_000 { fail kiln.base.Invalid { message: "$rims pixels of a finished picture are bare" } }
 
     // At the pace of a walk everything is there before it shows.
     let late = 0u64
@@ -121,7 +121,7 @@ priv fn pieces_walk(root: str, mut c: Chrome) needs { std.sys.Fs, std.sys.Env, s
         if empty != 0 { late += 1 }
         std.sys.Clock.sleep(std.time.millis(16))
     }
-    if late != 0 { fail Invalid { message: "$late of 100 pictures of a walk had an empty drawer" } }
+    if late != 0 { fail kiln.base.Invalid { message: "$late of 100 pictures of a walk had an empty drawer" } }
 
     // Another version replaces the old one only when it is whole.
     chrome_release(mut c, tab, "ArrowRight")?
@@ -136,32 +136,32 @@ priv fn pieces_walk(root: str, mut c: Chrome) needs { std.sys.Fs, std.sys.Env, s
     end = std.sys.Clock.now() + 20 * SERVE_SECOND
     while c.say(tab, "advance(1, 0); $PIECES_STILL")? != "still" {
         let bare = pieces_bare(chrome_look(mut c, tab)?)
-        if bare > edge + 50 { fail Invalid { message: "A drawer lost its old version before the new one was there: $bare pixels of wood after $edge" } }
-        if std.sys.Clock.now() > end { fail Invalid { message: "The new version never came" } }
+        if bare > edge + 50 { fail kiln.base.Invalid { message: "A drawer lost its old version before the new one was there: $bare pixels of wood after $edge" } }
+        if std.sys.Clock.now() > end { fail kiln.base.Invalid { message: "The new version never came" } }
     }
     let _ = c.ask(tab, "advance(2, 0)")?
     let lit = chrome_look(mut c, tab)?
     g.agrees(root, mut c, tab, "museum with its lamp")?
     let turned = pond_apart(dark, lit, PIECES_WIDE[0])
-    if turned.off < 2000 { fail Invalid { message: "The new version changed only ${turned.off} pixels" } }
+    if turned.off < 2000 { fail kiln.base.Invalid { message: "The new version changed only ${turned.off} pixels" } }
 
     // A lost graphics card has nothing left. Everything is painted again, without a change to a single byte.
     chrome_lose(mut c, tab)?
     pieces_rest(mut c, tab, "the graphics card that came back")?
-    if chrome_look(mut c, tab)? != lit { fail Invalid { message: "The pieces came back changed" } }
+    if chrome_look(mut c, tab)? != lit { fail kiln.base.Invalid { message: "The pieces came back changed" } }
 
     // The run knows nothing of all this.
     let ticks = c.ask(tab, "rendTest.stats().ticks")?.as_u64() ?? 0
     let world = pieces_world(mut c, tab)?
     let walked = c.ask(tab, "rendTest.snapshot()[2] / 6")?.as_u64() ?? 0
     if g.world([(1, walked), (0, ticks - walked - 1), (4, 1)])? != world && g.world([(1, walked), (0, ticks - walked - 2), (4, 1), (0, 1)])? != world {
-        fail Invalid { message: "The painted pieces changed the run of $ticks ticks" }
+        fail kiln.base.Invalid { message: "The painted pieces changed the run of $ticks ticks" }
     }
     let used = c.say(tab, "(p => [p.used, p.cells, p.sent].join(' '))(rendPieces())")?
     std.sys.Stdio.eprintln("pieces, places and bytes sent: $used")
 }
 
-priv fn pieces_fail(root: str, mut c: Chrome) needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { Invalid } {
+priv fn pieces_fail(root: str, mut c: Chrome) needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { kiln.base.Invalid } {
     // One room has no paper. Its drawers stay empty, and the game and all others go on.
     let g = pieces_game(root, [("painter/src/painter.blood", "if given.data.len() != 3 { return .Failed }", "if given.data.len() != 3 || job.piece.place == 2 { return .Failed }")])?
     let tab = chrome_visit(mut c, g.url, PIECES_WIDE, true)?
@@ -169,13 +169,13 @@ priv fn pieces_fail(root: str, mut c: Chrome) needs { std.sys.Fs, std.sys.Env, s
     c.until(tab, "advance(1, 0); String(rendPieces().empty)", "1")?
     std.sys.Clock.sleep(std.time.millis(300))
     let _ = c.ask(tab, "advance(30)")?
-    if c.ask(tab, "rendPieces().empty")?.as_u64() != .Some(1) { fail Invalid { message: "One broken piece took others along" } }
+    if c.ask(tab, "rendPieces().empty")?.as_u64() != .Some(1) { fail kiln.base.Invalid { message: "One broken piece took others along" } }
 
     // Without a graphics card the page says so, like that of any other game.
     let none = c.open(PIECES_WIDE, "HTMLCanvasElement.prototype.getContext = () => null; if (globalThis.OffscreenCanvas) OffscreenCanvas.prototype.getContext = () => null")?
     c.go(none, g.url)?
     c.until(none, "String(document.body?.innerText.includes('needs WebGL 2'))", "true")?
-    if c.ask(tab, "rendTest.stats().ticks")?.as_u64() == .Some(0) { fail Invalid { message: "One broken piece stopped the game" } }
+    if c.ask(tab, "rendTest.stats().ticks")?.as_u64() == .Some(0) { fail kiln.base.Invalid { message: "One broken piece stopped the game" } }
     c.close_tab(none)?
     c.close_tab(tab)?
 
@@ -217,7 +217,7 @@ priv const PIECES_REFUSES: str = r#"var tried = []; for (const name of ["texStor
 priv fn pieces_refuse(formats: str, loses: bool) -> str { PIECES_REFUSES.replace("@", formats).replace("%", "$loses") }
 priv const PIECES_KNOWS: str = "(gl => ['bptc', 'rgtc'].map(n => gl.getExtension('EXT_texture_compression_' + n) ? 1 : 0).concat(['astc', 'etc'].map(n => gl.getExtension('WEBGL_compressed_texture_' + n) ? 1 : 0), gl.getError()).join(''))($PAGE_CARD)"
 
-priv fn pieces_card(mut c: Chrome, url: str, hidden: str) -> str needs { std.sys.Process, std.sys.Clock } fails { Invalid } {
+priv fn pieces_card(mut c: Chrome, url: str, hidden: str) -> str needs { std.sys.Process, std.sys.Clock } fails { kiln.base.Invalid } {
     let tab = c.open(PIECES_WIDE, "$PAGE_CLOCK\n${PIECES_CARD.replace("@", hidden)}")?
     c.go(tab, url)?
     c.until(tab, PAGE_READY, "ready")?
@@ -226,7 +226,7 @@ priv fn pieces_card(mut c: Chrome, url: str, hidden: str) -> str needs { std.sys
 
 /// The start of a game once every piece rests, or once each has a draft if none is ever finished. With it come the places on
 /// the card and the bytes that were sent.
-priv fn pieces_start(mut c: Chrome, url: str, hidden: str, drafts: bool) -> (str, Vec<u8>, std.json.Value) needs { std.sys.Process, std.sys.Clock } fails { Invalid } {
+priv fn pieces_start(mut c: Chrome, url: str, hidden: str, drafts: bool) -> (str, Vec<u8>, std.json.Value) needs { std.sys.Process, std.sys.Clock } fails { kiln.base.Invalid } {
     let tab = pieces_card(mut c, url, hidden)?
     let _ = c.ask(tab, "advance(1)")?
     if drafts { c.until(tab, "advance(1, 0); String(rendPieces().empty)", "0")?; let _ = c.ask(tab, "advance(2, 0)")? }
@@ -237,7 +237,7 @@ priv fn pieces_start(mut c: Chrome, url: str, hidden: str, drafts: bool) -> (str
 }
 
 /// Walks through the whole hall and back with the other lamp, which needs more places than there are.
-priv fn pieces_full(mut c: Chrome, tab: str, cells: u64) needs { std.sys.Process, std.sys.Clock } fails { Invalid } {
+priv fn pieces_full(mut c: Chrome, tab: str, cells: u64) needs { std.sys.Process, std.sys.Clock } fails { kiln.base.Invalid } {
     let most = 0u64
     for (key, lamp) in [("ArrowRight", false), ("ArrowLeft", true)] {
         if lamp {
@@ -253,10 +253,10 @@ priv fn pieces_full(mut c: Chrome, tab: str, cells: u64) needs { std.sys.Process
         }
         chrome_release(mut c, tab, key)?
     }
-    if most > cells || most + 8 < cells { fail Invalid { message: "A walk used $most of $cells places" } }
+    if most > cells || most + 8 < cells { fail kiln.base.Invalid { message: "A walk used $most of $cells places" } }
 }
 
-priv fn pieces_blocks(root: str, mut c: Chrome) needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { Invalid } {
+priv fn pieces_blocks(root: str, mut c: Chrome) needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { kiln.base.Invalid } {
     // Drafts of 29 by 25 pixels, which end within a block.
     let odd = ("src/museum.blood", "width: 256, height: 256", "width: 232, height: 200")
     let only = ("painter/src/painter.blood", "if given.data.len() != 3 { return .Failed }", "if given.data.len() != 3 || job.shrink == 0 { return .Failed }")
@@ -271,20 +271,20 @@ priv fn pieces_blocks(root: str, mut c: Chrome) needs { std.sys.Fs, std.sys.Env,
             let (tab, picture, now) = pieces_start(mut c, url, hidden, drafts)?
             let known = c.say(tab, PIECES_KNOWS)?
             c.close_tab(tab)?
-            if !known.ends_with("0") { fail Invalid { message: "WebGL refused a call without '$hidden'" } }
+            if !known.ends_with("0") { fail kiln.base.Invalid { message: "WebGL refused a call without '$hidden'" } }
             let by = pond_apart(exact, picture, PIECES_WIDE[0])
             std.sys.Stdio.eprintln("without '$hidden' ($known): ${by.mean} apart, ${by.off} pixels, ${by.square} in a square, ${now.encode()}")
-            let cells = field(now, "cells").as_u64() ?? 0
+            let cells = kiln.base.field(now, "cells").as_u64() ?? 0
             let room = (16u64 << 20) / (256 * 256 * bytes / 20)
-            if cells != room { fail Invalid { message: "Without '$hidden' there were $cells places and not $room" } }
-            if bytes == 100 { if picture != exact { fail Invalid { message: "Bytes are not exact any more" } } }
+            if cells != room { fail kiln.base.Invalid { message: "Without '$hidden' there were $cells places and not $room" } }
+            if bytes == 100 { if picture != exact { fail kiln.base.Invalid { message: "Bytes are not exact any more" } } }
             // A block has one line of colors, which is little for an eighth of the size.
-            else if by.mean > (if drafts { 3500u64 } else { 1500 }) || picture == exact { fail Invalid { message: "Blocks look different without '$hidden'" } }
+            else if by.mean > (if drafts { 3500u64 } else { 1500 }) || picture == exact { fail kiln.base.Invalid { message: "Blocks look different without '$hidden'" } }
             if !drafts {
-                let sent = field(now, "sent").as_u64() ?? 0
-                let less = (field(plain, "sent").as_u64() ?? 0) * bytes / 100
+                let sent = kiln.base.field(now, "sent").as_u64() ?? 0
+                let less = (kiln.base.field(plain, "sent").as_u64() ?? 0) * bytes / 100
                 // How many drafts come before the finished pieces is a matter of time.
-                if sent > less + less / 20 || sent < less - less / 20 { fail Invalid { message: "Without '$hidden' $sent bytes went to the card and not about $less" } }
+                if sent > less + less / 20 || sent < less - less / 20 { fail kiln.base.Invalid { message: "Without '$hidden' $sent bytes went to the card and not about $less" } }
             }
             if hidden != "" || drafts { continue }
             // The browser may give back another card, which knows none or others. Painters go on for the old one until then.
@@ -298,9 +298,9 @@ priv fn pieces_blocks(root: str, mut c: Chrome) needs { std.sys.Fs, std.sys.Env,
                 pieces_rest(mut c, tab, "another card", 14)?
                 let back = chrome_look(mut c, tab)?
                 let by = pond_apart(exact, back, PIECES_WIDE[0])
-                if by.mean > 1500 || (bytes == 100) != (back == exact) { fail Invalid { message: "Another card without '$next' shows something else" } }
+                if by.mean > 1500 || (bytes == 100) != (back == exact) { fail kiln.base.Invalid { message: "Another card without '$next' shows something else" } }
                 let cells = c.ask(tab, "rendPieces().cells")?.as_u64() ?? 0
-                if cells != (16u64 << 20) / (256 * 256 * bytes / 20) { fail Invalid { message: "Another card without '$next' has $cells places" } }
+                if cells != (16u64 << 20) / (256 * 256 * bytes / 20) { fail kiln.base.Invalid { message: "Another card without '$next' has $cells places" } }
                 if bytes == 100 { pieces_full(mut c, tab, cells)? }
                 c.close_tab(tab)?
             }
@@ -309,7 +309,7 @@ priv fn pieces_blocks(root: str, mut c: Chrome) needs { std.sys.Fs, std.sys.Env,
 }
 
 /// Blocks that a driver refuses give way to the next kind, after one try each.
-priv fn pieces_refused(root: str, mut c: Chrome) needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { Invalid } {
+priv fn pieces_refused(root: str, mut c: Chrome) needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { kiln.base.Invalid } {
     let (_, exact, _) = pieces_start(mut c, pieces_game(root, [])?.url, "", false)?
     let url = pieces_game(root, [], "", true)?.url
     // EAC, then BC4 too, BC7, all four, and a card that is lost over EAC. With the tries come the bytes of 20 pixels.
@@ -324,10 +324,10 @@ priv fn pieces_refused(root: str, mut c: Chrome) needs { std.sys.Fs, std.sys.Env
         let _ = c.ask(tab, "advance(1)")?
         pieces_rest(mut c, tab, what)?
         let by = pond_apart(exact, chrome_look(mut c, tab)?, PIECES_WIDE[0])
-        if by.mean > 1500 || bytes == 100 && by.mean != 0 { fail Invalid { message: "The picture is ${by.mean} apart $what" } }
+        if by.mean > 1500 || bytes == 100 && by.mean != 0 { fail kiln.base.Invalid { message: "The picture is ${by.mean} apart $what" } }
         let cells = c.ask(tab, "rendPieces().cells")?.as_u64() ?? 0
-        if cells != (16u64 << 20) / (256 * 256 * bytes / 20) { fail Invalid { message: "There are $cells places $what" } }
-        if c.ask(tab, "tried.length")?.as_u64() != .Some(tries) { fail Invalid { message: "The page tried again $what" } }
+        if cells != (16u64 << 20) / (256 * 256 * bytes / 20) { fail kiln.base.Invalid { message: "There are $cells places $what" } }
+        if c.ask(tab, "tried.length")?.as_u64() != .Some(tries) { fail kiln.base.Invalid { message: "The page tried again $what" } }
     }
 }
 
@@ -339,7 +339,7 @@ const PIECES_DROPS: str = r#"var dropped = 0, kept = 0; { const send = WebGL2Ren
   } }"#
 
 /// These pieces are so large that a painter makes them in four bands.
-priv fn pieces_dropped(root: str, mut c: Chrome) needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { Invalid } {
+priv fn pieces_dropped(root: str, mut c: Chrome) needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { kiln.base.Invalid } {
     let large = ("src/museum.blood", "width: 256, height: 256", "width: 512, height: 512")
     let (_, exact, _) = pieces_start(mut c, pieces_game(root, [large.clone()], "", false, "", 512)?.url, "", false)?
     let url = pieces_game(root, [large], "", true, "", 512)?.url
@@ -350,8 +350,8 @@ priv fn pieces_dropped(root: str, mut c: Chrome) needs { std.sys.Fs, std.sys.Env
         let _ = c.ask(tab, "advance(1)")?
         pieces_rest(mut c, tab, "with a driver that drops blocks")?
         let by = pond_apart(exact, chrome_look(mut c, tab)?, PIECES_WIDE[0])
-        if (c.ask(tab, "kept")?.as_u64() ?? 0) == 0 { fail Invalid { message: "No blocks went to the card" } }
-        if by.mean > 1500 { fail Invalid { message: "The picture is ${by.mean} apart with a driver that drops ${c.say(tab, "String(dropped)")?} blocks" } }
+        if (c.ask(tab, "kept")?.as_u64() ?? 0) == 0 { fail kiln.base.Invalid { message: "No blocks went to the card" } }
+        if by.mean > 1500 { fail kiln.base.Invalid { message: "The picture is ${by.mean} apart with a driver that drops ${c.say(tab, "String(dropped)")?} blocks" } }
     }
 }
 
@@ -413,9 +413,9 @@ priv fn Stones.reply(mut w: Stones, path: str) -> ServeReply {
     ServeReply { headers: move cors, body: std.bytes.Bytes.from_vec(move body) }
 }
 
-fn Stones.turn(mut w: Stones, mut s: Serve) needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { Invalid } {
+fn Stones.turn(mut w: Stones, mut s: Serve) needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { kiln.base.Invalid } {
     let now = std.sys.Clock.now()
-    let new = try { serve_turn(mut s, .Some(0))? } catch { std.sys.IoError { .. } => fail Invalid { message: "The test's server stopped" } }
+    let new = try { serve_turn(mut s, .Some(0))? } catch { std.sys.IoError { .. } => fail kiln.base.Invalid { message: "The test's server stopped" } }
     for q in new { w.waiting.push((q.clone(), now + w.late)) }
     let rest: Vec<(ServeRequest, u64)> = []
     for (q, due) in w.waiting {
@@ -452,26 +452,26 @@ priv fn stone_wall(source: str, left: u64, top: u64) -> Vec<u8> {
     out
 }
 
-priv fn stone_rest(mut c: Chrome, tab: str, mut w: Stones, mut s: Serve, what: str) needs { std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Clock } fails { Invalid } {
+priv fn stone_rest(mut c: Chrome, tab: str, mut w: Stones, mut s: Serve, what: str) needs { std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Clock } fails { kiln.base.Invalid } {
     let end = std.sys.Clock.now() + 20 * SERVE_SECOND
     loop {
         w.turn(mut s)?
         let said = c.say(tab, "advance(1, 0); $PIECES_STONES")?
         if said == "still" { break }
-        if std.sys.Clock.now() > end { fail Invalid { message: "$what never came to rest: $said" } }
+        if std.sys.Clock.now() > end { fail kiln.base.Invalid { message: "$what never came to rest: $said" } }
         std.sys.Clock.sleep(std.time.millis(4))
     }
     let _ = c.ask(tab, "advance(2, 0)")?
 }
 
-priv fn stone_compare(mut c: Chrome, tab: str, source: str, what: str) needs { std.sys.Process } fails { Invalid } {
+priv fn stone_compare(mut c: Chrome, tab: str, source: str, what: str) needs { std.sys.Process } fails { kiln.base.Invalid } {
     let x = c.ask(tab, "rendTest.snapshot()[1]")?.as_u64() ?? 0
     let y = c.ask(tab, "rendTest.snapshot()[2]")?.as_u64() ?? 0
     let by = pond_apart(stone_wall(source, x, y), chrome_look(mut c, tab)?, PIECES_WIDE[0])
-    if by.off != 0 { fail Invalid { message: "$what: ${by.off} pixels of the wall at $x, $y are wrong" } }
+    if by.off != 0 { fail kiln.base.Invalid { message: "$what: ${by.off} pixels of the wall at $x, $y are wrong" } }
 }
 
-priv fn pieces_stones(root: str, mut c: Chrome, mut s: Serve) needs { std.sys.Fs, std.sys.Env, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { Invalid } {
+priv fn pieces_stones(root: str, mut c: Chrome, mut s: Serve) needs { std.sys.Fs, std.sys.Env, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { kiln.base.Invalid } {
     let port = try { std.sys.Net.local_port(s.door)? } catch { std.sys.IoError { .. } => 0 }
     let g = pieces_game(root, [], "http://127.0.0.1:$port")?
     let w = Stones { late: 0, waiting: [], asked: Map.new<str, u64>(), bytes: 0, coarse: true, low: true }
@@ -479,23 +479,23 @@ priv fn pieces_stones(root: str, mut c: Chrome, mut s: Serve) needs { std.sys.Fs
 
     // The game goes on while a server says nothing. First come only the tiles for drafts.
     let _ = c.ask(tab, "advance(5)")?
-    if c.ask(tab, "rendTest.stats().ticks")?.as_u64() == .Some(0) { fail Invalid { message: "The game waited for the server" } }
+    if c.ask(tab, "rendTest.stats().ticks")?.as_u64() == .Some(0) { fail kiln.base.Invalid { message: "The game waited for the server" } }
     let end = std.sys.Clock.now() + 10 * SERVE_SECOND
     while c.ask(tab, "advance(1, 0); rendPieces().empty")?.as_u64() != .Some(0) {
         w.turn(mut s)?
-        if std.sys.Clock.now() > end { fail Invalid { message: "No draft came, ${w.waiting.len()} requests wait and ${w.asked.len()} were answered: ${c.say(tab, "JSON.stringify(rendPieces())")?}" } }
+        if std.sys.Clock.now() > end { fail kiln.base.Invalid { message: "No draft came, ${w.waiting.len()} requests wait and ${w.asked.len()} were answered: ${c.say(tab, "JSON.stringify(rendPieces())")?}" } }
         std.sys.Clock.sleep(std.time.millis(4))
     }
     let _ = c.ask(tab, "advance(2, 0)")?
     let draft = chrome_look(mut c, tab)?
-    if w.asked.len() != 1 { fail Invalid { message: "${w.asked.len()} answers made the drafts, and all of them share one tile" } }
+    if w.asked.len() != 1 { fail kiln.base.Invalid { message: "${w.asked.len()} answers made the drafts, and all of them share one tile" } }
     w.coarse = false
 
     // The upper row is finished without the tiles below it, which only the lower row needs. Then it gets better in one step.
     end = std.sys.Clock.now() + 10 * SERVE_SECOND
     while c.say(tab, "advance(1, 0); (p => p.unfinished + ' ' + p.painting)(rendPieces())")? != "3 0" {
         w.turn(mut s)?
-        if std.sys.Clock.now() > end { fail Invalid { message: "Pieces waited for tiles that they can do without: ${c.say(tab, "JSON.stringify(rendPieces())")?}" } }
+        if std.sys.Clock.now() > end { fail kiln.base.Invalid { message: "Pieces waited for tiles that they can do without: ${c.say(tab, "JSON.stringify(rendPieces())")?}" } }
         std.sys.Clock.sleep(std.time.millis(4))
     }
     let _ = c.ask(tab, "advance(2, 0)")?
@@ -503,7 +503,7 @@ priv fn pieces_stones(root: str, mut c: Chrome, mut s: Serve) needs { std.sys.Fs
     let alone = chrome_look(mut c, tab)?
     let upper = 256 * 4 * PIECES_WIDE[0]
     let seam = 240 * 4 * PIECES_WIDE[0]
-    if alone[..seam] != wall[..seam] || alone[seam..upper] == wall[seam..upper] { fail Invalid { message: "The upper row is not finished without the tiles below it" } }
+    if alone[..seam] != wall[..seam] || alone[seam..upper] == wall[seam..upper] { fail kiln.base.Invalid { message: "The upper row is not finished without the tiles below it" } }
     let sent = c.ask(tab, "rendPieces().sent")?.as_u64() ?? 0
     w.low = false
     end = std.sys.Clock.now() + 20 * SERVE_SECOND
@@ -520,23 +520,23 @@ priv fn pieces_stones(root: str, mut c: Chrome, mut s: Serve) needs { std.sys.Fs
                 if now[at..at + 4] != alone[at..at + 4] { new += 1 }
                 if now[at..at + 4] != wall[at..at + 4] { old += 1 }
             } }
-            if old != 0 && new != 0 { fail Invalid { message: "Piece $column shows a part of its better version" } }
+            if old != 0 && new != 0 { fail kiln.base.Invalid { message: "Piece $column shows a part of its better version" } }
         }
         if said == "still" { break }
-        if std.sys.Clock.now() > end { fail Invalid { message: "The lower row never came: $said" } }
+        if std.sys.Clock.now() > end { fail kiln.base.Invalid { message: "The lower row never came: $said" } }
         std.sys.Clock.sleep(std.time.millis(4))
     }
     let _ = c.ask(tab, "advance(2, 0)")?
     stone_compare(mut c, tab, "day", "The start")?
     // Three drafts were there, so this is three pieces of the lower row and once more the three above.
     let more = (c.ask(tab, "rendPieces().sent")?.as_u64() ?? 0) - sent
-    if more != 6 * 256 * 256 * 4 { fail Invalid { message: "$more bytes were sent for the lower row and the seam above it" } }
+    if more != 6 * 256 * 256 * 4 { fail kiln.base.Invalid { message: "$more bytes were sent for the lower row and the seam above it" } }
     let by = pond_apart(draft, chrome_look(mut c, tab)?, PIECES_WIDE[0])
-    if by.off < 2000 { fail Invalid { message: "The draft looks like the finished wall" } }
+    if by.off < 2000 { fail kiln.base.Invalid { message: "The draft looks like the finished wall" } }
     for path in w.asked.keys() {
         let tries = w.asked.get(path) ?? 0
         let most = if path.ends_with("/6/2/0") { 2u64 } else { 1 }
-        if tries != most { fail Invalid { message: "$path was fetched $tries times and not $most" } }
+        if tries != most { fail kiln.base.Invalid { message: "$path was fetched $tries times and not $most" } }
     }
 
     // Down to where the row below comes into view, and back. Its tiles change the pieces above it once, and the plaster not at all.
@@ -553,7 +553,7 @@ priv fn pieces_stones(root: str, mut c: Chrome, mut s: Serve) needs { std.sys.Fs
         stone_compare(mut c, tab, "day", what)?
     }
     let again = c.say(tab, "[8, 9, 10].map(place => rendJobs.filter(job => job === place + ' 0 3').length).join()")?
-    if again != "1,0,1" { fail Invalid { message: "The second row was painted $again times for the tiles below it" } }
+    if again != "1,0,1" { fail kiln.base.Invalid { message: "The second row was painted $again times for the tiles below it" } }
 
     // A walk. The server takes its time, like a real one.
     w.late = 200_000_000
@@ -565,15 +565,15 @@ priv fn pieces_stones(root: str, mut c: Chrome, mut s: Serve) needs { std.sys.Fs
         for _ in 0..150u64 {
             w.turn(mut s)?
             let now = c.ask(tab, "advance(1); (p => [p.empty, p.unfinished, p.held])(rendPieces())")?
-            if explain_item(now, 0).as_u64() != .Some(0) { empty += 1 }
-            if explain_item(now, 1).as_u64() != .Some(0) { drafts += 1 }
-            kept = std.num.max(kept, explain_item(now, 2).as_u64() ?? 0)
+            if kiln.base.item(now, 0).as_u64() != .Some(0) { empty += 1 }
+            if kiln.base.item(now, 1).as_u64() != .Some(0) { drafts += 1 }
+            kept = std.num.max(kept, kiln.base.item(now, 2).as_u64() ?? 0)
             std.sys.Clock.sleep(std.time.millis(12))
         }
         let _ = keys.push((held, 150))
         std.sys.Stdio.eprintln("$name: of 150 pictures $empty had something empty and $drafts something unfinished, ${w.asked.len()} tiles asked for, ${w.bytes} bytes sent, $kept kept")
-        if !run && empty != 0 { fail Invalid { message: "$empty of 150 pictures of a walk had an empty piece" } }
-        if kept > 4 << 20 { fail Invalid { message: "$kept bytes of tiles are more than tilesMiB" } }
+        if !run && empty != 0 { fail kiln.base.Invalid { message: "$empty of 150 pictures of a walk had an empty piece" } }
+        if kept > 4 << 20 { fail kiln.base.Invalid { message: "$kept bytes of tiles are more than tilesMiB" } }
     }
     chrome_release(mut c, tab, "ArrowRight")?
     chrome_release(mut c, tab, "KeyR")?
@@ -585,7 +585,7 @@ priv fn pieces_stones(root: str, mut c: Chrome, mut s: Serve) needs { std.sys.Fs
     chrome_hold(mut c, tab, "Space")?
     let _ = c.ask(tab, "advance(1)")?
     chrome_release(mut c, tab, "Space")?
-    if c.ask(tab, "rendPieces().empty")?.as_u64() != .Some(0) { fail Invalid { message: "A new version left a hole" } }
+    if c.ask(tab, "rendPieces().empty")?.as_u64() != .Some(0) { fail kiln.base.Invalid { message: "A new version left a hole" } }
     stone_rest(mut c, tab, mut w, mut s, "the night")?
     stone_compare(mut c, tab, "night", "The night")?
     chrome_lose(mut c, tab)?
@@ -607,7 +607,7 @@ priv fn pieces_stones(root: str, mut c: Chrome, mut s: Serve) needs { std.sys.Fs
         all.push((0, before))
         if g.world(all)? == world { same = true }
     }
-    if !same { fail Invalid { message: "Tiles changed the run of $ticks ticks" } }
+    if !same { fail kiln.base.Invalid { message: "Tiles changed the run of $ticks ticks" } }
 
     // A run of eight pieces and more, while the server says nothing. Each place has the number of one that was shown before.
     w.late = 1000 * SERVE_SECOND
@@ -616,16 +616,16 @@ priv fn pieces_stones(root: str, mut c: Chrome, mut s: Serve) needs { std.sys.Fs
     for _ in 0..50u64 {
         w.turn(mut s)?
         let coming = c.ask(tab, "advance(1); rendPieces().coming")?.as_u64() ?? 99
-        if coming > 16 { fail Invalid { message: "$coming tiles were on their way at once" } }
+        if coming > 16 { fail kiln.base.Invalid { message: "$coming tiles were on their way at once" } }
     }
     chrome_release(mut c, tab, "ArrowRight")?
     let _ = c.ask(tab, "advance(2)")?
     let now = c.ask(tab, "rendTest.snapshot()[1]")?.as_u64() ?? 0
-    if now < x + 2048 { fail Invalid { message: "The run went from $x to $now, which is too short" } }
+    if now < x + 2048 { fail kiln.base.Invalid { message: "The run went from $x to $now, which is too short" } }
     let picture = chrome_look(mut c, tab)?
     let shown = 0u64
     for i in 0..picture.len() / 4 { if picture[4 * i] != 20 || picture[4 * i + 1] != 24 || picture[4 * i + 2] != 32 { shown += 1 } }
-    if shown != 0 || c.ask(tab, "rendPieces().empty")?.as_u64() == .Some(0) { fail Invalid { message: "$shown pixels show another part of the wall at $now" } }
+    if shown != 0 || c.ask(tab, "rendPieces().empty")?.as_u64() == .Some(0) { fail kiln.base.Invalid { message: "$shown pixels show another part of the wall at $now" } }
 
     // Back again, so what was asked for is of no use, and the server wakes up.
     w.late = 0
@@ -653,7 +653,7 @@ priv fn pieces_stones(root: str, mut c: Chrome, mut s: Serve) needs { std.sys.Fs
     for _ in 0..60u64 { w.turn(mut s)?; let _ = c.ask(tab, "advance(1)")?; std.sys.Clock.sleep(std.time.millis(17)) }
     let left = c.say(tab, "(p => p.empty + ' empty, ' + p.unfinished + ' unfinished')(rendPieces())")?
     let tries = w.asked.get("/stones/night/6/46/0") ?? 0
-    if left != "0 empty, 2 unfinished" || before == 0 || tries != before { fail Invalid { message: "A tile that is too large was fetched $before times, then $tries times, and left $left" } }
+    if left != "0 empty, 2 unfinished" || before == 0 || tries != before { fail kiln.base.Invalid { message: "A tile that is too large was fetched $before times, then $tries times, and left $left" } }
 }
 
 @tag("browser") @timeout(ms: 180000)
@@ -677,13 +677,13 @@ priv fn pieces_in(kind: str, part: str) needs { std.sys.Fs, std.sys.Env, std.sys
         let thrown = chrome_close(move c)
         "${pond_said(done)}$thrown"
     }
-    let said = match done { .Ok(thrown) => thrown.clone(), .Err(Invalid { message }) => message.clone() }
+    let said = match done { .Ok(thrown) => thrown.clone(), .Err(kiln.base.Invalid { message }) => message.clone() }
     if said != "" { std.sys.Stdio.eprintln("$kind: $said") }
     assert said == ""
 }
 
-priv fn pieces_served(root: str, mut c: Chrome) needs { std.sys.Fs, std.sys.Env, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { Invalid } {
-    let s = try { serve_open(std.sys.SocketAddr.localhost(0), 1 << 16)? } catch { std.sys.IoError { .. } => fail Invalid { message: "The test's server did not start" } }
+priv fn pieces_served(root: str, mut c: Chrome) needs { std.sys.Fs, std.sys.Env, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { kiln.base.Invalid } {
+    let s = try { serve_open(std.sys.SocketAddr.localhost(0), 1 << 16)? } catch { std.sys.IoError { .. } => fail kiln.base.Invalid { message: "The test's server did not start" } }
     let done = try { pieces_stones(root, mut c, mut s)? }
     serve_shut(move s)
     done?

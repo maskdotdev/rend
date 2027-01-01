@@ -86,7 +86,7 @@ test "stage: settings size the engine's own files" {
         assert files.lookup("engine/src/play.blood") == .Some(left.clone())
     }
     files.insert("engine/src/canvas.blood", "1_344")
-    let refused = try { stage_sizes(mut files, .Null)?; "" } catch { Invalid { message } => message }
+    let refused = try { stage_sizes(mut files, .Null)?; "" } catch { kiln.base.Invalid { message } => message }
     assert refused == "engine/src/canvas.blood must name its room for quads twice as 1_344"
 }
 
@@ -113,12 +113,12 @@ test "stage: a host gets packages, files in their order and edited text" {
         let project = std.json.Value.parse(r#"{"name":"ant","home":"../away/ant","edits":{"games/ant/src/ant.blood":"edited"}}"#) ?? .Null
         let made = std.json.Value.parse(stage_answer("/repo", project, "worker")?) ?? .Null
         let homes: Vec<str> = []
-        for package in player_items(made, "packages") { homes.push("${explain_text(package, "home")} ${explain_text(package, "at")}") }
+        for package in player_items(made, "packages") { homes.push("${kiln.base.text(package, "home")} ${kiln.base.text(package, "at")}") }
         assert homes == ["../away/ant games/ant", "engine engine"]
         let files = [(row.at(0) ?? .Null).as_str() ?? "" for row in player_items(made, "files")]
         assert files == ["games/ant/package.blood", "games/ant/src/ant.blood", "engine/package.blood", "engine/src/lib.blood"]
         assert (player_items(made, "files")[1].at(1) ?? .Null).as_str() == .Some("edited")
-        assert field(made, "worker").len() == 1 && !has(std.json.Value.parse(stage_answer("/repo", project, "game")?) ?? .Null, "worker")
+        assert kiln.base.field(made, "worker").len() == 1 && !kiln.base.has(std.json.Value.parse(stage_answer("/repo", project, "game")?) ?? .Null, "worker")
     }
 }
 
@@ -128,11 +128,11 @@ test "stage: a game without detail compiles the engine as if there were none" {
         let root = std.sys.Fs.resolve(".")?
         let pier = resolve_game(root, Found { name: "pier", home: "tests/games/pier" }, .None, false, true)?.project.clone()
         let plan = source_plan(root, Found { name: "pier", home: "tests/games/pier" }, "game")?
-        let shown = field(pier, "presentation")
+        let shown = kiln.base.field(pier, "presentation")
         let whole = Map.new<str, str>()
         let _ = stage_game(root, pier, plan, false, mut whole)?
         let left = Map.new<str, str>()
-        let _ = stage_game(root, pond_with(pier, "presentation", without_keys(shown, ["detail"])), plan, false, mut left)?
+        let _ = stage_game(root, pond_with(pier, "presentation", kiln.base.without(shown, ["detail"])), plan, false, mut left)?
         let play = "engine/src/play.blood"
         let detail = "engine/src/detail.blood"
         assert whole.lookup(detail) == .Some(path_read("$root/$detail")?) && !left.contains(detail)

@@ -8,5 +8,5 @@ fn meter_texture(path: str, atlas: bool) -> Texture needs { std.sys.Fs } fails {
     }
     let bytes = std.sys.Fs.read(path) ?? fail ProbeBroken { message: "Cannot read $path" }
     if bytes.len() > 16 * 1024 * 1024 { fail ProbeBroken { message: "Too large a texture at $path" } }
-    try { texture_png(bytes, path)? } catch { Invalid { message } => fail ProbeBroken { message } }
+    try { texture_png(bytes, path)? } catch { kiln.base.Invalid { message } => fail ProbeBroken { message } }
 }

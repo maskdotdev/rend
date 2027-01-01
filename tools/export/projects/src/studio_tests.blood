@@ -9,7 +9,7 @@ priv fn studio_refusal(s: Studio, args: [str]) -> str needs { std.sys.Env } {
     try {
         studio_app_options(s, "/work", args)?
         ""
-    } catch { Invalid { message } => message }
+    } catch { kiln.base.Invalid { message } => message }
 }
 
 test "studio: embedded text keeps its quotes, line breaks and dollar signs" {

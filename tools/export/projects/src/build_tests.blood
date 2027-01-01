@@ -7,7 +7,7 @@ test "a fingerprint joins its parts like the JavaScript worker" {
     files.insert("a.blood", "")
     // The length counts UTF-16 units: one for the first letter and two for the second.
     let whole = "/b\01\02\0darwin\0arm64\0\0cc\0--release\0--opt\03\0--lto\0full\0a.blood\00\0\0b.blood\03\0é𠮷"
-    assert build_fingerprint(by, files) == build_hex(std.crypto.sha256(whole))
+    assert build_fingerprint(by, files) == kiln.base.short_hex(std.crypto.sha256(whole))
     assert build_fingerprint(by, files, true) != build_fingerprint(by, files)
     assert session_flags(true)[2] == "3" && recorder_flags()[2] == "1"
     assert build_flags("linux") == ["--release", "--opt", "3"]
@@ -15,7 +15,7 @@ test "a fingerprint joins its parts like the JavaScript worker" {
 
 test "a room is a power of two and an unreadable number is none" {
     assert build_grown(1025) == 2048 && build_grown(2048) == 2048 && build_grown(1) == 1
-    assert build_number("4096\n") == 4096 && build_number("") == 0 && build_number("12 4") == 0 && build_number("x") == 0
+    assert kiln.base.loose_number("4096\n") == 4096 && kiln.base.loose_number("") == 0 && kiln.base.loose_number("12 4") == 0 && kiln.base.loose_number("x") == 0
 }
 
 test "a room only grows" {

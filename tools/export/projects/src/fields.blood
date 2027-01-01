@@ -15,7 +15,7 @@ priv struct Lenses { fields: Vec<Lens>, left: std.json.Value }
 
 /// Every number of a world. With `most` above 0, an array shows only that many entries. `facts` are those that the world was
 /// built with. They name what a rend.Server holds. Without them it is a struct like any other.
-priv fn read_lenses(types: Map<str, TypedLayout>, world: str, most: u64, facts: std.json.Value = .Null) -> Lenses fails { Invalid } {
+priv fn read_lenses(types: Map<str, TypedLayout>, world: str, most: u64, facts: std.json.Value = .Null) -> Lenses fails { kiln.base.Invalid } {
     let fields: Vec<Lens> = []
     let left = std.json.object()
     lens_add(types, facts, world, 0, "", most, mut fields, mut left)?
@@ -23,9 +23,9 @@ priv fn read_lenses(types: Map<str, TypedLayout>, world: str, most: u64, facts: 
 }
 
 priv fn lens_add(types: Map<str, TypedLayout>, facts: std.json.Value, kind: str, at: u64, path: str, most: u64,
-    mut fields: Vec<Lens>, mut left: std.json.ObjectBuilder) fails { Invalid } {
+    mut fields: Vec<Lens>, mut left: std.json.ObjectBuilder) fails { kiln.base.Invalid } {
     let .Some(layout) = types.get_view(kind) else {
-        fail Invalid { message: "The compiler's header has no layout of $kind that can be read" }
+        fail kiln.base.Invalid { message: "The compiler's header has no layout of $kind that can be read" }
     }
     if layout.fields.is_empty() {
         // The layout of an enum keeps only its size. Its values are never negative.
@@ -44,7 +44,7 @@ priv fn lens_add(types: Map<str, TypedLayout>, facts: std.json.Value, kind: str,
 /// of the fourth row as the list stands, next to server.goods.count and server.goods.total. engine/src/room.blood, which
 /// facts.blood writes, has the places.
 priv fn lens_server(layout: TypedLayout, facts: std.json.Value, at: u64, path: str, most: u64,
-    mut fields: Vec<Lens>, mut left: std.json.ObjectBuilder) fails { Invalid } {
+    mut fields: Vec<Lens>, mut left: std.json.ObjectBuilder) fails { kiln.base.Invalid } {
     let starts = Map.new<str, u64>()
     for member in layout.fields {
         starts.insert(member.name.clone(), at + member.at)
@@ -52,15 +52,15 @@ priv fn lens_server(layout: TypedLayout, facts: std.json.Value, at: u64, path: s
     }
     let known: Vec<u64> = []
     for name in ["words", "order", "counts", "totals"] {
-        known.push(starts.lookup(name) ?? fail Invalid { message: "The compiler's header has no $name in rend_Server" })
+        known.push(starts.lookup(name) ?? fail kiln.base.Invalid { message: "The compiler's header has no $name in rend_Server" })
     }
     let words = known[0]
     let order = known[1]
     for k in 0..facts.len() {
         let fact = facts.at(k) ?? .Null
-        let own = "$path.${explain_text(fact, "name")}"
-        let room = field(fact, "rows").as_u64() ?? 0
-        let wide = field(fact, "wide").as_u64() ?? 0
+        let own = "$path.${kiln.base.text(fact, "name")}"
+        let room = kiln.base.field(fact, "rows").as_u64() ?? 0
+        let wide = kiln.base.field(fact, "wide").as_u64() ?? 0
         let count = known[2] + 4 * k
         let across = lens_most(wide, most)
         fields.push(lens_word("$own.count", count))
@@ -82,7 +82,7 @@ priv fn lens_most(count: u64, most: u64) -> u64 { if most > 0 && count > most { 
 
 /// The entries of one dimension of an array, or the field itself after the last one.
 priv fn lens_entries(types: Map<str, TypedLayout>, facts: std.json.Value, member: TypedField, depth: u64, at: u64, path: str, most: u64,
-    mut fields: Vec<Lens>, mut left: std.json.ObjectBuilder) fails { Invalid } {
+    mut fields: Vec<Lens>, mut left: std.json.ObjectBuilder) fails { kiln.base.Invalid } {
     if depth == member.counts.len() { return lens_add(types, facts, member.kind, at, path, most, mut fields, mut left)? }
     let size = match types.get_view(member.kind) { .Some(layout) => layout.size, .None => 0 }
     for i in depth + 1..member.counts.len() { size *= member.counts[i] }
@@ -155,7 +155,7 @@ pub fn Lens.value(f: Lens, words: [u32]) -> std.json.Value {
         .Real { value } => {
             if std.f64.is_nan(value) { return .Str { value: "NaN" } }
             if std.f64.is_infinite(value) { return .Str { value: if value > 0.0 { "Infinity" } else { "-Infinity" } } }
-            core_number(std.json.Value.from_f64(if f.kind == "float" { lens_short(value) } else { value }))
+            kiln.base.canonical_number(std.json.Value.from_f64(if f.kind == "float" { lens_short(value) } else { value }))
         },
         .Huge { .. } => .Null,
     }
@@ -201,12 +201,12 @@ pub fn Lens.same(f: Lens, a: [u32], b: [u32]) -> bool {
 
 /// The fields a pattern names, in memory order. A comma separates names. The name of a struct or an array stands
 /// for everything in it, and * for any one name or index, as in lights[*].y.
-priv fn select_lenses(fields: [Lens], pattern: str) -> Vec<Lens> fails { Invalid } {
+priv fn select_lenses(fields: [Lens], pattern: str) -> Vec<Lens> fails { kiln.base.Invalid } {
     let found: Vec<bool> = []
     for _ in fields { found.push(false) }
     for part in pattern.split(",") {
         let name = lens_trim(part)
-        if name == "" { fail Invalid { message: "Name a field, or several with commas between them" } }
+        if name == "" { fail kiln.base.Invalid { message: "Name a field, or several with commas between them" } }
         let any = false
         for i in 0..fields.len() {
             if lens_match(name, 0, fields[i].path, 0) {
@@ -214,7 +214,7 @@ priv fn select_lenses(fields: [Lens], pattern: str) -> Vec<Lens> fails { Invalid
                 any = true
             }
         }
-        if !any { fail Invalid { message: lens_unknown(fields, name) } }
+        if !any { fail kiln.base.Invalid { message: lens_unknown(fields, name) } }
     }
     let out: Vec<Lens> = []
     for i in 0..fields.len() { if found[i] { out.push(fields[i].clone()) } }
@@ -344,7 +344,7 @@ priv struct LensToken { word: LensWord, text: str }
 priv enum LensOperand { Fields { name: str, list: Vec<Lens> }, Number { text: str }, Truth { on: bool } }
 
 /// Reads a condition. Nothing in the text ever runs as code.
-priv fn condition(fields: [Lens], text: str) -> Condition fails { Invalid } {
+priv fn condition(fields: [Lens], text: str) -> Condition fails { kiln.base.Invalid } {
     let tokens = lens_tokens(text)?
     let next: u64 = 0
     let used = LensSelection { fields: [], seen: Set.new<u64>() }
@@ -407,7 +407,7 @@ priv fn lens_side(side: LensSide, words: [u32]) -> LensNumber {
     }
 }
 
-priv fn lens_unreadable(text: str) -> Invalid { Invalid { message: "Cannot read the condition '$text'. $LENS_GRAMMAR" } }
+priv fn lens_unreadable(text: str) -> kiln.base.Invalid { kiln.base.Invalid { message: "Cannot read the condition '$text'. $LENS_GRAMMAR" } }
 
 priv fn lens_letter(c: u8) -> bool { std.text.is_ascii_alnum(c) || c == '_' }
 
@@ -426,7 +426,7 @@ priv fn lens_name(text: str, from: u64) -> u64 {
     at
 }
 
-priv fn lens_tokens(text: str) -> Vec<LensToken> fails { Invalid } {
+priv fn lens_tokens(text: str) -> Vec<LensToken> fails { kiln.base.Invalid } {
     let tokens: Vec<LensToken> = []
     let at: u64 = 0
     loop {
@@ -436,7 +436,7 @@ priv fn lens_tokens(text: str) -> Vec<LensToken> fails { Invalid } {
             at += lens_width(c)
         }
         if at >= text.len() { return tokens }
-        let (word, end) = lens_token(text, at) ?? fail Invalid {
+        let (word, end) = lens_token(text, at) ?? fail kiln.base.Invalid {
             message: "Cannot read the condition at '${lens_trim(text[from..text.len()])}'. $LENS_GRAMMAR"
         }
         tokens.push(LensToken { word, text: text[at..end].clone() })
@@ -485,7 +485,7 @@ priv fn lens_joint(tokens: [LensToken], mut next: u64, word: str) -> bool {
     true
 }
 
-priv fn lens_operand(fields: [Lens], text: str, tokens: [LensToken], mut next: u64) -> LensOperand fails { Invalid } {
+priv fn lens_operand(fields: [Lens], text: str, tokens: [LensToken], mut next: u64) -> LensOperand fails { kiln.base.Invalid } {
     if next >= tokens.len() { fail lens_unreadable(text) }
     let name = tokens[next].text.clone()
     let word = tokens[next].word
@@ -502,7 +502,7 @@ priv fn lens_operand(fields: [Lens], text: str, tokens: [LensToken], mut next: u
 }
 
 priv fn lens_test(fields: [Lens], text: str, tokens: [LensToken], mut next: u64, mut used: LensSelection)
-    -> LensTest fails { Invalid } {
+    -> LensTest fails { kiln.base.Invalid } {
     let a = lens_operand(fields, text, tokens, mut next)?
     if a is .Fields { list, .. } {
         if lens_joint(tokens, mut next, "changed") {
@@ -525,7 +525,7 @@ priv fn lens_test(fields: [Lens], text: str, tokens: [LensToken], mut next: u64,
     let b = lens_operand(fields, text, tokens, mut next)?
     let one = lens_single(a, mut used)?
     let two = lens_single(b, mut used)?
-    if one is .None && two is .None { fail Invalid { message: "'$text' compares two numbers. Name a field" } }
+    if one is .None && two is .None { fail kiln.base.Invalid { message: "'$text' compares two numbers. Name a field" } }
     let left = lens_fixed(a, one, two, text)?
     let right = lens_fixed(b, two, one, text)?
     .Compare { left, sign, right }
@@ -540,16 +540,16 @@ priv fn lens_use(mut used: LensSelection, f: Lens) {
 }
 
 /// The one field that an operand names, or nothing for a number.
-priv fn lens_single(operand: LensOperand, mut used: LensSelection) -> Option<Lens> fails { Invalid } {
+priv fn lens_single(operand: LensOperand, mut used: LensSelection) -> Option<Lens> fails { kiln.base.Invalid } {
     let .Fields { name, list } = operand else { return .None }
     if list.len() > 1 {
-        fail Invalid { message: "$name holds ${list.len()} numbers. Compare one of them, such as ${list[0].path}" }
+        fail kiln.base.Invalid { message: "$name holds ${list.len()} numbers. Compare one of them, such as ${list[0].path}" }
     }
     lens_use(mut used, list[0])
     .Some(list[0].clone())
 }
 
-priv fn lens_fixed(operand: LensOperand, own: Option<Lens>, other: Option<Lens>, text: str) -> LensSide fails { Invalid } {
+priv fn lens_fixed(operand: LensOperand, own: Option<Lens>, other: Option<Lens>, text: str) -> LensSide fails { kiln.base.Invalid } {
     if own is .Some(lens) { return .Field { lens: lens.clone() } }
     match operand {
         .Truth { on } => .Fixed { number: .Whole { below: false, size: if on { 1 } else { 0 } } },
@@ -640,9 +640,9 @@ priv fn key_names(project: std.json.Value, mask: u32) -> str {
     let names: Vec<str> = []
     let left = mask.to_u64()
     for group in ["controls", "bindings"] {
-        let named = field(project, group)
-        for name in core_keys(named) {
-            let bits = field(named, name).as_u64() ?? 0
+        let named = kiln.base.field(project, group)
+        for name in kiln.base.keys(named) {
+            let bits = kiln.base.field(named, name).as_u64() ?? 0
             if bits == 0 || (left & bits) != bits { continue }
             names.push(name.clone())
             left ^= bits

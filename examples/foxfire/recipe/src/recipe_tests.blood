@@ -63,7 +63,7 @@ test "Foxfire refuses a missized branch before touching the atlas" {
         let image = brush.sheet(1024, 512)
         image.pixels[0] = 0xff00ffff
         let result = try { repaint(mut image, brush.sheet(341, 190), "")? }
-            catch { projects.Invalid { message } => message }
+            catch { kiln.base.Invalid { message } => message }
         assert result.contains("342×190")
         assert image.pixels[0] == 0xff00ffff
     }

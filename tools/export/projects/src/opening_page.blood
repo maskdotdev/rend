@@ -34,7 +34,7 @@ priv const OPENING_SIDE: u64 = 2048
 
 priv struct OpeningPage { name: str, file: str, html: str = "" }
 
-priv fn opening_wrong(message: str) -> Invalid { Invalid { message: message.clone() } }
+priv fn opening_wrong(message: str) -> kiln.base.Invalid { kiln.base.Invalid { message: message.clone() } }
 
 /// The generated picture. Color, detail and alpha differ in every corner.
 priv fn opening_pixels() -> Vec<u8> {
@@ -51,16 +51,16 @@ priv fn opening_pixels() -> Vec<u8> {
 }
 
 /// Changes one place of a text, or says that it is no longer there.
-priv fn opening_edit(text: str, old: str, new: str) -> str fails { Invalid } {
+priv fn opening_edit(text: str, old: str, new: str) -> str fails { kiln.base.Invalid } {
     if export_count(text, old) != 1 { fail opening_wrong("Walk is written in another way now. It has no single $old") }
     text.replace(old, new)
 }
 
 /// Copies Walk into `home` with a picture that is worth streaming.
-priv fn opening_walk(root: str, home: str, crop: bool, fine: bool) needs { std.sys.Fs } fails { Invalid } {
+priv fn opening_walk(root: str, home: str, crop: bool, fine: bool) needs { std.sys.Fs } fails { kiln.base.Invalid } {
     let walk = "$root/tests/games/walk"
     build_make("$home/src")?
-    for entry in (try { std.sys.Fs.list(walk)? } catch { std.sys.IoError { kind, .. } => fail path_failure(kind, "scandir", walk) }) {
+    for entry in (try { std.sys.Fs.list(walk)? } catch { std.sys.IoError { kind, .. } => fail kiln.base.path_failure(kind, "scandir", walk) }) {
         if entry.name != "src" { packet_publish("$home/${entry.name}", player_bytes("$walk/${entry.name}")?)? }
     }
     let rules = path_read("$walk/src/walk.blood")?
@@ -78,7 +78,7 @@ priv fn opening_walk(root: str, home: str, crop: bool, fine: bool) needs { std.s
 }
 
 /// Writes the page of another checkout with the tools of that checkout.
-priv fn opening_page(cwd: str, args: [str]) needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { Invalid } {
+priv fn opening_page(cwd: str, args: [str]) needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { kiln.base.Invalid } {
     let words: Vec<str> = []
     let crop = false
     let fine = false
@@ -88,8 +88,8 @@ priv fn opening_page(cwd: str, args: [str]) needs { std.sys.Fs, std.sys.Process,
         other => if other.starts_with("--") { fail opening_wrong("Unknown option $other") } else { words.push(other.clone()) },
     } }
     if words.len() != 2 || crop && fine { fail opening_wrong("opening.main page CHECKOUT OUT.html [--crop | --fine]") }
-    let root = path_resolve(cwd, words[0])
-    let out = path_resolve(cwd, words[1])
+    let root = kiln.base.path_resolve(cwd, words[0])
+    let out = kiln.base.path_resolve(cwd, words[1])
     let dir = "$root/.rend/qa/opening-${std.sys.Process.pid()}-${std.sys.Clock.now()}"
     let made = try {
         opening_walk(root, "$dir/walk", crop, fine)?
@@ -102,22 +102,22 @@ priv fn opening_page(cwd: str, args: [str]) needs { std.sys.Fs, std.sys.Process,
     build_clear(dir)?
     match made {
         .Ok(size) => share_print("$out $size bytes"),
-        .Err(Invalid { message }) => fail Invalid { message },
+        .Err(kiln.base.Invalid { message }) => fail kiln.base.Invalid { message },
     }
 }
 
-priv fn opening_number(text: str, option: str) -> u64 fails { Invalid } { std.num.parse_u64(text) ?? fail opening_wrong("$option needs a whole number") }
+priv fn opening_number(text: str, option: str) -> u64 fails { kiln.base.Invalid } { std.num.parse_u64(text) ?? fail opening_wrong("$option needs a whole number") }
 
 /// NAME=FILE of the commands that open pages.
-priv fn opening_named(cwd: str, word: str) -> OpeningPage fails { Invalid } {
+priv fn opening_named(cwd: str, word: str) -> OpeningPage fails { kiln.base.Invalid } {
     let cut = word.find("=") ?? 0
     if cut == 0 { fail opening_wrong("Give each page a name, like base=PAGE.html, instead of $word") }
     let file = word[cut + 1..].clone()
-    OpeningPage { name: word[..cut].clone(), file: path_resolve(cwd, file) }
+    OpeningPage { name: word[..cut].clone(), file: kiln.base.path_resolve(cwd, file) }
 }
 
 /// Starts one command.
-pub fn opening(args: [str]) needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio, std.sys.Net, std.sys.Poll, std.tasks.Tasks } fails { Invalid, std.sys.IoError } {
+pub fn opening(args: [str]) needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio, std.sys.Net, std.sys.Poll, std.tasks.Tasks } fails { kiln.base.Invalid, std.sys.IoError } {
     let cwd = std.sys.Fs.resolve(".")?
     match if args.is_empty() { "" } else { args[0].clone() } {
         "page" => opening_page(cwd, args[1..])?,

@@ -30,7 +30,7 @@ priv const DUMMY_PLIST: str = r#"<?xml version="1.0" encoding="UTF-8"?><plist ve
 <key>CFBundlePackageType</key><string>APPL</string></dict></plist>"#
 
 /// Builds `DIR/build/Lamp Game.app` with these resources and signs it.
-priv fn dummy_app(dir: str, text: str, id: str, files: [(str, str)]) -> str needs { std.sys.Fs, std.sys.Process } fails { Invalid } {
+priv fn dummy_app(dir: str, text: str, id: str, files: [(str, str)]) -> str needs { std.sys.Fs, std.sys.Process } fails { kiln.base.Invalid } {
     build_clear("$dir/build")?
     let bundle = "$dir/build/Lamp Game.app"
     build_make("$bundle/Contents/MacOS")?
@@ -43,20 +43,20 @@ priv fn dummy_app(dir: str, text: str, id: str, files: [(str, str)]) -> str need
     bundle
 }
 
-priv fn dummy_sign(dir: str, bundle: str) -> Release needs { std.sys.Fs, std.sys.Process } fails { Invalid } {
+priv fn dummy_sign(dir: str, bundle: str) -> Release needs { std.sys.Fs, std.sys.Process } fails { kiln.base.Invalid } {
     publisher_sign("$dir/publisher", "lamp", release_contract(release_lamp()), [("macos", bundle.clone())], LAB_LATER)?
 }
 
 /// Why this app cannot be offered.
-priv fn dummy_denied(dir: str, bundle: str) -> str needs { std.sys.Fs, std.sys.Process } { try { let _ = dummy_sign(dir, bundle)?; "signed" } catch { Invalid { message } => message } }
+priv fn dummy_denied(dir: str, bundle: str) -> str needs { std.sys.Fs, std.sys.Process } { try { let _ = dummy_sign(dir, bundle)?; "signed" } catch { kiln.base.Invalid { message } => message } }
 
-priv fn dummy_open(dir: str) -> Installation needs { std.sys.Fs } fails { Invalid } {
+priv fn dummy_open(dir: str) -> Installation needs { std.sys.Fs } fails { kiln.base.Invalid } {
     installation_open("$dir/installed", publisher_key("$dir/publisher")?, "lamp", "macos", release_contract(release_lamp()))?
 }
 
 priv fn dummy_try(ask: TrialAsk) -> Tried needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock } {
     try { .Ran { receipt: app_trial(ask)? } } catch {
-        Invalid { message } => .Broke { message }
+        kiln.base.Invalid { message } => .Broke { message }
         Unshown { message } => .Unseen { message }
     }
 }
@@ -124,7 +124,7 @@ test "trial app: one that never answers is ended" {
         let made = lab_new()?
         defer lab_end(move made)
         let ask = TrialAsk { path: dummy_app(made.dir, "hang", DUMMY_ID, [])?, sequence: 1, revision: "", contract: release_contract(release_lamp()), save: .None }
-        let said = try { let (p, _) = app_open(ask, false, SERVE_SECOND)?; app_close(move p); "it ran" } catch { Invalid { message } => message, Unshown { message } => "Unshown: $message" }
+        let said = try { let (p, _) = app_open(ask, false, SERVE_SECOND)?; app_close(move p); "it ran" } catch { kiln.base.Invalid { message } => message, Unshown { message } => "Unshown: $message" }
         assert said == "the app confirmed nothing within 1 seconds"
         let left = build_run("/bin/ps", ["ax", "-o", "command"], "/")?
         assert !left.out.contains(made.dir)

@@ -9,13 +9,13 @@ priv fn tune_row(outcome: str, inputs: u64, gold: i64) -> std.json.Value {
 }
 
 priv fn tune_refusal(text: str) -> str {
-    try { tune_goal(tune_fixture_game(), text)?; "" } catch { Invalid { message } => message }
+    try { tune_goal(tune_fixture_game(), text)?; "" } catch { kiln.base.Invalid { message } => message }
 }
 
 priv fn tune_near(a: f64, b: f64) -> bool { (a - b).abs() < 1e-9 }
 
 /// Judges one goal on some rows of steady.
-priv fn tune_one(text: str, rows: [std.json.Value]) -> TuneVerdict fails { Invalid } {
+priv fn tune_one(text: str, rows: [std.json.Value]) -> TuneVerdict fails { kiln.base.Invalid } {
     let own: Vec<std.json.Value> = []
     for row in rows { own.push(row.clone()) }
     let all = Map.new<str, Vec<std.json.Value>>()
@@ -62,7 +62,7 @@ test "tune: a goal that cannot be read says why" {
 
 test "tune: a game without metrics offers none" {
     let game = std.json.Value.parse(r#"{"name":"g","policies":["a"]}"#)?
-    let message = try { tune_goal(game, "a gold 1..2")?; "" } catch { Invalid { message } => message }
+    let message = try { tune_goal(game, "a gold 1..2")?; "" } catch { kiln.base.Invalid { message } => message }
     assert message == "The goal 'a gold 1..2' has nothing called 'gold'. Use wins, loses, 'lasts 30s'"
 }
 
@@ -78,9 +78,9 @@ test "tune: a plan holds goals, points of a curve and knobs" {
 test "tune: a plan of another shape is refused" {
     let shape = r#"p needs {"goals": {"hands wins": "40..60%"}, "knobs": {"SPEED": "100..200"}}"#
     for text in ["[]", "null", "3", r#"{"goal":{}}"#, r#"{"goals":[]}"#, r#"{"knobs":"A:1..2"}"#] {
-        assert (try { tune_plan(text, "p")?; "" } catch { Invalid { message } => message }) == shape
+        assert (try { tune_plan(text, "p")?; "" } catch { kiln.base.Invalid { message } => message }) == shape
     }
-    let message = try { tune_plan("{", "p")?; "" } catch { Invalid { message } => message }
+    let message = try { tune_plan("{", "p")?; "" } catch { kiln.base.Invalid { message } => message }
     assert message.starts_with("p is not JSON. ")
 }
 
@@ -144,7 +144,7 @@ test "tune: nobody played is never a goal met" {
         assert verdict.miss == 1e100 && !verdict.sure
     }
     // One run of an average has no range.
-    assert field(tune_results(tune_one("steady gold ..100", [tune_row("win", 1, 1)])?).at(0)?, "range").encode() == "[null,null]"
+    assert kiln.base.field(tune_results(tune_one("steady gold ..100", [tune_row("win", 1, 1)])?).at(0)?, "range").encode() == "[null,null]"
 }
 
 test "tune: what moved between the same seeds" {
@@ -153,22 +153,22 @@ test "tune: what moved between the same seeds" {
     // Every run took a second longer. One in three changed its outcome, which is 33.33 ± 65.33 points.
     assert tune_moved(tune_fixture_game(), before, after).encode() == r#"{"runs":3,"wins":{"before":33.33,"after":66.67,"margin":65.33,"sure":false},"seconds":{"before":2,"after":3,"margin":0,"sure":true},"ticks":{"before":120,"after":180,"margin":0,"sure":true},"gold":{"before":2,"after":2.33,"margin":0.65,"sure":false}}"#
     let same = tune_moved(tune_fixture_game(), before, before)
-    for name in ["wins", "seconds", "ticks", "gold"] { assert field(field(same, name), "sure").as_bool() == .Some(false) }
+    for name in ["wins", "seconds", "ticks", "gold"] { assert kiln.base.field(kiln.base.field(same, name), "sure").as_bool() == .Some(false) }
 }
 
 test "tune: a single run moves nothing for sure" {
     let moved = tune_moved(tune_fixture_game(), [tune_row("loss", 60, 1)], [tune_row("win", 120, 9)])
-    assert field(moved, "gold").encode() == r#"{"before":1,"after":9,"margin":null,"sure":false}"#
-    assert field(tune_moved(tune_fixture_game(), [], []), "runs").as_u64() == .Some(0)
+    assert kiln.base.field(moved, "gold").encode() == r#"{"before":1,"after":9,"margin":null,"sure":false}"#
+    assert kiln.base.field(tune_moved(tune_fixture_game(), [], []), "runs").as_u64() == .Some(0)
 }
 
 test "tune: a metric can have the name of another measure" {
     let game = std.json.Value.parse(r#"{"metrics":{"seconds":"sum","runs":"sum"}}"#)?
     let row = std.json.Value.parse(r#"{"outcome":"win","inputs":60,"metrics":{"seconds":5,"runs":8}}"#)?
     let moved = tune_moved(game, [row.clone()], [row.clone()])
-    assert std.text.join(core_keys(moved), ",") == "runs,wins,seconds"
-    assert field(moved, "runs").as_u64() == .Some(1)
-    assert field(field(moved, "seconds"), "before").as_u64() == .Some(5)
+    assert std.text.join(kiln.base.keys(moved), ",") == "runs,wins,seconds"
+    assert kiln.base.field(moved, "runs").as_u64() == .Some(1)
+    assert kiln.base.field(kiln.base.field(moved, "seconds"), "before").as_u64() == .Some(5)
 }
 
 test "tune: numbers are rounded as toFixed does" {

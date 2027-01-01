@@ -16,11 +16,11 @@ priv const LIGHT_STACK: u64 = 65536 // part of the interpreter's pool
 priv const LIGHT_LIMITS: [(str, u64); 5] = [("namedLimitBytes", 1572864), ("headlessLimitBytes", 1363148), ("activeLimitBytes", 10485760),
     ("peakLimitBytes", 10485760), ("poolLimitBytes", 114688)]
 
-priv fn light_wrong(problem: str) -> Invalid { Invalid { message: "atlas.png $problem" } }
+priv fn light_wrong(problem: str) -> kiln.base.Invalid { kiln.base.Invalid { message: "atlas.png $problem" } }
 
 /// Turns an RGBA PNG of 512×256 pixels into 256 colors, blue first, and one index for each pixel, row by row. Colors
 /// keep their straight alpha and the order in which they first appear. Unused ones are zero.
-priv fn light_atlas(png: [u8]) -> Vec<u8> fails { Invalid } {
+priv fn light_atlas(png: [u8]) -> Vec<u8> fails { kiln.base.Invalid } {
     let packed = light_layout(png)?
     let pitch = LIGHT_WIDTH * 4 + 1 // each row begins with the number of its filter
     let size = pitch * LIGHT_HEIGHT
@@ -53,7 +53,7 @@ priv fn light_atlas(png: [u8]) -> Vec<u8> fails { Invalid } {
 }
 
 /// Checks how a PNG is put together and returns its packed pixels.
-priv fn light_layout(png: [u8]) -> Vec<u8> fails { Invalid } {
+priv fn light_layout(png: [u8]) -> Vec<u8> fails { kiln.base.Invalid } {
     if png.len() > PACKET_LIMIT { fail light_wrong("is over 16 MiB") }
     if png.len() < 8 || std.bytes.load_u64_be(png, 0) != 0x89504e470d0a1a0a { fail light_wrong("is not a PNG") }
     let packed: Vec<u8> = []
@@ -87,7 +87,7 @@ priv fn light_layout(png: [u8]) -> Vec<u8> fails { Invalid } {
     packed
 }
 
-priv fn light_header(head: [u8]) fails { Invalid } {
+priv fn light_header(head: [u8]) fails { kiln.base.Invalid } {
     if head.len() != 13 { fail light_wrong("has a ${head.len()}-byte IHDR chunk, expected 13") }
     let width = std.bytes.load_u32_be(head, 0).to_u64()
     let height = std.bytes.load_u32_be(head, 4).to_u64()
@@ -100,57 +100,57 @@ priv fn light_header(head: [u8]) fails { Invalid } {
 }
 
 /// Refuses a module that is too large, imports something or could have another memory than exactly two pages.
-priv fn light_module(bytes: [u8]) fails { Invalid } {
-    if bytes.len() > LIGHT_MODULE { fail Invalid { message: "game.wasm is ${bytes.len()} bytes. The light player accepts at most $LIGHT_MODULE." } }
-    let m = try { wasm_read(bytes)? } catch { Invalid { message } => fail Invalid { message: "game.wasm: $message" } }
+priv fn light_module(bytes: [u8]) fails { kiln.base.Invalid } {
+    if bytes.len() > LIGHT_MODULE { fail kiln.base.Invalid { message: "game.wasm is ${bytes.len()} bytes. The light player accepts at most $LIGHT_MODULE." } }
+    let m = try { wasm_read(bytes)? } catch { kiln.base.Invalid { message } => fail kiln.base.Invalid { message: "game.wasm: $message" } }
     export_need(std.slice.any(m.exports, { one => one.name == "memory" && one.kind == 2 }), "game.wasm must export its memory")?
     export_need(m.pages == LIGHT_PAGES, "game.wasm starts with ${m.pages * 65536} bytes of memory, expected $LIGHT_MEMORY")?
     export_need(m.most == LIGHT_PAGES, "game.wasm can grow its memory past $LIGHT_MEMORY bytes. Link it with tools/export/light-link.")?
 }
 
 /// Reads memory.json. `config` is its path, for messages.
-priv fn light_limits(config: str, text: str) -> std.json.Value fails { Invalid } {
-    let limits = std.json.Value.parse(text) ?? fail Invalid { message: "$config: this is not JSON" }
+priv fn light_limits(config: str, text: str) -> std.json.Value fails { kiln.base.Invalid } {
+    let limits = std.json.Value.parse(text) ?? fail kiln.base.Invalid { message: "$config: this is not JSON" }
     if !(limits is .Object { .. }) {
-        fail Invalid { message: "$config needs an object with ${std.text.join([limit.0.clone() for limit in LIGHT_LIMITS], ", ")}" }
+        fail kiln.base.Invalid { message: "$config needs an object with ${std.text.join([limit.0.clone() for limit in LIGHT_LIMITS], ", ")}" }
     }
-    for key in core_keys(limits) {
+    for key in kiln.base.keys(limits) {
         export_need(std.slice.any(LIGHT_LIMITS, { limit => limit.0 == key }), "$config has an unsupported setting '$key'")?
     }
     for limit in LIGHT_LIMITS {
         let key = limit.0.clone()
         let most = limit.1
-        export_need(has(limits, key), "$config is missing $key")?
-        let value = light_bytes(field(limits, key)) ?? fail Invalid { message: "$config needs $key as a positive whole number of bytes" }
+        export_need(kiln.base.has(limits, key), "$config is missing $key")?
+        let value = light_bytes(kiln.base.field(limits, key)) ?? fail kiln.base.Invalid { message: "$config needs $key as a positive whole number of bytes" }
         export_need(value <= most, "$config sets $key to ${typed_commas(value)}. The light player allows at most ${typed_commas(most)} bytes.")?
     }
     // Every value is a number by now, so only names are quoted.
     export_need(text.split("\"").len() - 1 == LIGHT_LIMITS.len() * 2, "$config repeats a setting")?
-    export_need(typed_whole(limits, "activeLimitBytes") <= typed_whole(limits, "peakLimitBytes"),
+    export_need(kiln.base.whole(limits, "activeLimitBytes") <= kiln.base.whole(limits, "peakLimitBytes"),
         "$config allows more active than peak memory. Raise peakLimitBytes or lower activeLimitBytes.")?
-    export_need(typed_whole(limits, "poolLimitBytes") > LIGHT_STACK,
+    export_need(kiln.base.whole(limits, "poolLimitBytes") > LIGHT_STACK,
         "$config needs poolLimitBytes above the ${typed_commas(LIGHT_STACK)} byte interpreter stack inside the pool")?
     limits
 }
 
 priv fn light_bytes(value: std.json.Value) -> Option<u64> {
     if !(value is .Number { .. }) { return .None }
-    let number = core_number(value).as_u64() ?? return .None
+    let number = kiln.base.canonical_number(value).as_u64() ?? return .None
     if number > 0 && number < 9007199254740992 { .Some(number) } else { .None }
 }
 
 /// The size of the module, when these are the measured files of a light package and nothing else.
-priv fn light_files(files: std.json.Value) -> u64 fails { Invalid } {
-    let names: Vec<str> = [explain_text(explain_item(files, i), "name") for i in 0..files.len()]
+priv fn light_files(files: std.json.Value) -> u64 fails { kiln.base.Invalid } {
+    let names: Vec<str> = [kiln.base.text(kiln.base.item(files, i), "name") for i in 0..files.len()]
     names.sort()
     let found = std.text.join(names, ", ")
     export_need(found == "atlas.r8, game.wasm", "The light player holds exactly game.wasm and atlas.r8, found ${if found == "" { "no files" } else { found }}")?
     let module = 0u64
     for i in 0..2u64 {
-        let file = explain_item(files, i)
-        let name = explain_text(file, "name")
-        let bytes = light_bytes(field(file, "bytes")) ?? fail Invalid { message: "$name needs a positive whole number of bytes" }
-        let hash = explain_text(file, "sha256")
+        let file = kiln.base.item(files, i)
+        let name = kiln.base.text(file, "name")
+        let bytes = light_bytes(kiln.base.field(file, "bytes")) ?? fail kiln.base.Invalid { message: "$name needs a positive whole number of bytes" }
+        let hash = kiln.base.text(file, "sha256")
         let hex = hash.len() == 64
         for k in 0..hash.len() { if !export_hex(hash.byte(k)) { hex = false } }
         export_need(hex, "$name needs a SHA-256 hash")?
@@ -166,27 +166,27 @@ priv fn light_files(files: std.json.Value) -> u64 fails { Invalid } {
 
 /// The memory of a light package for its receipt, from the measured files and what memory.json allows. Always in the same
 /// order, so that equal budgets make the same receipt.
-priv fn light_memory(config: str, limits: std.json.Value, files: std.json.Value) -> std.json.Value fails { Invalid } {
+priv fn light_memory(config: str, limits: std.json.Value, files: std.json.Value) -> std.json.Value fails { kiln.base.Invalid } {
     // Two frames of 12,328 words, and three surfaces on whole pages of 16 KiB.
     let sizes: [(str, u64); 6] = [("module", light_files(files)?), ("atlas", LIGHT_ATLAS), ("guest", LIGHT_MEMORY),
-        ("interpreterPool", typed_whole(limits, "poolLimitBytes")), ("frames", 2 * CART_OUTPUT * 4), ("display", 3 * 245760)]
+        ("interpreterPool", kiln.base.whole(limits, "poolLimitBytes")), ("frames", 2 * CART_OUTPUT * 4), ("display", 3 * 245760)]
     let named = 0u64
     let buffers = std.json.object()
     for one in sizes { named += one.1; buffers.push(one.0, std.json.Value.from_u64(one.1)) }
-    let most = typed_whole(limits, "namedLimitBytes")
+    let most = kiln.base.whole(limits, "namedLimitBytes")
     if named > most {
         let items = std.text.join(["${one.0} ${typed_commas(one.1)}" for one in sizes], ", ")
-        fail Invalid { message: "The game needs ${typed_commas(named)} bytes, ${typed_commas(named - most)} over namedLimitBytes in $config ($items)" }
+        fail kiln.base.Invalid { message: "The game needs ${typed_commas(named)} bytes, ${typed_commas(named - most)} over namedLimitBytes in $config ($items)" }
     }
     let out = std.json.object()
     out.push("namedBytes", std.json.Value.from_u64(named))
-    for limit in LIGHT_LIMITS { out.push(limit.0, core_number(field(limits, limit.0))) }
+    for limit in LIGHT_LIMITS { out.push(limit.0, kiln.base.canonical_number(kiln.base.field(limits, limit.0))) }
     out.push("buffers", (move buffers).finish())
     (move out).finish()
 }
 
 /// The same for the game in `home`.
-priv fn light_budget(home: str, files: std.json.Value) -> std.json.Value needs { std.sys.Fs } fails { Invalid } {
+priv fn light_budget(home: str, files: std.json.Value) -> std.json.Value needs { std.sys.Fs } fails { kiln.base.Invalid } {
     let config = "$home/memory.json"
     export_need(path_exists(config), "The light player needs a memory budget at $config")?
     light_memory(config, light_limits(config, path_read(config)?)?, files)?

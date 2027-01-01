@@ -38,7 +38,7 @@ priv fn build_fingerprint(by: Builder, files: Map<str, str>, recording: bool = f
         hash.update("\0${name}\0${core_units(text)}\0")
         hash.update(text)
     }
-    build_hex(hash.finish())
+    kiln.base.short_hex(hash.finish())
 }
 
 /// The paths in order. They are ASCII, where the order of bytes is the order of JavaScript.

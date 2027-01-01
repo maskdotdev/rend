@@ -1,17 +1,17 @@
 // Reads a recording. The checks, their order and their sentences match openTape in platform/web/pixel-tape.mjs and
 // tools/pixels/tape.mjs. All of the file is checked before the first tick is played. The native recorder takes a copy
 // of this file and of tape_pieces.blood, so they use nothing else of this package but Invalid.
-namespace projects
+namespace kiln.base
 
 priv const TAPE_HEADER: u64 = 6 // magic, seed, profile, length, final hash, checksum
 priv const TAPE_TICKS: u64 = 216000 // one hour at 60 ticks per second
 priv const TAPE_MOST: u64 = 2097152 // words of messages in one run
-priv const TAPE_FLAG: u32 = 0x80000000 // in the length, when messages follow the runs
+pub const TAPE_FLAG: u32 = 0x80000000 // in the length, when messages follow the runs
 priv const TAPE_SAVED: u32 = 7 // the kind of a save, as in engine/src/play.blood
 priv const TAPE_STRIDE: u32 = 64 // ticks for each entry of `near`
 
 /// The settings of a game that decide what its recordings look like.
-priv struct TapeFormat {
+pub struct TapeFormat {
     /// One magic for each version of the rules, oldest first, and all of them in a sentence.
     magics: Vec<u32>,
     names: str,
@@ -29,7 +29,7 @@ priv struct TapeFormat {
     first: u32 = 0,
 }
 
-priv struct TapeRetired { magic: u32, why: str }
+pub struct TapeRetired { magic: u32, why: str }
 
 pub struct Recording {
     seed: u32,
@@ -57,7 +57,7 @@ pub struct Recording {
 
 /// One tick. Its messages are data[start..end], including the first screen.
 @derive(Copy)
-priv struct Press { keys: u32, x: u32, y: u32, start: u64, end: u64 }
+pub struct Press { keys: u32, x: u32, y: u32, start: u64, end: u64 }
 
 /// Checks the size of the header and the runs, in bytes.
 priv fn tape_size(size: u64) fails { Invalid } {
@@ -66,13 +66,13 @@ priv fn tape_size(size: u64) fails { Invalid } {
     if (size - TAPE_HEADER * 4) % 8 != 0 { fail Invalid { message: "Replay file ends with an incomplete run" } }
 }
 
-priv fn tape_open(format: TapeFormat, bytes: [u8]) -> Recording fails { Invalid } {
+pub fn tape_open(format: TapeFormat, bytes: [u8]) -> Recording fails { Invalid } {
     if tape_pieced(bytes) { return tape_joined(format, bytes)? }
     tape_read(format, bytes, TAPE_MOST)?
 }
 
 /// `most` is how many words of messages there may be.
-priv fn tape_read(format: TapeFormat, bytes: [u8], most: u64) -> Recording fails { Invalid } {
+pub fn tape_read(format: TapeFormat, bytes: [u8], most: u64) -> Recording fails { Invalid } {
     let size = bytes.len()
     let magic: u32 = if size < 4 { 0 } else { std.bytes.load_u32_le(bytes, 0) }
     for one in format.retired { if one.magic == magic { fail Invalid { message: one.why.clone() } } }

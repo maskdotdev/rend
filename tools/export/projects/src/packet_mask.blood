@@ -3,14 +3,14 @@ namespace projects
 // Dedicated streamed font pages sample only alpha, at level zero. Keep
 // the author's PNG or WebP for reference players. Ship one deflate stream
 // that a browser can open directly without a bitmap or RGBA canvas.
-priv fn mask_plane(input: [u8]) -> Vec<u8> fails { Invalid } {
-    let image = if input.len() >= 4 && packet_has(input,0,"RIFF") {
+priv fn mask_plane(input: [u8]) -> Vec<u8> fails { kiln.base.Invalid } {
+    let image = if input.len() >= 4 && kiln.base.has_text(input,0,"RIFF") {
         recipe_webp("Font page",input)?
     } else { texture_png(input,"Font page")? }
     let w = image.width
     let h = image.height
     if w == 0 || h == 0 || w > 4096 || h > 4096 || w%8 != 0 || h%8 != 0 {
-        fail packet_invalid("Font page dimensions must be multiples of 8 up to 4096")
+        fail kiln.base.invalid("Font page dimensions must be multiples of 8 up to 4096")
     }
     let raw = std.bytes.Bytes.with_capacity(8+w*h)
     raw.push_str("R8D1")
@@ -26,7 +26,7 @@ priv fn mask_plane(input: [u8]) -> Vec<u8> fails { Invalid } {
     std.bytes.Bytes.into_vec(move raw)
 }
 
-priv fn mask_page(input: [u8]) -> Vec<u8> fails { Invalid } {
+priv fn mask_page(input: [u8]) -> Vec<u8> fails { kiln.base.Invalid } {
     let plane = mask_plane(input)?
     let stream: Vec<u8> = []
     let _ = std.compress.deflate.deflate_zlib_level_into(plane,9,mut stream)

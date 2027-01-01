@@ -1,7 +1,7 @@
 namespace brush
 
 pub struct Typeface { priv face: fonts.Print }
-pub fn typeface(path: str) -> Typeface needs { std.sys.Fs } fails { projects.Invalid } {
+pub fn typeface(path: str) -> Typeface needs { std.sys.Fs } fails { kiln.base.Invalid } {
     Typeface { face:fonts.print_face(path)? }
 }
 

@@ -2,15 +2,15 @@
 // Record the first policy once, then ask the full session for both pictures at each sampled tick.
 namespace projects
 
-priv fn pace_bot(job: PaceJob) -> Recording
-    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock } fails { Invalid } {
-    let compiler = std.os.env("REND_BLOOD") ?? fail Invalid { message: "Use ./rend pace to select the compiler" }
+priv fn pace_bot(job: PaceJob) -> kiln.base.Recording
+    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock } fails { kiln.base.Invalid } {
+    let compiler = std.os.env("REND_BLOOD") ?? fail kiln.base.Invalid { message: "Use ./rend pace to select the compiler" }
     let exe = build_worker(job.root, job.project, compiler, true)?
     let dir = export_scratch(job.root, "paint")?
     defer { let _ = try build_clear(dir) }
     let ask = PlayOptions { project: job.project.clone(), seed: 1, policy: 0, ticks: 3600, count: 0, jobs: 1, inputs: "", save: "", against: "", watch: false, json: false }
     let _ = record_run(job.root, exe, ask, "-", "$dir/tape")?
-    tape_open(tape_format(job.project), player_bytes("$dir/tape")?)?
+    kiln.base.tape_open(tape_format(job.project), player_bytes("$dir/tape")?)?
 }
 
 /// A change to the clock alone does not move a picture.
@@ -19,9 +19,9 @@ priv fn pace_moves(end: [u8], middle: [u8]) -> bool {
 }
 
 priv fn pace_survey(job: PaceJob) -> std.json.Value
-    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { Invalid } {
+    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { kiln.base.Invalid } {
     if !single_quads(job.project) { return .Null }
-    let tape = if job.tape.is_empty() { pace_bot(job)? } else { tape_open(tape_format(job.project), job.tape)? }
+    let tape = if job.tape.is_empty() { pace_bot(job)? } else { kiln.base.tape_open(tape_format(job.project), job.tape)? }
     let run = witness_run(job.root, job.project, tape)?
     let sums = Vec.filled(256, 0.0f64)
     let rests = 0u64
@@ -38,20 +38,20 @@ priv fn pace_survey(job: PaceJob) -> std.json.Value
         else if module_word(run.reel.seat.machine.memory, run.reel.seat.room.answer.at, 0) & PICTURE_SMOOTH == 0 { jumps += 1 }
     }
     let painted = paint_told(sums, moments.len())
-    let parts = field(painted, "parts")
+    let parts = kiln.base.field(painted, "parts")
     let rows: Vec<std.json.Value> = []
-    for key in core_keys(parts) { rows.push(media_list([string_value(key), field(parts, key)])) }
+    for key in kiln.base.keys(parts) { rows.push(kiln.base.list_value([kiln.base.string_value(key), kiln.base.field(parts, key)])) }
     let out = std.json.object()
     add(mut out, painted, "times")
-    out.push("parts", media_list(move rows))
-    out.push("jumps", media_number(jumps.to_f64() / moments.len().to_f64()))
-    out.push("rests", media_number(rests.to_f64() / moments.len().to_f64()))
+    out.push("parts", kiln.base.list_value(move rows))
+    out.push("jumps", kiln.base.number_value(jumps.to_f64() / moments.len().to_f64()))
+    out.push("rests", kiln.base.number_value(rests.to_f64() / moments.len().to_f64()))
     out.push("plain", .Bool { value: plain })
     out.finish()
 }
 
 priv fn pace_paint_text(paint: std.json.Value) -> str {
-    let parts = field(paint, "parts")
+    let parts = kiln.base.field(paint, "parts")
     let names: Vec<str> = []
     for i in 0..std.num.min(8u64, parts.len()) {
         let row = parts.at(i) ?? continue
@@ -62,7 +62,7 @@ priv fn pace_paint_text(paint: std.json.Value) -> str {
         "Its pictures paint their screen ${report_fixed(report_number(paint, "times"), 1)} times over: ${std.text.join(names, ", ")}",
         "At ${report_fixed(report_number(paint, "rests") * 100.0, 0)}% of the moments nothing moved between two ticks, so the graphics card of a browser could rest.",
     ]
-    if typed_flag(paint, "plain") { lines.push("No sprite had an outline. If none ever has, `\"outlines\": false` in presentation makes every sprite and letter cheaper.") }
+    if kiln.base.flag(paint, "plain") { lines.push("No sprite had an outline. If none ever has, `\"outlines\": false` in presentation makes every sprite and letter cheaper.") }
     if report_number(paint, "jumps") > 0.5 { lines.push("Things move between two ticks, and a fast display does not show it, because the scene of `describe` has no action or a clock that does not grow by one with every tick.") }
     std.text.join(lines, "\n")
 }

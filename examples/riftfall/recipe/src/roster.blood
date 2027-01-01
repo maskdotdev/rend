@@ -39,7 +39,7 @@ priv fn sources(root: str, mut absent: Vec<str>) -> str needs { std.sys.Fs, std.
 }
 
 priv fn fitted(row: Row, index: u64, assets: str, sprites: std.json.Value, local: str, mut inputs: Vec<str>)
-    -> projects.RecipeRow needs { std.sys.Fs } fails { projects.Invalid } {
+    -> projects.RecipeRow needs { std.sys.Fs } fails { kiln.base.Invalid } {
     let files: Vec<str> = []
     let fit = projects.FitRow { width: row.width, height: row.height, count: row.names.len() }
     if local.is_empty() {

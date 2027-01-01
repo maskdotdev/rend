@@ -28,7 +28,7 @@ priv fn letter_count(byte: u8) -> u64 {
     n = (n&51)+((n>>2)&51)
     (n+(n>>4))&15
 }
-priv fn letter_draw(mut shape: TTShape, scale: f64, advance: u64, w: u64, h: u64, mut out: std.bytes.Bytes) fails { Invalid } {
+priv fn letter_draw(mut shape: TTShape, scale: f64, advance: u64, w: u64, h: u64, mut out: std.bytes.Bytes) fails { kiln.base.Invalid } {
     let edge = std.num.max(2.0f64,h.to_f64()/9.0)
     let step = advance.to_f64()*scale
     let fit = if step > w.to_f64()-edge { (w.to_f64()-edge)/step } else { 1.0f64 }

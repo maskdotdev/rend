@@ -56,9 +56,9 @@ pub struct WasmModule {
     begin: Option<u64> = .None,
 }
 
-priv fn wasm_wrong(what: str) -> Invalid { Invalid { message: "This is not a WebAssembly module that Rend can play: $what" } }
+priv fn wasm_wrong(what: str) -> kiln.base.Invalid { kiln.base.Invalid { message: "This is not a WebAssembly module that Rend can play: $what" } }
 
-@inline priv fn wasm_byte(bytes: [u8], mut at: u64) -> u8 fails { Invalid } {
+@inline priv fn wasm_byte(bytes: [u8], mut at: u64) -> u8 fails { kiln.base.Invalid } {
     if at >= bytes.len() { fail wasm_wrong("it ends too early") }
     let one = bytes[at]
     at = at + 1
@@ -66,7 +66,7 @@ priv fn wasm_wrong(what: str) -> Invalid { Invalid { message: "This is not a Web
 }
 
 /// A whole number without a sign, at most 32 bits of it.
-@inline priv fn wasm_u32(bytes: [u8], mut at: u64) -> u64 fails { Invalid } {
+@inline priv fn wasm_u32(bytes: [u8], mut at: u64) -> u64 fails { kiln.base.Invalid } {
     let value: u64 = 0
     let shift: u64 = 0
     loop {
@@ -81,7 +81,7 @@ priv fn wasm_wrong(what: str) -> Invalid { Invalid { message: "This is not a Web
 }
 
 /// A whole number with a sign, spread to 64 bits.
-priv fn wasm_signed(bytes: [u8], mut at: u64, bits: u64) -> u64 fails { Invalid } {
+priv fn wasm_signed(bytes: [u8], mut at: u64, bits: u64) -> u64 fails { kiln.base.Invalid } {
     let value: u64 = 0
     let shift: u64 = 0
     loop {
@@ -104,20 +104,20 @@ priv fn wasm_signed(bytes: [u8], mut at: u64, bits: u64) -> u64 fails { Invalid 
     value
 }
 
-priv fn wasm_fixed(bytes: [u8], mut at: u64, size: u64) -> u64 fails { Invalid } {
+priv fn wasm_fixed(bytes: [u8], mut at: u64, size: u64) -> u64 fails { kiln.base.Invalid } {
     let value: u64 = 0
     for i in 0..size { value = value | wasm_byte(bytes, mut at)?.to_u64() << (8 * i) }
     value
 }
 
 /// How many things follow. Each takes at least one byte, so a count beyond the end is refused before any room is made.
-priv fn wasm_count(bytes: [u8], mut at: u64) -> u64 fails { Invalid } {
+priv fn wasm_count(bytes: [u8], mut at: u64) -> u64 fails { kiln.base.Invalid } {
     let count = wasm_u32(bytes, mut at)?
     if count > bytes.len() - at { fail wasm_wrong("it counts more than it holds") }
     count
 }
 
-priv fn wasm_type(kind: u8) -> u8 fails { Invalid } {
+priv fn wasm_type(kind: u8) -> u8 fails { kiln.base.Invalid } {
     if kind < WASM_V128 || kind > WASM_I32 { fail wasm_wrong("it uses a value of the unknown type $kind") }
     kind
 }
@@ -126,7 +126,7 @@ priv fn wasm_type(kind: u8) -> u8 fails { Invalid } {
 @inline priv fn wasm_width(kind: u8) -> u32 { if kind == WASM_V128 { 2 } else if kind == WASM_NOTHING { 0 } else { 1 } }
 
 /// Reads and checks a whole module, and prepares its functions to be played.
-pub fn wasm_read(bytes: [u8]) -> WasmModule fails { Invalid } {
+pub fn wasm_read(bytes: [u8]) -> WasmModule fails { kiln.base.Invalid } {
     if bytes.len() < 8 || std.bytes.load_u32_le(bytes, 0) != 0x6d73_6100 { fail wasm_wrong("it does not begin like one") }
     if std.bytes.load_u32_le(bytes, 4) != 1 { fail wasm_wrong("it has another version") }
     let m = WasmModule {}
@@ -192,7 +192,7 @@ pub fn wasm_read(bytes: [u8]) -> WasmModule fails { Invalid } {
     m
 }
 
-priv fn wasm_kinds(bytes: [u8], mut at: u64, mut m: WasmModule) fails { Invalid } {
+priv fn wasm_kinds(bytes: [u8], mut at: u64, mut m: WasmModule) fails { kiln.base.Invalid } {
     for _ in 0..wasm_count(bytes, mut at)? {
         if wasm_byte(bytes, mut at)? != 0x60 { fail wasm_wrong("it has a type that is not a function") }
         let takes: Vec<u8> = []
@@ -206,7 +206,7 @@ priv fn wasm_kinds(bytes: [u8], mut at: u64, mut m: WasmModule) fails { Invalid 
 }
 
 /// The least and the greatest size of a table or memory.
-priv fn wasm_limits(bytes: [u8], mut at: u64) -> (u64, Option<u64>) fails { Invalid } {
+priv fn wasm_limits(bytes: [u8], mut at: u64) -> (u64, Option<u64>) fails { kiln.base.Invalid } {
     let flags = wasm_byte(bytes, mut at)?
     if flags > 1 { fail wasm_wrong("it wants a shared or a 64-bit memory") }
     let least = wasm_u32(bytes, mut at)?
@@ -216,7 +216,7 @@ priv fn wasm_limits(bytes: [u8], mut at: u64) -> (u64, Option<u64>) fails { Inva
     (least, .Some(most))
 }
 
-priv fn wasm_table(bytes: [u8], mut at: u64, mut m: WasmModule) fails { Invalid } {
+priv fn wasm_table(bytes: [u8], mut at: u64, mut m: WasmModule) fails { kiln.base.Invalid } {
     let count = wasm_count(bytes, mut at)?
     if count > 1 { fail wasm_wrong("it has more than one table") }
     if count == 0 { return }
@@ -227,7 +227,7 @@ priv fn wasm_table(bytes: [u8], mut at: u64, mut m: WasmModule) fails { Invalid 
     m.table = Vec.filled(least, 0u32)
 }
 
-priv fn wasm_memory(bytes: [u8], mut at: u64, mut m: WasmModule) fails { Invalid } {
+priv fn wasm_memory(bytes: [u8], mut at: u64, mut m: WasmModule) fails { kiln.base.Invalid } {
     let count = wasm_count(bytes, mut at)?
     if count > 1 { fail wasm_wrong("it has more than one memory") }
     if count == 0 { return }
@@ -240,7 +240,7 @@ priv fn wasm_memory(bytes: [u8], mut at: u64, mut m: WasmModule) fails { Invalid
 }
 
 /// The value that a global or a place begins with. Only a plain constant is possible without imports.
-priv fn wasm_beginning(bytes: [u8], mut at: u64, kind: u8) -> u64 fails { Invalid } {
+priv fn wasm_beginning(bytes: [u8], mut at: u64, kind: u8) -> u64 fails { kiln.base.Invalid } {
     let op = wasm_byte(bytes, mut at)?
     let value: u64 = 0
     let given = WASM_NOTHING
@@ -256,7 +256,7 @@ priv fn wasm_beginning(bytes: [u8], mut at: u64, kind: u8) -> u64 fails { Invali
     value
 }
 
-priv fn wasm_globals(bytes: [u8], mut at: u64, mut m: WasmModule) fails { Invalid } {
+priv fn wasm_globals(bytes: [u8], mut at: u64, mut m: WasmModule) fails { kiln.base.Invalid } {
     for _ in 0..wasm_count(bytes, mut at)? {
         let kind = wasm_type(wasm_byte(bytes, mut at)?)?
         if kind == WASM_V128 { fail wasm_wrong("a global holds a vector") }
@@ -267,7 +267,7 @@ priv fn wasm_globals(bytes: [u8], mut at: u64, mut m: WasmModule) fails { Invali
     }
 }
 
-priv fn wasm_exports(bytes: [u8], mut at: u64, mut m: WasmModule) fails { Invalid } {
+priv fn wasm_exports(bytes: [u8], mut at: u64, mut m: WasmModule) fails { kiln.base.Invalid } {
     for _ in 0..wasm_count(bytes, mut at)? {
         let length = wasm_count(bytes, mut at)?
         let name = std.text.from_utf8_slice(bytes[at..at + length]) catch {
@@ -288,7 +288,7 @@ priv fn wasm_find(m: WasmModule, name: str) -> Option<u64> {
     .None
 }
 
-priv fn wasm_elements(bytes: [u8], mut at: u64, mut m: WasmModule) fails { Invalid } {
+priv fn wasm_elements(bytes: [u8], mut at: u64, mut m: WasmModule) fails { kiln.base.Invalid } {
     for _ in 0..wasm_count(bytes, mut at)? {
         if wasm_u32(bytes, mut at)? != 0 { fail wasm_wrong("it fills its table in an unknown way") }
         let place = wasm_beginning(bytes, mut at, WASM_I32)?
@@ -302,7 +302,7 @@ priv fn wasm_elements(bytes: [u8], mut at: u64, mut m: WasmModule) fails { Inval
     }
 }
 
-priv fn wasm_data(bytes: [u8], mut at: u64, mut m: WasmModule) fails { Invalid } {
+priv fn wasm_data(bytes: [u8], mut at: u64, mut m: WasmModule) fails { kiln.base.Invalid } {
     for _ in 0..wasm_count(bytes, mut at)? {
         if wasm_u32(bytes, mut at)? != 0 { fail wasm_wrong("it fills its memory in an unknown way") }
         let place = wasm_beginning(bytes, mut at, WASM_I32)?

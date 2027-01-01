@@ -8,14 +8,14 @@ priv struct PacePage { html: Vec<u8>, build: str, start: str }
 priv struct PaceVisit { url: str, on: str, dir: str, watch: PaceWatch, waiting: bool = false, done: bool = false, matched: bool = true, told: u64 = 0, beside: PaceBeside = PaceBeside {} }
 
 /// The command accepts one address of this machine, never all interfaces.
-priv fn pace_address(host: str, port: u64) -> std.sys.SocketAddr needs { std.sys.Net } fails { Invalid } {
+priv fn pace_address(host: str, port: u64) -> std.sys.SocketAddr needs { std.sys.Net } fails { kiln.base.Invalid } {
     if host == "127.0.0.1" { return std.sys.SocketAddr.localhost(port.to_u16()) }
     let own = share_addresses()
     own.push("127.0.0.1")
-    if core_among(own, host) {
+    if kiln.base.among(own, host) {
         if (try std.sys.SocketAddr.parse_ip(host, port.to_u16())) is .Ok(at) { return at }
     }
-    fail Invalid { message: "$host is no address of this computer. It has ${std.text.join(own, " and ")}" }
+    fail kiln.base.Invalid { message: "$host is no address of this computer. It has ${std.text.join(own, " and ")}" }
 }
 
 /// The first line of a longer explanation.
@@ -28,14 +28,14 @@ priv fn pace_served(html: [u8]) -> ServeReply {
 }
 
 priv fn pace_page(job: PaceJob) -> PacePage
-    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { Invalid } {
+    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { kiln.base.Invalid } {
     let options = std.json.object()
     options.push("pace", .Bool { value: true })
     if job.tape.is_empty() { options.push("demo", .Bool { value: true }) }
-    else { options.push("tape", string_value(html_base64(job.tape))) }
+    else { options.push("tape", kiln.base.string_value(kiln.base.base64(job.tape))) }
     let file = html_build(job.root, job.project, (move options).finish())?
     let html = player_bytes(file)?
-    let build = export_sha(html)
+    let build = kiln.base.sha256_hex(html)
     let play = if job.tape.is_empty() { "seed=1&demo&" } else { "" }
     PacePage { html: move html, build, start: "/?${play}seconds=${job.options.seconds}${if job.options.touch { "&touch" } else { "" }}" }
 }
@@ -46,7 +46,7 @@ priv fn pace_plain(text: str) -> std.json.Value {
         if out.len() == 200 { break }
         if c >= 32 && c <= 126 { out.push_char(c) }
     }
-    string_value(out)
+    kiln.base.string_value(out)
 }
 
 /// What a page says went wrong, line by line. It comes from another computer, so nothing in it can steer the terminal.
@@ -75,12 +75,12 @@ priv fn pace_web_size(size: std.json.Value) -> bool {
 }
 
 /// Only the stopwatch fields can come from the page. In particular, the device, build and recording are ours.
-priv fn pace_web_read(bytes: [u8], agent: str, build: str, recorded: bool) -> std.json.Value fails { Invalid } {
-    let bad = Invalid { message: "Incomplete browser measurement" }
+priv fn pace_web_read(bytes: [u8], agent: str, build: str, recorded: bool) -> std.json.Value fails { kiln.base.Invalid } {
+    let bad = kiln.base.Invalid { message: "Incomplete browser measurement" }
     let sent = std.json.Value.parse_bytes(bytes) ?? fail bad
     let .Some(rows) = sent.get_view("rows") else { fail bad }
     let .Some(card) = sent.get_view("card") else { fail bad }
-    if !rows.is_array() || rows.len() == 0 || !pace_web_numbers(card) || !pace_web_size(field(sent, "size")) { fail bad }
+    if !rows.is_array() || rows.len() == 0 || !pace_web_numbers(card) || !pace_web_size(kiln.base.field(sent, "size")) { fail bad }
     let elapsed = 0.0
     for i in 0..rows.len() {
         let .Some(row) = rows.at_view(i) else { fail bad }
@@ -91,40 +91,40 @@ priv fn pace_web_read(bytes: [u8], agent: str, build: str, recorded: bool) -> st
     let out = std.json.object()
     out.push("rows", rows)
     out.push("card", card)
-    out.push("size", field(sent, "size"))
+    out.push("size", kiln.base.field(sent, "size"))
     // A missing visibility report cannot establish that the game stayed in the foreground.
-    out.push("hidden", .Bool { value: field(sent, "hidden").as_bool() ?? fail bad })
+    out.push("hidden", .Bool { value: kiln.base.field(sent, "hidden").as_bool() ?? fail bad })
     for key in ["quick", "pictured"] {
-        out.push(key, .Bool { value: draw_truthy(field(sent, key)) })
+        out.push(key, .Bool { value: kiln.base.truthy(kiln.base.field(sent, key)) })
     }
     out.push("agent", pace_plain(agent))
-    out.push("gpu", pace_plain(explain_text(sent, "gpu")))
-    out.push("build", string_value(build))
-    if pace_web_size(field(sent, "screen")) { out.push("screen", field(sent, "screen")) }
-    if report_number(sent, "ratio") > 0.0 { out.push("ratio", field(sent, "ratio")) }
-    if field(sent, "ticks").as_u64().is_some() { out.push("ticks", field(sent, "ticks")) }
-    let startup = field(sent, "startup")
-    if field(startup, "firstPicture").as_f64() is .Some(ms) {
+    out.push("gpu", pace_plain(kiln.base.text(sent, "gpu")))
+    out.push("build", kiln.base.string_value(build))
+    if pace_web_size(kiln.base.field(sent, "screen")) { out.push("screen", kiln.base.field(sent, "screen")) }
+    if report_number(sent, "ratio") > 0.0 { out.push("ratio", kiln.base.field(sent, "ratio")) }
+    if kiln.base.field(sent, "ticks").as_u64().is_some() { out.push("ticks", kiln.base.field(sent, "ticks")) }
+    let startup = kiln.base.field(sent, "startup")
+    if kiln.base.field(startup, "firstPicture").as_f64() is .Some(ms) {
         if ms.is_finite() && ms >= 0.0 {
             let first = std.json.object()
-            first.push("firstPicture", media_number(ms))
-            first.push("clock", pace_plain(explain_text(startup, "clock")))
+            first.push("firstPicture", kiln.base.number_value(ms))
+            first.push("clock", pace_plain(kiln.base.text(startup, "clock")))
             out.push("startup", (move first).finish())
         }
     }
-    if field(sent, "touched").as_u64() is .Some(n) && n <= rows.len() { out.push("touched", std.json.Value.from_u64(n)) }
+    if kiln.base.field(sent, "touched").as_u64() is .Some(n) && n <= rows.len() { out.push("touched", std.json.Value.from_u64(n)) }
     if sent.get_view("stock") is .Some(stock) {
         if !pace_stock_whole(stock, rows.len()) { fail bad }
         out.push("stock", stock)
-        out.push("lost", std.json.Value.from_u64(typed_whole(sent, "lost")))
+        out.push("lost", std.json.Value.from_u64(kiln.base.whole(sent, "lost")))
     }
-    if recorded { out.push("replay", field(sent, "replay")) }
+    if recorded { out.push("replay", kiln.base.field(sent, "replay")) }
     (move out).finish()
 }
 
 /// Three little-endian counts precede the draw list and the RGBA pixels. Check both lengths before reading any list fields.
-priv fn pace_web_picture(bytes: [u8]) -> (u64, u64, u64) fails { Invalid } {
-    let bad = Invalid { message: "Incomplete browser picture" }
+priv fn pace_web_picture(bytes: [u8]) -> (u64, u64, u64) fails { kiln.base.Invalid } {
+    let bad = kiln.base.Invalid { message: "Incomplete browser picture" }
     if bytes.len() < 12 || bytes.len() > PACE_PICTURE { fail bad }
     let w = std.bytes.load_u32_le(bytes, 0).to_u64()
     let h = std.bytes.load_u32_le(bytes, 4).to_u64()
@@ -136,7 +136,7 @@ priv fn pace_web_picture(bytes: [u8]) -> (u64, u64, u64) fails { Invalid } {
 }
 
 priv fn pace_web_difference(picture: std.json.Value, w: u64, h: u64) -> str {
-    let verdict = if typed_flag(picture, "same") { "the same as the CPU's within the limits" } else { "NOT the same as the CPU's" }
+    let verdict = if kiln.base.flag(picture, "same") { "the same as the CPU's within the limits" } else { "NOT the same as the CPU's" }
     let mean = report_fixed(report_number(picture, "mean"), 3)
     let off = report_fixed(report_number(picture, "off") * 100.0, 3)
     let square = report_fixed(report_number(picture, "square"), 1)
@@ -145,7 +145,7 @@ priv fn pace_web_difference(picture: std.json.Value, w: u64, h: u64) -> str {
 
 /// A local browser gets its own path. An answer arriving late from a previous browser cannot count for the next one.
 priv fn pace_web_route(job: PaceJob, page: PacePage, mut visit: PaceVisit, prefix: str, request: ServeRequest, mut results: Vec<std.json.Value>) -> ServeReply
-    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio, std.sys.Net, std.sys.Poll, std.sys.Random } fails { Invalid } {
+    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio, std.sys.Net, std.sys.Poll, std.sys.Random } fails { kiln.base.Invalid } {
     if "http://${request.host}" != visit.url || (request.origin ?? visit.url.clone()) != visit.url { return serve_plain(403, "Origin refused.") }
     if !request.path.starts_with(prefix) { return serve_plain(404, "Not found.") }
     let path = request.path[prefix.len()..].clone()
@@ -175,11 +175,11 @@ priv fn pace_web_route(job: PaceJob, page: PacePage, mut visit: PaceVisit, prefi
         if request.body.len() > PACE_ROWS { return serve_plain(413, "Too large.") }
         if local && visit.waiting { return serve_plain(409, "Already measured.") }
         let found = pace_web_read(request.body.view_of(), request.agent, page.build, !job.tape.is_empty())?
-        if job.options.files != "" { found = assess_with(found, "beside", pace_beside_told(visit.beside)) }
+        if job.options.files != "" { found = kiln.base.with_field(found, "beside", pace_beside_told(visit.beside)) }
         let result = pace_take(job, visit.on, found, visit.watch)?
         let text = pace_reply(result)
         if local {
-            visit.waiting = typed_flag(found, "pictured")
+            visit.waiting = kiln.base.flag(found, "pictured")
             visit.done = !visit.waiting
             results.push(move result)
         }
@@ -194,11 +194,11 @@ priv fn pace_web_route(job: PaceJob, page: PacePage, mut visit: PaceVisit, prefi
             let picture = witness_compare(job.root, job.project, w, h, bytes[12..end], bytes[end..])?
             if local {
                 let i = results.len() - 1
-                results[i] = assess_with(results[i], "picture", picture)
-                visit.matched = typed_flag(picture, "same")
+                results[i] = kiln.base.with_field(results[i], "picture", picture)
+                visit.matched = kiln.base.flag(picture, "same")
             }
             pace_web_difference(picture, w, h)
-        } catch { Invalid { message } => "Nothing here draws the same list to compare it. $message." }
+        } catch { kiln.base.Invalid { message } => "Nothing here draws the same list to compare it. $message." }
     }
     if !job.options.json { std.sys.Stdio.write_out("  $said\n") ?? () }
     visit.done = local
@@ -206,22 +206,22 @@ priv fn pace_web_route(job: PaceJob, page: PacePage, mut visit: PaceVisit, prefi
 }
 
 priv fn pace_web_serve(job: PaceJob, page: PacePage, mut server: Serve, mut visit: PaceVisit, prefix: str, mut results: Vec<std.json.Value>) -> bool
-    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio, std.sys.Net, std.sys.Poll, std.sys.Random } fails { Invalid } {
+    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio, std.sys.Net, std.sys.Poll, std.sys.Random } fails { kiln.base.Invalid } {
     let until = std.sys.Clock.now() + (job.options.seconds + 60) * SERVE_SECOND
     let local = visit.on != "page"
     while !visit.done {
         if local {
-            if std.sys.Clock.now() >= until { fail Invalid { message: "${visit.on} gave no answer" } }
+            if std.sys.Clock.now() >= until { fail kiln.base.Invalid { message: "${visit.on} gave no answer" } }
             if path_exists("${visit.dir}/over") {
                 let log = std.text.from_utf8_lossy(std.sys.Fs.read("${visit.dir}/log") ?? []).trim().clone()
-                fail Invalid { message: "The browser ended by itself. ${log[(log.rfind("\n") ?? 0)..].trim()}" }
+                fail kiln.base.Invalid { message: "The browser ended by itself. ${log[(log.rfind("\n") ?? 0)..].trim()}" }
             }
             pace_sample(mut visit.watch)
         }
-        let requests = serve_turn(mut server, if local { .Some(PACE_LOOK) } else { .None }) ?? fail Invalid { message: "Cannot wait for the browser" }
+        let requests = serve_turn(mut server, if local { .Some(PACE_LOOK) } else { .None }) ?? fail kiln.base.Invalid { message: "Cannot wait for the browser" }
         for request in requests {
             let answer = try { pace_web_route(job, page, mut visit, prefix, request, mut results)? } catch {
-                Invalid { message } => {
+                kiln.base.Invalid { message } => {
                     std.sys.Stdio.eprintln("${visit.on}: $message")
                     if local { visit.done = true; visit.matched = false }
                     serve_plain(400, if !job.tape.is_empty() { "Could not verify the recording. Restart the measurement." } else { "Refused." })
@@ -231,33 +231,33 @@ priv fn pace_web_serve(job: PaceJob, page: PacePage, mut server: Serve, mut visi
         }
     }
     // Replies are queued until the next turn. Hand the final verdict to the socket before closing this browser.
-    let late = serve_turn(mut server, .Some(0)) ?? fail Invalid { message: "Cannot answer the browser" }
+    let late = serve_turn(mut server, .Some(0)) ?? fail kiln.base.Invalid { message: "Cannot answer the browser" }
     for request in late { serve_answer(mut server, request.link, serve_plain(404, "Measurement ended.")) }
     visit.matched
 }
 
 priv fn pace_web_one(job: PaceJob, page: PacePage, mut server: Serve, url: str, on: str, mut results: Vec<std.json.Value>) -> bool
-    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio, std.sys.Net, std.sys.Poll, std.sys.Random } fails { Invalid, DeviceSkip } {
+    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio, std.sys.Net, std.sys.Poll, std.sys.Random } fails { kiln.base.Invalid, DeviceSkip } {
     let program = visit_browser(on)?
-    let token = std.sys.Random.bytes(16) ?? fail Invalid { message: "This computer gave no random numbers" }
+    let token = std.sys.Random.bytes(16) ?? fail kiln.base.Invalid { message: "This computer gave no random numbers" }
     let prefix = "/${std.enc.hex_str(token)}"
     let watch = pace_begin()
-    let window = visit_start(on, program, "$url$prefix/", true, job.options.window && core_among(["chrome", "edge"], on))?
+    let window = visit_start(on, program, "$url$prefix/", true, job.options.window && kiln.base.among(["chrome", "edge"], on))?
     let visit = PaceVisit { on: on.clone(), url: url.clone(), dir: window.dir.clone(), watch }
     defer visit_close(move window)
     pace_web_serve(job, page, mut server, mut visit, prefix, mut results)?
 }
 
 priv fn pace_web(job: PaceJob, mut results: Vec<std.json.Value>) -> bool
-    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio, std.sys.Net, std.sys.Poll, std.sys.Random } fails { Invalid } {
+    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio, std.sys.Net, std.sys.Poll, std.sys.Random } fails { kiln.base.Invalid } {
     let at = pace_address(job.options.host, job.options.port)?
     let page = pace_page(job)?
     std.sys.Process.ignore_sigpipe()
     let server = try { serve_open(at, PACE_PICTURE)? } catch {
-        std.sys.IoError { kind, .. } => fail path_failure(kind, "listen", at.text())
+        std.sys.IoError { kind, .. } => fail kiln.base.path_failure(kind, "listen", at.text())
     }
     defer serve_shut(move server)
-    let port = std.sys.Net.local_port(server.door) ?? fail Invalid { message: "Cannot find the server port" }
+    let port = std.sys.Net.local_port(server.door) ?? fail kiln.base.Invalid { message: "Cannot find the server port" }
     let url = "http://${at.with_port(port).text()}"
     if port == 80 { url = url[..url.len() - 3].clone() }
     let passed = true
@@ -267,11 +267,11 @@ priv fn pace_web(job: PaceJob, mut results: Vec<std.json.Value>) -> bool
             if !pace_web_one(job, page, mut server, url, on, mut results)? { passed = false }
         } catch {
             DeviceSkip { message } => std.sys.Stdio.eprintln("$on: $message"),
-            Invalid { message } => { std.sys.Stdio.eprintln("$on: ${pace_line(message)}"); passed = false },
+            kiln.base.Invalid { message } => { std.sys.Stdio.eprintln("$on: ${pace_line(message)}"); passed = false },
         }
     }
-    if core_among(job.options.on, "page") {
-        let folder = "${job.root}/.rend/pace/${explain_text(job.project, "name")}"
+    if kiln.base.among(job.options.on, "page") {
+        let folder = "${job.root}/.rend/pace/${kiln.base.text(job.project, "name")}"
         std.sys.Stdio.eprintln("Open $url/ on the device. Answers go to $folder")
         let visit = PaceVisit { on: "page", url, dir: "", watch: pace_begin() }
         let _ = pace_web_serve(job, page, mut server, mut visit, "", mut results)?

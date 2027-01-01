@@ -229,7 +229,7 @@ priv fn page_finish(mut b: PacketBits) -> Vec<u8> {
     std.bytes.Bytes.into_vec(move out)
 }
 
-priv fn page_smaller(png: [u8]) -> Vec<u8> fails { Invalid } {
+priv fn page_smaller(png: [u8]) -> Vec<u8> fails { kiln.base.Invalid } {
     let image = texture_png(png,"Atlas page")?
     let web = page_encode(image,12)
     let raw = page_encode(image,0)
@@ -237,7 +237,7 @@ priv fn page_smaller(png: [u8]) -> Vec<u8> fails { Invalid } {
     if web.len() >= png.len() { return png.to_vec() }
     let decoded = recipe_webp("Atlas page",web)?
     if decoded.width != image.width || decoded.height != image.height || decoded.pixels != image.pixels {
-        fail packet_invalid("WebP page did not round-trip")
+        fail kiln.base.invalid("WebP page did not round-trip")
     }
     web
 }

@@ -23,7 +23,7 @@ priv fn runs_seconds(ticks: u64) -> f64 { runs_round(ticks.to_f64() / 6.0) / 10.
 priv fn runs_length(row: RunsRow) -> f64 { runs_seconds(row.note.inputs - std.num.min(row.played.idle, row.note.inputs)) }
 
 /// A number as a page writes it, without a fraction that is not there.
-priv fn runs_value(x: f64) -> std.json.Value { core_number(std.json.Value.from_f64(x)) }
+priv fn runs_value(x: f64) -> std.json.Value { kiln.base.canonical_number(std.json.Value.from_f64(x)) }
 
 priv fn runs_show(x: f64) -> str { runs_value(x).encode() }
 
@@ -78,17 +78,17 @@ priv fn runs_totals_json(totals: [RunsTotal]) -> str {
     let rows: Vec<std.json.Value> = []
     for one in totals {
         let out = std.json.object()
-        out.push("game", string_value(one.game))
+        out.push("game", kiln.base.string_value(one.game))
         out.push("runs", std.json.Value.from_u64(one.runs))
         out.push("browsers", std.json.Value.from_u64(one.browsers))
         out.push("visits", std.json.Value.from_u64(one.visits))
         out.push("seconds", runs_value(one.seconds))
         out.push("marks", std.json.Value.from_u64(one.marks))
         out.push("stopped", std.json.Value.from_u64(one.stopped))
-        out.push("last", string_value(one.last))
+        out.push("last", kiln.base.string_value(one.last))
         rows.push((move out).finish())
     }
-    media_list(rows).encode()
+    kiln.base.list_value(rows).encode()
 }
 
 priv fn runs_measured(names: [str], values: [u32]) -> std.json.Value {
@@ -101,12 +101,12 @@ priv fn runs_row_json(row: RunsRow, number: u64) -> std.json.Value {
     let note = row.note.clone()
     let out = std.json.object()
     out.push("run", std.json.Value.from_u64(number))
-    out.push("file", string_value(row.file))
-    out.push("started", string_value(runs_started(note)))
-    out.push("visit", string_value(note.visit))
-    out.push("player", string_value(note.player))
-    out.push("device", string_value(runs_device(note)))
-    out.push("rules", string_value(runs_rules(note)))
+    out.push("file", kiln.base.string_value(row.file))
+    out.push("started", kiln.base.string_value(runs_started(note)))
+    out.push("visit", kiln.base.string_value(note.visit))
+    out.push("player", kiln.base.string_value(note.player))
+    out.push("device", kiln.base.string_value(runs_device(note)))
+    out.push("rules", kiln.base.string_value(runs_rules(note)))
     out.push("current", .Bool { value: row.current })
     out.push("inputs", std.json.Value.from_u64(note.inputs))
     out.push("seconds", runs_value(runs_length(row)))
@@ -116,22 +116,22 @@ priv fn runs_row_json(row: RunsRow, number: u64) -> std.json.Value {
         let one = std.json.object()
         one.push("at", std.json.Value.from_u64(end.at))
         one.push("from", std.json.Value.from_u64(end.from))
-        one.push("outcome", string_value(end.outcome))
+        one.push("outcome", kiln.base.string_value(end.outcome))
         one.push("metrics", runs_measured(row.names, end.metrics))
         ends.push((move one).finish())
     }
-    out.push("ends", media_list(ends))
+    out.push("ends", kiln.base.list_value(ends))
     if row.played.stopped is .Some(stop) {
         let one = std.json.object()
         one.push("at", std.json.Value.from_u64(stop.0))
-        one.push("why", string_value(stop.1))
+        one.push("why", kiln.base.string_value(stop.1))
         out.push("stopped", (move one).finish())
     } else if row.played.unread == "" {
-        out.push("outcome", string_value(row.played.outcome))
+        out.push("outcome", kiln.base.string_value(row.played.outcome))
         out.push("metrics", runs_measured(row.names, row.played.metrics))
     }
     out.push("verified", .Bool { value: row.played.verified })
-    if row.played.unread != "" { out.push("unread", string_value(row.played.unread)) }
+    if row.played.unread != "" { out.push("unread", kiln.base.string_value(row.played.unread)) }
     out.push("over", .Bool { value: note.over })
     out.push("left", .Bool { value: note.left })
     if row.gap is .Some(gap) { out.push(if gap <= RUNS_SOON { "again" } else { "back" }, runs_value(std.num.max(gap, 0.0))) }
@@ -141,30 +141,30 @@ priv fn runs_row_json(row: RunsRow, number: u64) -> std.json.Value {
         one.push("seconds", runs_value(runs_seconds(mark.at)))
         marks.push((move one).finish())
     }
-    out.push("marks", media_list(marks))
-    if note.error is .Some(text) { out.push("error", string_value(text)) }
+    out.push("marks", kiln.base.list_value(marks))
+    if note.error is .Some(text) { out.push("error", kiln.base.string_value(text)) }
     (move out).finish()
 }
 
 priv fn runs_json(report: RunsReport, recorded: bool) -> str {
     let out = std.json.object()
-    out.push("game", string_value(report.game))
+    out.push("game", kiln.base.string_value(report.game))
     out.push("typed", .Bool { value: report.typed })
     out.push("kept", std.json.Value.from_u64(report.kept))
     out.push("browsers", std.json.Value.from_u64(runs_browsers(report.rows)))
     out.push("visits", std.json.Value.from_u64(runs_visits(report.rows)))
     out.push("seconds", runs_value(runs_all(report)))
-    out.push("runs", media_list([runs_row_json(report.rows[i], i + 1) for i in 0..report.rows.len()]))
+    out.push("runs", kiln.base.list_value([runs_row_json(report.rows[i], i + 1) for i in 0..report.rows.len()]))
     let look: Vec<std.json.Value> = []
     for found in runs_suggest(report) {
         let one = std.json.object()
         one.push("run", std.json.Value.from_u64(found.run))
-        one.push("what", string_value(found.what))
-        one.push("command", string_value(found.command))
+        one.push("what", kiln.base.string_value(found.what))
+        one.push("command", kiln.base.string_value(found.command))
         look.push((move one).finish())
     }
-    out.push("look", media_list(look))
-    if recorded { out.push("replies", string_value("recorded")) }
+    out.push("look", kiln.base.list_value(look))
+    if recorded { out.push("replies", kiln.base.string_value("recorded")) }
     (move out).finish().encode()
 }
 
@@ -234,7 +234,7 @@ priv fn runs_add(mut found: Vec<RunsLook>, report: RunsReport, i: u64, what: str
         let list: Vec<str> = []
         for near in [-120i64, -60, 0, 60] {
             let one = "${std.num.min(std.num.max(tick.to_i64() + near, 0), row.note.inputs.to_i64())}"
-            if !core_among(list, one) { list.push(one) }
+            if !kiln.base.among(list, one) { list.push(one) }
         }
         moments = " --at ${std.text.join(list, ",")}"
     }

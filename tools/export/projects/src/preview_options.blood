@@ -5,7 +5,7 @@ priv const PREVIEW_DEFAULT: str = "foxfire"
 
 /// The command word of an unnamed live request must never become the game in a diagnostic.
 priv fn preview_asked(command: str, args: [str]) -> str {
-    if core_among(args, "--server") || core_among(args, "--duo") {
+    if kiln.base.among(args, "--server") || kiln.base.among(args, "--duo") {
         let (asked, _) = server_arguments(args) ?? return ""
         return asked
     }
@@ -13,35 +13,35 @@ priv fn preview_asked(command: str, args: [str]) -> str {
     if given.words.is_empty() { "" } else { given.words[0].clone() }
 }
 
-priv fn preview_dev(args: [str]) -> DevGiven fails { Invalid } {
-    let given = dev_given("dev", args, ["--target", "--targets", "--seed", "--port", "--game", "--pid", "--players", "--bots", "--from", "--at", "--seat", "--delay", "--uneven", "--loss"],
+priv fn preview_dev(args: [str]) -> kiln.base.Given fails { kiln.base.Invalid } {
+    let given = kiln.base.given("dev", args, ["--target", "--targets", "--seed", "--port", "--game", "--pid", "--players", "--bots", "--from", "--at", "--seat", "--delay", "--uneven", "--loss"],
         ["--no-open", "--paused", "--json", "--stop", "--restart"])?
     if given.values.contains("--help") { return given }
     if given.words.is_empty() { given.words.push((given.values.lookup("--game") ?? PREVIEW_DEFAULT).clone()) }
-    else if given.words.len() != 1 || given.values.contains("--game") { fail Invalid { message: "Name one game or its folder, either directly or with --game." } }
+    else if given.words.len() != 1 || given.values.contains("--game") { fail kiln.base.Invalid { message: "Name one game or its folder, either directly or with --game." } }
     if given.values.lookup("--pid") is .Some(pid) {
-        if (dev_whole(pid) ?? 0) == 0 { fail Invalid { message: "Choose a positive --pid from ./rend dev." } }
+        if (kiln.base.parsed_digits(pid) ?? 0) == 0 { fail kiln.base.Invalid { message: "Choose a positive --pid from ./rend dev." } }
     }
     if given.values.contains("--stop") {
         for option in ["--restart", "--target", "--targets", "--seed", "--port", "--paused", "--no-open", "--players", "--bots", "--from", "--at", "--seat", "--delay", "--uneven", "--loss"] {
-            if given.values.contains(option) { fail Invalid { message: "Use --stop without $option." } }
+            if given.values.contains(option) { fail kiln.base.Invalid { message: "Use --stop without $option." } }
         }
     } else if given.values.contains("--pid") && !given.values.contains("--restart") {
-        fail Invalid { message: "Use --pid with --stop or --restart." }
+        fail kiln.base.Invalid { message: "Use --pid with --stop or --restart." }
     }
     if !given.values.contains("--players") {
         for option in ["--bots", "--from", "--at", "--seat"] {
-            if given.values.contains(option) { fail Invalid { message: "Use $option with --players." } }
+            if given.values.contains(option) { fail kiln.base.Invalid { message: "Use $option with --players." } }
         }
         for option in ["--delay", "--uneven", "--loss"] {
-            if given.values.contains(option) { fail Invalid { message: "$option is for the way to a room. Add --players." } }
+            if given.values.contains(option) { fail kiln.base.Invalid { message: "$option is for the way to a room. Add --players." } }
         }
-    } else if given.values.contains("--paused") { fail Invalid { message: "A room goes on while a window is paused. Use --players without --paused." } }
+    } else if given.values.contains("--paused") { fail kiln.base.Invalid { message: "A room goes on while a window is paused. Use --players without --paused." } }
     if given.values.contains("--from") != given.values.contains("--at") || given.values.contains("--seat") && !given.values.contains("--from") {
-        fail Invalid { message: "Choose a recorded moment with --from FILE.rpc --at TICK, and optionally --seat N." }
+        fail kiln.base.Invalid { message: "Choose a recorded moment with --from FILE.rpc --at TICK, and optionally --seat N." }
     }
     if given.values.lookup("--targets") is .Some(list) {
-        if given.values.contains("--target") { fail Invalid { message: "Choose --target or --targets." } }
+        if given.values.contains("--target") { fail kiln.base.Invalid { message: "Choose --target or --targets." } }
         let target = match list {
             "web,native" | "native,web" | "web,macos" | "macos,web" => "both",
             _ => list.clone(),
@@ -51,18 +51,18 @@ priv fn preview_dev(args: [str]) -> DevGiven fails { Invalid } {
     given
 }
 
-priv fn preview_live(args: [str]) -> DevGiven fails { Invalid } {
-    let given = dev_given("live", args, ["--game", "--target", "--pid", "--keys", "--point", "--save", "--out", "--tick", "--pointer"], ["--json"])?
+priv fn preview_live(args: [str]) -> kiln.base.Given fails { kiln.base.Invalid } {
+    let given = kiln.base.given("live", args, ["--game", "--target", "--pid", "--keys", "--point", "--save", "--out", "--tick", "--pointer"], ["--json"])?
     if given.values.contains("--help") { return given }
-    if given.values.contains("--tick") { fail Invalid { message: "The session player has no --tick guard. Pause it and inspect its input count before stepping." } }
-    if given.values.contains("--pointer") { fail Invalid { message: "The session player uses one pointer. Use step --keys primary --point X,Y to press and step --point X,Y to release." } }
+    if given.values.contains("--tick") { fail kiln.base.Invalid { message: "The session player has no --tick guard. Pause it and inspect its input count before stepping." } }
+    if given.values.contains("--pointer") { fail kiln.base.Invalid { message: "The session player uses one pointer. Use step --keys primary --point X,Y to press and step --point X,Y to release." } }
     if given.values.lookup("--target") is .Some(target) {
         if target == "native" { given.values.insert("--target", "macos") }
         else if target == "all" { given.values.insert("--target", "") }
-        else if !core_among(["web", "macos", "both"], target) { fail Invalid { message: "Choose --target web, macos, both or all." } }
+        else if !kiln.base.among(["web", "macos", "both"], target) { fail kiln.base.Invalid { message: "Choose --target web, macos, both or all." } }
     }
     // A game can itself be named like a command. A command in second place keeps the named form.
-    let named = given.words.len() > 1 && core_among(LIVE_OPERATIONS, given.words[1])
+    let named = given.words.len() > 1 && kiln.base.among(LIVE_OPERATIONS, given.words[1])
     if given.values.contains("--game") || !named && !given.words.is_empty() {
         let words = [given.values.lookup("--game") ?? PREVIEW_DEFAULT].to_vec()
         for word in given.words { words.push(word.clone()) }
@@ -70,15 +70,15 @@ priv fn preview_live(args: [str]) -> DevGiven fails { Invalid } {
     }
     if given.words.len() >= 2 {
         let op = given.words[1]
-        if core_among(["down", "up", "cancel"], op) {
-            fail Invalid { message: "Use step --keys primary --point X,Y to press and step --point X,Y to release. The session player has no separate cancel command." }
+        if kiln.base.among(["down", "up", "cancel"], op) {
+            fail kiln.base.Invalid { message: "Use step --keys primary --point X,Y to press and step --point X,Y to release. The session player has no separate cancel command." }
         }
-        if core_among(["tap", "key", "help-panel"], op) {
-            fail Invalid { message: "Use step --keys with a binding such as KeyA, KeyD or KeyH, then step --keys none to release." }
+        if kiln.base.among(["tap", "key", "help-panel"], op) {
+            fail kiln.base.Invalid { message: "Use step --keys with a binding such as KeyA, KeyD or KeyH, then step --keys none to release." }
         }
-        if op == "reload" { fail Invalid { message: "Saving a change reloads it automatically. Use ./rend dev GAME --restart for a fresh session." } }
+        if op == "reload" { fail kiln.base.Invalid { message: "Saving a change reloads it automatically. Use ./rend dev GAME --restart for a fresh session." } }
         if op == "replay" || op == "fork" {
-            fail Invalid { message: "Use ./rend live GAME record --save FILE, then ./rend $op GAME FILE. Old screenshot sidecars are not session recordings." }
+            fail kiln.base.Invalid { message: "Use ./rend live GAME record --save FILE, then ./rend $op GAME FILE. Old screenshot sidecars are not session recordings." }
         }
     }
     given
@@ -86,15 +86,15 @@ priv fn preview_live(args: [str]) -> DevGiven fails { Invalid } {
 
 /// Request a clean shutdown in this preview's private folder. A PID alone may already belong to someone else.
 /// The preview removes its folder only after it closes its players and gives up the port.
-priv fn preview_stop(root: str, name: str, pid: str) -> bool needs { std.sys.Fs, std.sys.Process, std.sys.Clock } fails { Invalid } {
+priv fn preview_stop(root: str, name: str, pid: str) -> bool needs { std.sys.Fs, std.sys.Process, std.sys.Clock } fails { kiln.base.Invalid } {
     let folder = live_find(root, name, pid)? ?? {
-        if pid != "" { fail Invalid { message: "No active preview for $name with pid $pid." } }
+        if pid != "" { fail kiln.base.Invalid { message: "No active preview for $name with pid $pid." } }
         return false
     }
     build_write("$folder/stop", "")?
     let started = std.sys.Clock.now()
     while path_exists(folder) {
-        if std.sys.Clock.now() - started > 15000 * DEV_MS { fail Invalid { message: "The $name preview did not confirm shutdown. Check its terminal." } }
+        if std.sys.Clock.now() - started > 15000 * DEV_MS { fail kiln.base.Invalid { message: "The $name preview did not confirm shutdown. Check its terminal." } }
         std.sys.Clock.sleep(std.time.millis(30))
     }
     true

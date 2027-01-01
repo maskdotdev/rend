@@ -27,18 +27,18 @@ priv fn path_fixture() needs { std.sys.Fs } fails { std.sys.IoError } {
 }
 
 priv fn path_find_message(cwd: str, asked: str) -> str needs { std.sys.Fs } {
-    try { "found ${find_game("/repo", cwd, asked)?.home}" } catch { Invalid { message } => message }
+    try { "found ${find_game("/repo", cwd, asked)?.home}" } catch { kiln.base.Invalid { message } => message }
 }
 
 priv fn path_discover_message() -> str needs { std.sys.Fs } {
-    try { std.text.join(discover("/repo")?, " ") } catch { Invalid { message } => message }
+    try { std.text.join(discover("/repo")?, " ") } catch { kiln.base.Invalid { message } => message }
 }
 
 priv fn path_parse_message(text: str) -> str {
     try {
         path_package("p", "game", true, path_parse("p", "Package", text)?)?
         "fine"
-    } catch { Invalid { message } => message }
+    } catch { kiln.base.Invalid { message } => message }
 }
 
 test "path: names, measurements and folders find a game" {
@@ -124,8 +124,8 @@ test "path: only packages of this repository use what comes with the compiler" {
     assert path_dep_message("Dep { name: \"brotli\", source: .Blood }") == "p depends on 'brotli', which is not in this repository"
     for (home, own, fine) in [("engine", "examples/moth", true), ("examples/moth", "examples/moth", false), ("../x/kit", "../x", false)] {
         provide { std.sys.MemFs } {
-            path_put(path_resolve("/repo", "$home/package.blood"), text)?
-            let said = try { path_open("/repo", Found { name: "kit", home: home.clone() }, own)?; "" } catch { Invalid { message } => message }
+            path_put(kiln.base.path_resolve("/repo", "$home/package.blood"), text)?
+            let said = try { path_open("/repo", Found { name: "kit", home: home.clone() }, own)?; "" } catch { kiln.base.Invalid { message } => message }
             assert said == (if fine { "" } else { "$home/package.blood depends on 'brotli', which is not in this repository" })
         }
     }
@@ -262,11 +262,11 @@ test "path: sources never go through a link" {
 }
 
 test "path: relative ways count from the repository" {
-    assert path_relative("/a/b", "/a/b") == ""
-    assert path_relative("/a/b", "/a/bc/d") == "../bc/d"
-    assert path_relative("/a/b", "/a/b/c") == "c"
-    assert path_resolve("/a/b", "../../../x/./y/") == "/x/y"
-    assert path_join("", "package.blood") == "package.blood"
+    assert kiln.base.path_relative("/a/b", "/a/b") == ""
+    assert kiln.base.path_relative("/a/b", "/a/bc/d") == "../bc/d"
+    assert kiln.base.path_relative("/a/b", "/a/b/c") == "c"
+    assert kiln.base.path_resolve("/a/b", "../../../x/./y/") == "/x/y"
+    assert kiln.base.path_join("", "package.blood") == "package.blood"
 }
 
 test "source plans isolate the game's tests, worker tests and cartridge adapter" {
@@ -280,20 +280,20 @@ test "source plans isolate the game's tests, worker tests and cartridge adapter"
         path_put("/repo/tools/pixels/worker/src/press.blood", "bot")?
         path_put("/repo/tools/pixels/worker/src/press_tests.blood", "test")?
         let build = source_plan("/repo", game, "game")?
-        let packages = field(build, "packages")
+        let packages = kiln.base.field(build, "packages")
         let first = packages.at(0) ?? .Null
-        assert field(first, "cartridge").as_bool() == .Some(true)
-        assert field(first, "deps").encode() == r#"[{"name":"rend"}]"#
-        assert field(first, "paths").encode() == r#"["examples/ant/src/ant.blood"]"#
-        assert field(build, "adapter").as_bool() == .Some(true)
-        assert !has(build, "worker")
-        let tests = field(source_plan("/repo", game, "tests")?, "packages")
-        assert field(tests.at(0) ?? .Null, "paths").len() == 2
-        assert field(tests.at(1) ?? .Null, "paths").len() == 1
+        assert kiln.base.field(first, "cartridge").as_bool() == .Some(true)
+        assert kiln.base.field(first, "deps").encode() == r#"[{"name":"rend"}]"#
+        assert kiln.base.field(first, "paths").encode() == r#"["examples/ant/src/ant.blood"]"#
+        assert kiln.base.field(build, "adapter").as_bool() == .Some(true)
+        assert !kiln.base.has(build, "worker")
+        let tests = kiln.base.field(source_plan("/repo", game, "tests")?, "packages")
+        assert kiln.base.field(tests.at(0) ?? .Null, "paths").len() == 2
+        assert kiln.base.field(tests.at(1) ?? .Null, "paths").len() == 1
         assert !source_plan("/repo", game, "worker")?.encode().contains("tests.blood")
         let worker = source_plan("/repo", game, "worker-tests")?
-        assert field(worker, "worker").len() == 2
-        assert field(worker, "packages").encode() == packages.encode()
+        assert kiln.base.field(worker, "worker").len() == 2
+        assert kiln.base.field(worker, "packages").encode() == packages.encode()
     }
 }
 
@@ -310,12 +310,12 @@ test "a painter may use what lies in the folder of its game and nothing beyond" 
         for (dep, wanted) in [("ground", ""), ("other", "../away/other/package.blood must be in this repository or the game's folder, without links")] {
             let way = if dep == "ground" { "../ground" } else { "../../other" }
             path_put("/away/world/painter/package.blood", "Package { name: \"painter\", caps: [], deps: [Dep { name: \"$dep\", source: .Path { path: \"$way\" } }] }")?
-            let said = try { source_plan("/repo", painter, "game", .Some(own.clone()))?.encode() } catch { Invalid { message } => message }
+            let said = try { source_plan("/repo", painter, "game", .Some(own.clone()))?.encode() } catch { kiln.base.Invalid { message } => message }
             if wanted == "" { assert said.contains("\"../away/world/ground/src/ground.blood\"") } else { assert said == wanted }
         }
         // By itself it has no game around it.
         path_put("/away/world/painter/package.blood", "Package { name: \"painter\", caps: [], deps: [Dep { name: \"ground\", source: .Path { path: \"../ground\" } }] }")?
-        let alone = try { source_plan("/repo", painter, "game")?.encode() } catch { Invalid { message } => message }
+        let alone = try { source_plan("/repo", painter, "game")?.encode() } catch { kiln.base.Invalid { message } => message }
         assert alone.contains("must be in this repository or the game's folder")
         assert stage_path("/repo", "world", own, "../away/world/ground/src/ground.blood") == "games/world/ground/src/ground.blood"
     }

@@ -42,17 +42,17 @@ pub fn rend_desk_shows(mut d: [editing.Desk], form: [u32], at: u32, hand: u32) -
 priv fn player_types(job: PlayerJob) -> bool { job.target == "native" && player_asks(job.project, "typing") }
 
 /// Adds the package editing with as many fields and bytes as the game asks for. The game's own package depends on it.
-priv fn player_typing_files(job: PlayerJob, mut files: Map<str, str>) needs { std.sys.Fs } fails { Invalid } {
-    let typing = field(job.project, "typing")
+priv fn player_typing_files(job: PlayerJob, mut files: Map<str, str>) needs { std.sys.Fs } fails { kiln.base.Invalid } {
+    let typing = kiln.base.field(job.project, "typing")
     let (fields, bytes) = (stage_number(typing, "fields", 0), stage_number(typing, "bytes", 0))
     files.insert("$TYPING_HOME/package.blood", player_manifest("editing", [], ""))
     let path = "$TYPING_HOME/src/editing.blood"
-    files.insert(path.clone(), path_read(path_join(job.root, path))?)
+    files.insert(path.clone(), path_read(kiln.base.path_join(job.root, path))?)
     stage_set(mut files, path, "FIELDS: u64 = ", "4", fields)?
     stage_set(mut files, path, "BYTES: u64 = ", "200", bytes)?
     let text = stage_text(files, path)?
     if text.split("[Line; 4] = [Line {}; 4]").len() != 2 || text.split("[u8; 200] = [0; 200]").len() != 3 {
-        fail Invalid { message: "$path needs its two limits" }
+        fail kiln.base.Invalid { message: "$path needs its two limits" }
     }
     files.insert(path, text.replace("[Line; 4] = [Line {}; 4]", "[Line; $fields] = [Line {}; $fields]").replace("[u8; 200] = [0; 200]", "[u8; $bytes] = [0; $bytes]"))
 }

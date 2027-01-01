@@ -5,7 +5,7 @@
 namespace projects
 
 /// Translates a vertex shader, for the file of the fragment shader that goes with it.
-priv fn shade_vertex(parts: [(str, str)]) -> str fails { Invalid } {
+priv fn shade_vertex(parts: [(str, str)]) -> str fails { kiln.base.Invalid } {
     let hosts: Vec<ShadeHost> = []
     for one in SHADE_HOSTS { if one.way == "uniform" { hosts.push(ShadeHost { name: one.name.clone(), way: one.way.clone(), kind: one.kind.clone(), flat: false }) } }
     for name in ["aRect", "aSource", "aStyle"] { hosts.push(ShadeHost { name: name.clone(), way: "in", kind: "uvec4", flat: false }) }
@@ -17,7 +17,7 @@ priv fn shade_vertex(parts: [(str, str)]) -> str fails { Invalid } {
         if at == SHADE_NONE || !r.vars[at].out { continue }
         let v = r.vars[at].clone()
         if shade_type_name(v.of) != host.kind || v.flat != host.flat {
-            fail Invalid { message: "${r.files[0]}: ${host.name} must be ${if host.flat { "a flat" } else { "a smooth" }} ${host.kind}" }
+            fail kiln.base.Invalid { message: "${r.files[0]}: ${host.name} must be ${if host.flat { "a flat" } else { "a smooth" }} ${host.kind}" }
         }
         for k in 0..v.of.n {
             let place = if v.of.n == 1 { "" } else { "[$k]" }

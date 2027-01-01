@@ -1,7 +1,7 @@
 namespace projects
 
-priv fn check_heard_state(messages: str) -> CheckState fails { Invalid } {
-    let project = parse_settings("{\"name\":\"moth\",\"home\":\"examples/moth\",\"typed\":true,\"policies\":[\"glide\"],\"width\":320,\"height\":180,\"tape\":{\"extension\":\"moth\"}$messages}")?
+priv fn check_heard_state(messages: str) -> CheckState fails { kiln.base.Invalid } {
+    let project = kiln.base.parse_settings("{\"name\":\"moth\",\"home\":\"examples/moth\",\"typed\":true,\"policies\":[\"glide\"],\"width\":320,\"height\":180,\"tape\":{\"extension\":\"moth\"}$messages}")?
     check_state("/r", project, "blood", ".rend/check/moth", 1, false)
 }
 
@@ -23,5 +23,5 @@ test "without a recording nothing is said about messages" {
     assert s.parts[CHECK_ORDER].unchecked == ["Only a recording has messages. Add one or more: ./rend check moth FILE"]
     assert s.parts[CHECK_ORDER].tried.is_empty() && s.parts[CHECK_ORDER].findings.is_empty()
     let report = check_report(s.parts, "moth", "", 1, .Null, 0)
-    assert explain_text(explain_item(field(report, "checks"), CHECK_ORDER), "status") == "not checked"
+    assert kiln.base.text(kiln.base.item(kiln.base.field(report, "checks"), CHECK_ORDER), "status") == "not checked"
 }

@@ -1,4 +1,4 @@
-namespace projects
+namespace kiln.base
 
 /// Three inputs with messages in the first. The worlds have two words, the end of the history one and the output three.
 priv fn reel_piece(number: u32, before: u32, world: [u32], after: [u32], entries: [u32], ticks: u32) -> Vec<u32> {
@@ -36,7 +36,7 @@ priv fn reel_example() -> Vec<Vec<u32>> {
 priv fn reel_bytes(pieces: [Vec<u32>]) -> Vec<u8> {
     let words: Vec<u32> = []
     for piece in pieces { for word in piece { words.push(word) } }
-    tape_bytes(words)
+    word_bytes(words)
 }
 
 /// Every tick of a recording with what came into it.
@@ -65,7 +65,7 @@ test "pieces: together they are one recording" {
     assert t.reel.number == 1 && t.reel.count == 4 && t.reel.before == 0 && t.reel.joints.len() == 3
     let joints = ["${j.number} ${j.tick} ${j.hash == reel_fold([j.number - 1, 10 * j.number - 10])}" for j in t.reel.joints]
     assert joints == ["2 3 true", "3 7 true", "4 8 true"]
-    let plain = tape_open(tape_example(), tape_bytes(tape_file(0x3348544d, 0, [[1, 2, 3, 4]], [])))?
+    let plain = tape_open(tape_example(), word_bytes(kiln.fixtures.tape_file(0x3348544d, 0, [[1, 2, 3, 4]], [])))?
     assert plain.reel.number == 0 && plain.reel.count == 0
 }
 
@@ -81,7 +81,7 @@ test "pieces: a part of a recording begins with its own state" {
     assert tape_open(format, tape_cut(format, bytes, 1, 4)?)?.length == 10
     assert reel_uncut(bytes, 5, 0) == "There is no piece 5. This recording has pieces 1 to 4"
     assert reel_uncut(bytes, 2, 9) == "There is no piece 9. This recording has pieces 1 to 4"
-    assert reel_uncut(tape_bytes(tape_file(0x3348544d, 0, [[1, 2, 3, 4]], [])), 1, 0) == "This recording is in one piece. Leave out --piece"
+    assert reel_uncut(word_bytes(kiln.fixtures.tape_file(0x3348544d, 0, [[1, 2, 3, 4]], [])), 1, 0) == "This recording is in one piece. Leave out --piece"
 }
 
 test "pieces: damage is named, and what is sound still plays" {
@@ -153,7 +153,7 @@ test "pieces: a piece that contradicts itself is none, whatever its checksum say
 
 test "pieces: a file full of beginnings is not searched for ever" {
     let marks: Vec<u32> = Vec.filled(4000, TAPE_PIECE)
-    let bytes = tape_bytes(marks)
+    let bytes = word_bytes(marks)
     for byte in reel_bytes(reel_example()) { bytes.push(byte) }
     assert tape_parts(bytes, 20).parts.is_empty()
 }
@@ -176,6 +176,6 @@ test "pieces: a recording has at most an hour, and a player gets only what it ca
     assert whole.reel.number == 0 && reel_seen(whole) == reel_seen(tape_open(format, short)?)
     let late = try { let _ = tape_whole(format, tape_cut(format, short, 2, 0)?)?; "" } catch { Invalid { message } => message }
     assert late.starts_with("This recording begins with piece 2, and here it has to begin with the run.")
-    let plain = tape_bytes(tape_file(0x3348544d, 0, [[1, 2, 3, 4]], []))
+    let plain = word_bytes(kiln.fixtures.tape_file(0x3348544d, 0, [[1, 2, 3, 4]], []))
     assert tape_whole(format, plain)? == plain
 }

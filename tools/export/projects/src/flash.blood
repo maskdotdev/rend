@@ -258,10 +258,10 @@ priv fn flash_gather(changes: FlashChanges, way: u8, mut sum: Vec<u64>, d: Flash
             let area = sum[bottom + d.across] + sum[top] - sum[bottom] - sum[top + d.across]
             if area.to_f64() > d.enough {
                 let found = std.json.object()
-                found.push("kind", string_value(changes.kind))
+                found.push("kind", kiln.base.string_value(changes.kind))
                 found.push("from", std.json.Value.from_i64(std.num.max(0i32, d.tick - FLASH_SECOND + 1).to_i64()))
                 found.push("to", std.json.Value.from_i64(d.tick.to_i64()))
-                found.push("share", media_number(area.to_f64() / (d.across * d.down).to_f64()))
+                found.push("share", kiln.base.number_value(area.to_f64() / (d.across * d.down).to_f64()))
                 found.push("x", std.json.Value.from_u64(flash_round((x * d.width).to_f64() / d.columns.to_f64())))
                 found.push("y", std.json.Value.from_u64(flash_round((y * d.height).to_f64() / d.rows.to_f64())))
                 return .Some(found.finish())

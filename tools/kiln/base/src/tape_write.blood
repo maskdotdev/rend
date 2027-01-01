@@ -1,11 +1,11 @@
 // Writes a recording. Its bytes match Tape in tools/pixels/worker/single.blood.in and pixel-tape.mjs, and tape.blood reads
 // them back.
-namespace projects
+namespace kiln.base
 
 /// A run while it is played. `opening` is the message with a save or the first size of the stage, or empty.
 pub struct TapeNote { opening: Vec<u32>, down: u32, run: u32, runs: Vec<u32> = [], tail: Vec<u32> = [], length: u32 = 0 }
 
-priv fn tape_note(format: TapeFormat, opening: Vec<u32>) -> TapeNote { TapeNote { opening: opening.clone(), down: format.down, run: format.run } }
+pub fn tape_note(format: TapeFormat, opening: Vec<u32>) -> TapeNote { TapeNote { opening: opening.clone(), down: format.down, run: format.run } }
 
 /// Adds one tick with its messages. The opening goes before those of the first one.
 pub fn TapeNote.add(mut t: TapeNote, press: Press, batch: [u32]) fails { Invalid } {
@@ -42,5 +42,5 @@ pub fn TapeNote.file(t: TapeNote, magic: u32, seed: u32, profile: u32, world: u3
     let sum: u32 = 2166136261
     for word in words { sum = (sum ^ word).wrapping_mul(16777619) }
     words[5] = sum
-    picture_bytes(words)
+    word_bytes(words)
 }

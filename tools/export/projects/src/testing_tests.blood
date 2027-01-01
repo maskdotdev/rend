@@ -4,7 +4,7 @@ priv const TEST_AT: str = "/repo/.rend/tests/ant"
 
 priv fn test_ant() -> str needs { std.sys.Fs } {
     try { test_stage("/repo", Found { name: "ant", home: "examples/ant" }, stage_project(r#","save":{"schema":7}"#))? } catch {
-        Invalid { message } => message
+        kiln.base.Invalid { message } => message
     }
 }
 

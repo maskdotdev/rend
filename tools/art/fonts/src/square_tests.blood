@@ -10,7 +10,7 @@ priv fn square_cells(source: str) -> Vec<Square> {
 }
 
 priv fn square_refusal(root: str, options: str) -> Option<str> needs { std.sys.Fs } {
-    try { let _ = album(root, font_options(options))?; .None } catch { projects.Invalid { message } => .Some(message) }
+    try { let _ = album(root, font_options(options))?; .None } catch { kiln.base.Invalid { message } => .Some(message) }
 }
 
 @tag("noto")
@@ -152,5 +152,5 @@ priv fn square_page(face: Face, sets: [Vec<u64>], em: u32, columns: u32) -> Opti
     let batch = std.bytes.Bytes.new()
     for n in [1u32, em, columns] { batch.push_u32_le(n) }
     for codes in sets { group(mut batch, face, codes, false) }
-    try { .Some(projects.glyph_batch(batch.view_of())?) } catch { projects.Invalid { .. } => .None }
+    try { .Some(projects.glyph_batch(batch.view_of())?) } catch { kiln.base.Invalid { .. } => .None }
 }

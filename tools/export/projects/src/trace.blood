@@ -13,14 +13,14 @@ pub struct Trace {
     rules: str, old: bool,
 }
 
-priv fn Trace.byte(mut t: Trace) -> u8 needs { std.sys.Process } fails { Invalid } {
+priv fn Trace.byte(mut t: Trace) -> u8 needs { std.sys.Process } fails { kiln.base.Invalid } {
     if t.cursor >= t.buf.len() {
         t.cursor = 0
         t.buf.clear()
         if (t.child.read_some(mut t.buf) ?? 0) == 0 {
             t.child.read_stderr_some(mut t.buf) ?? 0
             let why = std.text.from_utf8_lossy(t.buf.view_of()).trim().clone()
-            fail Invalid { message: if why == "" { "Incomplete inspection stream" } else { why } }
+            fail kiln.base.Invalid { message: if why == "" { "Incomplete inspection stream" } else { why } }
         }
     }
     let value = t.buf.view_of()[t.cursor]
@@ -28,7 +28,7 @@ priv fn Trace.byte(mut t: Trace) -> u8 needs { std.sys.Process } fails { Invalid
     value
 }
 
-priv fn Trace.word(mut t: Trace) -> u32 needs { std.sys.Process } fails { Invalid } {
+priv fn Trace.word(mut t: Trace) -> u32 needs { std.sys.Process } fails { kiln.base.Invalid } {
     if t.cursor + 4 <= t.buf.len() {
         let n = std.bytes.load_u32_le(t.buf.view_of(), t.cursor)
         t.cursor += 4
@@ -39,18 +39,18 @@ priv fn Trace.word(mut t: Trace) -> u32 needs { std.sys.Process } fails { Invali
     n
 }
 
-pub fn Trace.start(mut t: Trace) needs { std.sys.Process } fails { Invalid } {
+pub fn Trace.start(mut t: Trace) needs { std.sys.Process } fails { kiln.base.Invalid } {
     t.child.close_stdin()
     let version = t.word()?
     if version == 0x31544e52 { t.used.clear() }
     else if version == 0x33544e52 { t.delta = true }
-    else if version != 0x32544e52 { fail Invalid { message: "Incompatible inspection stream" } }
+    else if version != 0x32544e52 { fail kiln.base.Invalid { message: "Incompatible inspection stream" } }
     let seed = t.word()?
     let profile = t.word()?
     let length = t.word()?
     let size = t.word()?.to_u64()
     if size == 0 || size > 16777216 || length == 0 || length > PLAY_MOST_TICKS.to_u32() {
-        fail Invalid { message: "Invalid inspection header" }
+        fail kiln.base.Invalid { message: "Invalid inspection header" }
     }
     t.seed = seed
     t.profile = profile
@@ -58,33 +58,33 @@ pub fn Trace.start(mut t: Trace) needs { std.sys.Process } fails { Invalid } {
     t.words = Vec.filled(size, 0u32)
 }
 
-pub fn Trace.next(mut t: Trace) -> bool needs { std.sys.Process } fails { Invalid } {
+pub fn Trace.next(mut t: Trace) -> bool needs { std.sys.Process } fails { kiln.base.Invalid } {
     if !t.end.is_null() { return false }
     let tick = t.word()?
     if tick == 0xffffffff {
         let len = t.word()?.to_u64()
-        if len > 1048576 { fail Invalid { message: "Invalid inspection trailer" } }
+        if len > 1048576 { fail kiln.base.Invalid { message: "Invalid inspection trailer" } }
         let raw = std.bytes.Bytes.with_capacity(len)
         for _ in 0..len { raw.push_byte(t.byte()?) }
-        let result = std.json.Value.parse_bytes(raw.view_of()) ?? fail Invalid { message: "Unreadable inspection trailer" }
-        t.detail = field(result, "detail")
-        t.end = field(result, "end")
-        t.promised = field(result, "promised")
-        if !has(t.end, "recorded") { fail Invalid { message: "Missing inspection result" } }
+        let result = std.json.Value.parse_bytes(raw.view_of()) ?? fail kiln.base.Invalid { message: "Unreadable inspection trailer" }
+        t.detail = kiln.base.field(result, "detail")
+        t.end = kiln.base.field(result, "end")
+        t.promised = kiln.base.field(result, "promised")
+        if !kiln.base.has(t.end, "recorded") { fail kiln.base.Invalid { message: "Missing inspection result" } }
         if t.old {
-            t.end = without_keys(t.end, ["metrics"])
-            if !t.detail.is_null() { t.detail = without_keys(t.detail, ["metrics"]) }
+            t.end = kiln.base.without(t.end, ["metrics"])
+            if !t.detail.is_null() { t.detail = kiln.base.without(t.detail, ["metrics"]) }
         }
         return false
     }
-    if tick > t.length { fail Invalid { message: "Invalid inspection tick" } }
+    if tick > t.length { fail kiln.base.Invalid { message: "Invalid inspection tick" } }
     t.tick = tick
     if t.delta {
         let next = 0u64
         loop {
             let at = t.word()?.to_u64()
             if at == 0xffffffff { break }
-            if at < next || at >= t.words.len() || at % 32 != 0 { fail Invalid { message: "Invalid inspection block" } }
+            if at < next || at >= t.words.len() || at % 32 != 0 { fail kiln.base.Invalid { message: "Invalid inspection block" } }
             next = std.num.min(at + 32, t.words.len())
             for i in at..next {
                 let word = t.word()?
@@ -101,7 +101,7 @@ pub fn Trace.next(mut t: Trace) -> bool needs { std.sys.Process } fails { Invali
     }
     t.input.clear()
     let count = t.word()?
-    if count > 2097155 { fail Invalid { message: "Invalid inspection input" } }
+    if count > 2097155 { fail kiln.base.Invalid { message: "Invalid inspection input" } }
     for _ in 0..count {
         let word = t.word()?
         t.input.push(word)
@@ -109,11 +109,11 @@ pub fn Trace.next(mut t: Trace) -> bool needs { std.sys.Process } fails { Invali
     true
 }
 
-priv fn finish_trace(move t: Trace, move report: Result<std.json.Value, Invalid>) -> std.json.Value
-    needs { std.sys.Process } fails { Invalid } {
+priv fn finish_trace(move t: Trace, move report: Result<std.json.Value, kiln.base.Invalid>) -> std.json.Value
+    needs { std.sys.Process } fails { kiln.base.Invalid } {
     let Trace { child, .. } = move t
-    if report is .Err(problem) { child.abort(); fail Invalid { message: problem.message.clone() } }
-    let status = child.close_exit() ?? fail Invalid { message: "Could not finish inspection" }
-    if status != .Code(0) { fail Invalid { message: "Inspection worker stopped unexpectedly" } }
-    match move report { .Ok(value) => value, .Err(problem) => fail Invalid { message: problem.message.clone() } }
+    if report is .Err(problem) { child.abort(); fail kiln.base.Invalid { message: problem.message.clone() } }
+    let status = child.close_exit() ?? fail kiln.base.Invalid { message: "Could not finish inspection" }
+    if status != .Code(0) { fail kiln.base.Invalid { message: "Inspection worker stopped unexpectedly" } }
+    match move report { .Ok(value) => value, .Err(problem) => fail kiln.base.Invalid { message: problem.message.clone() } }
 }

@@ -50,7 +50,7 @@ test "lossy colors and filtered alpha are right where the last block is cut" {
         (51, 65, "f9e599cf9df9c7c97c43970efa3bca194191609d9299a3fd791d636886588f17"),
         (51, 65, "747392ebc02b53a0fbf169476cf15f6444a6b58422e15dc877fede2cdc0760ae"),
     ] {
-        let end = at + 8 + packet_u32(files, at + 4)
+        let end = at + 8 + kiln.base.u32_at(files, at + 4)
         let picture = recipe_webp("a.webp", files[at..end])?
         assert picture.width == row.0 && picture.height == row.1 && webp_digest(picture) == row.2
         at = end
@@ -77,7 +77,7 @@ test "lossless pictures are right with every way to guess and to pack a color" {
         (40, 40, "730609c8d35ac63cb19db1c1f56bd77f18f9e3d4f66514709aa4ca09570613a8"), // each row is nearly the one above it, moved by a texel
         (1, 1, "63d987d1c6d69751c17297f410f5b3547a65d096a8993b35bcb4f9cad054f176"),
     ] {
-        let end = at + 8 + packet_u32(files, at + 4)
+        let end = at + 8 + kiln.base.u32_at(files, at + 4)
         let picture = recipe_webp("a.webp", files[at..end])?
         assert picture.width == row.0 && picture.height == row.1 && webp_digest(picture) == row.2
         at = end
@@ -107,7 +107,7 @@ test "damaged headers, impossible sizes and cut tokens are refused" {
         broken.push(copy)
     }
     for bytes in broken {
-        let said = try { let _ = recipe_webp("a.webp", bytes)?; "" } catch { Invalid { message } => message }
+        let said = try { let _ = recipe_webp("a.webp", bytes)?; "" } catch { kiln.base.Invalid { message } => message }
         assert said.contains("VP8")
     }
 }

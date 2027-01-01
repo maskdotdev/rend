@@ -239,7 +239,7 @@ priv fn rooms_played(b: Bench, place: str, game: std.json.Value) needs { std.sys
 priv struct Kernel { module: projects.WasmModule, run: projects.WasmMachine }
 
 pub fn Kernel.call(mut k: Kernel, name: str, given: [u64]) -> u64 fails { Wrong } {
-    let got = try { projects.wasm_call(k.module, mut k.run, name, given)? } catch { projects.Invalid { message } => fail Wrong { message } }
+    let got = try { projects.wasm_call(k.module, mut k.run, name, given)? } catch { kiln.base.Invalid { message } => fail Wrong { message } }
     got & 0xffffffff
 }
 
@@ -248,12 +248,12 @@ pub fn Kernel.put(mut k: Kernel, at: u64, bytes: [u8]) { for i in 0..bytes.len()
 /// Compares the kernel that a page ships with a calculation byte by byte. The picture is not square, its last strip is short, and
 /// it has every alpha from 0 to 255.
 priv fn rooms_strips(page: str) fails { Wrong } {
-    let program = try { projects.page_host(page)? } catch { projects.Invalid { message } => fail Wrong { message } }
+    let program = try { projects.page_host(page)? } catch { kiln.base.Invalid { message } => fail Wrong { message } }
     let from = (program.find("strips:\"") ?? fail Wrong { message: "The page has no picture kernel" }) + 8
     let packed = squares_plain(program[from..from + (program[from..].find("\"") ?? 0)])?
     let code = std.compress.deflate.inflate_zlib(packed, std.compress.deflate.Options { max_out: 8192 }) ?? fail Wrong { message: "The kernel is damaged or has more than 8 KiB" }
-    let module = try { projects.wasm_read(code)? } catch { projects.Invalid { message } => fail Wrong { message } }
-    let run = try { projects.wasm_open(module, code)? } catch { projects.Invalid { message } => fail Wrong { message } }
+    let module = try { projects.wasm_read(code)? } catch { kiln.base.Invalid { message } => fail Wrong { message } }
+    let run = try { projects.wasm_open(module, code)? } catch { kiln.base.Invalid { message } => fail Wrong { message } }
     let k = Kernel { module, run }
 
     let width = 520u64

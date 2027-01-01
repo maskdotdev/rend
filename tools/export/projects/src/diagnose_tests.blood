@@ -32,10 +32,10 @@ test "diagnose: compiler errors name the author's files, line and next step" {
         let found = diagnose("/repo", "/games", "check", "./Über mine", text)
         assert found.target == "/games/Über mine" && found.cause == "unbound_name: missing_speed"
         let reply = std.json.Value.parse(diagnose_json(found))?
-        assert field(reply, "ok").as_bool() == .Some(false) && field(reply, "feature").as_str() == .Some("check")
-        assert field(reply, "file").as_str() == .Some("/games/Über mine/src/nest.blood")
-        assert field(reply, "line").as_u64() == .Some(3) && field(reply, "column").as_u64() == .Some(20)
-        assert field(reply, "next").as_str() == .Some("Correct /games/Über mine/src/nest.blood:3 and run the same command again")
+        assert kiln.base.field(reply, "ok").as_bool() == .Some(false) && kiln.base.field(reply, "feature").as_str() == .Some("check")
+        assert kiln.base.field(reply, "file").as_str() == .Some("/games/Über mine/src/nest.blood")
+        assert kiln.base.field(reply, "line").as_u64() == .Some(3) && kiln.base.field(reply, "column").as_u64() == .Some(20)
+        assert kiln.base.field(reply, "next").as_str() == .Some("Correct /games/Über mine/src/nest.blood:3 and run the same command again")
         assert diagnose_text(found).ends_with("\nNext: Correct /games/Über mine/src/nest.blood:3 and run the same command again")
     }
 }
@@ -113,7 +113,7 @@ test "diagnose: --json reaches a command only if it knows the option" {
     assert diagnose_args(["/r", "/", "playtest", "moth", "--watch", "--json"]).len() == 6
     assert diagnose_args(["/r", "/", "inspect", "moth", "--json"]).len() == 5
     for command in ["run", "replay", "fork"] {
-        assert core_among(DIAGNOSE_COMMANDS, command)
+        assert kiln.base.among(DIAGNOSE_COMMANDS, command)
         assert diagnose_args(["/r", "/", command.clone(), "moth", "--json"]).len() == 4
     }
     assert diagnose_asked(["--json", "moth"]) == "moth" && diagnose_asked(["--seed", "1"]) == "" && diagnose_asked([]) == ""

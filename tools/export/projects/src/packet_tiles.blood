@@ -12,13 +12,13 @@ priv const PACKET_TILES_EDGE: u32 = 40 // activity where the left or upper pixel
 /// One sprite. Each channel is from 0 to 15.
 pub struct ArtTile { pub width: u64, pub height: u64, pub rgba: Vec<u8> }
 
-pub fn packet_tiles(tiles: [ArtTile]) -> Vec<u8> fails { Invalid } {
+pub fn packet_tiles(tiles: [ArtTile]) -> Vec<u8> fails { kiln.base.Invalid } {
     let w = art_writer(PACKET_TILES_TABLES)
     for tile in tiles { packet_tiles_one(mut w, tile)? }
     rans_finish(w)
 }
 
-priv fn packet_tiles_one(mut w: ArtWriter, tile: ArtTile) fails { Invalid } {
+priv fn packet_tiles_one(mut w: ArtWriter, tile: ArtTile) fails { kiln.base.Invalid } {
     let pixels = packet_tiles_straight(tile)?
     if pixels.len() == 0 { return }
     let width = tile.width
@@ -44,20 +44,20 @@ priv fn packet_tiles_one(mut w: ArtWriter, tile: ArtTile) fails { Invalid } {
     }
 }
 
-priv fn packet_tiles_straight(tile: ArtTile) -> Vec<u32> fails { Invalid } {
+priv fn packet_tiles_straight(tile: ArtTile) -> Vec<u32> fails { kiln.base.Invalid } {
     // Divides, so that no size can overflow.
     let count = tile.rgba.len() / 4
     let valid = tile.rgba.len() % 4 == 0
     if tile.width == 0 || tile.height == 0 { if count != 0 { valid = false } }
     else if count % tile.width != 0 || count / tile.width != tile.height { valid = false }
-    if !valid { fail packet_invalid("tiles: wrong pixel count") }
+    if !valid { fail kiln.base.invalid("tiles: wrong pixel count") }
     let pixels = Vec.with_capacity<u32>(count)
     for i in 0..count {
         let r = tile.rgba[i * 4].to_u32()
         let g = tile.rgba[i * 4 + 1].to_u32()
         let b = tile.rgba[i * 4 + 2].to_u32()
         let a = tile.rgba[i * 4 + 3].to_u32()
-        if (r | g | b | a) >= 16 { fail packet_invalid("tiles: invalid channel") }
+        if (r | g | b | a) >= 16 { fail kiln.base.invalid("tiles: invalid channel") }
         pixels.push(if a == 0 { 0 } else { r | (g << 8) | (b << 16) | (a << 24) })
     }
     pixels

@@ -21,44 +21,44 @@ priv const CORE_LABELS: [str; 6] = ["←", "→", "↑", "↓", "B", "A"]
 
 /// Checks and completes the settings every project has. `config` names the file in errors. The title, id and
 /// renderer were checked by the caller, which also adds media, messages and the presentation afterwards.
-pub fn core(raw: std.json.Value, config: str) -> std.json.Value fails { Invalid } {
+pub fn core(raw: std.json.Value, config: str) -> std.json.Value fails { kiln.base.Invalid } {
     core_record(raw, "setting", CORE_SETTINGS, config)?
     // The compiler knows the size of a typed world, so only a world of words says how large it is.
-    let typed = !has(raw, "words")
+    let typed = !kiln.base.has(raw, "words")
     for name in ["history", "backdrop", "observations"] {
-        if typed && has(raw, name) { fail Invalid { message: "$config has $name, which needs a world of words" } }
+        if typed && kiln.base.has(raw, name) { fail kiln.base.Invalid { message: "$config has $name, which needs a world of words" } }
     }
     let tape = core_tape(core_or_empty(raw, "tape"), config)?
 
     // The display name is also the folder of the Mac app.
-    let display = core_text(field(raw, "display"), "a display name", 60, config)?
+    let display = core_text(kiln.base.field(raw, "display"), "a display name", 60, config)?
     if !core_names_folder(display) {
-        fail Invalid { message: "$config needs a display name that can also name a folder" }
+        fail kiln.base.Invalid { message: "$config needs a display name that can also name a folder" }
     }
-    let description = core_text(field(raw, "description"), "a description", 400, config)?
-    let width = core_whole(field(raw, "width"), "a width", 16, 4096, config)?
-    let height = core_whole(field(raw, "height"), "a height", 16, 4096, config)?
-    if width * height > CORE_AREA { fail Invalid { message: "$config needs at most $CORE_AREA pixels" } }
-    let words: u64 = if typed { 0 } else { core_whole(field(raw, "words"), "words", 1, CORE_WORDS, config)? }
+    let description = core_text(kiln.base.field(raw, "description"), "a description", 400, config)?
+    let width = core_whole(kiln.base.field(raw, "width"), "a width", 16, 4096, config)?
+    let height = core_whole(kiln.base.field(raw, "height"), "a height", 16, 4096, config)?
+    if width * height > CORE_AREA { fail kiln.base.Invalid { message: "$config needs at most $CORE_AREA pixels" } }
+    let words: u64 = if typed { 0 } else { core_whole(kiln.base.field(raw, "words"), "words", 1, CORE_WORDS, config)? }
     let history: u64 = if typed { CORE_NOTES }
-        else if has(raw, "history") { core_whole(field(raw, "history"), "history words", 0, CORE_WORDS, config)? }
+        else if kiln.base.has(raw, "history") { core_whole(kiln.base.field(raw, "history"), "history words", 0, CORE_WORDS, config)? }
         else { 0 }
 
     // Hosts combine masks with 32-bit signed operators, so the top bit is never an input.
-    let keys = core_whole(field(raw, "keys"), "a keys mask", 1, 2147483647, config)?
-    let bindings = field(raw, "bindings")
+    let keys = core_whole(kiln.base.field(raw, "keys"), "a keys mask", 1, 2147483647, config)?
+    let bindings = kiln.base.field(raw, "bindings")
     core_record(bindings, "bindings", [], config)?
-    if bindings.len() > 128 { fail Invalid { message: "$config needs at most 128 bindings" } }
-    for key in core_keys(bindings) {
+    if bindings.len() > 128 { fail kiln.base.Invalid { message: "$config needs at most 128 bindings" } }
+    for key in kiln.base.keys(bindings) {
         core_key_code(key)?
-        core_mask(field(bindings, key), "a mask for $key", 1, keys, config)?
+        core_mask(kiln.base.field(bindings, key), "a mask for $key", 1, keys, config)?
     }
     let controls = core_controls(core_or_empty(raw, "controls"), keys, config)?
     let buttons = core_buttons(raw, typed, controls, config)?
 
     let out = std.json.object()
     out.push("typed", .Bool { value: typed })
-    for name in ["title", "id"] { if has(raw, name) { out.push(name, field(raw, name)) } }
+    for name in ["title", "id"] { if kiln.base.has(raw, name) { out.push(name, kiln.base.field(raw, name)) } }
     out.push("display", .Str { value: display })
     out.push("description", .Str { value: description })
     out.push("width", std.json.Value.from_u64(width))
@@ -68,72 +68,72 @@ pub fn core(raw: std.json.Value, config: str) -> std.json.Value fails { Invalid 
     out.push("keys", std.json.Value.from_u64(keys))
     out.push("bindings", bindings)
     out.push("controls", controls)
-    let policies = if has(raw, "policies") { field(raw, "policies") } else { core_list([]) }
+    let policies = if kiln.base.has(raw, "policies") { kiln.base.field(raw, "policies") } else { core_list([]) }
     for name in CORE_SWITCHES {
-        let given = field(raw, name)
+        let given = kiln.base.field(raw, name)
         let on = match given {
             .Bool { value } => value,
             .Null => if name == "demo" { policies.is_array() && policies.len() > 0 }
                 else { typed && (name == "pad" || name == "touch") },
-            _ => fail Invalid { message: "$config needs true or false for $name" },
+            _ => fail kiln.base.Invalid { message: "$config needs true or false for $name" },
         }
         out.push(name, .Bool { value: on })
     }
 
-    if has(raw, "save") {
-        let save = field(raw, "save")
+    if kiln.base.has(raw, "save") {
+        let save = kiln.base.field(raw, "save")
         core_record(save, "save setting", ["mac", "web", "words", "schema"], config)?
-        if has(save, "words") || has(save, "schema") {
+        if kiln.base.has(save, "words") || kiln.base.has(save, "schema") {
             require_typed(typed, "bounded saves", config)?
-            let _ = core_whole(field(save, "words"), "save.words", 1, 1023, config)?
-            let _ = core_whole(field(save, "schema"), "save.schema", 1, 4294967295, config)?
-            if (field(tape, "profile").as_u64() ?? 0) != 0 {
-                fail Invalid { message: "$config needs a zero tape.profile with bounded saves" }
+            let _ = core_whole(kiln.base.field(save, "words"), "save.words", 1, 1023, config)?
+            let _ = core_whole(kiln.base.field(save, "schema"), "save.schema", 1, 4294967295, config)?
+            if (kiln.base.field(tape, "profile").as_u64() ?? 0) != 0 {
+                fail kiln.base.Invalid { message: "$config needs a zero tape.profile with bounded saves" }
             }
         }
         for key in ["mac", "web"] {
-            if !core_word(core_coerced(field(save, key)), CORE_LETTER, CORE_LETTER | CORE_DIGIT | CORE_MARKS, 120) {
-                fail Invalid { message: "$config needs a $key save key" }
+            if !core_word(core_coerced(kiln.base.field(save, key)), CORE_LETTER, CORE_LETTER | CORE_DIGIT | CORE_MARKS, 120) {
+                fail kiln.base.Invalid { message: "$config needs a $key save key" }
             }
         }
         out.push("save", save)
     }
     if buttons is .Some(shown) { out.push("buttons", shown) }
     if !core_different(policies, 32, CORE_LOWER, CORE_LOWER | CORE_DIGIT | CORE_DASH, 1) {
-        fail Invalid { message: "$config needs policies as at most 32 different lowercase names" }
+        fail kiln.base.Invalid { message: "$config needs policies as at most 32 different lowercase names" }
     }
     out.push("policies", policies)
     out.push("metrics", core_metrics(raw, config)?)
     core_tape_outline(tape, typed, config)?
     out.push("tape", tape)
 
-    let odds = core_odds(core_or_empty(raw, "odds"), field(tape, "profile"), config)?
-    let waits = field(raw, "waits")
-    if has(raw, "waits") { core_text(waits, "a reason why it waits", 200, config)? }
-    let limit = field(raw, "downloadLimit")
+    let odds = core_odds(core_or_empty(raw, "odds"), kiln.base.field(tape, "profile"), config)?
+    let waits = kiln.base.field(raw, "waits")
+    if kiln.base.has(raw, "waits") { core_text(waits, "a reason why it waits", 200, config)? }
+    let limit = kiln.base.field(raw, "downloadLimit")
     let download: u64 = if limit.is_null() { 1000000 }
         else { core_whole(limit, "download limit in bytes", 1, 33554432, config)? }
-    let version = field(raw, "observations")
+    let version = kiln.base.field(raw, "observations")
     let observations: u64 = if version.is_null() { 1 }
         else { core_whole(version, "observation version", 1, 4294967295, config)? }
     core_tape_format(tape)?
     out.push("observations", std.json.Value.from_u64(observations))
     out.push("downloadLimit", std.json.Value.from_u64(download))
     // Keep the serialized settings of an ordinary build unchanged.
-    if has(raw, "compactWeb") {
-        let compact = field(raw, "compactWeb").as_bool() ?? fail Invalid { message: "$config needs true or false for compactWeb" }
+    if kiln.base.has(raw, "compactWeb") {
+        let compact = kiln.base.field(raw, "compactWeb").as_bool() ?? fail kiln.base.Invalid { message: "$config needs true or false for compactWeb" }
         if compact { out.push("compactWeb", .Bool { value: true }) }
     }
     out.push("odds", odds)
-    if has(raw, "waits") { out.push("waits", waits) }
+    if kiln.base.has(raw, "waits") { out.push("waits", waits) }
     out.finish()
 }
 
-priv fn core_controls(named: std.json.Value, keys: u64, config: str) -> std.json.Value fails { Invalid } {
+priv fn core_controls(named: std.json.Value, keys: u64, config: str) -> std.json.Value fails { kiln.base.Invalid } {
     core_record(named, "control", CORE_ACTIONS, config)?
     let out = std.json.object()
     for name in CORE_ACTIONS {
-        let value = field(named, name)
+        let value = kiln.base.field(named, name)
         let bits: u64 = if value.is_null() { 0 } else { core_mask(value, "a $name mask", 0, keys, config)? }
         out.push(name, std.json.Value.from_u64(bits))
     }
@@ -142,10 +142,10 @@ priv fn core_controls(named: std.json.Value, keys: u64, config: str) -> std.json
 
 // A world of words without buttons keeps whatever empty value it wrote, and `.None` when it wrote nothing.
 priv fn core_buttons(raw: std.json.Value, typed: bool, controls: std.json.Value, config: str)
-    -> Option<std.json.Value> fails { Invalid } {
-    let given = field(raw, "buttons")
+    -> Option<std.json.Value> fails { kiln.base.Invalid } {
+    let given = kiln.base.field(raw, "buttons")
     if !typed && core_empty(given) {
-        return if has(raw, "buttons") { .Some(given) } else { .None }
+        return if kiln.base.has(raw, "buttons") { .Some(given) } else { .None }
     }
     if given.is_null() {
         let named = std.json.object()
@@ -155,38 +155,38 @@ priv fn core_buttons(raw: std.json.Value, typed: bool, controls: std.json.Value,
         return .Some(named.finish())
     }
     core_record(given, "button", CORE_BUTTONS, config)?
-    for name in core_keys(given) {
+    for name in kiln.base.keys(given) {
         if !core_pressed(controls, name) {
-            fail Invalid { message: "$config has a button for $name, which has no mask in controls" }
+            fail kiln.base.Invalid { message: "$config has a button for $name, which has no mask in controls" }
         }
-        core_text(field(given, name), "a label for $name", 12, config)?
+        core_text(kiln.base.field(given, name), "a label for $name", 12, config)?
     }
     let shown = std.json.object()
-    for name in CORE_BUTTONS { if has(given, name) { shown.push(name, field(given, name)) } }
+    for name in CORE_BUTTONS { if kiln.base.has(given, name) { shown.push(name, kiln.base.field(given, name)) } }
     .Some(shown.finish())
 }
 
-priv fn core_pressed(controls: std.json.Value, name: str) -> bool { (field(controls, name).as_u64() ?? 0) != 0 }
+priv fn core_pressed(controls: std.json.Value, name: str) -> bool { (kiln.base.field(controls, name).as_u64() ?? 0) != 0 }
 
-priv fn core_metrics(raw: std.json.Value, config: str) -> std.json.Value fails { Invalid } {
-    if !has(raw, "metrics") { return std.json.object().finish() }
-    let metrics = field(raw, "metrics")
+priv fn core_metrics(raw: std.json.Value, config: str) -> std.json.Value fails { kiln.base.Invalid } {
+    if !kiln.base.has(raw, "metrics") { return std.json.object().finish() }
+    let metrics = kiln.base.field(raw, "metrics")
     core_record(metrics, "metrics", [], config)?
-    for name in core_keys(metrics) {
+    for name in kiln.base.keys(metrics) {
         if !core_word(name, CORE_LOWER, CORE_LETTER | CORE_DIGIT, 32) {
-            fail Invalid { message: "$config has an invalid metric name '$name'" }
+            fail kiln.base.Invalid { message: "$config has an invalid metric name '$name'" }
         }
-        let reduce = field(metrics, name).as_str() ?? ""
-        if !core_among(["sum", "max", "last"], reduce) {
-            fail Invalid { message: "$config needs sum, max or last for $name" }
+        let reduce = kiln.base.field(metrics, name).as_str() ?? ""
+        if !kiln.base.among(["sum", "max", "last"], reduce) {
+            fail kiln.base.Invalid { message: "$config needs sum, max or last for $name" }
         }
     }
-    if metrics.len() > 32 { fail Invalid { message: "$config needs at most 32 metrics" } }
+    if metrics.len() > 32 { fail kiln.base.Invalid { message: "$config needs at most 32 metrics" } }
     metrics
 }
 
 // What `./rend check` cannot know. Each mask of profile bits that changes the odds.
-priv fn core_odds(odds: std.json.Value, profile: std.json.Value, config: str) -> std.json.Value fails { Invalid } {
+priv fn core_odds(odds: std.json.Value, profile: std.json.Value, config: str) -> std.json.Value fails { kiln.base.Invalid } {
     core_record(odds, "odds", [], config)?
     let most: f64 = match profile {
         .Number { .. } => profile.as_f64() ?? 0.0,
@@ -194,80 +194,80 @@ priv fn core_odds(odds: std.json.Value, profile: std.json.Value, config: str) ->
         _ => 0.0,
     }
     let allowed = core_low32(most)
-    for bits in core_keys(odds) {
+    for bits in kiln.base.keys(odds) {
         let within = false
-        if core_digits(bits) {
+        if kiln.base.plain_digits(bits) {
             let number = std.json.Value.Number { value: std.json.Number { text: bits.clone() } }.as_f64()
             if number is .Some(n) {
                 let low = core_low32(n)
                 within = n <= most && (low & allowed) == low
             }
         }
-        if !within { fail Invalid { message: "$config has odds for '$bits', which is no mask within tape.profile" } }
-        core_text(field(odds, bits), "a description of odds $bits", 200, config)?
+        if !within { fail kiln.base.Invalid { message: "$config has odds for '$bits', which is no mask within tape.profile" } }
+        core_text(kiln.base.field(odds, bits), "a description of odds $bits", 200, config)?
     }
     odds.clone()
 }
 
 // Fills in the defaults of a tape. Its fields are checked by core_tape_outline and core_tape_format.
-priv fn core_tape(given: std.json.Value, config: str) -> std.json.Value fails { Invalid } {
+priv fn core_tape(given: std.json.Value, config: str) -> std.json.Value fails { kiln.base.Invalid } {
     core_record(given, "tape", [], config)?
     let out = std.json.object()
-    out.push("magic", if has(given, "magic") { field(given, "magic") } else { core_list(["RND1"]) })
-    out.push("extension", if has(given, "extension") { field(given, "extension") } else { .Str { value: "tape" } })
-    out.push("profile", if has(given, "profile") { field(given, "profile") } else { std.json.Value.from_u64(0) })
-    for key in core_keys(given) {
-        if !core_among(["magic", "extension", "profile"], key) { out.push(key, field(given, key)) }
+    out.push("magic", if kiln.base.has(given, "magic") { kiln.base.field(given, "magic") } else { core_list(["RND1"]) })
+    out.push("extension", if kiln.base.has(given, "extension") { kiln.base.field(given, "extension") } else { .Str { value: "tape" } })
+    out.push("profile", if kiln.base.has(given, "profile") { kiln.base.field(given, "profile") } else { std.json.Value.from_u64(0) })
+    for key in kiln.base.keys(given) {
+        if !kiln.base.among(["magic", "extension", "profile"], key) { out.push(key, kiln.base.field(given, key)) }
     }
     out.finish()
 }
 
-priv fn core_tape_outline(tape: std.json.Value, typed: bool, config: str) fails { Invalid } {
-    if !core_word(core_coerced(field(tape, "extension")), CORE_LOWER, CORE_LOWER | CORE_DIGIT, 8) {
-        fail Invalid { message: "$config needs a tape extension such as tape" }
+priv fn core_tape_outline(tape: std.json.Value, typed: bool, config: str) fails { kiln.base.Invalid } {
+    if !core_word(core_coerced(kiln.base.field(tape, "extension")), CORE_LOWER, CORE_LOWER | CORE_DIGIT, 8) {
+        fail kiln.base.Invalid { message: "$config needs a tape extension such as tape" }
     }
-    if core_json_units(tape) > CORE_TAPE_UNITS { fail Invalid { message: "$config has tape settings over 2 KiB" } }
+    if core_json_units(tape) > CORE_TAPE_UNITS { fail kiln.base.Invalid { message: "$config has tape settings over 2 KiB" } }
     // Any field added to a typed world changes its hash, so old rules cannot live beside new ones in one build.
-    if typed && !core_single(field(tape, "magic")) {
-        fail Invalid {
+    if typed && !core_single(kiln.base.field(tape, "magic")) {
+        fail kiln.base.Invalid {
             message: "$config needs exactly one tape magic. Rename it when an edit should refuse older recordings"
         }
     }
 }
 
 // The part of tapeFormat that reads the tape settings. The size and keys of a project were checked before.
-priv fn core_tape_format(tape: std.json.Value) fails { Invalid } {
-    for key in core_keys(tape) {
-        if !core_among(["magic", "profile", "extension", "retired", "pieces"], key) {
-            fail Invalid { message: "Recordings have an unsupported setting '$key'" }
+priv fn core_tape_format(tape: std.json.Value) fails { kiln.base.Invalid } {
+    for key in kiln.base.keys(tape) {
+        if !kiln.base.among(["magic", "profile", "extension", "retired", "pieces"], key) {
+            fail kiln.base.Invalid { message: "Recordings have an unsupported setting '$key'" }
         }
     }
-    let magic = field(tape, "magic")
+    let magic = kiln.base.field(tape, "magic")
     if magic.len() == 0 || !core_different(magic, 32, CORE_UPPER, CORE_UPPER | CORE_DIGIT, 4) {
-        fail Invalid { message: "Recordings need a different magic for each rule version, such as ABC1" }
+        fail kiln.base.Invalid { message: "Recordings need a different magic for each rule version, such as ABC1" }
     }
-    if !core_retired(field(tape, "retired"), magic) {
-        fail Invalid {
+    if !core_retired(kiln.base.field(tape, "retired"), magic) {
+        fail kiln.base.Invalid {
             message: "Recordings need tape.retired to give a reason for each older magic that is no longer played"
         }
     }
-    let given = core_integer(field(tape, "profile"))
+    let given = core_integer(kiln.base.field(tape, "profile"))
     let .Some(profile) = given else {
-        fail Invalid { message: "Recordings need tape.profile from 0 to 4294967295" }
+        fail kiln.base.Invalid { message: "Recordings need tape.profile from 0 to 4294967295" }
     }
-    if profile > 4294967295 { fail Invalid { message: "Recordings need tape.profile from 0 to 4294967295" } }
+    if profile > 4294967295 { fail kiln.base.Invalid { message: "Recordings need tape.profile from 0 to 4294967295" } }
     // Low bits only, so the largest value also tells the players which bits are reserved.
     if (profile & (profile + 1)) != 0 {
-        fail Invalid { message: "Recordings need tape.profile to be one less than a power of two" }
+        fail kiln.base.Invalid { message: "Recordings need tape.profile to be one less than a power of two" }
     }
 }
 
 priv fn core_retired(retired: std.json.Value, magic: std.json.Value) -> bool {
     match retired {
         .Object { .. } => {
-            for name in core_keys(retired) {
+            for name in kiln.base.keys(retired) {
                 if !core_magic(name) || core_lists(magic, name) { return false }
-                if core_blank(field(retired, name).as_str() ?? "") { return false }
+                if core_blank(kiln.base.field(retired, name).as_str() ?? "") { return false }
             }
             true
         },
@@ -284,38 +284,38 @@ priv fn core_single(value: std.json.Value) -> bool {
     match value {
         .List { items } => items.len() == 1,
         .Str { value: text } => core_units(text) == 1,
-        .Object { .. } => (core_integer(field(value, "length")) ?? 0) == 1,
+        .Object { .. } => (core_integer(kiln.base.field(value, "length")) ?? 0) == 1,
         _ => false,
     }
 }
 
 // Names a mistake in one value.
 
-priv fn core_record(value: std.json.Value, name: str, allowed: [str], config: str) fails { Invalid } {
-    if !value.is_object() { fail Invalid { message: "$config needs an object for $name" } }
+priv fn core_record(value: std.json.Value, name: str, allowed: [str], config: str) fails { kiln.base.Invalid } {
+    if !value.is_object() { fail kiln.base.Invalid { message: "$config needs an object for $name" } }
     if allowed.len() == 0 { return }
     let .Object { keys, .. } = value else { return }
     for key in keys.view_of() {
-        if !core_among(allowed, key) { fail Invalid { message: "$config has an unsupported $name '$key'" } }
+        if !kiln.base.among(allowed, key) { fail kiln.base.Invalid { message: "$config has an unsupported $name '$key'" } }
     }
 }
 
-priv fn core_whole(value: std.json.Value, name: str, min: u64, max: u64, config: str) -> u64 fails { Invalid } {
+priv fn core_whole(value: std.json.Value, name: str, min: u64, max: u64, config: str) -> u64 fails { kiln.base.Invalid } {
     if core_integer(value) is .Some(n) { if n >= min && n <= max { return n } }
-    fail Invalid { message: "$config needs $name from $min to $max" }
+    fail kiln.base.Invalid { message: "$config needs $name from $min to $max" }
 }
 
-priv fn core_mask(value: std.json.Value, name: str, min: u64, keys: u64, config: str) -> u64 fails { Invalid } {
+priv fn core_mask(value: std.json.Value, name: str, min: u64, keys: u64, config: str) -> u64 fails { kiln.base.Invalid } {
     let bits = core_whole(value, name, min, keys, config)?
-    if (bits & keys) != bits { fail Invalid { message: "$config has $name outside the keys mask" } }
+    if (bits & keys) != bits { fail kiln.base.Invalid { message: "$config has $name outside the keys mask" } }
     bits
 }
 
-priv fn core_text(value: std.json.Value, name: str, max: u64, config: str) -> str fails { Invalid } {
+priv fn core_text(value: std.json.Value, name: str, max: u64, config: str) -> str fails { kiln.base.Invalid } {
     if value.as_str() is .Some(text) {
         if !core_blank(text) && core_units(text) <= max && core_printable(text) { return text.clone() }
     }
-    fail Invalid { message: "$config needs $name of 1 to $max printable characters" }
+    fail kiln.base.Invalid { message: "$config needs $name of 1 to $max printable characters" }
 }
 
 priv fn core_integer(value: std.json.Value) -> Option<u64> {
@@ -351,7 +351,7 @@ priv fn core_empty(value: std.json.Value) -> bool {
 }
 
 priv fn core_or_empty(value: std.json.Value, key: str) -> std.json.Value {
-    let found = field(value, key)
+    let found = kiln.base.field(value, key)
     if found.is_null() { std.json.object().finish() } else { found }
 }
 
@@ -499,14 +499,14 @@ priv const CORE_KEYS: [(str, u64); 96] = [
 
 /// Whether a game binds a Shift key. Only then does a player listen to them.
 priv fn core_shift(project: std.json.Value) -> bool {
-    for code in CORE_SHIFTS { if has(field(project, "bindings"), code) { return true } }
+    for code in CORE_SHIFTS { if kiln.base.has(kiln.base.field(project, "bindings"), code) { return true } }
     false
 }
 
 /// Whether a game takes V, which otherwise saves the recording. Its players then show another way to save.
-priv fn core_saver(project: std.json.Value) -> bool { has(field(project, "bindings"), "KeyV") }
+priv fn core_saver(project: std.json.Value) -> bool { kiln.base.has(kiln.base.field(project, "bindings"), "KeyV") }
 
-priv fn core_key_code(code: str) -> u64 fails { Invalid } {
+priv fn core_key_code(code: str) -> u64 fails { kiln.base.Invalid } {
     for key in CORE_KEYS { if key.0 == code { return key.1 } }
-    fail Invalid { message: "$code is not a key every player can bind" }
+    fail kiln.base.Invalid { message: "$code is not a key every player can bind" }
 }

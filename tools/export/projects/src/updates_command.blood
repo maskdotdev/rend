@@ -39,15 +39,15 @@ priv struct UpdatesAsk {
 }
 
 /// The command and its options. Whatever fails here is a misuse that has touched nothing.
-priv fn updates_asked(args: [str]) -> UpdatesAsk fails { Invalid } {
-    let given = dev_given("ota game", args, ["--targets", "--page", "--target", "--browser", "--dir"], ["--json"])?
+priv fn updates_asked(args: [str]) -> UpdatesAsk fails { kiln.base.Invalid } {
+    let given = kiln.base.given("ota game", args, ["--targets", "--page", "--target", "--browser", "--dir"], ["--json"])?
     updates_parsed(given)?
 }
 
-priv fn updates_parsed(given: DevGiven, shortcut: str = "") -> UpdatesAsk fails { Invalid } {
+priv fn updates_parsed(given: kiln.base.Given, shortcut: str = "") -> UpdatesAsk fails { kiln.base.Invalid } {
     let command = if given.words.is_empty() { "" } else { given.words[0].clone() }
     if given.values.contains("--help") || command == "help" { return UpdatesAsk {} }
-    if !core_among(UPDATES_COMMANDS, command) { fail Invalid { message: "Choose a command from ${std.text.join(UPDATES_COMMANDS.to_vec(), ", ")}" } }
+    if !kiln.base.among(UPDATES_COMMANDS, command) { fail kiln.base.Invalid { message: "Choose a command from ${std.text.join(UPDATES_COMMANDS.to_vec(), ", ")}" } }
     let label = if shortcut == "" { command.clone() } else { shortcut.clone() }
     let takes: Vec<str> = match command {
         "sign" => ["--targets", "--page"]
@@ -57,23 +57,23 @@ priv fn updates_parsed(given: DevGiven, shortcut: str = "") -> UpdatesAsk fails 
         _ => []
     }
     for option in ["--targets", "--page", "--target", "--browser"] {
-        if given.values.contains(option) && !takes.contains(option) { fail Invalid { message: "$label does not accept $option" } }
+        if given.values.contains(option) && !takes.contains(option) { fail kiln.base.Invalid { message: "$label does not accept $option" } }
     }
-    if given.words.len() < 2 { fail Invalid { message: "$command needs the name or the folder of a game" } }
+    if given.words.len() < 2 { fail kiln.base.Invalid { message: "$command needs the name or the folder of a game" } }
     let rest = given.words[2..]
     let sequence = if command == "rollback" && rest.len() == 1 && rest[0].len() < 16 { release_number(rest[0]) ?? 0 } else { 0 }
-    if command == "rollback" { if sequence == 0 { fail Invalid { message: "rollback needs one sequence" } } }
-    else if !rest.is_empty() { fail Invalid { message: "Unexpected '${rest[0]}'" } }
+    if command == "rollback" { if sequence == 0 { fail kiln.base.Invalid { message: "rollback needs one sequence" } } }
+    else if !rest.is_empty() { fail kiln.base.Invalid { message: "Unexpected '${rest[0]}'" } }
     let known = std.text.join(RELEASE_TARGETS.to_vec(), ", ")
     let targets = [one.clone() for one in (given.values.lookup("--targets") ?? "web").split(",")]
-    for one in targets { if !core_among(RELEASE_TARGETS, one) { fail Invalid { message: "Choose --targets from $known" } } }
+    for one in targets { if !kiln.base.among(RELEASE_TARGETS, one) { fail kiln.base.Invalid { message: "Choose --targets from $known" } } }
     let page = given.values.lookup("--page") ?? ""
-    if page != "" && !targets.contains("web") { fail Invalid { message: "--page is only for --targets web" } }
+    if page != "" && !targets.contains("web") { fail kiln.base.Invalid { message: "--page is only for --targets web" } }
     let target = given.values.lookup("--target") ?? "web"
-    if !core_among(RELEASE_TARGETS, target) { fail Invalid { message: "Choose --target from $known" } }
+    if !kiln.base.among(RELEASE_TARGETS, target) { fail kiln.base.Invalid { message: "Choose --target from $known" } }
     let browser = given.values.lookup("--browser") ?? "chromium"
-    if !core_among(["chromium", "webkit"], browser) { fail Invalid { message: "Choose --browser chromium or webkit" } }
-    if given.values.contains("--browser") && target != "web" { fail Invalid { message: "--browser is only for --target web" } }
+    if !kiln.base.among(["chromium", "webkit"], browser) { fail kiln.base.Invalid { message: "Choose --browser chromium or webkit" } }
+    if given.values.contains("--browser") && target != "web" { fail kiln.base.Invalid { message: "--browser is only for --target web" } }
     UpdatesAsk {
         command, game: given.words[1].clone(), sequence, targets, page, target, browser, dir: given.values.lookup("--dir") ?? "",
         json: given.values.contains("--json"),
@@ -84,11 +84,11 @@ priv fn updates_parsed(given: DevGiven, shortcut: str = "") -> UpdatesAsk fails 
 
 priv fn updates_text(value: std.json.Value, json: bool) -> str {
     if json { return "${value.encode()}\n" }
-    let lines: Vec<str> = [explain_text(value, "outcome")]
-    for name in core_keys(value) {
-        let one = field(value, name)
+    let lines: Vec<str> = [kiln.base.text(value, "outcome")]
+    for name in kiln.base.keys(value) {
+        let one = kiln.base.field(value, name)
         if name == "ok" || name == "outcome" || one.is_null() { continue }
-        lines.push("  ${name}${" ".repeat(10 - std.num.min(name.len(), 10))}  ${explain_show(one)}")
+        lines.push("  ${name}${" ".repeat(10 - std.num.min(name.len(), 10))}  ${kiln.base.show(one)}")
     }
     "${std.text.join(lines, "\n")}\n"
 }
@@ -96,29 +96,29 @@ priv fn updates_text(value: std.json.Value, json: bool) -> str {
 priv fn updates_said(outcome: str) -> std.json.ObjectBuilder {
     let out = std.json.object()
     out.push("ok", .Bool { value: true })
-    out.push("outcome", string_value(outcome))
+    out.push("outcome", kiln.base.string_value(outcome))
     out
 }
 
 /// Which release an installation runs, and the newest that it has seen.
 priv fn updates_known(done: Outcome) -> Vec<(str, std.json.Value)> {
     [("sequence", save_value(done.sequence)), ("highWater", save_value(done.high)),
-        ("revision", if done.revision == "" { .Null } else { string_value(done.revision) }), ("save", save_value(done.save))]
+        ("revision", if done.revision == "" { .Null } else { kiln.base.string_value(done.revision) }), ("save", save_value(done.save))]
 }
 
 priv fn updates_outcome(done: Outcome) -> std.json.Value {
     let out = updates_said(done.outcome)
     for (name, value) in updates_known(done) { out.push(name, value) }
-    if done.path != "" { out.push("path", string_value(done.path)) }
-    if done.presented != "" { out.push("presented", string_value(done.presented)) }
-    if done.reason != "" { out.push("reason", string_value(done.reason)) }
+    if done.path != "" { out.push("path", kiln.base.string_value(done.path)) }
+    if done.presented != "" { out.push("presented", kiln.base.string_value(done.presented)) }
+    if done.reason != "" { out.push("reason", kiln.base.string_value(done.reason)) }
     (move out).finish()
 }
 
 priv fn updates_offer(release: Release) -> Vec<(str, std.json.Value)> {
-    [("sequence", std.json.Value.from_u64(release.sequence)), ("action", string_value(if release.withdraw { "withdraw" } else { "update" })),
+    [("sequence", std.json.Value.from_u64(release.sequence)), ("action", kiln.base.string_value(if release.withdraw { "withdraw" } else { "update" })),
         ("targets", core_list([one.0.clone() for one in release.targets])), ("expires", std.json.Value.from_u64(release.expires)),
-        ("digest", string_value(release.digest))]
+        ("digest", kiln.base.string_value(release.digest))]
 }
 
 priv fn updates_object(parts: Vec<(str, std.json.Value)>) -> std.json.Value {
@@ -147,14 +147,14 @@ priv fn client_open(mut held: Client, asked: UpdatesAsk, browser: str, ask: Tria
         held.pages.push(move page)
         .Ran { receipt }
     } catch {
-        Invalid { message } => .Broke { message }
+        kiln.base.Invalid { message } => .Broke { message }
         Unshown { message } => .Unseen { message }
     }
 }
 
 priv fn client_closed(mut held: Client) -> bool needs { std.sys.Clock } { if held.apps.is_empty() { page_closed(mut held.pages[0]) } else { app_closed(mut held.apps[0]) } }
 
-priv fn client_save(mut held: Client) -> Option<u64> needs { std.sys.Fs, std.sys.Clock } fails { Invalid } {
+priv fn client_save(mut held: Client) -> Option<u64> needs { std.sys.Fs, std.sys.Clock } fails { kiln.base.Invalid } {
     if held.apps.is_empty() { page_save(mut held.pages[0])? } else { app_save(held.apps[0])? }
 }
 
@@ -169,7 +169,7 @@ priv fn client_end(move held: Client) needs { std.sys.Fs, std.sys.Process, std.s
 /// Tries a release in a client that ends with the trial.
 priv fn client_trial(asked: UpdatesAsk, browser: str, ask: TrialAsk) -> Tried needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock } {
     try { .Ran { receipt: if asked.target == "macos" { app_trial(ask)? } else { page_trial(asked.browser, browser, ask)? } } } catch {
-        Invalid { message } => .Broke { message }
+        kiln.base.Invalid { message } => .Broke { message }
         Unshown { message } => .Unseen { message }
     }
 }
@@ -181,8 +181,8 @@ priv struct Playing { ask: UpdatesAsk, feed: str, watched: str, hidden: str, cli
 
 /// Keeps a game open and follows its feed until the player closes it or stops this command.
 priv fn updates_play(mut it: Installation, ask: UpdatesAsk, feed: str, watched: str, hidden: str)
-    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio, std.sys.Signals } fails { Invalid, Unshown } {
-    let signals = std.sys.Signals.open([.Int, .Term]) ?? fail Invalid { message: "This system does not tell when to stop" }
+    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio, std.sys.Signals } fails { kiln.base.Invalid, Unshown } {
+    let signals = std.sys.Signals.open([.Int, .Term]) ?? fail kiln.base.Invalid { message: "This system does not tell when to stop" }
     defer std.sys.Signals.close(move signals) ?? ()
     let play = Playing { ask: ask.clone(), feed: feed.clone(), watched: watched.clone(), hidden: hidden.clone() }
     defer updates_leave(move play)
@@ -197,7 +197,7 @@ priv fn updates_play(mut it: Installation, ask: UpdatesAsk, feed: str, watched: 
 }
 
 priv fn updates_begin(mut it: Installation, mut play: Playing)
-    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { Invalid, Unshown } {
+    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { kiln.base.Invalid, Unshown } {
     let done = installation_start(mut it) { one => client_open(mut play.client, play.ask, play.watched, one) }?
     updates_print(updates_outcome(done), play.ask.json)
 }
@@ -205,11 +205,11 @@ priv fn updates_begin(mut it: Installation, mut play: Playing)
 /// Keeps the progress and looks at the feed once. The old client runs through every trial, and only a confirmed release takes
 /// its place and its save. Returns whether the player still plays.
 priv fn updates_turn(mut it: Installation, mut play: Playing) -> bool
-    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { Invalid, Unshown } {
+    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { kiln.base.Invalid, Unshown } {
     installation_save(mut it, client_save(mut play.client)?)?
     if client_closed(mut play.client) { return false }
     let done = try { installation_activate(mut it, play.feed) { one => client_trial(play.ask, play.hidden, one) }? } catch {
-        Invalid { message } => Outcome { outcome: "refused", reason: message }
+        kiln.base.Invalid { message } => Outcome { outcome: "refused", reason: message }
         Unshown { message } => Outcome { outcome: "refused", reason: message }
     }
     // The feed says the same most of the time.
@@ -231,51 +231,51 @@ priv fn updates_leave(move play: Playing) needs { std.sys.Fs, std.sys.Process, s
 
 priv fn updates_refused(reason: str) -> std.json.Value {
     let out = updates_said("refused")
-    out.push("reason", string_value(reason))
+    out.push("reason", kiln.base.string_value(reason))
     (move out).finish()
 }
 
 priv fn updates_sign(root: str, cwd: str, ask: UpdatesAsk, project: std.json.Value, publisher: str, name: str) -> Release
-    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { Invalid } {
+    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { kiln.base.Invalid } {
     let outputs: Vec<(str, str)> = []
-    if ask.targets.is_empty() || ask.targets.contains("web") { outputs.push(("web", if ask.page == "" { html_build(root, project, updates_object([]))? } else { path_resolve(cwd, ask.page) })) }
+    if ask.targets.is_empty() || ask.targets.contains("web") { outputs.push(("web", if ask.page == "" { html_build(root, project, updates_object([]))? } else { kiln.base.path_resolve(cwd, ask.page) })) }
     if ask.targets.contains("macos") { outputs.push(("macos", app_build(root, project, updates_object([("updates", .Bool { value: true })]))?)) }
     publisher_sign(publisher, name, release_contract(project), outputs, publisher_now() + PUBLISHER_WEEK)?
 }
 
 /// Runs one command and returns its status.
 priv fn updates_run(root: str, cwd: str, ask: UpdatesAsk)
-    -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio, std.sys.Random, std.sys.Signals } fails { Invalid, Unshown } {
+    -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio, std.sys.Random, std.sys.Signals } fails { kiln.base.Invalid, Unshown } {
     // A read-only lab may outlive its example. Verify it before looking for game sources.
-    if ask.dir != "" && ota_archive(path_resolve(cwd, ask.dir), ask)? { return 0 }
+    if ask.dir != "" && ota_archive(kiln.base.path_resolve(cwd, ask.dir), ask)? { return 0 }
     let found = find_game(root, cwd, ask.game)?
     let project = resolve_game(root, found, renderer_for(root, found), false, true)?.project
-    let dir = if ask.dir == "" { "$root/.rend/updates/${found.name}" } else { path_resolve(cwd, ask.dir) }
+    let dir = if ask.dir == "" { "$root/.rend/updates/${found.name}" } else { kiln.base.path_resolve(cwd, ask.dir) }
     if ask.dir == "" && ota_archive(dir, ask)? { return 0 }
     let publisher = "$dir/publisher"
-    let preparing = core_among(["init", "start", "trial"], ask.command)
+    let preparing = kiln.base.among(["init", "start", "trial"], ask.command)
     if ask.command == "create" || (preparing && !path_exists(publisher)) {
         publisher_create(publisher)?
         if !preparing {
-            updates_print(updates_object([("ok", .Bool { value: true }), ("outcome", string_value("created")), ("publisher", string_value(publisher))]), ask.json)
+            updates_print(updates_object([("ok", .Bool { value: true }), ("outcome", kiln.base.string_value("created")), ("publisher", kiln.base.string_value(publisher))]), ask.json)
             return 0
         }
     }
-    if !path_exists("$publisher/public.key") { fail Invalid { message: "Start with ./rend ota game create ${called(root, found)?}" } }
+    if !path_exists("$publisher/public.key") { fail kiln.base.Invalid { message: "Start with ./rend ota game create ${called(root, found)?}" } }
     if preparing && !path_exists("$publisher/feed/$STORE_STATE") {
         let _ = updates_sign(root, cwd, ask, project, publisher, found.name)?
     }
-    if core_among(["sign", "rollback", "init"], ask.command) {
+    if kiln.base.among(["sign", "rollback", "init"], ask.command) {
         let release = match ask.command {
             "rollback" => publisher_withdraw(publisher, found.name, ask.sequence, publisher_now() + PUBLISHER_WEEK)?
             "init" => release_open(feed_head(publisher)?, publisher_key(publisher)?)?
             _ => updates_sign(root, cwd, ask, project, publisher, found.name)?
         }
-        if release.title != found.name { fail Invalid { message: "This feed is for ${release.title}, expected ${found.name}" } }
+        if release.title != found.name { fail kiln.base.Invalid { message: "This feed is for ${release.title}, expected ${found.name}" } }
         if ask.command == "init" {
             let signed = [one.0.clone() for one in release.targets]
             for target in ask.targets {
-                if !signed.contains(target) { fail Invalid { message: "This feed already has a release. Run ./rend ota publish with --targets to add $target" } }
+                if !signed.contains(target) { fail kiln.base.Invalid { message: "This feed already has a release. Run ./rend ota publish with --targets to add $target" } }
             }
         }
         let out = updates_said(if ask.command == "init" { "ready" } else { "signed" })
@@ -313,8 +313,8 @@ priv fn updates_run(root: str, cwd: str, ask: UpdatesAsk)
 /// 2 for a misuse and 1 for everything else that did not work.
 priv fn updates_command(root: str, cwd: str, args: [str])
     -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio, std.sys.Random, std.sys.Signals } {
-    let json = core_among(args, "--json")
-    let ask = try { updates_asked(args)? } catch { Invalid { message } => {
+    let json = kiln.base.among(args, "--json")
+    let ask = try { updates_asked(args)? } catch { kiln.base.Invalid { message } => {
         updates_failed(message, json)
         if !json { std.sys.Stdio.eprintln("Run ./rend ota game help for usage.") }
         return 2
@@ -327,12 +327,12 @@ priv fn updates_execute(root: str, cwd: str, ask: UpdatesAsk)
     -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio, std.sys.Random, std.sys.Signals } {
     let json = ask.json
     try { updates_run(root, cwd, ask)? } catch {
-        Invalid { message } => { updates_failed(message, json); 1 }
+        kiln.base.Invalid { message } => { updates_failed(message, json); 1 }
         Unshown { message } => { updates_failed(message, json); 1 }
     }
 }
 
 priv fn updates_failed(message: str, json: bool) needs { std.sys.Stdio } {
-    if json { updates_print(updates_object([("ok", .Bool { value: false }), ("error", string_value(message))]), true) }
+    if json { updates_print(updates_object([("ok", .Bool { value: false }), ("error", kiln.base.string_value(message))]), true) }
     else { std.sys.Stdio.eprintln("rend: $message") }
 }

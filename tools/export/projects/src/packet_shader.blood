@@ -123,7 +123,7 @@ priv fn packet_break(bytes: [u8], at: u64) -> u64 {
 }
 
 /// Reads a shader. Damaged UTF-8 becomes U+FFFD, as it does in Node. `pages` is 0 for a shader without marks.
-priv fn packet_code(root: str, file: str, pages: u64, clips: bool, pieces: bool = false, beside: bool = false, values: bool = false, library: bool = false) -> Vec<u8> needs { std.sys.Fs } fails { Invalid } {
+priv fn packet_code(root: str, file: str, pages: u64, clips: bool, pieces: bool = false, beside: bool = false, values: bool = false, library: bool = false) -> Vec<u8> needs { std.sys.Fs } fails { kiln.base.Invalid } {
     let text = std.text.from_utf8_lossy(packet_read(root, file)?)
     if pages == 0 { packet_lean(text) } else { packet_lean(packet_quads(packet_values(packet_pieces(text, pages, pieces, beside, library), values, clips), pages, clips)) }
 }
@@ -159,7 +159,7 @@ priv fn packet_variants(shader: str, stock: PacketVariants) -> str {
 
 /// The web renderer adds three lines of its own and counts errors from the line after them. With `numbered` a compiler
 /// also says which file of the game it means, counted from one.
-priv fn packet_fragment(root: str, files: [str], pages: u64, clips: bool, outlines: bool, font_first: u64, adaptive_first: u64, numbered: bool, stock: PacketVariants, packages: std.json.Value, repeats: bool, pieces: bool = false, beside: bool = false, values: bool = false, library: bool = false) -> Vec<u8> needs { std.sys.Fs } fails { Invalid } {
+priv fn packet_fragment(root: str, files: [str], pages: u64, clips: bool, outlines: bool, font_first: u64, adaptive_first: u64, numbered: bool, stock: PacketVariants, packages: std.json.Value, repeats: bool, pieces: bool = false, beside: bool = false, values: bool = false, library: bool = false) -> Vec<u8> needs { std.sys.Fs } fails { kiln.base.Invalid } {
     let out = std.bytes.Bytes.new()
     let parted = false
     if packages.len() > 0 { for file in files[1..] { parted = parted || std.text.from_utf8_lossy(packet_read(root, file)?).contains("#define REND_SPLIT ") } }
@@ -180,7 +180,7 @@ priv fn packet_fragment(root: str, files: [str], pages: u64, clips: bool, outlin
                     let mip = "uMip${page}"
                     let sample = "{ float s = 1.0 + ${mip}.x; vec2 r = min(vec2(0.5*s),0.5*part); return textureLod(uPage${page}, clamp(place,from+r,from+part-r) / (s*vSheet), level-${mip}.y); }"
                     let next = shader.replace(decl,"${decl} uniform vec2 ${mip};").replace(pick,sample)
-                    if !next.contains(sample) { fail packet_invalid("Missing streamed page sampler") }
+                    if !next.contains(sample) { fail kiln.base.invalid("Missing streamed page sampler") }
                     shader = next
                 }
             }

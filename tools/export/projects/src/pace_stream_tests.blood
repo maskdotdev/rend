@@ -2,29 +2,29 @@ namespace projects
 
 priv const STOCK_ROWS: str = "[[0,900,2,1,0,0,4,0,100,0,50,48,0,10,1,1],[0,1000,0,0,0,0,4,0,300,0,60,48,0,10,1,1],[1,1016,0,0,0,0,4,0,300,0,60,48,0,20,0,0],[3,1050,1,2,1,0,6,3,400,7,90,48,32,30,4,3],[4,1066,0,2,0,1,6,3,500,7,80,48,32,25,1,1],[6,1100,0,0,0,0,6,3,500,7,80,48,32,25,1,1]]"
 
-priv fn stock_value(text: str) -> std.json.Value fails { Invalid } { std.json.Value.parse(text) ?? fail Invalid { message: "stock" } }
+priv fn stock_value(text: str) -> std.json.Value fails { kiln.base.Invalid } { std.json.Value.parse(text) ?? fail kiln.base.Invalid { message: "stock" } }
 
 test "pace: what was missing counts for the pictures until the next row" {
     let rows = stock_value("[[16,0,0,0,1],[16,0,0,0,1],[16,0,0,0,1],[16,0,0,0,1],[16,0,0,0,1],[16,0,0,0,1],[16,0,0,0,1],[16,0,0,0,1]]")?
     let stock = stock_value(STOCK_ROWS)?
     assert pace_stock_whole(stock, 8)
     let seen = pace_stream(stock, rows)
-    let missing = field(seen, "missing")
-    let coarse = field(seen, "coarse")
+    let missing = kiln.base.field(seen, "missing")
+    let coarse = kiln.base.field(seen, "coarse")
     // Picture 3 lacked two places, pictures 3 to 5 had something coarser.
     assert report_number(missing, "pictures") == 1.0 && report_number(missing, "most") == 2.0 && report_number(missing, "longest") == 16.0
     assert report_number(coarse, "pictures") == 3.0 && report_number(coarse, "most") == 3.0 && report_number(coarse, "longest") == 50.0
     assert report_number(seen, "complete") == 1000.0 && report_number(seen, "tiles") == 90.0
     // What was sent before measuring does not count, nor do its uploads.
-    let pieces = field(seen, "pieces")
-    let library = field(seen, "library")
+    let pieces = kiln.base.field(seen, "pieces")
+    let library = kiln.base.field(seen, "library")
     assert report_number(pieces, "sent") == 200.0 && report_number(pieces, "used") == 6.0 && report_number(pieces, "card") == 48.0
     assert report_number(library, "sent") == 7.0 && report_number(library, "card") == 32.0
-    assert report_number(field(seen, "upload"), "mean") == 0.75 && report_number(field(seen, "upload"), "most") == 3.0
-    assert report_number(field(seen, "heap"), "first") == 20.0 && report_number(field(seen, "heap"), "most") == 30.0
+    assert report_number(kiln.base.field(seen, "upload"), "mean") == 0.75 && report_number(kiln.base.field(seen, "upload"), "most") == 3.0
+    assert report_number(kiln.base.field(seen, "heap"), "first") == 20.0 && report_number(kiln.base.field(seen, "heap"), "most") == 30.0
     // The last row holds until the end.
     let end = pace_stream(stock_value("[[0,10,0,0,0,0,0,0,0,0,0,9,0,0,0,0],[2,40,1,0,0,0,1,0,0,0,0,9,0,0,0,0]]")?, rows)
-    assert report_number(field(end, "missing"), "pictures") == 7.0 && field(end, "complete").is_null()
+    assert report_number(kiln.base.field(end, "missing"), "pictures") == 7.0 && kiln.base.field(end, "complete").is_null()
 }
 
 test "pace: rows of another shape or order do not count" {
@@ -34,7 +34,7 @@ test "pace: rows of another shape or order do not count" {
     assert !pace_stock_whole(stock_value("[]")?, 8) && !pace_stock_whole(.Null, 8)
     let sent = "{\"rows\":[[17,1,2,3,4]],\"card\":[],\"size\":[640,480],\"hidden\":false,\"lost\":2,\"stock\":[[1,900,2,1,0,0,4,0,100,0,50,48,0,10,1,1]]}"
     let found = pace_web_read(std.bytes.of_str(sent), "", "", false)?
-    assert field(found, "stock").len() == 1 && typed_whole(found, "lost") == 2
+    assert kiln.base.field(found, "stock").len() == 1 && kiln.base.whole(found, "lost") == 2
     assert (try pace_web_read(std.bytes.of_str(sent.replace("[[1,900", "[[2,900")), "", "", false)).is_err()
 }
 

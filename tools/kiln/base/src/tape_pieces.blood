@@ -2,15 +2,15 @@
 // format and engine/reels the writer, which shares no code with this. Pieces that follow each other are put together
 // as one ordinary recording, which tape.blood then checks like any other. The native recorder takes a copy of this
 // file beside that one.
-namespace projects
+namespace kiln.base
 
 priv const TAPE_PIECE: u32 = 0x31736370 // pcs1
 priv const TAPE_FRONT: u64 = 13 // words before the state of a piece
-priv const TAPE_LONGEST: u64 = 16777216 // words of messages in all pieces of a file
+pub const TAPE_LONGEST: u64 = 16777216 // words of messages in all pieces of a file
 priv const TAPE_TRIES: u64 = 1000 // beginnings of a piece in a damaged file that turn out to be none
 
 /// What a recording in pieces has beyond an ordinary one.
-priv struct TapeReel {
+pub struct TapeReel {
     /// Of its first piece, from 1, and 0 for an ordinary recording. How many follow it, with itself.
     number: u32 = 0, count: u32 = 0,
     /// Ticks of the run before the first piece.
@@ -30,7 +30,7 @@ priv struct TapePart { at: u64, words: u64, number: u32, before: u32, ticks: u32
 
 priv struct TapeParts { parts: Vec<TapePart>, torn: bool }
 
-priv fn tape_pieced(bytes: [u8]) -> bool { bytes.len >= 4 && std.bytes.load_u32_le(bytes, 0) == TAPE_PIECE }
+pub fn tape_pieced(bytes: [u8]) -> bool { bytes.len >= 4 && std.bytes.load_u32_le(bytes, 0) == TAPE_PIECE }
 
 /// The piece that begins at `at`, when all of it is there and sound.
 priv fn tape_part(bytes: [u8], at: u64, run: u32) -> Option<TapePart> {
@@ -165,7 +165,7 @@ priv fn tape_plain(bytes: [u8], parts: [TapePart], ticks: u64, run: u32) -> Vec<
 }
 
 /// The bytes of a recording for whoever reads only ordinary ones, such as every player. They have to begin with the run.
-priv fn tape_whole(format: TapeFormat, bytes: [u8]) -> Vec<u8> fails { Invalid } {
+pub fn tape_whole(format: TapeFormat, bytes: [u8]) -> Vec<u8> fails { Invalid } {
     if !tape_pieced(bytes) { return bytes.to_vec() }
     let t = tape_joined(format, bytes)?
     if t.reel.number > 1 {
@@ -179,7 +179,7 @@ priv fn tape_whole(format: TapeFormat, bytes: [u8]) -> Vec<u8> fails { Invalid }
 }
 
 /// The pieces `from` to `to` as a file of their own, or all from there on when `to` is 0.
-priv fn tape_cut(format: TapeFormat, bytes: [u8], from: u32, to: u32) -> Vec<u8> fails { Invalid } {
+pub fn tape_cut(format: TapeFormat, bytes: [u8], from: u32, to: u32) -> Vec<u8> fails { Invalid } {
     if !tape_pieced(bytes) { fail Invalid { message: "This recording is in one piece. Leave out --piece" } }
     let parts = tape_parts(bytes, format.run).parts
     if parts.is_empty() { fail Invalid { message: "This recording is damaged, and none of its pieces can be read." } }

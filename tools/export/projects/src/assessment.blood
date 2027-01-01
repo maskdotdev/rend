@@ -14,7 +14,7 @@ priv fn assess_number(project: std.json.Value, policy: str) -> Option<u64> {
         let n = play_whole(policy[5..], "mask", 0, 0x7fffffff) ?? return .None
         return .Some(0x80000000 + n)
     }
-    let names = field(project, "policies")
+    let names = kiln.base.field(project, "policies")
     for i in 0..names.len() {
         let name = (names.at(i) ?? .Null).as_str() ?? ""
         if name == policy { return .Some(i) }
@@ -24,28 +24,28 @@ priv fn assess_number(project: std.json.Value, policy: str) -> Option<u64> {
 }
 
 priv fn assess_called(project: std.json.Value) -> str {
-    field(project, "called").as_str() ?? field(project, "name").as_str() ?? ""
+    kiln.base.field(project, "called").as_str() ?? kiln.base.field(project, "name").as_str() ?? ""
 }
 
 priv fn assess_patch(project: std.json.Value, absolute_path: str) -> std.json.Value {
-    assess_with(project, "patch", string_value(absolute_path))
+    kiln.base.with_field(project, "patch", kiln.base.string_value(absolute_path))
 }
 
-priv fn assess_write(file: str, text: str) needs { std.sys.Fs } fails { Invalid } {
+priv fn assess_write(file: str, text: str) needs { std.sys.Fs } fails { kiln.base.Invalid } {
     build_make(std.path.parent(file) ?? ".")?
     try { std.sys.Fs.write_atomic(file, text)?
-    } catch { std.sys.IoError { kind, .. } => fail path_failure(kind, "write", file) }
+    } catch { std.sys.IoError { kind, .. } => fail kiln.base.path_failure(kind, "write", file) }
 }
 
 priv fn assess_batch(exe: str, policy: u64, seed: u64, count: u64, ticks: u64, jobs: u64, profile: Option<u64>)
-    -> BuildRun needs { std.sys.Process } fails { Invalid } {
+    -> BuildRun needs { std.sys.Process } fails { kiln.base.Invalid } {
     let args: Vec<str> = ["$seed", "$count", "${std.num.min(jobs, count)}", "$policy", "$ticks"]
     if profile is .Some(n) { args.push("--profile"); args.push("$n") }
     build_run(exe, args, std.path.parent(exe) ?? ".")?
 }
 
-priv fn assess_rows(exe: str, project: std.json.Value, seed: u64, count: u64, text: str) -> Assessment fails { Invalid } {
-    let incomplete = Invalid { message: "Incomplete batch." }
+priv fn assess_rows(exe: str, project: std.json.Value, seed: u64, count: u64, text: str) -> Assessment fails { kiln.base.Invalid } {
+    let incomplete = kiln.base.Invalid { message: "Incomplete batch." }
     let rows = Vec.with_capacity<std.json.Value>(count)
     let totals = std.json.Value.Null
     let docs = std.json.Pull.new(text)
@@ -53,10 +53,10 @@ priv fn assess_rows(exe: str, project: std.json.Value, seed: u64, count: u64, te
         for i in 0..count {
             if docs.next_doc()?.is_none() { fail incomplete }
             let row = std.json.Value.parse_bytes(docs.read_raw()?)?
-            if field(row, "seed").as_u64() != .Some(seed + i) ||
-                !core_among(["win", "loss", "unfinished"], field(row, "outcome").as_str() ?? "") ||
-                field(row, "inputs").as_u64().is_none() || field(row, "hash").as_u64().is_none() ||
-                !field(row, "metrics").is_object() { fail incomplete }
+            if kiln.base.field(row, "seed").as_u64() != .Some(seed + i) ||
+                !kiln.base.among(["win", "loss", "unfinished"], kiln.base.field(row, "outcome").as_str() ?? "") ||
+                kiln.base.field(row, "inputs").as_u64().is_none() || kiln.base.field(row, "hash").as_u64().is_none() ||
+                !kiln.base.field(row, "metrics").is_object() { fail incomplete }
             rows.push(row)
         }
         if docs.next_doc()?.is_none() { fail incomplete }
@@ -64,18 +64,18 @@ priv fn assess_rows(exe: str, project: std.json.Value, seed: u64, count: u64, te
         if docs.next_doc()?.is_some() { fail incomplete }
     } catch {
         std.json.Bad { .. } => fail incomplete,
-        Invalid { message } => fail Invalid { message },
+        kiln.base.Invalid { message } => fail kiln.base.Invalid { message },
     }
-    if field(totals, "format").as_u64() != .Some(1) || field(totals, "runs").as_u64() != .Some(count) ||
-        field(totals, "game").as_str() != field(project, "name").as_str() ||
-        field(totals, "observations").as_u64() != .Some(field(project, "observations").as_u64() ?? 1) { fail incomplete }
-    Assessment { rows, totals: assess_with(totals, "rules", string_value(campaign_rules(exe))) }
+    if kiln.base.field(totals, "format").as_u64() != .Some(1) || kiln.base.field(totals, "runs").as_u64() != .Some(count) ||
+        kiln.base.field(totals, "game").as_str() != kiln.base.field(project, "name").as_str() ||
+        kiln.base.field(totals, "observations").as_u64() != .Some(kiln.base.field(project, "observations").as_u64() ?? 1) { fail incomplete }
+    Assessment { rows, totals: kiln.base.with_field(totals, "rules", kiln.base.string_value(campaign_rules(exe))) }
 }
 
 priv fn assess_runs(exe: str, project: std.json.Value, policy: str, seed: u64, count: u64, ticks: u64, profile: Option<u64>)
-    -> Assessment needs { std.sys.Process, std.sys.Env } fails { Invalid } {
-    let number = assess_number(project, policy) ?? fail Invalid { message: "Unknown policy '$policy'" }
-    let jobs = std.num.max(1u64, std.num.min(8u64, build_number(std.os.env("REND_PROCESSORS") ?? "1")))
+    -> Assessment needs { std.sys.Process, std.sys.Env } fails { kiln.base.Invalid } {
+    let number = assess_number(project, policy) ?? fail kiln.base.Invalid { message: "Unknown policy '$policy'" }
+    let jobs = std.num.max(1u64, std.num.min(8u64, kiln.base.loose_number(std.os.env("REND_PROCESSORS") ?? "1")))
     let result = assess_batch(exe, number, seed, count, ticks, jobs, profile)?
     if result.status == 0 { return assess_rows(exe, project, seed, count, result.out)? }
     if result.status == 101 {
@@ -88,8 +88,8 @@ priv fn assess_runs(exe: str, project: std.json.Value, policy: str, seed: u64, c
             else { first += half; left -= half }
         }
         let alone = assess_batch(exe, number, first, 1, ticks, 1, profile)?
-        let game = field(project, "name").as_str() ?? ""
-        if alone.status != 101 { fail Invalid { message: "$game $policy trapped between seeds $seed and ${seed + count - 1}, but not when repeated" } }
+        let game = kiln.base.field(project, "name").as_str() ?? ""
+        if alone.status != 101 { fail kiln.base.Invalid { message: "$game $policy trapped between seeds $seed and ${seed + count - 1}, but not when repeated" } }
         return Assessment { stopped: "$game $policy trapped at seed $first: ${campaign_trap_text(alone.err)}", seed: first }
     }
     let reason = result.err.trim()
@@ -98,5 +98,5 @@ priv fn assess_runs(exe: str, project: std.json.Value, policy: str, seed: u64, c
         let n = play_whole(reason[at + 6..reason.len() - 1], "seed", seed, seed + count - 1)?
         return Assessment { stopped: reason.clone(), seed: n }
     }
-    fail Invalid { message: if reason == "" { "$exe ended with status ${result.status}" } else { reason.clone() } }
+    fail kiln.base.Invalid { message: if reason == "" { "$exe ended with status ${result.status}" } else { reason.clone() } }
 }

@@ -8,15 +8,15 @@ priv fn media_answer(manifest: str, home: str) -> str needs { std.sys.Fs } fails
 }
 
 priv fn media_answer_in(root: str, manifest: str, home: str) -> str needs { std.sys.Fs } fails { std.json.Bad } {
-    let project = canonical(std.json.Value.parse(manifest)?)
-    try { media(project, "export.json", root, home)?.encode() } catch { Invalid { message } => message }
+    let project = kiln.base.canonical(std.json.Value.parse(manifest)?)
+    try { media(project, "export.json", root, home)?.encode() } catch { kiln.base.Invalid { message } => message }
 }
 
 /// Writes a file whose JSON value is its text, or a string that is its text as it stands.
 priv fn media_put(folder: str, files: str) needs { std.sys.Fs } fails { std.json.Bad, std.sys.IoError } {
     let listed = std.json.Value.parse(files)?
     std.sys.Fs.make_dir_all(folder)?
-    for name in core_keys(listed) {
+    for name in kiln.base.keys(listed) {
         let content = listed.get(name) ?? .Null
         let path = std.path.join(folder, name)
         std.sys.Fs.make_dir_all(std.path.parent(path) ?? ".")?

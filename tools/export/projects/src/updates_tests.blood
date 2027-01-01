@@ -1,7 +1,7 @@
 namespace projects
 
 /// What misuse the command line reports.
-priv fn updates_misuse(line: str) -> str { try { let ask = updates_asked(line.split(" "))?; "took ${ask.command}" } catch { Invalid { message } => message } }
+priv fn updates_misuse(line: str) -> str { try { let ask = updates_asked(line.split(" "))?; "took ${ask.command}" } catch { kiln.base.Invalid { message } => message } }
 
 test "ota game: misuse is explained before anything is touched" {
     let cases: Vec<(str, str)> = [
@@ -34,7 +34,7 @@ test "ota game: a result is one line of JSON or a short table" {
     assert updates_text(updates_outcome(done), true) ==
         "{\"ok\":true,\"outcome\":\"rolled-back\",\"sequence\":2,\"highWater\":3,\"revision\":\"abc\",\"save\":null,\"reason\":\"bad \\\"rules\\\"\"}\n"
     assert updates_text(updates_outcome(done), false) == "rolled-back\n  sequence    2\n  highWater   3\n  revision    abc\n  reason      bad \"rules\"\n"
-    let known = updates_object([("ok", .Bool { value: true }), ("outcome", string_value("installed")), ("installed", updates_object(updates_known(done))), ("offered", .Null)])
+    let known = updates_object([("ok", .Bool { value: true }), ("outcome", kiln.base.string_value("installed")), ("installed", updates_object(updates_known(done))), ("offered", .Null)])
     assert updates_text(known, false) == "installed\n  installed   {\"sequence\":2,\"highWater\":3,\"revision\":\"abc\",\"save\":null}\n"
 }
 
@@ -44,7 +44,7 @@ priv fn updates_heard() -> str needs { std.sys.Stdio.CaptureControl } {
     for line in (std.sys.Stdio.CaptureControl.stdout_text() ?? "").split("\n") {
         if line == "" { continue }
         let said = std.json.Value.parse(line) ?? .Null
-        out.push("${explain_text(said, "outcome")} ${explain_text(said, "sequence")} ${explain_text(said, "save")}${explain_text(said, "reason")}".trim().clone())
+        out.push("${kiln.base.text(said, "outcome")} ${kiln.base.text(said, "sequence")} ${kiln.base.text(said, "save")}${kiln.base.text(said, "reason")}".trim().clone())
     }
     std.sys.Stdio.CaptureControl.clear_stdout()
     std.text.join(out, ", ")
@@ -54,7 +54,7 @@ priv const UPDATES_EARN: str = "window.earn = () => localStorage.setItem('rend.l
 
 /// Plays through good and bad releases and returns everything that was said.
 priv fn updates_follow(kind: str) -> str
-    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.sys.Stdio.CaptureControl } fails { Invalid, Unshown } {
+    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.sys.Stdio.CaptureControl } fails { kiln.base.Invalid, Unshown } {
     let made = lab_new()?
     defer lab_end(move made)
     let dir = made.dir.clone()

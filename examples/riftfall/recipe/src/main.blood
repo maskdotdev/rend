@@ -3,7 +3,7 @@ namespace riftfall_recipe
 priv struct Atlas { bank: Vec<u8>, cast: Vec<u8>, inputs: Vec<str> }
 
 priv fn build(root: str, from: str, quads: bool, local: str) -> Atlas
-    needs { std.sys.Fs } fails { projects.Invalid, riftfall_painter.Invalid, std.json.Bad } {
+    needs { std.sys.Fs } fails { kiln.base.Invalid, riftfall_painter.Invalid, std.json.Bad } {
     let assets = "$root/examples/$from/assets"
     let path = "$assets/classic.json"
     let inputs: Vec<str> = [path.clone()]
@@ -77,7 +77,7 @@ pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Env, std.sys.Fs } {
         std.sys.write_text("$out/inputs.json", inputs)?
         0
     } catch {
-        projects.Invalid { message } => { std.sys.Stdio.eprintln(message); 1 },
+        kiln.base.Invalid { message } => { std.sys.Stdio.eprintln(message); 1 },
         riftfall_painter.Invalid {} => { std.sys.Stdio.eprintln("Invalid Riftfall cast or atlas dimensions"); 1 },
         std.json.Bad { .. } => { std.sys.Stdio.eprintln("Invalid Riftfall classic.json"); 1 },
         std.sys.IoError { .. } => { std.sys.Stdio.eprintln("Cannot write Riftfall artwork to ${args[1]}"); 1 },

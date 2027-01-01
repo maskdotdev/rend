@@ -42,9 +42,9 @@ priv struct ProofRun {
 
 // ---- Reading ----
 
-priv fn proof_pace_read(bytes: [u8]) -> ProofPace fails { Invalid } {
+priv fn proof_pace_read(bytes: [u8]) -> ProofPace fails { kiln.base.Invalid } {
     try { proof_pace_parse(bytes)? } catch {
-        bad => fail Invalid { message: "it is no complete measurement (${bad.format()})" },
+        bad => fail kiln.base.Invalid { message: "it is no complete measurement (${bad.format()})" },
     }
 }
 
@@ -173,16 +173,16 @@ priv fn proof_window(gaps: [f64]) -> (u64, u64) {
 /// The facts without which a measurement belongs to no build and no device.
 priv fn proof_pace_missing(about: std.json.Value) -> Vec<str> {
     let missing: Vec<str> = []
-    let host = field(about, "host")
-    let power = field(about, "power")
-    for (name, value) in [("content", field(about, "content")), ("build", field(about, "build")), ("target", field(about, "target")), ("time", field(about, "at")),
-        ("model", field(host, "model")), ("system", field(host, "os")), ("renderer", field(about, "gpu")), ("power source", field(power, "source"))] {
+    let host = kiln.base.field(about, "host")
+    let power = kiln.base.field(about, "power")
+    for (name, value) in [("content", kiln.base.field(about, "content")), ("build", kiln.base.field(about, "build")), ("target", kiln.base.field(about, "target")), ("time", kiln.base.field(about, "at")),
+        ("model", kiln.base.field(host, "model")), ("system", kiln.base.field(host, "os")), ("renderer", kiln.base.field(about, "gpu")), ("power source", kiln.base.field(power, "source"))] {
         if (value.as_str() ?? "") == "" { missing.push(name.clone()) }
     }
-    if field(about, "size").len() != 2 { missing.push("resolution") }
-    if field(about, "ticks").as_u64().is_none() { missing.push("simulated ticks") }
+    if kiln.base.field(about, "size").len() != 2 { missing.push("resolution") }
+    if kiln.base.field(about, "ticks").as_u64().is_none() { missing.push("simulated ticks") }
     // Zero is the honest answer of a browser that cannot know.
-    if field(about, "refresh").as_f64().is_none() { missing.push("refresh rate") }
+    if kiln.base.field(about, "refresh").as_f64().is_none() { missing.push("refresh rate") }
     missing
 }
 
@@ -202,7 +202,7 @@ priv fn proof_pace_judge(pace: ProofPace, content: str) -> ProofRun {
         state: .Incomplete, steady30: false, estimate: !shown, why: [], all,
         first: proof_span(gaps[..window.0], PROOF_HZ), last: proof_span(gaps[window.1..], PROOF_HZ),
     }
-    if (field(about, "schema").as_str() ?? "") != "rend.pace.1" {
+    if (kiln.base.field(about, "schema").as_str() ?? "") != "rend.pace.1" {
         run.why.push("an older format that names no build")
         return run
     }
@@ -211,16 +211,16 @@ priv fn proof_pace_judge(pace: ProofPace, content: str) -> ProofRun {
         run.why.push("it lacks the ${std.text.join(missing, ", ")}")
         return run
     }
-    if (field(about, "content").as_str() ?? "") != content {
+    if (kiln.base.field(about, "content").as_str() ?? "") != content {
         run.state = .Stale
         run.why.push("it measured other content")
         return run
     }
-    let host = field(about, "host")
-    if field(host, "physical").as_bool() != .Some(true) { run.why.push("nobody confirmed physical hardware") }
-    if field(about, "headless").as_bool() == .Some(true) { run.why.push("no display was attached to the browser") }
-    if proof_software(field(about, "gpu").as_str() ?? "") { run.why.push("no graphics card drew it") }
-    if field(about, "hidden").as_bool() != .Some(false) { run.why.push("it was in the background for a while") }
+    let host = kiln.base.field(about, "host")
+    if kiln.base.field(host, "physical").as_bool() != .Some(true) { run.why.push("nobody confirmed physical hardware") }
+    if kiln.base.field(about, "headless").as_bool() == .Some(true) { run.why.push("no display was attached to the browser") }
+    if proof_software(kiln.base.field(about, "gpu").as_str() ?? "") { run.why.push("no graphics card drew it") }
+    if kiln.base.field(about, "hidden").as_bool() != .Some(false) { run.why.push("it was in the background for a while") }
     if gaps.len() == 0 { run.why.push("it has no pictures") }
     if pace.unknown * 1000 > pace.seen.len() { run.why.push("${pace.unknown} pictures have no presentation result") }
     // The rows cover the whole measurement. The first and last receipt can lie a few pictures inside it.
@@ -229,12 +229,12 @@ priv fn proof_pace_judge(pace: ProofPace, content: str) -> ProofRun {
     else if shown && all.ms < seconds * 990.0 { run.why.push("presentation results cover only ${report_fixed(all.ms / 1000.0, 1)} seconds") }
     if run.why.len() > 0 { return run }
     // Other work on the same machine can make a good build look bad and is no reason for a good one either.
-    let cores = field(host, "cores").as_f64() ?? 0.0
-    let load = field(about, "loads")
+    let cores = kiln.base.field(host, "cores").as_f64() ?? 0.0
+    let load = kiln.base.field(about, "loads")
     // Every desktop says so, also one that only sent its file. A phone runs one app at a time and cannot know.
-    let target = field(about, "target").as_str() ?? ""
+    let target = kiln.base.field(about, "target").as_str() ?? ""
     let desktop = target.starts_with("macos") || target.starts_with("windows") || target.starts_with("linux")
-    if desktop || field(host, "local").as_bool() == .Some(true) {
+    if desktop || kiln.base.field(host, "local").as_bool() == .Some(true) {
         let most = 0.0
         for i in 0..load.len() { most = std.f64.max(most, (load.at(i) ?? .Null).as_f64() ?? 0.0) }
         if cores <= 0.0 || load.len() == 0 || most > cores / 2.0 {
@@ -244,7 +244,7 @@ priv fn proof_pace_judge(pace: ProofPace, content: str) -> ProofRun {
             return run
         }
     }
-    let rate = (field(about, "ticks").as_u64() ?? 0).to_f64() / seconds
+    let rate = (kiln.base.field(about, "ticks").as_u64() ?? 0).to_f64() / seconds
     let steady = rate > PROOF_HZ * 0.99 && rate < PROOF_HZ * 1.01
     if !steady { run.why.push("the game ran at ${report_fixed(rate, 2)} instead of 60 ticks a second") }
     let share = proof_share(all)

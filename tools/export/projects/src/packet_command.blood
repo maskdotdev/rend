@@ -2,39 +2,39 @@ namespace projects
 
 // A developer can build and inspect a presentation without the JS export hosts.
 // Publish only a complete block under its own digest, never over a project's artwork.
-priv fn packet_command(root: str, cwd: str, args: [str]) -> str needs { std.sys.Fs, std.sys.Env, std.sys.Stdio } fails { Invalid } {
+priv fn packet_command(root: str, cwd: str, args: [str]) -> str needs { std.sys.Fs, std.sys.Env, std.sys.Stdio } fails { kiln.base.Invalid } {
     let usage = "Usage: ./rend pack GAME [--art FILE.rpk] [--atlas FILE.png]\nPack a presentation or prepared artwork and print the path of its game.rpk."
-    if args.is_empty() || args.len() % 2 == 0 { fail Invalid { message: usage } }
+    if args.is_empty() || args.len() % 2 == 0 { fail kiln.base.Invalid { message: usage } }
     if args[0] == "--help" || args[0] == "-h" { return usage }
     let found = find_game(root, cwd, args[0])?
     let game = resolve_game(root, found, renderer_for(root, found), false, true)?.project
-    let presentation = field(game, "presentation")
-    let needs_art = !core_empty(field(game, "art"))
-    let needs_atlas = field(presentation, "atlas").is_object()
+    let presentation = kiln.base.field(game, "presentation")
+    let needs_art = !core_empty(kiln.base.field(game, "art"))
+    let needs_atlas = kiln.base.field(presentation, "atlas").is_object()
     let art: Vec<u8> = []
     let atlas = ""
     let index = 1u64
     while index < args.len() {
-        let file = path_relative(root, path_resolve(cwd, args[index + 1]))
+        let file = kiln.base.path_relative(root, kiln.base.path_resolve(cwd, args[index + 1]))
         path_inside(root, file, found.home)?
         if args[index] == "--art" && needs_art && art.is_empty() {
             art = packet_read(root, file)?
             let _ = packet_prepared(mut art)?
         } else if args[index] == "--atlas" && needs_atlas && atlas == "" {
             atlas = file.clone()
-        } else { fail packet_invalid("Unexpected ${args[index]} for this presentation. $usage") }
+        } else { fail kiln.base.invalid("Unexpected ${args[index]} for this presentation. $usage") }
         index += 2
     }
     if needs_art && art.is_empty() {
-        let folder = path_join(root, found.home)
-        if media_recipe(folder)?.prepared { fail packet_invalid("Provide the recipe output with --art FILE.rpk") }
+        let folder = kiln.base.path_join(root, found.home)
+        if media_recipe(folder)?.prepared { fail kiln.base.invalid("Provide the recipe output with --art FILE.rpk") }
         let report = recipe_pack(root, folder, game, false)?
         art = report.view_of()[32..].to_vec()
     }
-    if needs_atlas && atlas == "" { fail packet_invalid("Provide the prepared page with --atlas FILE.png") }
+    if needs_atlas && atlas == "" { fail kiln.base.invalid("Provide the prepared page with --atlas FILE.png") }
     if core_empty(presentation) {
-        if art.is_empty() { fail packet_invalid("This game has no artwork to pack") }
-        let folder = "${root}/.rend/pixels/${found.name}/packed/${build_hex(std.crypto.sha256(art))}"
+        if art.is_empty() { fail kiln.base.invalid("This game has no artwork to pack") }
+        let folder = "${root}/.rend/pixels/${found.name}/packed/${kiln.base.short_hex(std.crypto.sha256(art))}"
         build_make(folder)?
         let file = "${folder}/game.rpk"
         if (std.sys.Fs.read(file) ?? []) != art { packet_publish(file, art)? }
@@ -42,7 +42,7 @@ priv fn packet_command(root: str, cwd: str, args: [str]) -> str needs { std.sys.
     }
     art_warn(root, game, atlas)?
     let raw = packet_block(root, game, art, atlas)?
-    let folder = "${root}/.rend/pixels/${found.name}/packed/${build_hex(std.crypto.sha256(raw))}"
+    let folder = "${root}/.rend/pixels/${found.name}/packed/${kiln.base.short_hex(std.crypto.sha256(raw))}"
     build_make(folder)?
     let file = "${folder}/game.rpk"
     // A cache hit avoids the level-nine encoder. Check even the cached contents so a
@@ -58,21 +58,21 @@ priv fn packet_command(root: str, cwd: str, args: [str]) -> str needs { std.sys.
 
 priv const PLATE_USAGE: str = "Usage: ./rend plate PAINTING OUTPUT.mrl [--size 960x540] [--quality 76]\n\nMakes a full-screen backdrop for assets/pack.json from a PNG or WebP painting of any size. Keep the painting outside\nof the game folder. Builds read only the finished plate.\n\n  --size WxH     size of the plate, up to 4096x4096\n  --quality N    from 7 to 100. More looks better and takes more room"
 
-priv fn plate_command(cwd: str, args: [str]) -> str needs { std.sys.Fs } fails { Invalid } {
-    let given = dev_given("plate", args, ["--size", "--quality"], [])?
+priv fn plate_command(cwd: str, args: [str]) -> str needs { std.sys.Fs } fails { kiln.base.Invalid } {
+    let given = kiln.base.given("plate", args, ["--size", "--quality"], [])?
     if given.values.contains("--help") { return PLATE_USAGE }
-    if given.words.len() != 2 { fail Invalid { message: "Name a painting and its plate. See ./rend plate --help" } }
-    let output = path_resolve(cwd, given.words[1])
-    if !output.ends_with(".mrl") { fail Invalid { message: "The name of a plate ends in .mrl" } }
+    if given.words.len() != 2 { fail kiln.base.Invalid { message: "Name a painting and its plate. See ./rend plate --help" } }
+    let output = kiln.base.path_resolve(cwd, given.words[1])
+    if !output.ends_with(".mrl") { fail kiln.base.Invalid { message: "The name of a plate ends in .mrl" } }
     let size = given.values.lookup("--size") ?? "960x540"
     let parts = size.split("x")
-    let sides = [if part.len() < 5 { dev_whole(part) ?? 0 } else { 0u64 } for part in parts]
+    let sides = [if part.len() < 5 { kiln.base.parsed_digits(part) ?? 0 } else { 0u64 } for part in parts]
     if sides.len() != 2 || sides[0] == 0 || sides[1] == 0 || sides[0] > 4096 || sides[1] > 4096 {
-        fail Invalid { message: "--size needs WIDTHxHEIGHT, up to 4096x4096" }
+        fail kiln.base.Invalid { message: "--size needs WIDTHxHEIGHT, up to 4096x4096" }
     }
-    let quality = dev_whole(given.values.lookup("--quality") ?? "76") ?? 0
-    if quality < 7 || quality > 100 { fail Invalid { message: "--quality needs a whole number from 7 to 100" } }
-    let image = painting_open(player_bytes(path_resolve(cwd, given.words[0]))?, given.words[0])?
+    let quality = kiln.base.parsed_digits(given.values.lookup("--quality") ?? "76") ?? 0
+    if quality < 7 || quality > 100 { fail kiln.base.Invalid { message: "--quality needs a whole number from 7 to 100" } }
+    let image = painting_open(player_bytes(kiln.base.path_resolve(cwd, given.words[0]))?, given.words[0])?
     let words = painting_words(image, sides[0], sides[1], quality.to_f64())?
     let packed: Vec<u8> = []
     std.compress.deflate.deflate_zlib_level_into(words, 9, mut packed)

@@ -41,7 +41,7 @@ fn reeled(m: Moth, seed: u32, moves: [projects.Moved]) -> projects.Reeled
 
 fn reeled_at(root: str, home: str, seed: u32, moves: [projects.Moved]) -> projects.Reeled
     needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { Broken } {
-    projects.witness_reel(root, home, seed, moves) catch { projects.Invalid { message } => fail broken(message) }
+    projects.witness_reel(root, home, seed, moves) catch { kiln.base.Invalid { message } => fail broken(message) }
 }
 
 fn together(pieces: [Vec<u8>], from: u64, to: u64) -> Vec<u8> {

@@ -25,7 +25,7 @@ fn trace_changes(mut bytes: std.bytes.Bytes, mut last: [u32], now: [u32]) {
     bytes.push_u32_le(0xffffffff)
 }
 
-fn question(t: Recording, args: [str]) -> u8 needs { std.sys.Stdio@SERVICE@ } fails { Refused } {
+fn question(t: kiln.base.Recording, args: [str]) -> u8 needs { std.sys.Stdio@SERVICE@ } fails { Refused } {
     let bad = Refused { message: "Invalid inspection request" }
     if args.len() < 2 { fail bad }
     let all = args[1] == "*"

@@ -25,13 +25,13 @@ test "cartridge: an endless guest exhausts its own shorter call budget" {
     let m = wasm_read(bytes)?
     let machine = wasm_open_with_fuel(m, bytes, 20)?
     for _ in 0..2u64 {
-        let message = try { let _ = wasm_call(m, mut machine, "go", [])?; "" } catch { Invalid { message } => message }
+        let message = try { let _ = wasm_call(m, mut machine, "go", [])?; "" } catch { kiln.base.Invalid { message } => message }
         assert message == "The module stopped in go: it did not come to an end"
     }
 }
 
 test "cartridge: a replay needs headless stepping even when a tape includes no idle time" {
     let bytes = cart_fake(64, 1024, [("memory", 2u8, 0u8), ("rend_frame", 0, 0), ("blood_alloc", 0, 1)])
-    let message = try { let _ = cartridge_open(move bytes)?; "" } catch { Invalid { message } => message }
+    let message = try { let _ = cartridge_open(move bytes)?; "" } catch { kiln.base.Invalid { message } => message }
     assert message == "the game must export rend_step"
 }

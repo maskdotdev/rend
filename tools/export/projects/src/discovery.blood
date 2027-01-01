@@ -7,32 +7,32 @@ namespace projects
 pub struct Found { pub name: str, pub home: str }
 
 /// Finds the game that a command names. Only a folder has a slash or is all dots.
-pub fn find_game(root: str, cwd: str, asked: str) -> Found needs { std.sys.Fs } fails { Invalid } {
+pub fn find_game(root: str, cwd: str, asked: str) -> Found needs { std.sys.Fs } fails { kiln.base.Invalid } {
     if !path_is_folder(asked) { return path_named(root, asked)? }
-    let folder = path_resolve(cwd, asked)
-    let file = path_join(folder, "package.blood")
+    let folder = kiln.base.path_resolve(cwd, asked)
+    let file = kiln.base.path_join(folder, "package.blood")
     if !path_exists(file) {
-        fail Invalid { message: "There is no game at $folder. Use the name of a game under examples/ or a folder with package.blood and export.json" }
+        fail kiln.base.Invalid { message: "There is no game at $folder. Use the name of a game under examples/ or a folder with package.blood and export.json" }
     }
     let real = try { std.sys.Fs.resolve(folder)? } catch {
-        std.sys.IoError { kind, .. } => fail path_failure(kind, "lstat", folder)
+        std.sys.IoError { kind, .. } => fail kiln.base.path_failure(kind, "lstat", folder)
     }
-    let home = path_relative(root, real)
-    let fields = path_record(root, path_join(home, "package.blood"), "Package")?
+    let home = kiln.base.path_relative(root, real)
+    let fields = path_record(root, kiln.base.path_join(home, "package.blood"), "Package")?
     let name = path_own_name(fields)
-    if !path_valid_name(name) { fail Invalid { message: "$file needs a lowercase name" } }
+    if !path_valid_name(name) { fail kiln.base.Invalid { message: "$file needs a lowercase name" } }
     // Builds, recordings and previews are kept by name.
     let known = path_named(root, name)?
-    if known.home != home && path_exists(path_join(root, known.home)) {
-        fail Invalid { message: "$file has the name of ${known.home}. Rename one" }
+    if known.home != home && path_exists(kiln.base.path_join(root, known.home)) {
+        fail kiln.base.Invalid { message: "$file has the name of ${known.home}. Rename one" }
     }
     Found { name, home }
 }
 
 /// What to type for this game in a command.
-pub fn called(root: str, game: Found) -> str needs { std.sys.Fs } fails { Invalid } {
+pub fn called(root: str, game: Found) -> str needs { std.sys.Fs } fails { kiln.base.Invalid } {
     if game.home == "" || find_game(root, root, game.name)?.home == game.home { return game.name.clone() }
-    let folder = path_resolve(root, game.home)
+    let folder = kiln.base.path_resolve(root, game.home)
     let bytes: [u8] = folder
     for byte in bytes {
         if !path_word(byte) && byte != '.' && byte != '/' && byte != '-' {
@@ -44,14 +44,14 @@ pub fn called(root: str, game: Found) -> str needs { std.sys.Fs } fails { Invali
 
 /// The names of all games under examples/, sorted. A folder there without export.json must be a library that a game
 /// uses. The settings in export.json are not read here.
-pub fn discover(root: str) -> Vec<str> needs { std.sys.Fs } fails { Invalid } {
+pub fn discover(root: str) -> Vec<str> needs { std.sys.Fs } fails { kiln.base.Invalid } {
     let games: Vec<Found> = []
     let others: Vec<str> = []
-    for entry in path_list(path_join(root, "examples"))? {
-        let home = path_join("examples", entry.name)
-        if path_exists(path_join(root, path_join(home, "export.json"))) {
+    for entry in path_list(kiln.base.path_join(root, "examples"))? {
+        let home = kiln.base.path_join("examples", entry.name)
+        if path_exists(kiln.base.path_join(root, kiln.base.path_join(home, "export.json"))) {
             games.push(path_named(root, entry.name)?)
-        } else if path_exists(path_join(root, path_join(home, "package.blood"))) {
+        } else if path_exists(kiln.base.path_join(root, kiln.base.path_join(home, "package.blood"))) {
             others.push(home)
         }
     }
@@ -61,11 +61,11 @@ pub fn discover(root: str) -> Vec<str> needs { std.sys.Fs } fails { Invalid } {
         for home in path_libraries(mut space, game)? { libraries.insert(home.clone()) }
     }
     for home in others {
-        let file = path_join(home, "package.blood")
-        if !libraries.contains(home) || path_exists(path_join(root, path_join(home, "session.blood"))) ||
-            path_exists(path_join(root, path_join(home, "session.json"))) ||
-            path_sets_entry(path_uncomment(path_read(path_join(root, file))?)) || path_paints(root, home)? {
-            fail Invalid { message: "$home needs export.json and a game session. See docs/games.md." }
+        let file = kiln.base.path_join(home, "package.blood")
+        if !libraries.contains(home) || path_exists(kiln.base.path_join(root, kiln.base.path_join(home, "session.blood"))) ||
+            path_exists(kiln.base.path_join(root, kiln.base.path_join(home, "session.json"))) ||
+            path_sets_entry(path_uncomment(path_read(kiln.base.path_join(root, file))?)) || path_paints(root, home)? {
+            fail kiln.base.Invalid { message: "$home needs export.json and a game session. See docs/games.md." }
         }
     }
     let names: Vec<str> = []
@@ -85,11 +85,11 @@ priv fn path_valid_name(name: str) -> bool {
 }
 
 // A game made for a measurement is found by its name too, but no list of games has it.
-priv fn path_named(root: str, name: str) -> Found needs { std.sys.Fs } fails { Invalid } {
+priv fn path_named(root: str, name: str) -> Found needs { std.sys.Fs } fails { kiln.base.Invalid } {
     if !path_valid_name(name) {
-        fail Invalid { message: "Use the name of a game under examples/ or the path of a game's folder" }
+        fail kiln.base.Invalid { message: "Use the name of a game under examples/ or the path of a game's folder" }
     }
-    let measured = path_exists(path_join(root, "benchmarks/$name/export.json"))
+    let measured = path_exists(kiln.base.path_join(root, "benchmarks/$name/export.json"))
     Found { name: name.clone(), home: if measured { "benchmarks/$name" } else { "examples/$name" } }
 }
 
@@ -99,7 +99,7 @@ priv fn path_outside(path: str) -> bool { path == ".." || path.starts_with("../"
 priv fn path_stopped(kind: std.sys.IoKind, path: str) -> u8 needs { std.sys.Stdio } {
     match kind {
         .BrokenPipe => {},
-        _ => std.sys.Stdio.eprintln("rend: ${path_failure(kind, "finish with", if path == "" { "the output" } else { path }).message}"),
+        _ => std.sys.Stdio.eprintln("rend: ${kiln.base.path_failure(kind, "finish with", if path == "" { "the output" } else { path }).message}"),
     }
     2
 }
@@ -203,11 +203,11 @@ priv fn path_text(token: str) -> Option<str> {
 }
 
 /// Reads the one record in a Blood manifest, such as Package { name: "game" }.
-priv fn path_record(root: str, file: str, kind: str) -> Vec<PathField> needs { std.sys.Fs } fails { Invalid } {
-    path_parse(file, kind, path_read(path_join(root, file))?)?
+priv fn path_record(root: str, file: str, kind: str) -> Vec<PathField> needs { std.sys.Fs } fails { kiln.base.Invalid } {
+    path_parse(file, kind, path_read(kiln.base.path_join(root, file))?)?
 }
 
-priv fn path_parse(file: str, kind: str, text: str) -> Vec<PathField> fails { Invalid } {
+priv fn path_parse(file: str, kind: str, text: str) -> Vec<PathField> fails { kiln.base.Invalid } {
     let r = PathReader { file: file.clone(), kind: kind.clone(), tokens: path_tokens(text) }
     let found = r.value()?
     if r.at == r.tokens.len() {
@@ -218,9 +218,9 @@ priv fn path_parse(file: str, kind: str, text: str) -> Vec<PathField> fails { In
     fail r.refusal()
 }
 
-priv fn PathReader.refusal(r: PathReader) -> Invalid {
+priv fn PathReader.refusal(r: PathReader) -> kiln.base.Invalid {
     let near = if r.at > 0 && r.at <= r.tokens.len() { r.tokens[r.at - 1].clone() } else { "the end" }
-    Invalid { message: "${r.file} is not a valid ${r.kind} near '$near'" }
+    kiln.base.Invalid { message: "${r.file} is not a valid ${r.kind} near '$near'" }
 }
 
 priv fn PathReader.take(mut r: PathReader, token: str) -> bool {
@@ -229,13 +229,13 @@ priv fn PathReader.take(mut r: PathReader, token: str) -> bool {
     true
 }
 
-priv fn PathReader.next(mut r: PathReader) -> str fails { Invalid } {
+priv fn PathReader.next(mut r: PathReader) -> str fails { kiln.base.Invalid } {
     r.at = r.at + 1
     if r.at > r.tokens.len() { fail r.refusal() }
     r.tokens[r.at - 1].clone()
 }
 
-priv fn PathReader.value(mut r: PathReader) -> PathValue fails { Invalid } {
+priv fn PathReader.value(mut r: PathReader) -> PathValue fails { kiln.base.Invalid } {
     let token = r.next()?
     let bytes: [u8] = token
     if path_text(token) is .Some(text) { return .Word { text } }
@@ -314,58 +314,58 @@ priv struct PathSpace {
 }
 
 /// Refuses a path that leaves the repository and the game's own folder, directly or through a link.
-priv fn path_inside(root: str, path: str, own: str) needs { std.sys.Fs } fails { Invalid } {
-    let full = path_join(root, path)
-    let real = try { std.sys.Fs.resolve(full)? } catch { std.sys.IoError { .. } => fail Invalid { message: "There is no $path" } }
-    if !path_exists(full) { fail Invalid { message: "There is no $path" } }
-    let away = path_outside(path) && path_outside(path_relative(path_resolve(root, own), full))
+priv fn path_inside(root: str, path: str, own: str) needs { std.sys.Fs } fails { kiln.base.Invalid } {
+    let full = kiln.base.path_join(root, path)
+    let real = try { std.sys.Fs.resolve(full)? } catch { std.sys.IoError { .. } => fail kiln.base.Invalid { message: "There is no $path" } }
+    if !path_exists(full) { fail kiln.base.Invalid { message: "There is no $path" } }
+    let away = path_outside(path) && path_outside(kiln.base.path_relative(kiln.base.path_resolve(root, own), full))
     if away || real != full {
-        fail Invalid { message: "$path must be in this repository or the game's folder, without links" }
+        fail kiln.base.Invalid { message: "$path must be in this repository or the game's folder, without links" }
     }
 }
 
 /// Reads a package that the game in the folder `own` may use. It gets no capabilities and no native code.
-priv fn path_open(root: str, package: Found, own: str) -> PathManifest needs { std.sys.Fs } fails { Invalid } {
+priv fn path_open(root: str, package: Found, own: str) -> PathManifest needs { std.sys.Fs } fails { kiln.base.Invalid } {
     let home = package.home.clone()
     let name = package.name.clone()
-    let file = path_join(home, "package.blood")
+    let file = kiln.base.path_join(home, "package.blood")
     path_inside(root, file, own)?
     path_package(file, name, home == own, path_record(root, file, "Package")?, home != own && !path_outside(home))?
 }
 
 /// The package in this folder under the name in its manifest, which is read once and follows the same rules.
-priv fn path_main(root: str, home: str, own: str) -> PathPackage needs { std.sys.Fs } fails { Invalid } {
-    let file = path_join(home, "package.blood")
+priv fn path_main(root: str, home: str, own: str) -> PathPackage needs { std.sys.Fs } fails { kiln.base.Invalid } {
+    let file = kiln.base.path_join(home, "package.blood")
     path_inside(root, file, own)?
     let fields = path_record(root, file, "Package")?
     let name = path_own_name(fields)
     let manifest = path_package(file, name, home == own, fields)?
-    if !path_valid_name(name) { fail Invalid { message: "$file needs a lowercase name" } }
+    if !path_valid_name(name) { fail kiln.base.Invalid { message: "$file needs a lowercase name" } }
     PathPackage { name, home: home.clone(), manifest }
 }
 
 /// `ours` is a package of this repository that is no game. It may use what comes with the locked compiler.
-priv fn path_package(file: str, name: str, main: bool, fields: [PathField], ours: bool = false) -> PathManifest fails { Invalid } {
+priv fn path_package(file: str, name: str, main: bool, fields: [PathField], ours: bool = false) -> PathManifest fails { kiln.base.Invalid } {
     let named = path_field(fields, "name")
     if !path_is_word(named, name) {
-        fail Invalid { message: "$file must name its package '$name', not '${path_show(named)}'" }
+        fail kiln.base.Invalid { message: "$file must name its package '$name', not '${path_show(named)}'" }
     }
     // A legacy cartridge may also expose its two pure preview functions.
     let cartridge = main && path_is_word(path_field(fields, "entry"), "$name.frame") && path_preview_ffi(path_field(fields, "ffi"))
     let settings: Vec<str> = ["name", "caps", "deps", "entry", "version", "test_caps", "test_deps"]
     for field in fields {
         if !settings.contains(field.key) && !(cartridge && field.key == "ffi") {
-            fail Invalid { message: "$file sets '${field.key}', which games do not support" }
+            fail kiln.base.Invalid { message: "$file sets '${field.key}', which games do not support" }
         }
     }
     if !path_empty_list(path_field(fields, "caps")) {
-        fail Invalid { message: "$file must set caps: []. Games get no capabilities" }
+        fail kiln.base.Invalid { message: "$file must set caps: []. Games get no capabilities" }
     }
     let deps: Vec<PathDep> = []
     match path_field(fields, "deps") {
         .None => (),
         .Some(.List { items }) => for item in items { deps.push(path_dep(file, name, item, ours)?) },
-        _ => fail Invalid { message: "$file needs a list of deps" },
+        _ => fail kiln.base.Invalid { message: "$file needs a list of deps" },
     }
     PathManifest { deps, cartridge }
 }
@@ -377,35 +377,35 @@ priv fn path_preview_ffi(ffi: Option<PathValue>) -> bool {
     items.len() == 2 && path_is_word(.Some(items[0].clone()), "rend_frame") && path_is_word(.Some(items[1].clone()), "rend_step")
 }
 
-priv fn path_dep(file: str, name: str, item: PathValue, ours: bool) -> PathDep fails { Invalid } {
-    let nameless = Invalid { message: "$file needs a name for every Dep" }
+priv fn path_dep(file: str, name: str, item: PathValue, ours: bool) -> PathDep fails { kiln.base.Invalid } {
+    let nameless = kiln.base.Invalid { message: "$file needs a name for every Dep" }
     let .Record { kind, fields } = item else { fail nameless }
     let .Some(.Word { text: dep }) = path_field(fields, "name") else { fail nameless }
     if kind != "Dep" { fail nameless }
-    if dep == name { fail Invalid { message: "$file depends on itself" } }
+    if dep == name { fail kiln.base.Invalid { message: "$file depends on itself" } }
     let caps = path_field(fields, "caps")
     let plain = caps is .None || path_empty_list(caps)
     for field in fields {
         if field.key != "name" && field.key != "source" && field.key != "caps" { plain = false }
     }
-    if !plain { fail Invalid { message: "$file must not grant '$dep' capabilities or native code" } }
+    if !plain { fail kiln.base.Invalid { message: "$file must not grant '$dep' capabilities or native code" } }
     let source: Option<str> = match path_field(fields, "source") {
         .None => .None,
         .Some(.Record { kind: from, fields: inner }) => {
             match path_field(inner, "path") {
                 .Some(.Word { text }) if from == ".Path" => .Some(text.clone()),
-                _ => fail Invalid { message: "$file depends on '$dep', which is not in this repository" },
+                _ => fail kiln.base.Invalid { message: "$file depends on '$dep', which is not in this repository" },
             }
         },
         .Some(.Word { text }) if text == "" => .None,
         .Some(.Word { text }) if ours && text == ".Blood" => return PathDep { name: dep.clone(), source: .None, bundled: true },
-        _ => fail Invalid { message: "$file depends on '$dep', which is not in this repository" },
+        _ => fail kiln.base.Invalid { message: "$file depends on '$dep', which is not in this repository" },
     }
     PathDep { name: dep.clone(), source }
 }
 
 /// The folder of a workspace member. Other manifests are only searched for their names.
-priv fn PathSpace.member(mut s: PathSpace, name: str, from: str) -> str needs { std.sys.Fs } fails { Invalid } {
+priv fn PathSpace.member(mut s: PathSpace, name: str, from: str) -> str needs { std.sys.Fs } fails { kiln.base.Invalid } {
     if s.members is .None {
         let homes: Vec<str> = []
         if path_field(path_record(s.root, "workspace.blood", "Workspace")?, "members") is .Some(.List { items }) {
@@ -416,10 +416,10 @@ priv fn PathSpace.member(mut s: PathSpace, name: str, from: str) -> str needs { 
     let found = ""
     for home in s.members ?? [] {
         if !s.names.contains(home) {
-            let file = path_join(s.root, path_join(home, "package.blood"))
+            let file = kiln.base.path_join(s.root, kiln.base.path_join(home, "package.blood"))
             // An empty name is never asked for, so it can stand for a missing manifest.
             let text = try { std.text.from_utf8_lossy(std.sys.Fs.read(file)?) } catch {
-                std.sys.IoError { kind, .. } => if kind == .NotFound { "" } else { fail path_failure(kind, "open", file) }
+                std.sys.IoError { kind, .. } => if kind == .NotFound { "" } else { fail kiln.base.path_failure(kind, "open", file) }
             }
             s.names.insert(home.clone(), path_first_name(text) ?? "")
         }
@@ -429,13 +429,13 @@ priv fn PathSpace.member(mut s: PathSpace, name: str, from: str) -> str needs { 
         }
     }
     if found == "" {
-        fail Invalid { message: "${path_join(from, "package.blood")} depends on '$name', which is not in workspace.blood" }
+        fail kiln.base.Invalid { message: "${kiln.base.path_join(from, "package.blood")} depends on '$name', which is not in workspace.blood" }
     }
     found
 }
 
 /// The folder of the workspace member that has this name.
-priv fn path_member(mut s: PathSpace, name: str, from: str) -> str needs { std.sys.Fs } fails { Invalid } { s.member(name, from)? }
+priv fn path_member(mut s: PathSpace, name: str, from: str) -> str needs { std.sys.Fs } fails { kiln.base.Invalid } { s.member(name, from)? }
 
 /// The name of the package in a manifest that may have settings no game can use. Comments and dependencies do not count,
 /// and nothing does behind the end of the package or in another record.
@@ -465,12 +465,12 @@ priv fn path_skip_blank(bytes: [u8], from: u64) -> u64 {
 
 // Traverse once in dependency order. Catalog checks share library entries across games.
 // Builds get a fresh graph and a checked list of source paths, never cached game data.
-priv fn path_graph(mut s: PathSpace, game: Found, own: str) -> Vec<PathPackage> needs { std.sys.Fs } fails { Invalid } {
+priv fn path_graph(mut s: PathSpace, game: Found, own: str) -> Vec<PathPackage> needs { std.sys.Fs } fails { kiln.base.Invalid } {
     let main = PathPackage { name: game.name.clone(), home: game.home.clone(), manifest: path_open(s.root, game, own)? }
     path_walk(mut s, main, own)?
 }
 
-priv fn path_walk(mut s: PathSpace, main: PathPackage, own: str) -> Vec<PathPackage> needs { std.sys.Fs } fails { Invalid } {
+priv fn path_walk(mut s: PathSpace, main: PathPackage, own: str) -> Vec<PathPackage> needs { std.sys.Fs } fails { kiln.base.Invalid } {
     let packages: Vec<PathPackage> = [main.clone()]
     let next = 0u64
     while next < packages.len() {
@@ -480,14 +480,14 @@ priv fn path_walk(mut s: PathSpace, main: PathPackage, own: str) -> Vec<PathPack
         for dep in deps {
             if dep.bundled { continue }
             let folder = match dep.source {
-                .Some(path) => path_relative(s.root, path_resolve(path_resolve(s.root, from), path)),
+                .Some(path) => kiln.base.path_relative(s.root, kiln.base.path_resolve(kiln.base.path_resolve(s.root, from), path)),
                 .None => s.member(dep.name, from)?,
             }
             let known: Option<str> = .None
             for found in packages { if found.name == dep.name { known = .Some(found.home.clone()) } }
             if known is .Some(home) {
                 if home != folder {
-                    fail Invalid { message: "$from and another package disagree about '${dep.name}': $folder or $home" }
+                    fail kiln.base.Invalid { message: "$from and another package disagree about '${dep.name}': $folder or $home" }
                 }
                 continue
             }
@@ -498,7 +498,7 @@ priv fn path_walk(mut s: PathSpace, main: PathPackage, own: str) -> Vec<PathPack
 }
 
 /// Checks the packages of a game and their source folders. Gives back the folders of all but the game.
-priv fn path_libraries(mut s: PathSpace, game: Found) -> Vec<str> needs { std.sys.Fs } fails { Invalid } {
+priv fn path_libraries(mut s: PathSpace, game: Found) -> Vec<str> needs { std.sys.Fs } fails { kiln.base.Invalid } {
     let packages = path_graph(mut s, game, game.home)?
     let homes: Vec<str> = []
     for i in 0..packages.len() {
@@ -514,18 +514,18 @@ priv fn path_libraries(mut s: PathSpace, game: Found) -> Vec<str> needs { std.sy
     homes
 }
 
-priv fn path_adapter(root: str, game: Found) -> bool needs { std.sys.Fs } fails { Invalid } {
-    let adapter = path_join(game.home, "session.blood")
-    let usual = path_join(game.home, "src/session.blood")
-    if path_exists(path_join(root, adapter)) {
+priv fn path_adapter(root: str, game: Found) -> bool needs { std.sys.Fs } fails { kiln.base.Invalid } {
+    let adapter = kiln.base.path_join(game.home, "session.blood")
+    let usual = kiln.base.path_join(game.home, "src/session.blood")
+    if path_exists(kiln.base.path_join(root, adapter)) {
         path_inside(root, adapter, game.home)?
-        if path_exists(path_join(root, usual)) { fail Invalid { message: "Choose one of $adapter and $usual" } }
+        if path_exists(kiln.base.path_join(root, usual)) { fail kiln.base.Invalid { message: "Choose one of $adapter and $usual" } }
         return true
     }
     false
 }
 
-priv fn PathSpace.open(mut s: PathSpace, name: str, home: str, own: str) -> PathManifest needs { std.sys.Fs } fails { Invalid } {
+priv fn PathSpace.open(mut s: PathSpace, name: str, home: str, own: str) -> PathManifest needs { std.sys.Fs } fails { kiln.base.Invalid } {
     // The game's own folder has more rights, so it never answers for a library.
     if home == own { return path_open(s.root, Found { name: name.clone(), home: home.clone() }, own)? }
     let key = "$name $home"
@@ -537,8 +537,8 @@ priv fn PathSpace.open(mut s: PathSpace, name: str, home: str, own: str) -> Path
 
 /// The Blood files that a build reads from a package's src folder. exports.blood is for private tools.
 /// Their text stays unread.
-priv fn path_sources(root: str, home: str, own: str, include_tests: bool) -> Vec<str> needs { std.sys.Fs } fails { Invalid } {
-    let src = path_join(home, "src")
+priv fn path_sources(root: str, home: str, own: str, include_tests: bool) -> Vec<str> needs { std.sys.Fs } fails { kiln.base.Invalid } {
+    let src = kiln.base.path_join(home, "src")
     path_inside(root, src, own)?
     let paths: Vec<str> = []
     let folders: Vec<str> = [src.clone()]
@@ -547,14 +547,14 @@ priv fn path_sources(root: str, home: str, own: str, include_tests: bool) -> Vec
     while next < folders.len() {
         let folder = folders[next].clone()
         next = next + 1
-        for entry in path_list(path_join(root, folder))? {
-            let path = path_join(folder, entry.name)
+        for entry in path_list(kiln.base.path_join(root, folder))? {
+            let path = kiln.base.path_join(folder, entry.name)
             // A linked folder is searched so that its files are refused below, but only once since it can lead back here.
-            let linked = entry.kind is .Symlink && path_is_dir(path_join(root, path))
-            if entry.kind is .Dir || (linked && links.insert(std.sys.Fs.resolve(path_join(root, path)) ?? "")) {
+            let linked = entry.kind is .Symlink && path_is_dir(kiln.base.path_join(root, path))
+            if entry.kind is .Dir || (linked && links.insert(std.sys.Fs.resolve(kiln.base.path_join(root, path)) ?? "")) {
                 folders.push(path.clone())
             }
-            if !path.ends_with(".blood") || entry.name.starts_with(".") || path == path_join(src, "exports.blood") { continue }
+            if !path.ends_with(".blood") || entry.name.starts_with(".") || path == kiln.base.path_join(src, "exports.blood") { continue }
             let tests = path.ends_with("/tests.blood") || path.ends_with("_tests.blood") ||
                 path.ends_with("/spec.blood") || path.ends_with("_spec.blood")
             if include_tests || !tests { paths.push(path) }
@@ -563,7 +563,7 @@ priv fn path_sources(root: str, home: str, own: str, include_tests: bool) -> Vec
     paths.sort()
     for path in paths {
         path_inside(root, path, own)?
-        if path_is_dir(path_join(root, path)) { fail path_failure(.IsDir, "read", path) }
+        if path_is_dir(kiln.base.path_join(root, path)) { fail kiln.base.path_failure(.IsDir, "read", path) }
     }
     paths
 }
@@ -599,9 +599,9 @@ priv fn path_sets_entry(manifest: str) -> bool {
     false
 }
 
-priv fn path_paints(root: str, home: str) -> bool needs { std.sys.Fs } fails { Invalid } {
+priv fn path_paints(root: str, home: str) -> bool needs { std.sys.Fs } fails { kiln.base.Invalid } {
     for path in path_sources(root, home, home, false)? {
-        if path_has_paint(path_read(path_join(root, path))?) { return true }
+        if path_has_paint(path_read(kiln.base.path_join(root, path))?) { return true }
     }
     false
 }

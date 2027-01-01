@@ -3,14 +3,14 @@ namespace worker_entry
 const REPLAY_REST: u64 = @REST@ // the end of the history that a later piece of a recording brings with it
 
 // Replay never synthesizes arrivals. Only messages present on the tape can enter the session.
-fn replay_open(mut run: @PREFIX@RendRun, t: Recording)@NEEDS@ fails { Refused } {
+fn replay_open(mut run: @PREFIX@RendRun, t: kiln.base.Recording)@NEEDS@ fails { Refused } {
     let _ = deliver(mut run.notes, t.data.view_of()[t.first..t.until], false)?
     if !run.open_version(t.seed, t.profile, t.version) { fail Refused { message: "The game refused rend_open" } }
     if t.reel.number > 1 { replay_adopt(mut run, t.reel)? }
 }
 
 /// Goes on where the pieces before this one ended. The first piece needs none of it, because it begins with the seed.
-fn replay_adopt(mut run: @PREFIX@RendRun, reel: TapeReel) fails { Refused } {
+fn replay_adopt(mut run: @PREFIX@RendRun, reel: kiln.base.TapeReel) fails { Refused } {
     let world = run.world.len()
     let out = world + REPLAY_REST
     if reel.world != world || reel.rest != REPLAY_REST || reel.state.len() != out + run.output.len() {
@@ -27,7 +27,7 @@ fn replay_adopt(mut run: @PREFIX@RendRun, reel: TapeReel) fails { Refused } {
 }
 
 /// Where one piece ends and the next begins, the world has to be the one with which that begins. `next` counts them.
-fn replay_joint(run: @PREFIX@RendRun, t: Recording, tick: u32, mut next: u64) fails { Refused } {
+fn replay_joint(run: @PREFIX@RendRun, t: kiln.base.Recording, tick: u32, mut next: u64) fails { Refused } {
     if next == t.reel.joints.len() || t.reel.joints[next].tick != tick { return }
     let joint = t.reel.joints[next]
     let hash = run.hash()
@@ -37,12 +37,12 @@ fn replay_joint(run: @PREFIX@RendRun, t: Recording, tick: u32, mut next: u64) fa
     next += 1
 }
 
-fn replay_step(mut run: @PREFIX@RendRun, t: Recording, p: Press)@NEEDS@ fails { Refused } {
+fn replay_step(mut run: @PREFIX@RendRun, t: kiln.base.Recording, p: kiln.base.Press)@NEEDS@ fails { Refused } {
     let _ = deliver(mut run.notes, t.data.view_of()[p.start..p.end], false)?
     if !run.advance(p.keys, p.x, p.y) { fail Refused { message: refused(run.notes, "The game refused rend_advance") } }
 }
 
-fn press_json(t: Recording, p: Press) -> str {
+fn press_json(t: kiln.base.Recording, p: kiln.base.Press) -> str {
     let out = "[${p.keys},${p.x},${p.y}"
     if p.end != p.start {
         // Preserve the JSON representation of the player's Uint32Array.

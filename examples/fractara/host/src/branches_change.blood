@@ -13,7 +13,7 @@ fn hunt_prune(objects: str, active: std.json.Value, branches: Branches) needs { 
 
 /// The browser clears the warning after a successful load. Replaying an
 /// earlier build during a return does not fix a newer, broken edit.
-fn Host.load_and_notify(mut h: Host, key: str, build: std.json.Value) -> std.json.Value needs { HostIo } fails { projects.Invalid } {
+fn Host.load_and_notify(mut h: Host, key: str, build: std.json.Value) -> std.json.Value needs { HostIo } fails { kiln.base.Invalid } {
     let shown = h.present(key, "load", build)?
     if h.error != "" && txt(shown, "name").starts_with("web") {
         h.door.send(key, obj([("type", string_value("notice")), ("error", string_value(h.error))]))
@@ -26,7 +26,7 @@ priv struct HuntRoute {
     arrived: Vec<std.json.Value> = [.Null, .Null], shown: Vec<std.json.Value> = []
 }
 
-priv fn hunt_target(h: Host, op: str, before: Hunt) -> Hunt fails { projects.Invalid } {
+priv fn hunt_target(h: Host, op: str, before: Hunt) -> Hunt fails { kiln.base.Invalid } {
     if op == "return" {
         if h.branches.parked.seats.is_empty() { fail invalid("No branch is active.") }
         return h.branches.parked.clone()
@@ -42,7 +42,7 @@ priv fn hunt_target(h: Host, op: str, before: Hunt) -> Hunt fails { projects.Inv
     saved.clone()
 }
 
-priv fn hunt_proposal(op: str, worlds: std.json.Value, world: str, saved: Hunt) fails { projects.Invalid } {
+priv fn hunt_proposal(op: str, worlds: std.json.Value, world: str, saved: Hunt) fails { kiln.base.Invalid } {
     if !flag(worlds, "originalUnchanged") { fail invalid("The original world changed on the server.") }
     if txt(field(worlds, "original"), "id") != saved.world { fail invalid("The server has a different original world.") }
     let expected = if op == "branch" { "branch" } else { "original" }
@@ -53,22 +53,22 @@ priv fn hunt_proposal(op: str, worlds: std.json.Value, world: str, saved: Hunt) 
     }
 }
 
-priv fn hunt_show(mut h: Host, key: str, frame: std.json.Value) -> std.json.Value needs { HostIo } fails { projects.Invalid } {
+priv fn hunt_show(mut h: Host, key: str, frame: std.json.Value) -> std.json.Value needs { HostIo } fails { kiln.base.Invalid } {
     let body = obj([("state", field(frame, "state")), ("revision", field(frame, "revision")), ("paused", field(frame, "paused"))])
     let shown = h.present(key, "restore", body)?
     if !hunt_same_frame(shown, frame) { fail invalid("The restored frame differs from the saved one.") }
     shown
 }
 
-priv fn hunt_carry(mut h: Host, key: str, build: std.json.Value, frame: std.json.Value, refusal: str) -> std.json.Value needs { HostIo } fails { projects.Invalid } {
+priv fn hunt_carry(mut h: Host, key: str, build: std.json.Value, frame: std.json.Value, refusal: str) -> std.json.Value needs { HostIo } fails { kiln.base.Invalid } {
     try {
         let shown = h.load_and_notify(key, build)?
         if !hunt_same_moment(shown, frame) { fail invalid("The reload changed the state.") }
         shown
-    } catch { projects.Invalid { message } => fail invalid("$refusal $message") }
+    } catch { kiln.base.Invalid { message } => fail invalid("$refusal $message") }
 }
 
-priv fn hunt_redraw(mut h: Host, before: Hunt, saved: Hunt, mut route: HuntRoute, i: u64, back: bool) -> std.json.Value needs { HostIo } fails { projects.Invalid } {
+priv fn hunt_redraw(mut h: Host, before: Hunt, saved: Hunt, mut route: HuntRoute, i: u64, back: bool) -> std.json.Value needs { HostIo } fails { kiln.base.Invalid } {
     let old = before.seats[i]
     let frame = saved.seats[i].frame
     if !route.rebuilt { return hunt_show(mut h, old.key, if back { old.frame.clone() } else { frame.clone() })? }
@@ -108,7 +108,7 @@ priv fn hunt_screens(mut h: Host, before: Hunt, saved: Hunt, mut route: HuntRout
             let frame = hunt_redraw(mut h, before, saved, mut route, i, back)?
             if !back { route.shown.push(frame) }
         } catch {
-            projects.Invalid { message } => {
+            kiln.base.Invalid { message } => {
                 if back { hunt_distrust(mut h, s.key, "${s.name} could not go back to its frame. $message", mut errors) }
                 else { errors.push("${s.name}: $message") }
             }
@@ -140,7 +140,7 @@ priv fn hunt_undo(mut h: Host, before: Hunt, saved: Hunt, mut route: HuntRoute, 
     }
     if route.back { hunt_screens(mut h, before, saved, mut route, true, mut errors) }
     try { let _ = h.ask(obj([("op", string_value("world")), ("action", string_value("abort"))]))? }
-    catch { projects.Invalid { message } => errors.push("The server could not abort. $message") }
+    catch { kiln.base.Invalid { message } => errors.push("The server could not abort. $message") }
     // A lost reply to commit proves nothing. The original has to be active.
     if route.committing && hunt_id(hunt_request(mut h, "worlds", .Null) ?? .Null) != before.world {
         for s in before.seats { hunt_distrust(mut h, s.key, "${s.name} may not match the server's world. Restart the preview.", mut errors) }
@@ -148,7 +148,7 @@ priv fn hunt_undo(mut h: Host, before: Hunt, saved: Hunt, mut route: HuntRoute, 
     std.text.join(errors, " ")
 }
 
-priv fn hunt_switch(mut h: Host, op: str, before: Hunt, frames: [std.json.Value], saved: Hunt, mut route: HuntRoute) -> std.json.Value needs { HostIo } fails { projects.Invalid } {
+priv fn hunt_switch(mut h: Host, op: str, before: Hunt, frames: [std.json.Value], saved: Hunt, mut route: HuntRoute) -> std.json.Value needs { HostIo } fails { kiln.base.Invalid } {
     let proposed = hunt_request(mut h, op, hunt_views(before))?
     hunt_proposal(op, proposed, before.world, saved)?
     hunt_still(h, before, frames)?
@@ -176,11 +176,11 @@ priv fn hunt_switch(mut h: Host, op: str, before: Hunt, frames: [std.json.Value]
     committed
 }
 
-priv fn hunt_change(mut h: Host, op: str, before: Hunt, frames: [std.json.Value]) -> std.json.Value needs { HostIo } fails { projects.Invalid } {
+priv fn hunt_change(mut h: Host, op: str, before: Hunt, frames: [std.json.Value]) -> std.json.Value needs { HostIo } fails { kiln.base.Invalid } {
     let saved = hunt_target(h, op, before)?
     let route = HuntRoute { rebuilt: op == "return" && txt(saved.build, "revision") != txt(before.build, "revision") }
     let committed = try { hunt_switch(mut h, op, before, frames, saved, mut route)? } catch {
-        projects.Invalid { message } => fail invalid(hunt_undo(mut h, before, saved, mut route, message))
+        kiln.base.Invalid { message } => fail invalid(hunt_undo(mut h, before, saved, mut route, message))
     }
     if op == "branch" {
         h.branches.parked = before.clone()

@@ -18,8 +18,8 @@ test "assessments retain metrics and distinguish a bad seed from a short batch" 
         provide { ReportWorker } {
             let batch = assess_runs(REPORT_EXE, p, "steady", 3, 8, 99, .None)?
             assert batch.rows.len() == 8
-            assert field(field(batch.rows[7], "metrics"), "fruit").as_u64() == .Some(3)
-            assert field(batch.totals, "rules").as_str() == .Some("0123456789ab")
+            assert kiln.base.field(kiln.base.field(batch.rows[7], "metrics"), "fruit").as_u64() == .Some(3)
+            assert kiln.base.field(batch.totals, "rules").as_str() == .Some("0123456789ab")
             let trap = assess_runs(REPORT_EXE, p, "traps", 298, 121, 99, .Some(7))?
             assert trap.seed == 340 && trap.stopped.contains("integer_overflow")
             let refused = assess_runs(REPORT_EXE, p, "refuses", 7, 8, 99, .None)?

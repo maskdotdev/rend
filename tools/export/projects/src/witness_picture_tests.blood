@@ -7,22 +7,22 @@ test "witness: pace notices local damage, scattered damage and whole-screen diff
     shown[0] = 255
     shown[3] = 255
     let dot = witness_difference(plain, shown, 100)?
-    assert typed_flag(dot, "same")
+    assert kiln.base.flag(dot, "same")
     assert report_number(dot, "worst") == 255.0 && report_number(dot, "off") == 0.0001
     assert report_number(dot, "mean") == 0.0085 && report_number(dot, "square") == 1.328125
     shown[1] = 255
-    assert typed_flag(witness_difference(plain, shown, 100)?, "same")
+    assert kiln.base.flag(witness_difference(plain, shown, 100)?, "same")
     shown[2] = 255
-    assert !typed_flag(witness_difference(plain, shown, 100)?, "same")
+    assert !kiln.base.flag(witness_difference(plain, shown, 100)?, "same")
     shown = plain.clone()
     for i in 0..10 { shown[i * 40] = 9 }
-    assert typed_flag(witness_difference(plain, shown, 100)?, "same")
+    assert kiln.base.flag(witness_difference(plain, shown, 100)?, "same")
     shown[4000] = 9
-    assert !typed_flag(witness_difference(plain, shown, 100)?, "same")
+    assert !kiln.base.flag(witness_difference(plain, shown, 100)?, "same")
     shown = Vec.filled(plain.len(), 1u8)
-    assert typed_flag(witness_difference(plain, shown, 100)?, "same")
+    assert kiln.base.flag(witness_difference(plain, shown, 100)?, "same")
     shown[1] = 2
-    assert !typed_flag(witness_difference(plain, shown, 100)?, "same")
+    assert !kiln.base.flag(witness_difference(plain, shown, 100)?, "same")
     assert (try witness_difference(plain, [], 100)) is .Err(_)
 }
 
@@ -75,17 +75,17 @@ test "witness: independent stops match the whole world and reject wrong hashes, 
         let end = runs_hash(game.seat)
         sample.add(8, [], 1)
         sample.add(0, [], 1)
-        let tape = tape_open(format, sample.file(format, 7, end))?
+        let tape = kiln.base.tape_open(format, sample.file(format, 7, end))?
         let proof = html_json("{\"ticks\":1,\"hash\":$first}")
         assert witness_replay(root, project, tape, proof, "browser")?.encode() == proof.encode()
         for text in ["{}", "{\"ticks\":1,\"hash\":4294967296}", "{\"ticks\":2,\"hash\":$end}", "{\"ticks\":-1,\"hash\":$first}", "{\"ticks\":1.5,\"hash\":$first}"] {
             assert (try witness_replay(root, project, tape, html_json(text), "browser")) is .Err(_)
         }
-        let wrong = assess_with(proof, "hash", std.json.Value.from_u64((first ^ 1).to_u64()))
+        let wrong = kiln.base.with_field(proof, "hash", std.json.Value.from_u64((first ^ 1).to_u64()))
         assert (try witness_replay(root, project, tape, wrong, "browser")) is .Err(_)
         let w = witness_open(root, project, tape)?
         defer witness_close(move w)
-        let world = picture_bytes(game.world())
+        let world = kiln.base.word_bytes(game.world())
         assert (try witness_check(mut w, tape, 2, 256, [], [], [], "page", false)) is .Err(_)
         assert (try witness_check(mut w, tape, 2, 256, world, [], [], "page", false)) is .Err(_)
         let frame = picture_drawn(w.run.module, mut w.run.reel.seat, w.run.reel.view, 256)?
@@ -111,7 +111,7 @@ test "witness: pace redraws a typed game's list at the device size and detects a
         let sample = FlowTape {}
         sample.add(1, [], 1)
         sample.add(0, [], 1)
-        let tape = tape_open(format, sample.file(format, 9, 0))?
+        let tape = kiln.base.tape_open(format, sample.file(format, 9, 0))?
         let w = witness_open(root, project, tape)?
         defer witness_close(move w)
         witness_seek(mut w.run, tape, 1)?
@@ -120,9 +120,9 @@ test "witness: pace redraws a typed game's list at the device size and detects a
         let made = easel_develop(mut w.easel, move frames)?
         assert made[0].len() == 4 * 320 * 180
         let same = witness_compare(root, project, 320, 180, list, made[0])?
-        assert typed_flag(same, "same") && report_number(same, "mean") == 0.0
+        assert kiln.base.flag(same, "same") && report_number(same, "mean") == 0.0
         let dark = Vec.filled(4 * 400 * 300, 0u8)
         let blank = witness_compare(root, project, 400, 300, list, dark)?
-        assert !typed_flag(blank, "same") && report_number(blank, "mean") > 1.0
+        assert !kiln.base.flag(blank, "same") && report_number(blank, "mean") > 1.0
     }
 }

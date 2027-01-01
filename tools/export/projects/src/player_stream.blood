@@ -60,7 +60,7 @@ pub fn rend_detail(mut pixels: [u32], w: u32, h: u32, row: u32, format: u32, bas
 "#
 
 /// Whether a game keeps only some of its pictures at full size on the graphics card.
-priv fn player_adaptive(project: std.json.Value) -> bool { player_asks(field(project, "pictures"), "residencyMiB") }
+priv fn player_adaptive(project: std.json.Value) -> bool { player_asks(kiln.base.field(project, "pictures"), "residencyMiB") }
 
 /// Whether this build decodes pictures itself. A page has a worker for that.
 priv fn player_streams(job: PlayerJob) -> bool { !player_module(job.target) && player_asks(job.project, "pictures") }
@@ -68,8 +68,8 @@ priv fn player_streams(job: PlayerJob) -> bool { !player_module(job.target) && p
 priv fn player_module(target: str) -> bool { target == "web" || target == "portable" }
 
 /// Adds the package image_stream. The game's own package depends on it.
-priv fn player_stream_files(job: PlayerJob, mut files: Map<str, str>) needs { std.sys.Fs } fails { Invalid } {
-    let pictures = field(job.project, "pictures")
+priv fn player_stream_files(job: PlayerJob, mut files: Map<str, str>) needs { std.sys.Fs } fails { kiln.base.Invalid } {
+    let pictures = kiln.base.field(job.project, "pictures")
     let adaptive = player_adaptive(job.project)
     files.insert("$STREAM_HOME/package.blood", player_manifest("image_stream", [], ""))
     if player_streams(job) {
@@ -89,13 +89,13 @@ priv fn player_stream_files(job: PlayerJob, mut files: Map<str, str>) needs { st
     if job.target == "web" { shared.push("opening"); shared.push("residency") }
     for name in shared {
         let path = "$STREAM_HOME/src/$name.blood"
-        files.insert(path.clone(), path_read(path_join(job.root, path))?)
+        files.insert(path.clone(), path_read(kiln.base.path_join(job.root, path))?)
     }
 }
 
 /// A file of the decoder in the package that it is built in. Some belong to the asset compiler.
-priv fn player_stream_text(root: str, path: str, package: str, baked: bool) -> str needs { std.sys.Fs } fails { Invalid } {
-    let text = path_read(path_join(root, path))?
+priv fn player_stream_text(root: str, path: str, package: str, baked: bool) -> str needs { std.sys.Fs } fails { kiln.base.Invalid } {
+    let text = path_read(kiln.base.path_join(root, path))?
     if text.starts_with("namespace projects") { text = stage_first(text, "namespace projects", "namespace $package") }
     let load = if baked { "if codec == 17 || codec == 19 { return baked_strip(data,mut out,w,h,index,codec) }" } else { "" }
     stage_first(text, "// @BAKED@", load)
@@ -111,7 +111,7 @@ priv fn player_stream_tail(job: PlayerJob) -> str {
     let out = ""
     if player_streams(job) {
         out.push(STREAM_BRIDGE)
-        if player_asks(field(job.project, "pictures"), "blocks") { out.push(STREAM_BLOCKS) }
+        if player_asks(kiln.base.field(job.project, "pictures"), "blocks") { out.push(STREAM_BLOCKS) }
     }
     if player_adaptive(job.project) {
         out.push(STREAM_OPENING)

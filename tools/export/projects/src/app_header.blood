@@ -10,25 +10,25 @@ priv fn app_quoted(text: str) -> str { "\"${text.replace("\\", "\\\\").replace("
 
 /// A number of the project as text, or `without`.
 priv fn app_number(value: std.json.Value, key: str, without: u64) -> str {
-    let found = field(value, key)
-    if found.is_null() { "$without" } else { core_number(found).encode() }
+    let found = kiln.base.field(value, key)
+    if found.is_null() { "$without" } else { kiln.base.canonical_number(found).encode() }
 }
 
 /// project.h. Everything else about a game stays in Blood.
-priv fn app_header(project: std.json.Value) -> str fails { Invalid } {
-    let bindings = field(project, "bindings")
+priv fn app_header(project: std.json.Value) -> str fails { kiln.base.Invalid } {
+    let bindings = kiln.base.field(project, "bindings")
     let keys: Vec<str> = []
-    for code in core_keys(bindings) {
-        if draw_truthy(field(bindings, code)) { keys.push("[${core_key_code(code)?}] = ${app_number(bindings, code, 0)}u") }
+    for code in kiln.base.keys(bindings) {
+        if kiln.base.truthy(kiln.base.field(bindings, code)) { keys.push("[${core_key_code(code)?}] = ${app_number(bindings, code, 0)}u") }
     }
     let text = "${app_defines(project, "REND", keys)}${app_pieces(project, "REND")}${app_library(project, "REND")}"
-    let typing = field(project, "typing")
-    if draw_truthy(typing) {
+    let typing = kiln.base.field(project, "typing")
+    if kiln.base.truthy(typing) {
         for one in [("", "kind"), ("_FIELDS", "fields"), ("_BYTES", "bytes")] { text = "$text#define REND_TYPING${one.0} ${app_number(typing, one.1, 0)}\n" }
     }
     if hands_wanted(project) { text = "$text#define REND_HANDS ${hands_plan(project)}\n" }
     if reels_seconds(project) > 0 { text = "$text#define REND_REELS ${reels_seconds(project)}\n" }
-    if !draw_truthy(field(field(project, "messages"), "queue")) { return text }
+    if !kiln.base.truthy(kiln.base.field(kiln.base.field(project, "messages"), "queue")) { return text }
     for one in app_server(project) { text = "$text#define REND_${one.0} ${one.1}\n" }
     text
 }
@@ -36,13 +36,13 @@ priv fn app_header(project: std.json.Value) -> str fails { Invalid } {
 /// What a player with messages has to know about them. Only a world with a rend.Server has more than the first, and only then does
 /// the player compile what goes with it.
 priv fn app_server(project: std.json.Value) -> Vec<(str, str)> {
-    let messages = field(project, "messages")
-    let out: Vec<(str, str)> = [("CONTINUOUS", app_flag(draw_truthy(field(messages, "continuous"))))]
-    let server = field(messages, "server")
-    if !draw_truthy(server) { return out }
+    let messages = kiln.base.field(project, "messages")
+    let out: Vec<(str, str)> = [("CONTINUOUS", app_flag(kiln.base.truthy(kiln.base.field(messages, "continuous"))))]
+    let server = kiln.base.field(messages, "server")
+    if !kiln.base.truthy(server) { return out }
     out.push(("SERVER", app_number(server, "part", 0)))
     out.push(("ASKS", app_number(server, "asks", 0)))
-    let facts = field(server, "facts")
+    let facts = kiln.base.field(server, "facts")
     if facts.len() > 0 {
         out.push(("FACTS", "${facts.len()}"))
         out.push(("FACT_WORDS", app_number(server, "all", 0)))
@@ -55,53 +55,53 @@ priv fn app_server(project: std.json.Value) -> Vec<(str, str)> {
 /// What a host of painted pieces has to know, or nothing.
 priv fn app_pieces(project: std.json.Value, prefix: str) -> str {
     if !player_pieces(project) { return "" }
-    let p = field(project, "pieces")
-    let text = "#define ${prefix}_PIECES_BESIDE ${app_flag(draw_truthy(field(p, "beside")))}\n"
+    let p = kiln.base.field(project, "pieces")
+    let text = "#define ${prefix}_PIECES_BESIDE ${app_flag(kiln.base.truthy(kiln.base.field(p, "beside")))}\n"
     for row in [("SIDE", "side"), ("MEMORY", "memoryMiB"), ("PAINTERS", "painters")] { text = "$text#define ${prefix}_PIECES_${row.0} ${app_number(p, row.1, 0)}\n" }
     if !pieces_tiled(project) { return text }
-    let tiles = field(p, "tiles")
-    let rows = ["{${app_quoted(explain_text(explain_item(tiles, i), "address"))}, ${app_number(explain_item(tiles, i), "mostKiB", 0)}u << 10}" for i in 0..tiles.len()]
+    let tiles = kiln.base.field(p, "tiles")
+    let rows = ["{${app_quoted(kiln.base.text(kiln.base.item(tiles, i), "address"))}, ${app_number(kiln.base.item(tiles, i), "mostKiB", 0)}u << 10}" for i in 0..tiles.len()]
     "$text#define ${prefix}_PIECES_SOURCES ${std.text.join(rows, ", ")}\n"
 }
 
 /// The same for a library.
 priv fn app_library(project: std.json.Value, prefix: str) -> str {
     if !library_of(project) { return "" }
-    "#define ${prefix}_LIBRARY_MEMORY ${app_number(field(project, "library"), "memoryMiB", 0)}\n"
+    "#define ${prefix}_LIBRARY_MEMORY ${app_number(kiln.base.field(project, "library"), "memoryMiB", 0)}\n"
 }
 
 /// What every player knows about its game. `keys` binds the keys as the system of this player numbers them.
 priv fn app_defines(project: std.json.Value, prefix: str, keys: Vec<str>) -> str {
-    let words = typed_whole(project, "width") * typed_whole(project, "height")
+    let words = kiln.base.whole(project, "width") * kiln.base.whole(project, "height")
     let frame = app_number(project, "frameWords", words)
-    let save = field(project, "save")
-    let audio = field(project, "audio")
-    let tape = field(project, "tape")
-    let art = draw_truthy(field(project, "art")) || draw_truthy(field(project, "presentation"))
+    let save = kiln.base.field(project, "save")
+    let audio = kiln.base.field(project, "audio")
+    let tape = kiln.base.field(project, "tape")
+    let art = kiln.base.truthy(kiln.base.field(project, "art")) || kiln.base.truthy(kiln.base.field(project, "presentation"))
     let out: Vec<(str, str)> = [
-        ("NAME", app_quoted(explain_text(project, "name"))), ("TITLE", app_quoted(explain_text(project, "title"))),
-        ("DISPLAY", app_quoted(explain_text(project, "display"))),
+        ("NAME", app_quoted(kiln.base.text(project, "name"))), ("TITLE", app_quoted(kiln.base.text(project, "title"))),
+        ("DISPLAY", app_quoted(kiln.base.text(project, "display"))),
         ("FRAME_WORDS", frame.clone()),
-        ("FRAME_SPAN", if field(project, "frameSpan").is_null() { frame } else { app_number(project, "frameSpan", 0) }),
+        ("FRAME_SPAN", if kiln.base.field(project, "frameSpan").is_null() { frame } else { app_number(project, "frameSpan", 0) }),
         ("WIDTH", app_number(project, "width", 0)), ("HEIGHT", app_number(project, "height", 0)),
         ("WORDS", app_number(project, "words", 0)),
         // The length of a world as an array. A struct counts as one element, a world of words as all of them.
-        ("WORLD_SPAN", if typed_flag(project, "typed") { "1" } else { app_number(project, "words", 0) }),
+        ("WORLD_SPAN", if kiln.base.flag(project, "typed") { "1" } else { app_number(project, "words", 0) }),
         ("HISTORY", app_number(project, "history", 0)), ("ART", app_flag(art)),
-        ("BACKDROP", app_flag(draw_truthy(field(project, "backdrop")))), ("DEMO", app_flag(draw_truthy(field(project, "demo")))),
-        ("PAD", app_flag(draw_truthy(field(project, "pad")))),
+        ("BACKDROP", app_flag(kiln.base.truthy(kiln.base.field(project, "backdrop")))), ("DEMO", app_flag(kiln.base.truthy(kiln.base.field(project, "demo")))),
+        ("PAD", app_flag(kiln.base.truthy(kiln.base.field(project, "pad")))),
         ("CUES", app_number(audio, "count", 0)), ("CUE_TABLE", app_number(audio, "table", 0)), ("CUE_RATE", app_number(audio, "rate", 0)),
         ("KEYS", "{${if keys.is_empty() { "0" } else { std.text.join(keys, ", ") }}}"),
-        ("TAPE_VERSION", "${field(tape, "magic").len()}"), ("TAPE_EXTENSION", app_quoted(explain_text(tape, "extension"))),
-        ("SAVE", app_quoted(explain_text(save, "mac"))),
+        ("TAPE_VERSION", "${kiln.base.field(tape, "magic").len()}"), ("TAPE_EXTENSION", app_quoted(kiln.base.text(tape, "extension"))),
+        ("SAVE", app_quoted(kiln.base.text(save, "mac"))),
     ]
-    if draw_truthy(field(save, "words")) {
-        out.push(("GAME_ID", app_quoted(explain_text(project, "id"))))
+    if kiln.base.truthy(kiln.base.field(save, "words")) {
+        out.push(("GAME_ID", app_quoted(kiln.base.text(project, "id"))))
         out.push(("SAVE_SCHEMA", "${app_number(save, "schema", 0)}u"))
     }
     if core_shift(project) { out.push(("SHIFT", "1")) }
     if core_saver(project) { out.push(("SAVER", "1")) }
-    for one in APP_CONTROLS { out.push((one.0.clone(), "${app_number(field(project, "controls"), one.1, 0)}u")) }
+    for one in APP_CONTROLS { out.push((one.0.clone(), "${app_number(kiln.base.field(project, "controls"), one.1, 0)}u")) }
     let text = "#pragma once\n"
     for one in out { text = "$text#define ${prefix}_${one.0} ${one.1}\n" }
     text
@@ -112,39 +112,39 @@ priv fn app_flag(on: bool) -> str { if on { "1" } else { "0" } }
 /// pixel_tape_format.h, the recording format for pixel_tape.h.
 pub fn app_tape(project: std.json.Value) -> str {
     let format = html_format(project)
-    let messages = draw_truthy(field(project, "messages"))
-    let magics = field(format, "magics")
+    let messages = kiln.base.truthy(kiln.base.field(project, "messages"))
+    let magics = kiln.base.field(format, "magics")
     let versions: Vec<str> = ["${typed_at(magics, i)}u" for i in 0..magics.len()]
     let rows: Vec<(str, u64)> = [
-        ("VERSIONS", magics.len()), ("WORLD_WORDS", typed_whole(format, "words")), ("WIDTH", typed_whole(format, "width")),
-        ("HEIGHT", typed_whole(format, "height")), ("MAX_KEYS", typed_whole(format, "keys")), ("MAX_PROFILE", typed_whole(format, "profile")),
+        ("VERSIONS", magics.len()), ("WORLD_WORDS", kiln.base.whole(format, "words")), ("WIDTH", kiln.base.whole(format, "width")),
+        ("HEIGHT", kiln.base.whole(format, "height")), ("MAX_KEYS", kiln.base.whole(format, "keys")), ("MAX_PROFILE", kiln.base.whole(format, "profile")),
     ]
     let text = "/* Written from the project for pixel_tape.h */\n#pragma once\nenum { $APP_RECORDING, TAPE_HEADER_WORDS };\n"
     text = "$text#define TAPE_MAGICS ${std.text.join(versions, ", ")}\n"
     if messages {
-        let engine = field(format, "engine")
-        let kinds: Vec<str> = ["[$kind] = ${typed_whole(engine, kind)}" for kind in core_keys(engine)]
+        let engine = kiln.base.field(format, "engine")
+        let kinds: Vec<str> = ["[$kind] = ${kiln.base.whole(engine, kind)}" for kind in kiln.base.keys(engine)]
         text = "$text#define TAPE_ENGINE ${if kinds.is_empty() { "0" } else { std.text.join(kinds, ", ") }}\n"
         for row in [("MESSAGE_WORDS", "messageWords"), ("QUEUE", "queue"), ("MESSAGE_LIMIT", "messageLimit"), ("ENGINE_WORDS", "engineWords")] {
-            rows.push((row.0.clone(), typed_whole(format, row.1)))
+            rows.push((row.0.clone(), kiln.base.whole(format, row.1)))
         }
     }
-    let first = typed_whole(format, "first")
-    if draw_truthy(field(field(project, "save"), "words")) { rows.push(("BAG", first)) }
-    if draw_truthy(field(project, "screen")) { rows.push(("SCREEN", first)) }
-    if draw_truthy(field(project, "fingers")) { rows.push(("FINGERS", typed_whole(project, "fingers"))) }
-    if draw_truthy(field(project, "wheel")) { rows.push(("WHEEL", STAGE_WHEEL)) }
-    for row in [("MAX_TICKS", "ticks"), ("Y_SHIFT", "yShift"), ("RUN_SHIFT", "runShift")] { rows.push((row.0.clone(), typed_whole(format, row.1))) }
+    let first = kiln.base.whole(format, "first")
+    if kiln.base.truthy(kiln.base.field(kiln.base.field(project, "save"), "words")) { rows.push(("BAG", first)) }
+    if kiln.base.truthy(kiln.base.field(project, "screen")) { rows.push(("SCREEN", first)) }
+    if kiln.base.truthy(kiln.base.field(project, "fingers")) { rows.push(("FINGERS", kiln.base.whole(project, "fingers"))) }
+    if kiln.base.truthy(kiln.base.field(project, "wheel")) { rows.push(("WHEEL", STAGE_WHEEL)) }
+    for row in [("MAX_TICKS", "ticks"), ("Y_SHIFT", "yShift"), ("RUN_SHIFT", "runShift")] { rows.push((row.0.clone(), kiln.base.whole(format, row.1))) }
     for row in rows { text = "$text#define TAPE_${row.0} ${row.1}u\n" }
     text
 }
 
 /// The shaders for quads in Metal's language, translated from an opened block of artwork, and a sum of what they came
 /// from. `files` names them for errors.
-priv fn app_shaders(block: [u8], files: PacketFiles) -> (str, u64) fails { Invalid } {
+priv fn app_shaders(block: [u8], files: PacketFiles) -> (str, u64) fails { kiln.base.Invalid } {
     let atlas = pages_atlas(block)?
-    let size = packet_u32(block, atlas.info + 12)
-    let from = packet_u32(block, atlas.info + 4)
+    let size = kiln.base.u32_at(block, atlas.info + 12)
+    let from = kiln.base.u32_at(block, atlas.info + 4)
     let pages = pages_list(block[atlas.from..atlas.to])?.len()
     let samplers: Vec<str> = ["uAtlas", "uBack"]
     for page in 1..pages { samplers.push("uPage$page") }
@@ -174,7 +174,7 @@ priv fn app_quads_header(metal: str, cover: str, sum: u64, built: Option<u64>) -
         out.push_str("#define ${one.0}")
         for line in one.1.trim_end().split("\n") {
             out.push_str(" \\\n")
-            out.push_str(string_value("$line\n").encode())
+            out.push_str(kiln.base.string_value("$line\n").encode())
         }
         out.push_byte('\n')
     }
@@ -199,8 +199,8 @@ priv fn app_parts(text: str, files: Vec<str>) -> Vec<(str, str)> {
 priv fn portable_list(list: std.json.Value, key: str, between: str) -> str {
     let out: Vec<str> = []
     for i in 0..list.len() {
-        let one = explain_item(list, i)
-        out.push(if key == "" { core_number(one).encode() } else { app_number(one, key, 0) })
+        let one = kiln.base.item(list, i)
+        out.push(if key == "" { kiln.base.canonical_number(one).encode() } else { app_number(one, key, 0) })
     }
     std.text.join(out, between)
 }

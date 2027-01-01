@@ -25,7 +25,7 @@ priv fn read_marks(data: [u8], codes: [u64], mut at: u64, mut marks: Vec<Mark>) 
     at += codes.len()*codes.len()
 }
 
-priv fn book(root: str, family: str, weight: u64, em: u64, more: str) -> Book needs { std.sys.Fs } fails { projects.Invalid } {
+priv fn book(root: str, family: str, weight: u64, em: u64, more: str) -> Book needs { std.sys.Fs } fails { kiln.base.Invalid } {
     let missing: Vec<u64> = []
     for code in 32..127 { missing.push(code) }
     for code in 192..256 { missing.push(code) }
@@ -78,7 +78,7 @@ priv fn book(root: str, family: str, weight: u64, em: u64, more: str) -> Book ne
     Book { marks:move marks, data:move data, rise, line }
 }
 
-priv fn pack(mut marks: Vec<Mark>, width: u64) -> u64 fails { projects.Invalid } {
+priv fn pack(mut marks: Vec<Mark>, width: u64) -> u64 fails { kiln.base.Invalid } {
     let order: Vec<u64> = []
     for i in 0..marks.len() { if marks[i].w != 0 { order.push(i) } }
     order.sort_by_key(|i| ((512-marks[i].h)*513+512-marks[i].w)*marks.len()+i)
@@ -135,7 +135,7 @@ priv fn classes(b: Book, row: bool) -> Classes {
     move result
 }
 
-priv fn latin(root: str, obj: std.json.Value) -> Patch needs { std.sys.Fs } fails { projects.Invalid } {
+priv fn latin(root: str, obj: std.json.Value) -> Patch needs { std.sys.Fs } fails { kiln.base.Invalid } {
     let family = family_name(obj,"fira-sans")?
     let weight = number(obj,"weight",600)?
     let em = number(obj,"em",48)?

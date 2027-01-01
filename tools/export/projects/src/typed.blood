@@ -33,25 +33,25 @@ priv const TYPED_LIMIT: u64 = 300_000_000_000
 /// afterwards, whatever happened. Only campaigns need a room. A recorder links this same
 /// session statically and hashes the checked world in place.
 priv fn validate_typed(root: str, project: std.json.Value, compiler: str, source: str, room: u64, recorder: str = "")
-    needs { std.sys.Fs, std.sys.Process } fails { Invalid } {
+    needs { std.sys.Fs, std.sys.Process } fails { kiln.base.Invalid } {
     let check = if recorder == "" {
-        typed_entry(path_read(path_join(root, "tools/pixels/worker/validate.blood.in"))?, project)
+        typed_entry(path_read(kiln.base.path_join(root, "tools/pixels/worker/validate.blood.in"))?, project)
     } else { "" }
-    let main = path_join(source, typed_exporter(recorder))
-    let settings = path_join(source, TYPED_MANIFEST)
+    let main = kiln.base.path_join(source, typed_exporter(recorder))
+    let settings = kiln.base.path_join(source, TYPED_MANIFEST)
     let entry = path_read(main)?
     let manifest = path_read(settings)?
-    let out = path_join(source, "worker_entry/$TYPED_OUT")
+    let out = kiln.base.path_join(source, "worker_entry/$TYPED_OUT")
     let checked = try { typed_check(project, compiler, source, out, room, check, recorder)? }
     // The compiler's cache in the same workspace stays sound. The next build sees the sources it knows.
     try {
         std.sys.write_text(main, entry)?
         std.sys.write_text(settings, manifest)?
         std.sys.Fs.remove_tree(out)?
-    } catch { std.sys.IoError { kind, path } => fail path_failure(kind, "restore", path) }
+    } catch { std.sys.IoError { kind, path } => fail kiln.base.path_failure(kind, "restore", path) }
     match checked {
         .Ok(_) => (),
-        .Err(Invalid { message }) => fail Invalid { message: message.clone() },
+        .Err(kiln.base.Invalid { message }) => fail kiln.base.Invalid { message: message.clone() },
     }
 }
 
@@ -63,10 +63,10 @@ priv fn typed_manifest(name: str, linked: bool, beside: [str]) -> str {
     "Package { name: \"worker_entry\", entry: \"worker_entry.main\", ffi: Ffi { symbols: [\"rend_check_*\"]$link }, deps: [Dep { name: \"$name\" }, Dep { name: \"rend\" }$more] }\n"
 }
 
-/// The packages that only the recorders of some games have.
+/// The packages that recorders have beside the game. All read recordings with kiln.base.
 priv fn typed_beside(project: std.json.Value) -> Vec<str> {
-    let out: Vec<str> = []
-    if has(project, "recorder") { out.push("recorder") }
+    let out: Vec<str> = ["kiln.base"]
+    if kiln.base.has(project, "recorder") { out.push("recorder") }
     if reels_seconds(project) > 0 { out.push("reels") }
     out
 }
@@ -83,25 +83,25 @@ priv fn typed_program(main: str) -> str {
 }
 
 priv fn typed_check(project: std.json.Value, compiler: str, source: str, out: str, room: u64, entry: str, recorder: str)
-    needs { std.sys.Fs, std.sys.Process } fails { Invalid } {
-    let name = field(project, "name").as_str() ?? ""
-    let home = field(project, "home").as_str() ?? ""
+    needs { std.sys.Fs, std.sys.Process } fails { kiln.base.Invalid } {
+    let name = kiln.base.field(project, "name").as_str() ?? ""
+    let home = kiln.base.field(project, "home").as_str() ?? ""
     // Campaigns play without the bug recorder and save nothing.
     let beside: Vec<str> = if recorder == "" { [] } else { typed_beside(project) }
-    let header = path_join(out, "world.h")
-    let program = if recorder == "" { path_join(out, "check") } else { recorder.clone() }
-    let dirt = path_join(out, "dirt")
-    let exporter = path_join(source, typed_exporter(recorder))
+    let header = kiln.base.path_join(out, "world.h")
+    let program = if recorder == "" { kiln.base.path_join(out, "check") } else { recorder.clone() }
+    let dirt = kiln.base.path_join(out, "dirt")
+    let exporter = kiln.base.path_join(source, typed_exporter(recorder))
     let main = if recorder != "" { path_read(exporter)? }
         else { "${entry}\npub fn main() -> u8 { provide { std.sys.Host, Session } { validate() } }\n" }
     try {
         std.sys.Fs.make_dir_all(out)?
         if recorder == "" { std.sys.write_text(exporter, main)? }
-        std.sys.write_text(path_join(source, TYPED_MANIFEST), typed_manifest(name, false, beside))?
-    } catch { std.sys.IoError { kind, path } => fail path_failure(kind, "write", path) }
+        std.sys.write_text(kiln.base.path_join(source, TYPED_MANIFEST), typed_manifest(name, false, beside))?
+    } catch { std.sys.IoError { kind, path } => fail kiln.base.path_failure(kind, "write", path) }
     // The compiler supplies the exact layout with a library. Keep the short-lived
     // checker cheap, and optimize the session that will also play recordings.
-    let library = path_join(out, "libworld.a")
+    let library = kiln.base.path_join(out, "libworld.a")
     let build: Vec<str> = ["worker_entry.check_profile"]
     for flag in session_flags(recorder != "") { build.push(flag.clone()) }
     for flag in ["--emit-header", header.clone(), "-o", library] { build.push(flag.clone()) }
@@ -110,23 +110,23 @@ priv fn typed_check(project: std.json.Value, compiler: str, source: str, out: st
     // Publish the exact layout next to its executable, including for older revisions.
     if recorder != "" {
         let beside = std.path.parent(recorder) ?? out.clone()
-        build_write(path_join(beside, "game.h"), text)?
-        let facts = field(field(field(project, "messages"), "server"), "facts")
+        build_write(kiln.base.path_join(beside, "game.h"), text)?
+        let facts = kiln.base.field(kiln.base.field(kiln.base.field(project, "messages"), "server"), "facts")
         if facts.len() > 0 {
             let known = std.json.object()
             known.push("facts", facts)
-            build_write(path_join(beside, "world.json"), "${known.finish().encode()}\n")?
+            build_write(kiln.base.path_join(beside, "world.json"), "${known.finish().encode()}\n")?
         }
     }
     let (types, size) = typed_shape(project, text)?
     let world = "${name}_World"
-    if recorder == "" && size / 4 > room { fail Invalid { message: "$home: World needs ${size / 4} words, but this worker has room for $room" } }
+    if recorder == "" && size / 4 > room { fail kiln.base.Invalid { message: "$home: World needs ${size / 4} words, but this worker has room for $room" } }
 
     try {
         std.sys.write_text(exporter, typed_program(main))?
-        std.sys.write_text(path_join(source, TYPED_MANIFEST), typed_manifest(name, true, beside))?
+        std.sys.write_text(kiln.base.path_join(source, TYPED_MANIFEST), typed_manifest(name, true, beside))?
     }
-    catch { std.sys.IoError { kind, path } => fail path_failure(kind, "write", path) }
+    catch { std.sys.IoError { kind, path } => fail kiln.base.path_failure(kind, "write", path) }
     let args: Vec<str> = ["worker_entry.main"]
     if recorder == "" { args.push("--dev") }
     else { for flag in recorder_flags() { args.push(flag.clone()) } }
@@ -136,46 +136,46 @@ priv fn typed_check(project: std.json.Value, compiler: str, source: str, out: st
     let bytes: Vec<u8> = []
     for _ in 0..size { bytes.push(1) }
     typed_dirty(types, world, 0, mut bytes)
-    try { std.sys.Fs.write(dirt, bytes)? } catch { std.sys.IoError { kind, path } => fail path_failure(kind, "write", path) }
+    try { std.sys.Fs.write(dirt, bytes)? } catch { std.sys.IoError { kind, path } => fail kiln.base.path_failure(kind, "write", path) }
     let played = typed_run(program, [dirt], source)?
     if played.status == .Code(0) && played.stdout == "sound\n" { return }
     if played.status == .Code(3) {
-        fail Invalid { message: "$home: ${typed_problem(project, types, played.stdout)}" }
+        fail kiln.base.Invalid { message: "$home: ${typed_problem(project, types, played.stdout)}" }
     }
-    fail Invalid { message: "$home: World could not be checked. ${played.stderr.trim()}" }
+    fail kiln.base.Invalid { message: "$home: World could not be checked. ${played.stderr.trim()}" }
 }
 
 /// Reads the layout of a world. Refuses one with bytes that belong to no field, one that is no whole number of words
 /// and one that waits for a server that the settings do not name.
-priv fn typed_shape(project: std.json.Value, header: str) -> (Map<str, TypedLayout>, u64) fails { Invalid } {
-    let home = explain_text(project, "home")
-    let world = "${explain_text(project, "name")}_World"
+priv fn typed_shape(project: std.json.Value, header: str) -> (Map<str, TypedLayout>, u64) fails { kiln.base.Invalid } {
+    let home = kiln.base.text(project, "home")
+    let world = "${kiln.base.text(project, "name")}_World"
     let types = typed_layouts(header)
     let size = typed_number(header, "sizeof", world) ?? 0
-    if typed_padding(types, world, size) is .Some(message) { fail Invalid { message: "$home: $message" } }
-    if types.contains("rend_Server") && !has(field(project, "messages"), "server") {
-        fail Invalid { message: "$home: World keeps a rend.Server, which nobody listens to. Say in export.json what it needs: messages.requests, messages.facts or both." }
+    if typed_padding(types, world, size) is .Some(message) { fail kiln.base.Invalid { message: "$home: $message" } }
+    if types.contains("rend_Server") && !kiln.base.has(kiln.base.field(project, "messages"), "server") {
+        fail kiln.base.Invalid { message: "$home: World keeps a rend.Server, which nobody listens to. Say in export.json what it needs: messages.requests, messages.facts or both." }
     }
     (types, size)
 }
 
-priv fn typed_build(compiler: str, args: [str], source: str) needs { std.sys.Process } fails { Invalid } {
+priv fn typed_build(compiler: str, args: [str], source: str) needs { std.sys.Process } fails { kiln.base.Invalid } {
     let all: Vec<str> = ["build"]
     for arg in args { all.push(arg.clone()) }
     let built = typed_run(compiler, build_cached(all), source)?
     if built.status != .Code(0) {
-        fail Invalid { message: "Blood build failed\n${built.stdout}${built.stderr}".trim().clone() }
+        fail kiln.base.Invalid { message: "Blood build failed\n${built.stdout}${built.stderr}".trim().clone() }
     }
 }
 
 priv fn typed_run(program: str, args: [str], cwd: str) -> std.sys.Output
-    needs { std.sys.Process } fails { Invalid } {
+    needs { std.sys.Process } fails { kiln.base.Invalid } {
     let command = std.sys.command(program)
     for arg in args { std.sys.arg(mut command, arg) }
     std.sys.in_dir(mut command, cwd)
     std.sys.timeout(mut command, TYPED_LIMIT)
     try { std.sys.Process.run_status(command)? } catch {
-        std.sys.IoError { kind, path } => fail Invalid { message: if kind == .TimedOut {
+        std.sys.IoError { kind, path } => fail kiln.base.Invalid { message: if kind == .TimedOut {
             "Checking the world took longer than five minutes. Look for a loop in World that never ends"
         } else { "Could not run $path: ${kind.message()}" } },
     }
@@ -185,30 +185,30 @@ priv fn typed_run(program: str, args: [str], cwd: str) -> std.sys.Output
 
 /// The settings of a session, as rend.play.Rules.
 priv fn typed_rules(project: std.json.Value) -> str {
-    let controls = field(project, "controls")
+    let controls = kiln.base.field(project, "controls")
     let masks: Vec<str> = []
-    for key in ["primary", "secondary", "confirm", "left", "right", "up", "down"] { masks.push("$key: ${typed_whole(controls, key)}") }
-    let blur = typed_whole(controls, "blur")
-    let quiet = typed_whole(controls, "point") | blur
+    for key in ["primary", "secondary", "confirm", "left", "right", "up", "down"] { masks.push("$key: ${kiln.base.whole(controls, key)}") }
+    let blur = kiln.base.whole(controls, "blur")
+    let quiet = kiln.base.whole(controls, "point") | blur
     std.text.join([
-        "width: ${typed_whole(project, "width")}, height: ${typed_whole(project, "height")}",
-        "keys: ${typed_whole(project, "keys")}, policies: ${field(project, "policies").len()}",
-        "blurs: ${blur != 0}, quiet: $quiet, packets: ${has(project, "presentation")}, art: ${typed_flag(project, "art")}",
-        "demos: ${typed_flag(project, "demo")}, saves: ${has(project, "save")}",
+        "width: ${kiln.base.whole(project, "width")}, height: ${kiln.base.whole(project, "height")}",
+        "keys: ${kiln.base.whole(project, "keys")}, policies: ${kiln.base.field(project, "policies").len()}",
+        "blurs: ${blur != 0}, quiet: $quiet, packets: ${kiln.base.has(project, "presentation")}, art: ${kiln.base.flag(project, "art")}",
+        "demos: ${kiln.base.flag(project, "demo")}, saves: ${kiln.base.has(project, "save")}",
         "controls: rend.pixels.Controls { ${std.text.join(masks, ", ")} }",
     ], ", ")
 }
 
 /// What may arrive from outside, as rend.play.Inbox. It is empty for a game without messages.
 priv fn typed_inbox(project: std.json.Value) -> str {
-    if !has(project, "messages") { return "" }
-    let messages = field(project, "messages")
+    if !kiln.base.has(project, "messages") { return "" }
+    let messages = kiln.base.field(project, "messages")
     let inbox: Vec<str> = []
-    for key in ["words", "queue"] { inbox.push("$key: ${typed_whole(messages, key)}") }
-    inbox.push("continuous: ${typed_flag(messages, "continuous")}")
-    inbox.push("engine: ${typed_whole(messages, "engineWords")}")
-    let small = field(field(project, "screen"), "min")
-    let large = field(field(project, "screen"), "max")
+    for key in ["words", "queue"] { inbox.push("$key: ${kiln.base.whole(messages, key)}") }
+    inbox.push("continuous: ${kiln.base.flag(messages, "continuous")}")
+    inbox.push("engine: ${kiln.base.whole(messages, "engineWords")}")
+    let small = kiln.base.field(kiln.base.field(project, "screen"), "min")
+    let large = kiln.base.field(kiln.base.field(project, "screen"), "max")
     if small.is_array() {
         inbox.push("min_w: ${typed_at(small, 0)}, min_h: ${typed_at(small, 1)}, max_w: ${typed_at(large, 0)}, max_h: ${typed_at(large, 1)}")
     }
@@ -216,28 +216,28 @@ priv fn typed_inbox(project: std.json.Value) -> str {
 }
 
 priv fn typed_entry(template: str, project: std.json.Value) -> str {
-    let name = field(project, "name").as_str() ?? ""
-    let shown = field(project, "presentation")
-    let packets = has(project, "presentation")
-    let list = has(shown, "quads")
-    let messages = field(project, "messages")
-    let policies = field(project, "policies").len()
+    let name = kiln.base.field(project, "name").as_str() ?? ""
+    let shown = kiln.base.field(project, "presentation")
+    let packets = kiln.base.has(project, "presentation")
+    let list = kiln.base.has(shown, "quads")
+    let messages = kiln.base.field(project, "messages")
+    let policies = kiln.base.field(project, "policies").len()
     let world = "$name.World"
     let draw = if list { "rend.play.list<$world>(RULES, r, none, 256, mut frame, mut o, h)" }
         else { "let wall: [u32; 0] = []\n    rend.play.draw<$world>(RULES, r, h, none, [], mut wall, 256, mut frame, mut o)" }
-    let frame = if list { "std.mem.size_of<rend.Canvas>() / 4" } else if packets { "rend.play.FRAME" } else { "${typed_whole(project, "width") * typed_whole(project, "height")}" }
+    let frame = if list { "std.mem.size_of<rend.Canvas>() / 4" } else if packets { "rend.play.FRAME" } else { "${kiln.base.whole(project, "width") * kiln.base.whole(project, "height")}" }
     // Where a refused tick says why. Without a server nothing is there.
-    let part = typed_whole(field(messages, "server"), "part")
-    let ended = typed_whole(project, "history") - typed_whole(field(project, "pictures"), "places")
+    let part = kiln.base.whole(kiln.base.field(messages, "server"), "part")
+    let ended = kiln.base.whole(project, "history") - kiln.base.whole(kiln.base.field(project, "pictures"), "places")
     let out = template.clone()
     for (key, value) in [
         ("REASON", if part == 0 { "0u32" } else { "side.notes[${ended - part + 1}]" }),
         ("GAME", name.clone()), ("RULES", typed_rules(project)), ("INBOX", typed_inbox(project)),
-        ("KEYS", "${typed_whole(project, "keys")}"), ("POLICIES", "$policies"),
-        ("HISTORY", "${typed_whole(project, "history")}"), ("PROFILE", "${typed_whole(field(project, "tape"), "profile")}"),
+        ("KEYS", "${kiln.base.whole(project, "keys")}"), ("POLICIES", "$policies"),
+        ("HISTORY", "${kiln.base.whole(project, "history")}"), ("PROFILE", "${kiln.base.whole(kiln.base.field(project, "tape"), "profile")}"),
         ("PICTURE", if list { "rend.Canvas" } else { "u32" }), ("DRAW", draw), ("FRAME", frame),
         // Its own art is not made yet.
-        ("DRAWS", "${!typed_flag(project, "art")}"), ("PACKETS", "$packets"), ("LIST", "$list"),
+        ("DRAWS", "${!kiln.base.flag(project, "art")}"), ("PACKETS", "$packets"), ("LIST", "$list"),
     ] { out = out.replace("@$key@", value) }
     out
 }
@@ -391,7 +391,7 @@ priv fn typed_dirty(types: Map<str, TypedLayout>, kind: str, at: u64, mut bytes:
 
 // The sentences
 
-priv fn typed_policy(project: std.json.Value, i: u64) -> str { (field(project, "policies").at(i) ?? .Null).as_str() ?? "$i" }
+priv fn typed_policy(project: std.json.Value, i: u64) -> str { (kiln.base.field(project, "policies").at(i) ?? .Null).as_str() ?? "$i" }
 
 priv fn typed_word(words: [str], i: u64) -> u64 { if i < words.len() { std.num.parse_u64(words[i]) ?? 0 } else { 0 } }
 
@@ -409,7 +409,7 @@ priv fn typed_problem(project: std.json.Value, types: Map<str, TypedLayout>, lin
         return "tick $first refused $who ${typed_word(words, 4)}"
     }
     if what == "reset" || what == "step" {
-        let place = match typed_locate(types, "${field(project, "name").as_str() ?? ""}_World", first) {
+        let place = match typed_locate(types, "${kiln.base.field(project, "name").as_str() ?? ""}_World", first) {
             .Some(found) => "World.${found.0}",
             .None => "byte $first of World",
         }
@@ -425,8 +425,8 @@ priv fn typed_problem(project: std.json.Value, types: Map<str, TypedLayout>, lin
     }
     if what == "paint" { return "World.paint must fill the picture for the pixels renderer." }
     if first >= 3 && first <= TYPED_DRAW.len() { return TYPED_DRAW[first - 1].clone() }
-    let renderer = field(project, "renderer").as_str() ?? ""
-    let most = field(field(project, "presentation"), "quads").as_u64() ?? 1024
+    let renderer = kiln.base.field(project, "renderer").as_str() ?? ""
+    let most = kiln.base.field(kiln.base.field(project, "presentation"), "quads").as_u64() ?? 1024
     "World.draw drew nothing. The $renderer renderer needs 1 to ${typed_commas(most)} ${if renderer == "quads" { "quads" } else { "packets" }} in every picture."
 }
 

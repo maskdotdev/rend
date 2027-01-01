@@ -8,7 +8,7 @@ pub struct Print {
     priv units: f64, pub middle: f64
 }
 
-pub fn print_face(path: str) -> Print needs { std.sys.Fs } fails { projects.Invalid } {
+pub fn print_face(path: str) -> Print needs { std.sys.Fs } fails { kiln.base.Invalid } {
     let face = read_face(path)?
     let batch = std.bytes.Bytes.new()
     batch.push_u32_le(0)

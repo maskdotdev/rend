@@ -14,8 +14,8 @@ priv const PAINTING_PASSES: [[u64; 4]; 7] = [
 
 /// Keep straight colors until the shared filter applies the format's alpha rounding.
 /// `name` starts the message of a refusal. Color profiles are ignored, as in the players.
-priv fn painting_open(bytes: [u8], name: str) -> (Texture, bool) fails { Invalid } {
-    if bytes.len() >= 4 && packet_has(bytes, 0, "RIFF") { return (recipe_webp(name, bytes)?, true) }
+priv fn painting_open(bytes: [u8], name: str) -> (Texture, bool) fails { kiln.base.Invalid } {
+    if bytes.len() >= 4 && kiln.base.has_text(bytes, 0, "RIFF") { return (recipe_webp(name, bytes)?, true) }
     if bytes.len() >= 2 && bytes[0] == 0xff && bytes[1] == 0xd8 {
         fail texture_invalid(name, "is a JPEG. Save the painting as a PNG or WebP")
     }
@@ -26,7 +26,7 @@ priv fn painting_open(bytes: [u8], name: str) -> (Texture, bool) fails { Invalid
 }
 
 /// Decodes every kind of PNG into straight RGBA. Of 16 bits it keeps the upper 8, like a browser.
-priv fn painting_png(bytes: [u8], name: str) -> Texture fails { Invalid } {
+priv fn painting_png(bytes: [u8], name: str) -> Texture fails { kiln.base.Invalid } {
     let parts = texture_parts(bytes, name)?
     let header = bytes[parts.head.0..parts.head.1]
     let width = std.bytes.load_u32_be(header, 0).to_u64()
@@ -107,7 +107,7 @@ priv fn painting_sample(row: [u8], index: u64, depth: u64) -> u64 {
 }
 
 /// Draws an opened painting at the size of a plate and returns its unpacked words.
-pub fn painting_words(painting: (Texture, bool), w: u64, h: u64, quality: f64) -> Vec<u8> fails { Invalid } {
+pub fn painting_words(painting: (Texture, bool), w: u64, h: u64, quality: f64) -> Vec<u8> fails { kiln.base.Invalid } {
     let (image, webp) = painting
     let xs = [filter_tap(0, image.width, w, image.width, x) for x in 0..w]
     let src = std.bytes.Bytes.with_capacity(40 + 4 * w * h)
@@ -133,6 +133,6 @@ pub fn painting_words(painting: (Texture, bool), w: u64, h: u64, quality: f64) -
     mural_encode(src.view_of())?
 }
 
-priv fn export_colors(page: [u8]) -> Texture fails { Invalid } {
+priv fn export_colors(page: [u8]) -> Texture fails { kiln.base.Invalid } {
     if page.len() > 0 && page[0] == 82 { recipe_webp("An atlas page", page)? } else { texture_png(page, "An atlas page")? }
 }

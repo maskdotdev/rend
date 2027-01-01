@@ -32,25 +32,25 @@ priv fn share_list(projects: [std.json.Value]) -> str {
 }
 
 priv fn share_link(project: std.json.Value) -> str {
-    let name = explain_text(project, "name")
-    "<a href=\"/$name/\"><b>${html_escape(explain_text(project, "display"))}</b><p>${html_escape(explain_text(project, "description"))}</p></a>"
+    let name = kiln.base.text(project, "name")
+    "<a href=\"/$name/\"><b>${html_escape(kiln.base.text(project, "display"))}</b><p>${html_escape(kiln.base.text(project, "description"))}</p></a>"
 }
 
 /// Builds the page of one game in a process of its own, so that no game can end the server. It prints the project, the
 /// name of its rules and where the page is.
 priv fn share_page(root: str, name: str, home: str) -> str
-    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { Invalid } {
+    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { kiln.base.Invalid } {
     let found = Found { name: name.clone(), home: home.clone() }
     let project = resolve_game(root, found, renderer_for(root, found), false, true)?.project.clone()
     let rules = runs_last(player_checked(root, project, "web", "press")?)
     let options = std.json.object()
     options.push("playtest", .Bool { value: true })
     let page = html_build(root, project, (move options).finish())?
-    if runs_last(player_checked(root, project, "web", "press")?) != rules { fail Invalid { message: "$name changed during the build. Open the page again" } }
+    if runs_last(player_checked(root, project, "web", "press")?) != rules { fail kiln.base.Invalid { message: "$name changed during the build. Open the page again" } }
     let out = std.json.object()
     out.push("project", project)
-    out.push("rules", string_value(rules))
-    out.push("page", string_value(page))
+    out.push("rules", kiln.base.string_value(rules))
+    out.push("page", kiln.base.string_value(page))
     (move out).finish().encode()
 }
 
@@ -60,10 +60,10 @@ priv fn share_make(exe: str, root: str, name: str, home: str) -> ShareBuilt need
         let done = build_run(exe, [root.clone(), root.clone(), "share-page", name.clone(), home.clone()], root)?
         if done.killed || done.status != 0 {
             let said = done.err.trim().clone()
-            fail Invalid { message: if said == "" { "The build ended without a word" } else { said } }
+            fail kiln.base.Invalid { message: if said == "" { "The build ended without a word" } else { said } }
         }
-        let raw = std.json.Value.parse(done.out) ?? fail Invalid { message: "The build gave no page" }
-        let html = player_bytes(explain_text(raw, "page"))?
-        ShareBuilt { page: .Some(SharePage { project: field(raw, "project").clone(), rules: explain_text(raw, "rules"), html }) }
-    } catch { Invalid { message } => ShareBuilt { wrong: message } }
+        let raw = std.json.Value.parse(done.out) ?? fail kiln.base.Invalid { message: "The build gave no page" }
+        let html = player_bytes(kiln.base.text(raw, "page"))?
+        ShareBuilt { page: .Some(SharePage { project: kiln.base.field(raw, "project").clone(), rules: kiln.base.text(raw, "rules"), html }) }
+    } catch { kiln.base.Invalid { message } => ShareBuilt { wrong: message } }
 }

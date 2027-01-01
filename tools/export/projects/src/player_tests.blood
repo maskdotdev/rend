@@ -18,13 +18,13 @@ test "Apple and Android builds specialize calls across game and engine packages"
     }
 }
 
-priv fn player_sample(root: str, name: str, target: str, developer: str) -> PlayerJob needs { std.sys.Fs } fails { Invalid } {
+priv fn player_sample(root: str, name: str, target: str, developer: str) -> PlayerJob needs { std.sys.Fs } fails { kiln.base.Invalid } {
     player_changed(root, name, target, developer, ("", .Null))?
 }
 
 /// The job of a game in this repository with one setting replaced.
 priv fn player_changed(root: str, name: str, target: str, developer: str, change: (str, std.json.Value)) -> PlayerJob
-    needs { std.sys.Fs } fails { Invalid } {
+    needs { std.sys.Fs } fails { kiln.base.Invalid } {
     let game = resolve_game(root, find_game(root, root, name)?, .None, false, true)?.project
     let settings = std.json.object()
     if game is .Object { keys, values } {
@@ -101,7 +101,7 @@ test "the iPhone and simulator libraries link with the native player" {
 }
 
 priv fn player_told(job: PlayerJob) -> str needs { std.sys.Fs } {
-    try { let _ = player_files(job)?; "staged" } catch { Invalid { message } => message }
+    try { let _ = player_files(job)?; "staged" } catch { kiln.base.Invalid { message } => message }
 }
 
 /// A header as the compiler writes it for a typed game.
@@ -121,25 +121,25 @@ test "a player's header has words in place of worlds and pictures" {
 test "a host learns the fields of a world and which layout they belong to" {
     let project = std.json.Value.parse(r#"{"name":"g","home":"games/g","typed":true,"messages":{"server":{"facts":[{"name":"bid","rows":4,"wide":2,"at":9}]}}}"#)?
     let told = std.json.Value.parse(player_describe(player_job("", project, "web", ""), player_sample_header()))?
-    assert typed_whole(told, "words") == 16
+    assert kiln.base.whole(told, "words") == 16
     // A list and a byte are no single number of a word, and a page cannot read a double as one.
-    assert field(told, "fields").encode() == r#"{"tick":[0,"uint32_t"]}"#
-    assert field(told, "facts").encode() == r#"[{"name":"bid","rows":4,"wide":2}]"#
-    let layout = explain_text(told, "layout")
+    assert kiln.base.field(told, "fields").encode() == r#"{"tick":[0,"uint32_t"]}"#
+    assert kiln.base.field(told, "facts").encode() == r#"[{"name":"bid","rows":4,"wide":2}]"#
+    let layout = kiln.base.text(told, "layout")
     assert layout.len() == 16
     let layout_of = std.json.Value.parse(r#"{"name":"g"}"#)?
     let moved = std.json.Value.parse(player_describe(player_job("", layout_of, "web", ""), player_sample_header().replace("uint32_t tick", "uint32_t tock")))?
-    assert explain_text(moved, "layout") != layout
+    assert kiln.base.text(moved, "layout") != layout
     // What a page needs beside the world does not count.
     let more = player_sample_header().replace("\nextern uint32_t rend_agent", "typedef struct rend_Line {\n    uint32_t id;\n} rend_Line;\n${typed_guard("rend_Line", 4, 4)}\nextern uint32_t rend_agent")
-    assert more.contains("rend_Line") && explain_text(std.json.Value.parse(player_describe(player_job("", layout_of, "web", ""), more))?, "layout") == layout
+    assert more.contains("rend_Line") && kiln.base.text(std.json.Value.parse(player_describe(player_job("", layout_of, "web", ""), more))?, "layout") == layout
     // A field inside a struct does.
     let inner = player_sample_header().replace("int32_t x;", "int32_t z;")
-    assert explain_text(std.json.Value.parse(player_describe(player_job("", layout_of, "web", ""), inner))?, "layout") != layout
+    assert kiln.base.text(std.json.Value.parse(player_describe(player_job("", layout_of, "web", ""), inner))?, "layout") != layout
     // The functions do not count, and neither does the name of the game.
     let same = player_sample_header().replace("rend_list", "rend_lists").replace("g_", "game_")
     let renamed = std.json.Value.parse(r#"{"name":"game"}"#)?
-    assert explain_text(std.json.Value.parse(player_describe(player_job("", renamed, "web", ""), same))?, "layout") == layout
+    assert kiln.base.text(std.json.Value.parse(player_describe(player_job("", renamed, "web", ""), same))?, "layout") == layout
 }
 
 test "a game below a folder called tests is built under another name" {
@@ -227,7 +227,7 @@ test "only the Mac app of a game in a room gets a line to it" {
         let members = app.files.lookup("workspace.blood") ?? ""
         for home in ROOM_MAC { assert app.files.contains("$home/package.blood") && members.contains("\"$home\"") }
         // Nothing of ngtcp2, of Blood's own sockets or of the page comes along, and no test.
-        for home in ROOM_PAGE { if !core_among(core_strings(ROOM_MAC), home) { assert !app.files.contains("$home/package.blood") } }
+        for home in ROOM_PAGE { if !kiln.base.among(core_strings(ROOM_MAC), home) { assert !app.files.contains("$home/package.blood") } }
         for name in build_names(app.files) { assert !name.contains("_tests") && !name.contains("late.") && !name.contains("platform/net/src/wire") }
         let calls = ["rend_room_open", "rend_room_step", "rend_room_said", "rend_room_rest", "rend_room_door", "rend_room_asks"]
         let text = player_text(job, [])?
@@ -301,8 +301,8 @@ test "a game of words names each function that it has no use for by leaving it o
         let job = player_sample(root, "fractara", "web", "")?
         assert !job.typed
         let all = player_required(job)
-        for name in ["reset", "tick"] { assert core_among(all, name) }
-        assert !core_among(all, "start_profile")
+        for name in ["reset", "tick"] { assert kiln.base.among(all, name) }
+        assert !kiln.base.among(all, "start_profile")
         let quiet = player_text(job, all)?
         assert quiet.starts_with("namespace fractara\n") && !quiet.contains("rend_press") && !quiet.contains("rend_outcome") && !quiet.contains("rend_window_draw")
         assert !single_left(quiet)
@@ -310,9 +310,9 @@ test "a game of words names each function that it has no use for by leaving it o
         assert press.contains("@export(\"rend_press\")") && press.contains("@export(\"rend_outcome\")")
         let mac = player_text(player_sample(root, "fractara", "native", "")?, all)?
         assert mac.contains("@export(\"rend_window_draw\")") && !mac.contains("rend_press")
-        let told = try { player_text(player_changed(root, "fractara", "web", "", ("words", .Null))?, all)? } catch { Invalid { message } => message }
+        let told = try { player_text(player_changed(root, "fractara", "web", "", ("words", .Null))?, all)? } catch { kiln.base.Invalid { message } => message }
         assert told == "fractara needs words from 0 to 67108864, got nothing"
-        let none = try { player_text(player_changed(root, "fractara", "web", "", ("words", std.json.Value.from_u64(0)))?, all)? } catch { Invalid { message } => message }
+        let none = try { player_text(player_changed(root, "fractara", "web", "", ("words", std.json.Value.from_u64(0)))?, all)? } catch { kiln.base.Invalid { message } => message }
         assert none == "fractara needs words, width and height above 0"
     }
 }

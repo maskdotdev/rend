@@ -2,6 +2,7 @@ Package {
     name: "riftfall_recipe", entry: "riftfall_recipe.main",
     caps: [.Fs, .Stdio, .Env, .Clock, .Process, .Scheduler, .Net, .Random],
     deps: [
+        Dep { name: "kiln.base" }
         Dep { name: "projects", caps: [.Fs, .Stdio, .Env, .Clock, .Process, .Scheduler, .Net, .Random] },
         Dep { name: "riftfall_painter" },
     ]

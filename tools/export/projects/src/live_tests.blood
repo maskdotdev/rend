@@ -28,7 +28,7 @@ test "live: two open pages are refused until one has gone" {
     assert live_command(mut l, LIVE_ONE, 0) == "" && live_command(mut l, LIVE_TWO, 1) == ""
     live_ask(mut l, "a", "do")
     assert live_command(mut l, LIVE_ONE, 2) == ""
-    assert explain_text(l.reply, "error") == "Several previews are open. Keep one tab, then wait three seconds."
+    assert kiln.base.text(l.reply, "error") == "Several previews are open. Keep one tab, then wait three seconds."
     live_ask(mut l, "b", "do")
     assert live_command(mut l, LIVE_ONE, 2 + LIVE_TAB) == "do" && l.tabs.len() == 1
     // Many pages cannot fill the memory.
@@ -49,7 +49,7 @@ test "live: an answer that is no receipt says so" {
 }
 
 priv fn live_stepped(ask: str) -> str {
-    try { live_step(runs_moth(), std.json.Value.parse(ask) ?? .Null)?.encode() } catch { Invalid { message } => message }
+    try { live_step(runs_moth(), std.json.Value.parse(ask) ?? .Null)?.encode() } catch { kiln.base.Invalid { message } => message }
 }
 
 test "live: a step holds one input" {
@@ -60,14 +60,14 @@ test "live: a step holds one input" {
 }
 
 test "live: a picture has red first, whoever took it" {
-    let client = std.json.Value.parse("{\"width\":2,\"height\":1,\"image\":\"${html_base64([1, 2, 3, 4, 5, 6, 7, 8])}\"}")?
+    let client = std.json.Value.parse("{\"width\":2,\"height\":1,\"image\":\"${kiln.base.base64([1, 2, 3, 4, 5, 6, 7, 8])}\"}")?
     let web = live_picture("web", client)?
     let mac = live_picture("macos", client)?
     assert web != mac && web[..8].to_vec() == [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]
-    let turned = std.json.Value.parse("{\"width\":2,\"height\":1,\"image\":\"${html_base64([3, 2, 1, 4, 7, 6, 5, 8])}\"}")?
+    let turned = std.json.Value.parse("{\"width\":2,\"height\":1,\"image\":\"${kiln.base.base64([3, 2, 1, 4, 7, 6, 5, 8])}\"}")?
     assert live_picture("macos", turned)? == web
     for wrong in [r#"{"width":2,"height":2,"image":"AAAA"}"#, "{}", r#"{"width":1,"height":1,"image":"?"}"#] {
-        assert (try { live_picture("web", std.json.Value.parse(wrong) ?? .Null)?; "" } catch { Invalid { message } => message }) == "Missing or incomplete picture"
+        assert (try { live_picture("web", std.json.Value.parse(wrong) ?? .Null)?; "" } catch { kiln.base.Invalid { message } => message }) == "Missing or incomplete picture"
     }
 }
 
@@ -75,20 +75,20 @@ test "live: what a client says hides its recording unless somebody saves it" {
     let reply = std.json.Value.parse(r#"{"id":"a","seed":7,"tape":"QQ==","image":"AAAA"}"#)?
     let slot = LiveSlot { player: "web", checkpoint: std.json.Value.parse(r#"{"inputs":3,"hash":4,"revision":"r","tape":"QQ=="}"#)? }
     assert live_client(slot, reply, "status", false).encode() == r#"{"seed":7,"branch":false,"checkpoint":{"inputs":3,"hash":4,"revision":"r"}}"#
-    assert has(live_client(slot, reply, "record", true), "tape") && !has(live_client(slot, reply, "record", true), "image")
-    assert has(live_client(slot, reply, "verify", true), "image") && typed_flag(live_client(slot, reply, "verify", true), "verified")
+    assert kiln.base.has(live_client(slot, reply, "record", true), "tape") && !kiln.base.has(live_client(slot, reply, "record", true), "image")
+    assert kiln.base.has(live_client(slot, reply, "verify", true), "image") && kiln.base.flag(live_client(slot, reply, "verify", true), "verified")
 }
 
 test "live: a recording never replaces a file" {
     provide { std.sys.MemFs } { provide { std.sys.Random.Fixed } {
         std.sys.write_text("/old", "mine")?
         let reply = std.json.Value.parse(r#"{"clients":{"macos":{"tape":"QQ=="},"web":{"tape":"QQ=="}}}"#)?
-        assert (try { let _ = live_save("moth", reply, "/old", "/out")?; "" } catch { Invalid { message } => message }) != ""
+        assert (try { let _ = live_save("moth", reply, "/old", "/out")?; "" } catch { kiln.base.Invalid { message } => message }) != ""
         assert path_read("/old")? == "mine"
         assert live_save("moth", reply, "/new", "/out")?.encode() == r#"{"clients":{"macos":{},"web":{}},"saved":"/new"}"#
         assert path_read("/new")? == "A"
         let apart = std.json.Value.parse(r#"{"clients":{"macos":{"tape":"QQ=="},"web":{"tape":"Qg=="}}}"#)?
-        assert (try { let _ = live_save("moth", apart, "/other", "/out")?; "" } catch { Invalid { message } => message }) == "The recordings differ. Choose one --target."
+        assert (try { let _ = live_save("moth", apart, "/other", "/out")?; "" } catch { kiln.base.Invalid { message } => message }) == "The recordings differ. Choose one --target."
         assert !path_exists("/other")
     } }
 }

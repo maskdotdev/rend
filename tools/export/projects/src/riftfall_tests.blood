@@ -5,7 +5,7 @@ namespace projects
 
 /// The words and options of a command line, or why it was refused.
 priv fn rift_said(args: [str]) -> str {
-    let ask = try { rift_asked(args)? } catch { Invalid { message } => { return message } }
+    let ask = try { rift_asked(args)? } catch { kiln.base.Invalid { message } => { return message } }
     let out: Vec<str> = [word.clone() for word in ask.words]
     for name in ask.given { out.push("$name=${ask.text(name)}") }
     if ask.help { out.push("help") }
@@ -33,9 +33,9 @@ test "riftfall: an option that it does not know or cannot read is refused" {
 
 test "riftfall: numbers name their range" {
     let ask = rift_asked(["fork", "a.rfr", "--draft", "8", "--card", "x"])?
-    let draft = try { "${ask.number("draft", "1", 1, 7)?}" } catch { Invalid { message } => message }
-    let card = try { "${ask.number("card", "", 1, 3)?}" } catch { Invalid { message } => message }
-    let ticks = try { "${ask.number("ticks", "300", 8, 3600)?}" } catch { Invalid { message } => message }
+    let draft = try { "${ask.number("draft", "1", 1, 7)?}" } catch { kiln.base.Invalid { message } => message }
+    let card = try { "${ask.number("card", "", 1, 3)?}" } catch { kiln.base.Invalid { message } => message }
+    let ticks = try { "${ask.number("ticks", "300", 8, 3600)?}" } catch { kiln.base.Invalid { message } => message }
     assert draft == "--draft must be a whole number from 1 to 7"
     assert card == "--card must be a whole number from 1 to 3"
     assert ticks == "300"
@@ -43,19 +43,19 @@ test "riftfall: numbers name their range" {
 
 /// The path without the folder of the test, or why it is no place for a new file.
 priv fn rift_place(home: str, name: str) -> str needs { std.sys.Fs } {
-    (try { rift_free(home, name)? } catch { Invalid { message } => message }).replace(home, "HOME")
+    (try { rift_free(home, name)? } catch { kiln.base.Invalid { message } => message }).replace(home, "HOME")
 }
 
 /// What happens to names that are free, taken, in a missing folder or taken while a run is written.
 priv fn rift_places(home: str)
     -> Vec<str> needs { std.sys.Fs, std.sys.Clock, std.sys.Process }
-    fails { Invalid, std.sys.IoError, std.Malformed } {
+    fails { kiln.base.Invalid, std.sys.IoError, std.Malformed } {
     build_write("$home/taken", "old")?
     let out: Vec<str> = [rift_place(home, name) for name in ["", "new.rfr", "taken", "no/new.rfr"]]
     let dir = rift_draft("$home/late")?
     build_write("$dir/new", "mine")?
     build_write("$home/late", "theirs")?
-    let why = try { rift_publish(dir, "$home/late")?; "" } catch { Invalid { message } => message }
+    let why = try { rift_publish(dir, "$home/late")?; "" } catch { kiln.base.Invalid { message } => message }
     out.push(if why.contains("EEXIST") { "refused" } else { "replaced" })
     out.push(std.sys.Fs.read_text("$home/late")?)
     rift_publish(dir, "$home/mine")?

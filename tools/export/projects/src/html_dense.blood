@@ -43,14 +43,14 @@ priv struct DenseBlock { from: u64, to: u64, steps: Vec<u32> }
 priv struct DenseBits { out: Vec<u8>, word: u64, held: u32 }
 
 /// A zlib stream of these bytes, never longer than `html_deflate` makes it.
-priv fn html_dense(raw: [u8]) -> Vec<u8> fails { Invalid } {
-    let plain = html_deflate(raw)
+priv fn html_dense(raw: [u8]) -> Vec<u8> fails { kiln.base.Invalid } {
+    let plain = kiln.base.deflated(raw)
     if raw.len() < 4 { return plain }
     let made = dense_stream(raw)
     if made.len() >= plain.len() { return plain }
     let options = std.compress.deflate.Options { max_out: raw.len(), max_blocks: raw.len() + 1, size_hint: raw.len() }
     let back = std.compress.deflate.inflate_zlib(made, options) ?? []
-    if back.view_of() != raw { fail Invalid { message: "The compressor for downloads changed ${raw.len()} bytes" } }
+    if back.view_of() != raw { fail kiln.base.Invalid { message: "The compressor for downloads changed ${raw.len()} bytes" } }
     made
 }
 

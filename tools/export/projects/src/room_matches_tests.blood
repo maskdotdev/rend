@@ -5,23 +5,23 @@ test "room matches: the seeds of ties and the ranks between neighbours" {
     let stats = room_distribution(mut values, 77, true)
     assert explain_count(stats, "mean") == 10 && explain_count(stats, "leastSeed") == 78 && explain_count(stats, "mostSeed") == 80
     assert explain_count(stats, "median") == 5 && explain_count(stats, "p10") == 0 && explain_count(stats, "p90") == 24
-    assert !has(stats, "percent")
+    assert !kiln.base.has(stats, "percent")
     let flags: Vec<f64> = [1.0, 0.0, 1.0, 1.0]
     assert explain_count(room_distribution(mut flags, 12, true), "percent") == 75
 }
 
 test "room matches: glances are optional and leave the default records alone" {
     let p = ROOM_EXAMPLE.replace("\"seats\": 4", "\"seats\": 4, \"glances\": 1, \"tells\": { \"tick\": \"tick\" }")
-    let before = room_settings(parse_settings(ROOM_EXAMPLE)?, "pond")?
-    assert room_settings(parse_settings(p)?, "pond")?.text == before.text
-    assert room_settings(parse_settings(p.replace("\"glances\": 1", "\"glances\": 5"))?, "pond")?.text.contains("glances: 5")
+    let before = room_settings(kiln.base.parse_settings(ROOM_EXAMPLE)?, "pond")?
+    assert room_settings(kiln.base.parse_settings(p)?, "pond")?.text == before.text
+    assert room_settings(kiln.base.parse_settings(p.replace("\"glances\": 1", "\"glances\": 5"))?, "pond")?.text.contains("glances: 5")
     assert room_of(p.replace("\"glances\": 1", "\"glances\": 0")) is .Err(_)
     assert room_of(p.replace("{ \"tick\": \"tick\" }", "[]")) is .Err(_)
 }
 
 test "room matches: skills are names of their own, and the default records do not know them" {
     let p = ROOM_EXAMPLE.replace("\"seats\": 4", "\"seats\": 4, \"skills\": [\"new\", \"good\"]")
-    let s = room_settings(parse_settings(p)?, "pond")?
-    assert s.skills == ["new", "good"] && s.text == room_settings(parse_settings(ROOM_EXAMPLE)?, "pond")?.text
+    let s = room_settings(kiln.base.parse_settings(p)?, "pond")?
+    assert s.skills == ["new", "good"] && s.text == room_settings(kiln.base.parse_settings(ROOM_EXAMPLE)?, "pond")?.text
     for bad in ["[]", "\"new\"", "[\"new\", \"new\"]", "[\"New\"]", "[\"a,b\"]", "[1]"] { assert room_of(p.replace("[\"new\", \"good\"]", bad)) is .Err(_) }
 }

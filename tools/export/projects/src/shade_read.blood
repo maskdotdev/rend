@@ -136,17 +136,17 @@ priv const SHADE_HOSTS: [ShadeHost; 13] = [
 ]
 
 /// Reads the fragment shader of a game with packets, which draws without a graphics card.
-priv fn shade_read(parts: [(str, str)]) -> ShadeReader fails { Invalid } {
+priv fn shade_read(parts: [(str, str)]) -> ShadeReader fails { kiln.base.Invalid } {
     let hosts: Vec<ShadeHost> = []
     for one in SHADE_HOSTS { hosts.push(ShadeHost { name: one.name.clone(), way: one.way.clone(), kind: one.kind.clone(), flat: one.flat }) }
     let r = shade_read_with(parts, ShadeGiven { hosts, ready: [("gl_FragCoord", shade_type(.Float, 4))] })?
-    if shade_find(r, "oColor") == SHADE_NONE { fail Invalid { message: "${r.files[0]}: there is no out vec4 oColor" } }
+    if shade_find(r, "oColor") == SHADE_NONE { fail kiln.base.Invalid { message: "${r.files[0]}: there is no out vec4 oColor" } }
     r
 }
 
 /// Reads a whole shader. Every name in the result is resolved and every expression has a type.
-priv fn shade_read_with(parts: [(str, str)], move given: ShadeGiven) -> ShadeReader fails { Invalid } {
-    if parts.len() == 0 { fail Invalid { message: "A shader needs at least one file" } }
+priv fn shade_read_with(parts: [(str, str)], move given: ShadeGiven) -> ShadeReader fails { kiln.base.Invalid } {
+    if parts.len() == 0 { fail kiln.base.Invalid { message: "A shader needs at least one file" } }
     let scan = shade_scan(parts)?
     let ShadeScan { files, tokens, .. } = move scan
     let r = ShadeReader { files, tokens, given: move given }
@@ -170,7 +170,7 @@ priv fn shade_read_with(parts: [(str, str)], move given: ShadeGiven) -> ShadeRea
 }
 
 /// Checks what the calls of a function lead to, and lets it inherit what they do.
-priv fn shade_settle(mut r: ShadeReader, own: u64, path: [u64]) fails { Invalid } {
+priv fn shade_settle(mut r: ShadeReader, own: u64, path: [u64]) fails { kiln.base.Invalid } {
     if r.functions[own].settled { return }
     let calls = r.functions[own].calls.clone()
     for call in calls {
@@ -194,8 +194,8 @@ priv fn shade_settle(mut r: ShadeReader, own: u64, path: [u64]) fails { Invalid 
 
 // ---- Tokens ----
 
-priv fn shade_wrong(r: ShadeReader, at: ShadeAt, message: str) -> Invalid {
-    Invalid { message: "${shade_place(r.files, at)}: $message" }
+priv fn shade_wrong(r: ShadeReader, at: ShadeAt, message: str) -> kiln.base.Invalid {
+    kiln.base.Invalid { message: "${shade_place(r.files, at)}: $message" }
 }
 
 priv fn shade_done(r: ShadeReader) -> bool { r.next >= r.tokens.len() }
@@ -220,7 +220,7 @@ priv fn shade_accept(mut r: ShadeReader, text: str) -> bool {
     if found { r.next = r.next + 1 }
     found
 }
-priv fn shade_expect(mut r: ShadeReader, text: str) fails { Invalid } {
+priv fn shade_expect(mut r: ShadeReader, text: str) fails { kiln.base.Invalid } {
     if !shade_accept(mut r, text) {
         fail shade_wrong(r, shade_peek_at(r, 0), "expected '$text' and found '${shade_peek_text(r, 0)}'")
     }
@@ -231,7 +231,7 @@ priv const SHADE_RESERVED: str = " active asm atomic_uint attribute cast class c
 priv fn shade_reserved(name: str) -> bool { SHADE_RESERVED.contains(" $name ") }
 
 /// Takes the next token if it is a name for something new.
-priv fn shade_take_name(mut r: ShadeReader) -> str fails { Invalid } {
+priv fn shade_take_name(mut r: ShadeReader) -> str fails { kiln.base.Invalid } {
     let text = shade_peek_text(r, 0)
     if shade_peek_mark(r, 0) != .Name { fail shade_wrong(r, shade_peek_at(r, 0), "expected a name and found '$text'") }
     if shade_reserved(text) { fail shade_wrong(r, shade_peek_at(r, 0), "GLSL keeps '$text' for itself. Choose another name") }
@@ -296,7 +296,7 @@ priv fn shade_new_var(mut r: ShadeReader, move v: ShadeVar) -> u64 {
     r.vars.len() - 1
 }
 
-priv fn shade_declare(mut r: ShadeReader, move v: ShadeVar, at: ShadeAt) -> u64 fails { Invalid } {
+priv fn shade_declare(mut r: ShadeReader, move v: ShadeVar, at: ShadeAt) -> u64 fails { kiln.base.Invalid } {
     let name = v.name.clone()
     let top = r.scopes.len() - 1
     if r.scopes[top].names.contains(name) { fail shade_wrong(r, at, "$name is declared twice") }
@@ -322,7 +322,7 @@ priv fn shade_open(mut r: ShadeReader) { r.scopes.push(ShadeScope { names: Map.n
 priv fn shade_close(mut r: ShadeReader) { r.scopes.truncate(r.scopes.len() - 1) }
 
 /// Reads a type without a length, or nothing if the next word is no type.
-priv fn shade_type_here(mut r: ShadeReader) -> Option<ShadeType> fails { Invalid } {
+priv fn shade_type_here(mut r: ShadeReader) -> Option<ShadeType> fails { kiln.base.Invalid } {
     while shade_is(r, "highp") || shade_is(r, "mediump") || shade_is(r, "lowp") { r.next = r.next + 1 }
     let text = shade_peek_text(r, 0)
     if shade_peek_mark(r, 0) != .Name { return .None }
@@ -336,13 +336,13 @@ priv fn shade_type_here(mut r: ShadeReader) -> Option<ShadeType> fails { Invalid
     if found is .Some(_) { r.next = r.next + 1 }
     found
 }
-priv fn shade_type_needed(mut r: ShadeReader) -> ShadeType fails { Invalid } {
+priv fn shade_type_needed(mut r: ShadeReader) -> ShadeType fails { kiln.base.Invalid } {
     let found = shade_type_here(mut r)?
     found ?? fail shade_wrong(r, shade_peek_at(r, 0), "expected a type and found '${shade_peek_text(r, 0)}'")
 }
 
 /// The length of an array in brackets, 0 without brackets and SHADE_NONE for empty ones.
-priv fn shade_length(mut r: ShadeReader) -> u64 fails { Invalid } {
+priv fn shade_length(mut r: ShadeReader) -> u64 fails { kiln.base.Invalid } {
     if !shade_accept(mut r, "[") { return 0 }
     if shade_accept(mut r, "]") { return SHADE_NONE }
     let at = shade_peek_at(r, 0)
@@ -393,12 +393,12 @@ priv fn shade_parts(r: ShadeReader, e: u64) -> Vec<u64> {
 
 /// An expression that ends here. A function that changes something may only be called as the whole of it, since both
 /// sides of a choice are worked out.
-priv fn shade_value(mut r: ShadeReader) -> u64 fails { Invalid } {
+priv fn shade_value(mut r: ShadeReader) -> u64 fails { kiln.base.Invalid } {
     let e = shade_expression(mut r)?
     shade_calm(r, e)?
     e
 }
-priv fn shade_calm(r: ShadeReader, e: u64) fails { Invalid } {
+priv fn shade_calm(r: ShadeReader, e: u64) fails { kiln.base.Invalid } {
     for part in shade_parts(r, e) {
         if r.exprs[part].k == .Call && r.functions[r.exprs[part].to].writes {
             fail shade_wrong(r, r.exprs[part].at, "${r.functions[r.exprs[part].to].name} changes something, so call it on a line of its own")
@@ -411,7 +411,7 @@ priv fn shade_assigns(text: str) -> bool {
     match text { "=" | "+=" | "-=" | "*=" | "/=" | "%=" | "&=" | "|=" | "^=" | "<<=" | ">>=" => true, _ => false }
 }
 
-priv fn shade_expression(mut r: ShadeReader) -> u64 fails { Invalid } {
+priv fn shade_expression(mut r: ShadeReader) -> u64 fails { kiln.base.Invalid } {
     let c = shade_binary(mut r, 0)?
     let sign = shade_peek_text(r, 0)
     if shade_peek_mark(r, 0) == .Sign && (shade_assigns(sign) || sign == "++" || sign == "--") {
@@ -450,7 +450,7 @@ priv fn shade_level(sign: str) -> u64 {
     }
 }
 
-priv fn shade_binary(mut r: ShadeReader, level: u64) -> u64 fails { Invalid } {
+priv fn shade_binary(mut r: ShadeReader, level: u64) -> u64 fails { kiln.base.Invalid } {
     if level == 11 { return shade_unary(mut r)? }
     let a = shade_binary(mut r, level + 1)?
     while shade_peek_mark(r, 0) == .Sign && shade_level(shade_peek_text(r, 0)) == level {
@@ -488,7 +488,7 @@ priv fn shade_two_type(op: str, x: ShadeType, y: ShadeType) -> Option<ShadeType>
     }
 }
 
-priv fn shade_two(mut r: ShadeReader, op: str, a: u64, b: u64, at: ShadeAt) -> u64 fails { Invalid } {
+priv fn shade_two(mut r: ShadeReader, op: str, a: u64, b: u64, at: ShadeAt) -> u64 fails { kiln.base.Invalid } {
     let x = r.exprs[a].of
     let y = r.exprs[b].of
     let of = shade_two_type(op, x, y) ?? {
@@ -498,7 +498,7 @@ priv fn shade_two(mut r: ShadeReader, op: str, a: u64, b: u64, at: ShadeAt) -> u
     shade_new(mut r, ShadeExpr { k: .Two, of, at, op: op.clone(), a, b })
 }
 
-priv fn shade_unary(mut r: ShadeReader) -> u64 fails { Invalid } {
+priv fn shade_unary(mut r: ShadeReader) -> u64 fails { kiln.base.Invalid } {
     let op = shade_peek_text(r, 0)
     let at = shade_peek_at(r, 0)
     let sign = shade_peek_mark(r, 0) == .Sign
@@ -531,7 +531,7 @@ priv fn shade_picks(letters: str, n: u64) -> Option<Vec<u64>> {
     .None
 }
 
-priv fn shade_postfix(mut r: ShadeReader) -> u64 fails { Invalid } {
+priv fn shade_postfix(mut r: ShadeReader) -> u64 fails { kiln.base.Invalid } {
     let e = shade_primary(mut r)?
     loop {
         let at = shade_peek_at(r, 0)
@@ -575,7 +575,7 @@ priv fn shade_postfix(mut r: ShadeReader) -> u64 fails { Invalid } {
 }
 
 /// The values up to a closing parenthesis.
-priv fn shade_list(mut r: ShadeReader) -> Vec<u64> fails { Invalid } {
+priv fn shade_list(mut r: ShadeReader) -> Vec<u64> fails { kiln.base.Invalid } {
     let found: Vec<u64> = []
     if shade_accept(mut r, ")") { return found }
     found.push(shade_expression(mut r)?)
@@ -584,7 +584,7 @@ priv fn shade_list(mut r: ShadeReader) -> Vec<u64> fails { Invalid } {
     found
 }
 
-priv fn shade_primary(mut r: ShadeReader) -> u64 fails { Invalid } {
+priv fn shade_primary(mut r: ShadeReader) -> u64 fails { kiln.base.Invalid } {
     let at = shade_peek_at(r, 0)
     let text = shade_peek_text(r, 0)
     if shade_peek_mark(r, 0) == .Number {
@@ -627,11 +627,11 @@ priv fn shade_primary(mut r: ShadeReader) -> u64 fails { Invalid } {
 }
 
 /// Only constants stand outside every function, and WebGL works them out once.
-priv fn shade_unfixed(r: ShadeReader, at: ShadeAt, name: str) -> Invalid {
+priv fn shade_unfixed(r: ShadeReader, at: ShadeAt, name: str) -> kiln.base.Invalid {
     shade_wrong(r, at, "$name is not constant, so nothing outside a function can depend on it")
 }
 
-priv fn shade_construct(mut r: ShadeReader, of: ShadeType, count: u64, args: [u64], at: ShadeAt) -> u64 fails { Invalid } {
+priv fn shade_construct(mut r: ShadeReader, of: ShadeType, count: u64, args: [u64], at: ShadeAt) -> u64 fails { kiln.base.Invalid } {
     let name = shade_type_name(of)
     if !shade_numbers(of) || args.len() == 0 { fail shade_wrong(r, at, "cannot make $name from nothing") }
     let list: Vec<u64> = [one for one in args]
@@ -730,7 +730,7 @@ priv fn shade_built_type(name: str, given: [ShadeType]) -> Option<ShadeType> {
     .None
 }
 
-priv fn shade_call(mut r: ShadeReader, name: str, args: [u64], at: ShadeAt) -> u64 fails { Invalid } {
+priv fn shade_call(mut r: ShadeReader, name: str, args: [u64], at: ShadeAt) -> u64 fails { kiln.base.Invalid } {
     let given: Vec<ShadeType> = [r.exprs[one].of for one in args]
     let names: Vec<str> = [shade_type_name(one) for one in given]
     let shown = std.text.join(names, ", ")
@@ -776,7 +776,7 @@ priv fn shade_takes(params: [ShadeParam], given: [ShadeType]) -> bool {
 
 /// Reads a picture. `a` of the result is the place, `b` the smaller copy that it asks for, if any, and `var` the picture.
 /// A stack of pictures has two numbers for its type. Only textureLod reads it, so no renderer has to find the copy.
-priv fn shade_sample(mut r: ShadeReader, name: str, args: [u64], at: ShadeAt) -> u64 fails { Invalid } {
+priv fn shade_sample(mut r: ShadeReader, name: str, args: [u64], at: ShadeAt) -> u64 fails { kiln.base.Invalid } {
     let takes = match name {
         "texture" => "vec2",
         "textureLod" => "vec2, float",
@@ -817,7 +817,7 @@ priv fn shade_sample(mut r: ShadeReader, name: str, args: [u64], at: ShadeAt) ->
 // ---- Statements ----
 
 /// Checks that something can be assigned to and marks its variable.
-priv fn shade_writable(mut r: ShadeReader, e: u64) fails { Invalid } {
+priv fn shade_writable(mut r: ShadeReader, e: u64) fails { kiln.base.Invalid } {
     let at = r.exprs[e].at
     let base = e
     while r.exprs[base].k == .Pick || r.exprs[base].k == .Item {
@@ -843,7 +843,7 @@ priv fn shade_step(mut r: ShadeReader, move s: ShadeStep) -> u64 {
 }
 
 /// Turns a++ and --a into an assignment.
-priv fn shade_count(mut r: ShadeReader, to: u64, sign: str, at: ShadeAt) -> u64 fails { Invalid } {
+priv fn shade_count(mut r: ShadeReader, to: u64, sign: str, at: ShadeAt) -> u64 fails { kiln.base.Invalid } {
     shade_writable(mut r, to)?
     let of = r.exprs[to].of
     if of.base != .Float && !shade_whole(of) || of.count > 0 { fail shade_wrong(r, at, "'$sign' does not take ${shade_type_name(of)}") }
@@ -854,7 +854,7 @@ priv fn shade_count(mut r: ShadeReader, to: u64, sign: str, at: ShadeAt) -> u64 
 }
 
 /// An assignment or a call, without what ends it.
-priv fn shade_simple(mut r: ShadeReader) -> u64 fails { Invalid } {
+priv fn shade_simple(mut r: ShadeReader) -> u64 fails { kiln.base.Invalid } {
     let at = shade_peek_at(r, 0)
     let text = shade_peek_text(r, 0)
     if shade_accept(mut r, "++") || shade_accept(mut r, "--") {
@@ -890,7 +890,7 @@ priv fn shade_simple(mut r: ShadeReader) -> u64 fails { Invalid } {
 }
 
 /// The variables of one declaration, after its type.
-priv fn shade_variables(mut r: ShadeReader, of: ShadeType, fixed: bool) -> Vec<u64> fails { Invalid } {
+priv fn shade_variables(mut r: ShadeReader, of: ShadeType, fixed: bool) -> Vec<u64> fails { kiln.base.Invalid } {
     let found: Vec<u64> = []
     if !shade_numbers(of) { fail shade_wrong(r, shade_peek_at(r, 0), "a variable cannot be ${shade_type_name(of)}") }
     let shared = shade_length(mut r)?
@@ -926,7 +926,7 @@ priv fn shade_variables(mut r: ShadeReader, of: ShadeType, fixed: bool) -> Vec<u
 }
 
 /// The variables that are declared here, or none if this is another statement.
-priv fn shade_declaration(mut r: ShadeReader) -> Vec<u64> fails { Invalid } {
+priv fn shade_declaration(mut r: ShadeReader) -> Vec<u64> fails { kiln.base.Invalid } {
     if shade_accept(mut r, "const") {
         let of = shade_type_needed(mut r)?
         return shade_variables(mut r, of, true)?
@@ -939,7 +939,7 @@ priv fn shade_declaration(mut r: ShadeReader) -> Vec<u64> fails { Invalid } {
     []
 }
 
-priv fn shade_condition(mut r: ShadeReader) -> u64 fails { Invalid } {
+priv fn shade_condition(mut r: ShadeReader) -> u64 fails { kiln.base.Invalid } {
     let e = shade_value(mut r)?
     if r.exprs[e].of != shade_type(.Bool, 1) {
         fail shade_wrong(r, r.exprs[e].at, "a condition must be a bool and this is ${shade_type_name(r.exprs[e].of)}")
@@ -955,7 +955,7 @@ priv fn shade_group(mut r: ShadeReader, move list: Vec<u64>, at: ShadeAt) -> u64
 }
 
 /// One statement in a scope of its own.
-priv fn shade_scoped(mut r: ShadeReader) -> u64 fails { Invalid } {
+priv fn shade_scoped(mut r: ShadeReader) -> u64 fails { kiln.base.Invalid } {
     let at = shade_peek_at(r, 0)
     shade_open(mut r)
     let list = shade_statement(mut r)?
@@ -964,7 +964,7 @@ priv fn shade_scoped(mut r: ShadeReader) -> u64 fails { Invalid } {
 }
 
 /// Reads one statement, which may declare several variables.
-priv fn shade_statement(mut r: ShadeReader) -> Vec<u64> fails { Invalid } {
+priv fn shade_statement(mut r: ShadeReader) -> Vec<u64> fails { kiln.base.Invalid } {
     let at = shade_peek_at(r, 0)
     if shade_accept(mut r, ";") { return [] }
     if shade_is(r, "{") {
@@ -1019,7 +1019,7 @@ priv fn shade_statement(mut r: ShadeReader) -> Vec<u64> fails { Invalid } {
     [one]
 }
 
-priv fn shade_block(mut r: ShadeReader) -> u64 fails { Invalid } {
+priv fn shade_block(mut r: ShadeReader) -> u64 fails { kiln.base.Invalid } {
     let at = shade_peek_at(r, 0)
     shade_expect(mut r, "{")?
     let list: Vec<u64> = []
@@ -1031,7 +1031,7 @@ priv fn shade_block(mut r: ShadeReader) -> u64 fails { Invalid } {
     shade_group(mut r, move list, at)
 }
 
-priv fn shade_loop(mut r: ShadeReader) -> u64 fails { Invalid } {
+priv fn shade_loop(mut r: ShadeReader) -> u64 fails { kiln.base.Invalid } {
     let at = shade_peek_at(r, 0)
     let counted = shade_is(r, "for")
     r.next = r.next + 1
@@ -1077,7 +1077,7 @@ priv fn shade_leaves(r: ShadeReader, s: u64) -> bool {
 // ---- The file ----
 
 /// Reads one thing outside every function.
-priv fn shade_outside(mut r: ShadeReader) fails { Invalid } {
+priv fn shade_outside(mut r: ShadeReader) fails { kiln.base.Invalid } {
     let at = shade_peek_at(r, 0)
     if shade_accept(mut r, ";") { return }
     if shade_accept(mut r, "precision") {
@@ -1105,7 +1105,7 @@ priv fn shade_outside(mut r: ShadeReader) fails { Invalid } {
 }
 
 /// Uniforms, inputs and outputs, each of which the host must know by name and type.
-priv fn shade_supplied(mut r: ShadeReader, flat: bool) fails { Invalid } {
+priv fn shade_supplied(mut r: ShadeReader, flat: bool) fails { kiln.base.Invalid } {
     let way = shade_peek_text(r, 0)
     r.next = r.next + 1
     let of = shade_type_needed(mut r)?
@@ -1129,7 +1129,7 @@ priv fn shade_supplied(mut r: ShadeReader, flat: bool) fails { Invalid } {
 }
 
 /// The block of clips after its first word. Four words for each clip lie the same way in std140 and in Metal.
-priv fn shade_clips(mut r: ShadeReader, at: ShadeAt) fails { Invalid } {
+priv fn shade_clips(mut r: ShadeReader, at: ShadeAt) fails { kiln.base.Invalid } {
     let (block, member, count) = SHADE_CLIPS
     for word in ["(", "std140", ")", "uniform", block, "{", "uvec4", member.clone(), "["] { shade_expect(mut r, word)? }
     let size = shade_expression(mut r)?
@@ -1140,7 +1140,7 @@ priv fn shade_clips(mut r: ShadeReader, at: ShadeAt) fails { Invalid } {
 }
 
 /// Reads a function after its name and opening parenthesis, or its announcement.
-priv fn shade_define(mut r: ShadeReader, of: ShadeType, name: str, at: ShadeAt) fails { Invalid } {
+priv fn shade_define(mut r: ShadeReader, of: ShadeType, name: str, at: ShadeAt) fails { kiln.base.Invalid } {
     let params: Vec<ShadeParam> = []
     let names: Vec<str> = []
     let places: Vec<ShadeAt> = []

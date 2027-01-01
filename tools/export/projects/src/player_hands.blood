@@ -49,24 +49,24 @@ pub fn rend_hands_heard(mut h: [hands.Hands], batch: [u32], recorded: u32) -> u3
 
 /// A game that follows the size of its window, several fingers or the wheel.
 priv fn hands_wanted(project: std.json.Value) -> bool {
-    for key in ["screen", "fingers", "wheel"] { if draw_truthy(field(project, key)) { return true } }
+    for key in ["screen", "fingers", "wheel"] { if kiln.base.truthy(kiln.base.field(project, key)) { return true } }
     false
 }
 
 priv fn player_hands(job: PlayerJob) -> bool { job.target == "native" && hands_wanted(job.project) }
 
 /// Adds the package beside the game, whose own package depends on it.
-priv fn player_hands_files(job: PlayerJob, mut files: Map<str, str>) needs { std.sys.Fs } fails { Invalid } {
+priv fn player_hands_files(job: PlayerJob, mut files: Map<str, str>) needs { std.sys.Fs } fails { kiln.base.Invalid } {
     files.insert("$HANDS_HOME/package.blood", player_manifest("hands", [], ""))
     let path = "$HANDS_HOME/src/hands.blood"
-    files.insert(path.clone(), path_read(path_join(job.root, path))?)
+    files.insert(path.clone(), path_read(kiln.base.path_join(job.root, path))?)
 }
 
 /// What the project asks for, as the C code of the Mac player hands it to the package. Without a screen the largest size is 0.
 priv fn hands_plan(project: std.json.Value) -> str {
-    let screen = field(project, "screen")
+    let screen = kiln.base.field(project, "screen")
     let sides: Vec<str> = [app_number(project, "width", 0), app_number(project, "height", 0)]
-    for side in ["min", "max"] { for i in 0..2 { sides.push("${typed_at(field(screen, side), i)}") } }
+    for side in ["min", "max"] { for i in 0..2 { sides.push("${typed_at(kiln.base.field(screen, side), i)}") } }
     sides.push(app_number(screen, "pixel", 1))
     sides.push(app_number(project, "fingers", 0))
     "{${std.text.join(sides, ", ")}}"

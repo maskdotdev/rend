@@ -67,29 +67,29 @@ players' pictures and the recording holds for every network. How long a tick tak
 /// The folder of a game with a room, if this is one. A room can stand in a folder that is no complete game.
 priv fn room_home(root: str, cwd: str, asked: str) -> Option<str> needs { std.sys.Fs } {
     if path_is_folder(asked) {
-        let folder = path_resolve(cwd, asked)
-        return if path_exists(path_join(folder, ROOM_PAPER)) { .Some(path_relative(root, folder)) } else { .None }
+        let folder = kiln.base.path_resolve(cwd, asked)
+        return if path_exists(kiln.base.path_join(folder, ROOM_PAPER)) { .Some(kiln.base.path_relative(root, folder)) } else { .None }
     }
     if !path_valid_name(asked) { return .None }
     for place in ["examples", "benchmarks"] { if path_exists("$root/$place/$asked/$ROOM_PAPER") { return .Some("$place/$asked") } }
     .None
 }
 
-priv fn room_game(root: str, cwd: str, asked: str) -> RoomGame needs { std.sys.Fs } fails { Invalid } {
-    room_game_in(root, room_home(root, cwd, asked) ?? fail Invalid { message: "$asked has no room. A game with one has the file $ROOM_PAPER in its folder. See docs/rooms.md" }, asked)?
+priv fn room_game(root: str, cwd: str, asked: str) -> RoomGame needs { std.sys.Fs } fails { kiln.base.Invalid } {
+    room_game_in(root, room_home(root, cwd, asked) ?? fail kiln.base.Invalid { message: "$asked has no room. A game with one has the file $ROOM_PAPER in its folder. See docs/rooms.md" }, asked)?
 }
 
-priv fn room_game_in(root: str, home: str, called: str) -> RoomGame needs { std.sys.Fs } fails { Invalid } {
-    let own = path_join(home, "room")
+priv fn room_game_in(root: str, home: str, called: str) -> RoomGame needs { std.sys.Fs } fails { kiln.base.Invalid } {
+    let own = kiln.base.path_join(home, "room")
     let name = room_package(root, own)?
-    RoomGame { name, home: home.clone(), called: called.clone(), settings: room_read(root, own, name)?, raw: parse_settings(path_read(path_resolve(root, path_join(home, ROOM_PAPER)))?)? }
+    RoomGame { name, home: home.clone(), called: called.clone(), settings: room_read(root, own, name)?, raw: kiln.base.parse_settings(path_read(kiln.base.path_resolve(root, kiln.base.path_join(home, ROOM_PAPER)))?)? }
 }
 
 /// The room, the packages that it names and what plays it, as one workspace. `tests` adds the tests of the room.
-priv fn room_files(root: str, g: RoomGame, tests: bool) -> (Map<str, str>, Vec<str>) needs { std.sys.Fs } fails { Invalid } {
+priv fn room_files(root: str, g: RoomGame, tests: bool) -> (Map<str, str>, Vec<str>) needs { std.sys.Fs } fails { kiln.base.Invalid } {
     let files = kernel_packages(root, core_strings(ROOM_OWN))?
     let members: Vec<str> = core_strings(ROOM_OWN)
-    let own = path_join(g.home, "room")
+    let own = kiln.base.path_join(g.home, "room")
     let space = PathSpace { root: root.clone() }
     let queue: Vec<Found> = [Found { name: g.name.clone(), home: own.clone() }]
     let next = 0u64
@@ -104,18 +104,18 @@ priv fn room_files(root: str, g: RoomGame, tests: bool) -> (Map<str, str>, Vec<s
             for q in queue { if q.name == dep.name { known = true } }
             if known { continue }
             let home = match dep.source {
-                .Some(path) => path_relative(root, path_resolve(path_resolve(root, one.home), path)),
+                .Some(path) => kiln.base.path_relative(root, kiln.base.path_resolve(kiln.base.path_resolve(root, one.home), path)),
                 .None => path_member(mut space, dep.name, one.home)?,
             }
             queue.push(Found { name: dep.name.clone(), home })
         }
         for path in path_sources(root, one.home, own, tests && next == 1)? {
-            files.insert("$folder${path[one.home.len()..]}", path_read(path_resolve(root, path))?)
+            files.insert("$folder${path[one.home.len()..]}", path_read(kiln.base.path_resolve(root, path))?)
         }
         files.insert("$folder/package.blood", player_manifest(one.name, deps, ""))
         members.push(folder)
     }
-    if files.contains("room/src/records.blood") { fail Invalid { message: "$own/src/records.blood has a name that ./rend room needs. It writes the records from room.json there" } }
+    if files.contains("room/src/records.blood") { fail kiln.base.Invalid { message: "$own/src/records.blood has a name that ./rend room needs. It writes the records from room.json there" } }
     files.insert("room/src/records.blood", g.settings.text.clone())
     (move files, move members)
 }
@@ -175,40 +175,40 @@ priv fn load(from: [u32]) -> $state needs { Memory } {
 
 /// Compiles the room of a game and says where its program is.
 priv fn room_built(root: str, g: RoomGame) -> str
-    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { Invalid } {
+    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { kiln.base.Invalid } {
     room_layout(root, g)?
     room_program(root, g)?
 }
 
 priv fn room_program(root: str, g: RoomGame) -> str
-    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { Invalid } {
+    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { kiln.base.Invalid } {
     let (files, members) = room_files(root, g, false)?
     let rules = room_rules(files)
     files.insert("entry/package.blood", "Package { name: \"room_entry\", entry: \"room_entry.main\", ffi: Ffi { symbols: [\"memcpy\"] }, deps: [Dep { name: \"room_play\", caps: [.Fs, .Stdio] }, Dep { name: \"rooms\" }, Dep { name: \"${g.name}\" }] }\n")
     files.insert("entry/src/main.blood", room_entry(g, rules))
     members.push("entry")
     files.insert("workspace.blood", stage_workspace(members))
-    let made = try { kernel_built(root, Kernel { home: "rooms/${g.name}", title: "The room of ${g.settings.title}", files: move files, entry: "room_entry.main", target: "program", args: [], output: "room" })? } catch { Invalid { message } => fail Invalid { message: room_places(message, g) } }
+    let made = try { kernel_built(root, Kernel { home: "rooms/${g.name}", title: "The room of ${g.settings.title}", files: move files, entry: "room_entry.main", target: "program", args: [], output: "room" })? } catch { kiln.base.Invalid { message } => fail kiln.base.Invalid { message: room_places(message, g) } }
     made
 }
 
 /// A message of the compiler names the files of the author and not their copies.
-priv fn room_places(message: str, g: RoomGame) -> str { message.replace("room/src/records.blood", path_join(g.home, ROOM_PAPER)).replace(" room/src/", " ${path_join(g.home, "room/src")}/") }
+priv fn room_places(message: str, g: RoomGame) -> str { message.replace("room/src/records.blood", kiln.base.path_join(g.home, ROOM_PAPER)).replace(" room/src/", " ${kiln.base.path_join(g.home, "room/src")}/") }
 
 /// Where each field of the room lies, and nothing between them that nobody set.
 priv fn room_layout(root: str, g: RoomGame) -> Map<str, TypedLayout>
-    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { Invalid } {
+    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { kiln.base.Invalid } {
     let (files, members) = room_files(root, g, false)?
     let state = "${g.name}.${g.settings.room}"
     files.insert("shape/package.blood", "Package { name: \"room_shape\", ffi: Ffi { symbols: [\"rend_*\"] }, deps: [Dep { name: \"rooms\" }, Dep { name: \"${g.name}\" }] }\n")
     files.insert("shape/src/shape.blood", "namespace room_shape\n@export(\"rend_room\")\npub fn shape(z: [$state]) -> u64 { let _ = z; std.mem.size_of<$state>() }\n")
     members.push("shape")
     files.insert("workspace.blood", stage_workspace(members))
-    let made = try { kernel_built(root, Kernel { home: "rooms/${g.name}/shape", title: "The room of ${g.settings.title}", files: move files, entry: "room_shape.shape", target: "native", args: ["--emit", "staticlib"], output: "shape.a" })? } catch { Invalid { message } => fail Invalid { message: room_places(message, g) } }
+    let made = try { kernel_built(root, Kernel { home: "rooms/${g.name}/shape", title: "The room of ${g.settings.title}", files: move files, entry: "room_shape.shape", target: "native", args: ["--emit", "staticlib"], output: "shape.a" })? } catch { kiln.base.Invalid { message } => fail kiln.base.Invalid { message: room_places(message, g) } }
     let types = typed_layouts(path_read("${std.path.parent(made) ?? ""}/game.h")?)
     let world = room_world(g)
-    let size = (types.get_view(world) ?? fail Invalid { message: "${g.settings.room} is not a flat struct. A room holds numbers, arrays and structs of them, and no Vec, str or Option" }).size
-    if typed_padding(types, world, size) is .Some(why) { fail Invalid { message: why.replace("World has", "${g.settings.room} has") } }
+    let size = (types.get_view(world) ?? fail kiln.base.Invalid { message: "${g.settings.room} is not a flat struct. A room holds numbers, arrays and structs of them, and no Vec, str or Option" }).size
+    if typed_padding(types, world, size) is .Some(why) { fail kiln.base.Invalid { message: why.replace("World has", "${g.settings.room} has") } }
     types
 }
 
@@ -217,27 +217,27 @@ priv fn room_world(g: RoomGame) -> str { "${g.name}_${g.settings.room}" }
 priv struct RoomAsked { game: str = "", json: bool = false, tests: bool = false, sockets: bool = false, lab: bool = false, save: str = "", counts: Vec<u64> = [], skills: Vec<str> = [], numbers: Map<str, u64> = Map.new<str, u64>() }
 
 /// Hundredths of a percent.
-priv fn room_share(value: str) -> u64 fails { Invalid } {
-    let share = std.num.parse_f64(value) ?? fail Invalid { message: "--loss takes a number from 0 to 90, in percent" }
-    if !(share >= 0.0 && share <= 90.0) { fail Invalid { message: "--loss takes a number from 0 to 90, in percent" } }
+priv fn room_share(value: str) -> u64 fails { kiln.base.Invalid } {
+    let share = std.num.parse_f64(value) ?? fail kiln.base.Invalid { message: "--loss takes a number from 0 to 90, in percent" }
+    if !(share >= 0.0 && share <= 90.0) { fail kiln.base.Invalid { message: "--loss takes a number from 0 to 90, in percent" } }
     (share * 100.0).round().to_u64()
 }
 
-priv fn room_number_given(value: str, name: str) -> u64 fails { Invalid } {
+priv fn room_number_given(value: str, name: str) -> u64 fails { kiln.base.Invalid } {
     if name == "matches" { return play_whole(value, name, 1, 100000)? }
     if name == "jobs" { return play_whole(value, name, 1, 256)? }
     let (least, most) = match name { "players" => (1u64, 16u64), "delay" => (0u64, 4000u64), "uneven" => (0u64, 1000u64), "cuts" => (1u64, 3600u64), "seconds" => (1u64, 3600u64), "piece" => (1u64, 600u64), "kill" => (4u64, 3600u64), "no-udp" => (0u64, 16u64), "deaf" => (0u64, 16u64), "mac" => (0u64, 16u64), "since" => (1u64, 3600u64), "moves" => (3u64, 3600u64), "nap" => (5u64, 3600u64), "disk" => (4u64, 1048576u64), _ => (0u64, 4294967295u64) }
     play_whole(value, name, least, most)?
 }
 
-priv fn room_options(cwd: str, args: [str]) -> RoomAsked needs { std.sys.Fs } fails { Invalid } {
+priv fn room_options(cwd: str, args: [str]) -> RoomAsked needs { std.sys.Fs } fails { kiln.base.Invalid } {
     let o = RoomAsked {}
     let i = 0u64
     while i < args.len() {
         let word = args[i].clone()
         i += 1
         if !word.starts_with("--") {
-            if o.game != "" { fail Invalid { message: "Name one game. See ./rend room --help" } }
+            if o.game != "" { fail kiln.base.Invalid { message: "Name one game. See ./rend room --help" } }
             o.game = word
             continue
         }
@@ -247,22 +247,22 @@ priv fn room_options(cwd: str, args: [str]) -> RoomAsked needs { std.sys.Fs } fa
         if name == "test" { o.tests = true; continue }
         if name == "sockets" { o.sockets = true; continue }
         if name == "lab" { o.lab = true; continue }
-        if !core_among(["players", "matches", "jobs", "delay", "uneven", "loss", "cuts", "seconds", "piece", "seed", "save", "kill", "no-udp", "disk", "mac", "deaf", "since", "moves", "nap", "skill"], name) { fail Invalid { message: "room has no --$name option. See ./rend room --help" } }
+        if !kiln.base.among(["players", "matches", "jobs", "delay", "uneven", "loss", "cuts", "seconds", "piece", "seed", "save", "kill", "no-udp", "disk", "mac", "deaf", "since", "moves", "nap", "skill"], name) { fail kiln.base.Invalid { message: "room has no --$name option. See ./rend room --help" } }
         let value = ""
         if end != word.len() { value = word[end + 1..].clone() }
         else {
-            if i == args.len() || args[i].starts_with("--") { fail Invalid { message: "--$name needs a value" } }
+            if i == args.len() || args[i].starts_with("--") { fail kiln.base.Invalid { message: "--$name needs a value" } }
             value = args[i].clone()
             i += 1
         }
         if name == "save" {
-            o.save = path_resolve(cwd, value)
-            if value == "" || play_taken(o.save) { fail Invalid { message: "Choose a new file for --save" } }
+            o.save = kiln.base.path_resolve(cwd, value)
+            if value == "" || play_taken(o.save) { fail kiln.base.Invalid { message: "Choose a new file for --save" } }
             continue
         }
         if name == "skill" {
             for part in value.split(",") {
-                if part.trim() == "" || core_among(o.skills, part.trim()) { fail Invalid { message: "--skill takes names from room.json, each of them once" } }
+                if part.trim() == "" || kiln.base.among(o.skills, part.trim()) { fail kiln.base.Invalid { message: "--skill takes names from room.json, each of them once" } }
                 o.skills.push(part.trim().clone())
             }
             continue
@@ -271,7 +271,7 @@ priv fn room_options(cwd: str, args: [str]) -> RoomAsked needs { std.sys.Fs } fa
             o.counts.clear()
             for part in value.split(",") {
                 let n = room_number_given(part.trim(), name)?
-                if o.counts.contains(n) { fail Invalid { message: "There are two lots of $n players. Give each count once" } }
+                if o.counts.contains(n) { fail kiln.base.Invalid { message: "There are two lots of $n players. Give each count once" } }
                 o.counts.push(n)
             }
             o.numbers.insert(name, o.counts[0])
@@ -280,26 +280,26 @@ priv fn room_options(cwd: str, args: [str]) -> RoomAsked needs { std.sys.Fs } fa
         let n = if name == "loss" { room_share(value)? } else { room_number_given(value, name)? }
         o.numbers.insert(name, n)
     }
-    if o.game == "" { fail Invalid { message: "Which game? See ./rend room --help" } }
-    if o.sockets && o.lab { fail Invalid { message: "Choose --sockets or --lab" } }
+    if o.game == "" { fail kiln.base.Invalid { message: "Which game? See ./rend room --help" } }
+    if o.sockets && o.lab { fail kiln.base.Invalid { message: "Choose --sockets or --lab" } }
     let given = o.numbers
     if given.lookup("matches") is .Some(n) {
-        if o.tests || o.sockets || o.lab { fail Invalid { message: "--matches plays the rules and bots alone. Leave out --test, --sockets and --lab" } }
-        if o.save != "" && (n != 1 || o.counts.len() > 1 || o.skills.len() > 1) { fail Invalid { message: "To save one match, use --matches 1 --seed N, one player count and one skill" } }
-        if (given.lookup("seed") ?? 1) + n - 1 > 4294967295 { fail Invalid { message: "Choose a smaller --seed so the last match is at most 4294967295" } }
-        for key in ["uneven", "loss", "cuts"] { if given.contains(key) { fail Invalid { message: "--$key needs a network. Leave out --matches" } } }
-    } else if o.counts.len() > 1 || !o.skills.is_empty() || given.contains("jobs") { fail Invalid { message: "Several player counts, --skill or --jobs need --matches N" } }
-    if given.contains("kill") && !o.sockets && !o.lab { fail Invalid { message: "--kill needs a server that is a process of its own. Add --sockets or --lab" } }
-    for name in ["no-udp", "disk", "mac", "deaf", "since", "nap"] { if given.contains(name) && !o.lab { fail Invalid { message: "--$name needs --lab, where the network and the disk belong to the match" } } }
-    if given.contains("moves") && (given.lookup("mac") ?? 0) == 0 { fail Invalid { message: "--moves needs --mac N, because only players on the Mac have a computer that can move" } }
-    if given.contains("since") && !given.contains("no-udp") && !given.contains("deaf") { fail Invalid { message: "--since says from when on --no-udp or --deaf is so. Add one of them" } }
-    if o.sockets { for name in ["delay", "uneven", "loss", "cuts"] { if given.contains(name) { fail Invalid { message: "--$name needs --lab. Only Linux can delay and lose packets below the sockets" } } } }
+        if o.tests || o.sockets || o.lab { fail kiln.base.Invalid { message: "--matches plays the rules and bots alone. Leave out --test, --sockets and --lab" } }
+        if o.save != "" && (n != 1 || o.counts.len() > 1 || o.skills.len() > 1) { fail kiln.base.Invalid { message: "To save one match, use --matches 1 --seed N, one player count and one skill" } }
+        if (given.lookup("seed") ?? 1) + n - 1 > 4294967295 { fail kiln.base.Invalid { message: "Choose a smaller --seed so the last match is at most 4294967295" } }
+        for key in ["uneven", "loss", "cuts"] { if given.contains(key) { fail kiln.base.Invalid { message: "--$key needs a network. Leave out --matches" } } }
+    } else if o.counts.len() > 1 || !o.skills.is_empty() || given.contains("jobs") { fail kiln.base.Invalid { message: "Several player counts, --skill or --jobs need --matches N" } }
+    if given.contains("kill") && !o.sockets && !o.lab { fail kiln.base.Invalid { message: "--kill needs a server that is a process of its own. Add --sockets or --lab" } }
+    for name in ["no-udp", "disk", "mac", "deaf", "since", "nap"] { if given.contains(name) && !o.lab { fail kiln.base.Invalid { message: "--$name needs --lab, where the network and the disk belong to the match" } } }
+    if given.contains("moves") && (given.lookup("mac") ?? 0) == 0 { fail kiln.base.Invalid { message: "--moves needs --mac N, because only players on the Mac have a computer that can move" } }
+    if given.contains("since") && !given.contains("no-udp") && !given.contains("deaf") { fail kiln.base.Invalid { message: "--since says from when on --no-udp or --deaf is so. Add one of them" } }
+    if o.sockets { for name in ["delay", "uneven", "loss", "cuts"] { if given.contains(name) { fail kiln.base.Invalid { message: "--$name needs --lab. Only Linux can delay and lose packets below the sockets" } } } }
     o
 }
 
 priv fn room_command(root: str, cwd: str, args: [str]) -> (str, u8)
-    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio, std.sys.Net, std.sys.Poll, std.sys.Random } fails { Invalid } {
-    if args.is_empty() || core_among(args, "--help") || core_among(args, "-h") { return (room_help(), 0) }
+    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio, std.sys.Net, std.sys.Poll, std.sys.Random } fails { kiln.base.Invalid } {
+    if args.is_empty() || kiln.base.among(args, "--help") || kiln.base.among(args, "-h") { return (room_help(), 0) }
     for word in args { if word == "--watch" || word.starts_with("--watch=") { return room_watch(root, cwd, args)? } }
     let o = room_options(cwd, args)?
     let g = room_game(root, cwd, o.game)?
@@ -307,14 +307,14 @@ priv fn room_command(root: str, cwd: str, args: [str]) -> (str, u8)
     if o.tests { return room_test(root, g)? }
     let seats = g.settings.seats
     let players = o.numbers.lookup("players") ?? seats
-    if players > seats { fail Invalid { message: "${g.settings.title} has $seats seats" } }
+    if players > seats { fail kiln.base.Invalid { message: "${g.settings.title} has $seats seats" } }
     if (o.numbers.lookup("mac") ?? 0) > 0 {
-        if std.sys.Env.var("REND_OS") != .Some("darwin") { fail Invalid { message: "--mac needs a Mac, whose own QUIC its players speak" } }
-        if (o.numbers.lookup("mac") ?? 0) > players { fail Invalid { message: "--mac says how many of the $players players run on this Mac" } }
+        if std.sys.Env.var("REND_OS") != .Some("darwin") { fail kiln.base.Invalid { message: "--mac needs a Mac, whose own QUIC its players speak" } }
+        if (o.numbers.lookup("mac") ?? 0) > players { fail kiln.base.Invalid { message: "--mac says how many of the $players players run on this Mac" } }
     }
     if o.sockets || o.lab {
         let report = room_live(root, g, o, players)?
-        let good = field(report, "holds").as_bool() ?? false
+        let good = kiln.base.field(report, "holds").as_bool() ?? false
         return (if o.json { report.encode() } else { room_said(report, g, o) }, if good { 0 } else { 1 })
     }
     let exe = room_built(root, g)?
@@ -323,9 +323,9 @@ priv fn room_command(root: str, cwd: str, args: [str]) -> (str, u8)
     wish.push("sway", std.json.Value.from_u64(o.numbers.lookup("uneven") ?? 0))
     wish.push("players", std.json.Value.from_u64(players))
     wish.push("body", std.json.Value.from_u64(g.settings.body))
-    wish.push("save", string_value(o.save))
+    wish.push("save", kiln.base.string_value(o.save))
     let report = run_recording(root, exe, ["play", wish.finish().encode()])?
-    let good = field(report, "holds").as_bool() ?? false
+    let good = kiln.base.field(report, "holds").as_bool() ?? false
     (if o.json { report.encode() } else { room_said(report, g, o) }, if good { 0 } else { 1 })
 }
 
@@ -338,38 +338,38 @@ priv fn room_number_said(value: std.json.Value) -> str {
 priv fn room_said(report: std.json.Value, g: RoomGame, o: RoomAsked) -> str {
     let lines: Vec<str> = []
     let way = "${o.numbers.lookup("delay") ?? 0} ms there and back, ${report_fixed((o.numbers.lookup("loss") ?? 0).to_f64() / 100.0, 1)}% lost"
-    lines.push("${g.settings.title}: ${explain_text(report, "players")} players for ${explain_text(report, "seconds")} s, $way")
-    let limits = field(report, "limits")
+    lines.push("${g.settings.title}: ${kiln.base.text(report, "players")} players for ${kiln.base.text(report, "seconds")} s, $way")
+    let limits = kiln.base.field(report, "limits")
     for i in 0..limits.len() {
         let l = limits.at(i) ?? .Null
-        let mark = if field(l, "holds").as_bool() ?? false { "ok    " } else { "MISSED" }
-        lines.push("  $mark ${explain_text(l, "said")}: ${room_number_said(field(l, "measured"))} ${explain_text(l, "unit")}, at most ${room_number_said(field(l, "most"))}")
+        let mark = if kiln.base.field(l, "holds").as_bool() ?? false { "ok    " } else { "MISSED" }
+        lines.push("  $mark ${kiln.base.text(l, "said")}: ${room_number_said(kiln.base.field(l, "measured"))} ${kiln.base.text(l, "unit")}, at most ${room_number_said(kiln.base.field(l, "most"))}")
     }
-    let seen = field(report, "seen")
-    let different = explain_text(seen, "different")
-    let leaked = field(seen, "leaked")
-    lines.push("  ${if different == "0" { "ok    " } else { "MISSED" }} ${explain_text(seen, "compared")} pictures compared with what the rules show that seat, $different different")
-    lines.push("  ${if leaked.len() == 0 { "ok    " } else { "MISSED" }} ${explain_text(seen, "records")} records found in the bytes that were sent, ${leaked.len()} that a player must not have")
+    let seen = kiln.base.field(report, "seen")
+    let different = kiln.base.text(seen, "different")
+    let leaked = kiln.base.field(seen, "leaked")
+    lines.push("  ${if different == "0" { "ok    " } else { "MISSED" }} ${kiln.base.text(seen, "compared")} pictures compared with what the rules show that seat, $different different")
+    lines.push("  ${if leaked.len() == 0 { "ok    " } else { "MISSED" }} ${kiln.base.text(seen, "records")} records found in the bytes that were sent, ${leaked.len()} that a player must not have")
     for i in 0..leaked.len() { lines.push("         ${(leaked.at(i) ?? .Null).as_str() ?? ""}") }
-    lines.push("  ${if explain_text(seen, "moved") == explain_text(report, "players") { "ok    " } else { "MISSED" }} ${explain_text(seen, "moved")} players moved")
-    let wrong = field(report, "wrong")
+    lines.push("  ${if kiln.base.text(seen, "moved") == kiln.base.text(report, "players") { "ok    " } else { "MISSED" }} ${kiln.base.text(seen, "moved")} players moved")
+    let wrong = kiln.base.field(report, "wrong")
     for i in 0..wrong.len() { lines.push("  MISSED ${(wrong.at(i) ?? .Null).as_str() ?? ""}") }
     if explain_count(seen, "newcomers") > 0 {
-        lines.push("  Somebody who came near was in a picture after ${room_number_said(field(seen, "newcomersHalfMs"))} ms, in the worst 1% after ${room_number_said(field(seen, "newcomersLateMs"))} ms")
+        lines.push("  Somebody who came near was in a picture after ${room_number_said(kiln.base.field(seen, "newcomersHalfMs"))} ms, in the worst 1% after ${room_number_said(kiln.base.field(seen, "newcomersLateMs"))} ms")
     }
     lines.append_cloned(room_live_said(report, o))
-    if o.numbers.lookup("cuts") is .Some(_) { lines.push("  Somebody waited ${room_number_said(field(seen, "waitedMs"))} ms for a newer picture. Nobody can keep up while they are cut off, so no limit judges that") }
-    let room = field(report, "room")
-    lines.push("  ${explain_text(room, "joined")} joined, ${explain_text(room, "cameBack")} came back after a cut, ${explain_text(if field(report, "store") is .Null { room } else { field(report, "store") }, "orders")} requests went to the store")
-    let kept = field(report, "recording")
-    lines.push("  The recording has ${explain_text(kept, "pieces")} pieces and ${explain_text(kept, "bytes")} bytes. It was played again and every picture above was judged by it")
-    if o.save != "" { lines.push("Next: ./rend replay ${o.game} ${explain_shell(o.save)}, or ./rend inspect ${o.game} ${explain_shell(o.save)} --at N") }
+    if o.numbers.lookup("cuts") is .Some(_) { lines.push("  Somebody waited ${room_number_said(kiln.base.field(seen, "waitedMs"))} ms for a newer picture. Nobody can keep up while they are cut off, so no limit judges that") }
+    let room = kiln.base.field(report, "room")
+    lines.push("  ${kiln.base.text(room, "joined")} joined, ${kiln.base.text(room, "cameBack")} came back after a cut, ${kiln.base.text(if kiln.base.field(report, "store") is .Null { room } else { kiln.base.field(report, "store") }, "orders")} requests went to the store")
+    let kept = kiln.base.field(report, "recording")
+    lines.push("  The recording has ${kiln.base.text(kept, "pieces")} pieces and ${kiln.base.text(kept, "bytes")} bytes. It was played again and every picture above was judged by it")
+    if o.save != "" { lines.push("Next: ./rend replay ${o.game} ${kiln.base.shell_word(o.save)}, or ./rend inspect ${o.game} ${kiln.base.shell_word(o.save)} --at N") }
     std.text.join(lines, "\n")
 }
 
 /// Runs the tests that stand beside the room's sources.
 priv fn room_test(root: str, g: RoomGame) -> (str, u8)
-    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { Invalid } {
+    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { kiln.base.Invalid } {
     let (files, members) = room_files(root, g, true)?
     files.insert("workspace.blood", stage_workspace(members))
     let work = "$root/.rend/pixels/rooms/${g.name}/tests"
@@ -391,7 +391,7 @@ priv fn room_taped(path: str) -> bool needs { std.sys.Fs } {
 
 /// Answers replay, inspect and fork when the file is a room's. `.None` leaves the question to the recordings of one player.
 priv fn room_recording(root: str, cwd: str, op: str, args: [str]) -> Option<(str, u8)>
-    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { Invalid } {
+    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { kiln.base.Invalid } {
     let words: Vec<str> = []
     let given = Map.new<str, str>()
     let i = 0u64
@@ -408,15 +408,15 @@ priv fn room_recording(root: str, cwd: str, op: str, args: [str]) -> Option<(str
         else { given.insert(name, "") }
     }
     if words.len() != 2 { return .None }
-    let file = path_resolve(cwd, words[1])
+    let file = kiln.base.path_resolve(cwd, words[1])
     if !path_exists(file) || !room_taped(file) {
         // A game that is nothing but a room has no other recordings.
         let home = room_home(root, cwd, words[0]) ?? return .None
-        if path_exists(path_resolve(root, path_join(home, "export.json"))) { return .None }
-        fail Invalid { message: if path_exists(file) { "$file is no recording of a room" } else { "There is no recording at $file" } }
+        if path_exists(kiln.base.path_resolve(root, kiln.base.path_join(home, "export.json"))) { return .None }
+        fail kiln.base.Invalid { message: if path_exists(file) { "$file is no recording of a room" } else { "There is no recording at $file" } }
     }
     let known: Vec<str> = match op { "replay" => ["json"], "inspect" => ["at", "when", "track", "against", "fields", "json"], _ => ["at", "seat", "keys", "stick", "ticks", "until", "save", "json"] }
-    for name in given.keys() { if !core_among(known, name) { fail Invalid { message: "$op has no --$name option for the recording of a room. It knows --${std.text.join(known, ", --")}" } } }
+    for name in given.keys() { if !kiln.base.among(known, name) { fail kiln.base.Invalid { message: "$op has no --$name option for the recording of a room. It knows --${std.text.join(known, ", --")}" } } }
     let g = room_game(root, cwd, words[0])?
     let exe = room_built(root, g)?
     if op == "replay" { return .Some((run_recording(root, exe, ["recording", file, "replay"])?.encode(), 0)) }
@@ -425,66 +425,66 @@ priv fn room_recording(root: str, cwd: str, op: str, args: [str]) -> Option<(str
 }
 
 priv fn room_fork(root: str, cwd: str, g: RoomGame, exe: str, file: str, given: Map<str, str>) -> str
-    needs { std.sys.Fs, std.sys.Process } fails { Invalid } {
+    needs { std.sys.Fs, std.sys.Process } fails { kiln.base.Invalid } {
     let wish = std.json.object()
     for (name, most) in [("at", PLAY_MOST_TICKS), ("seat", g.settings.seats - 1), ("ticks", PLAY_MOST_TICKS), ("until", PLAY_MOST_TICKS)] {
         if given.lookup(name) is .Some(text) { wish.push(name, std.json.Value.from_u64(play_whole(text, name, 0, most)?)) }
-        else if name == "at" || name == "seat" { fail Invalid { message: "Choose the tick with --at N and the player with --seat N" } }
+        else if name == "at" || name == "seat" { fail kiln.base.Invalid { message: "Choose the tick with --at N and the player with --seat N" } }
     }
-    if !given.contains("keys") && !given.contains("stick") { fail Invalid { message: "Choose what they hold instead with --keys or --stick" } }
+    if !given.contains("keys") && !given.contains("stick") { fail kiln.base.Invalid { message: "Choose what they hold instead with --keys or --stick" } }
     if given.lookup("keys") is .Some(text) { wish.push("keys", std.json.Value.from_u64(room_keys(g, text)?)) }
     if given.lookup("stick") is .Some(text) {
         let bad = "--stick takes two numbers from -127 to 127, such as 0,127"
         let axis = ["x", "y"]
         let k = 0u64
         for part in text.split(",") {
-            if k == 2 { fail Invalid { message: bad } }
-            let n = std.num.parse_i64(part.trim()) ?? fail Invalid { message: bad }
-            if n < -127 || n > 127 { fail Invalid { message: bad } }
+            if k == 2 { fail kiln.base.Invalid { message: bad } }
+            let n = std.num.parse_i64(part.trim()) ?? fail kiln.base.Invalid { message: bad }
+            if n < -127 || n > 127 { fail kiln.base.Invalid { message: bad } }
             wish.push(axis[k], std.json.Value.from_i64(n))
             k += 1
         }
-        if k != 2 { fail Invalid { message: bad } }
+        if k != 2 { fail kiln.base.Invalid { message: bad } }
     }
     if given.lookup("save") is .Some(text) {
-        let to = path_resolve(cwd, text)
-        if text == "" || play_taken(to) { fail Invalid { message: "Choose a new file for --save" } }
-        wish.push("save", string_value(to))
+        let to = kiln.base.path_resolve(cwd, text)
+        if text == "" || play_taken(to) { fail kiln.base.Invalid { message: "Choose a new file for --save" } }
+        wish.push("save", kiln.base.string_value(to))
     }
     run_recording(root, exe, ["recording", file.clone(), "fork", wish.finish().encode()])?.encode()
 }
 
 /// The keys of a room by the names in room.json, joined with +.
-priv fn room_keys(g: RoomGame, text: str) -> u64 fails { Invalid } {
+priv fn room_keys(g: RoomGame, text: str) -> u64 fails { kiln.base.Invalid } {
     if text == "none" { return 0 }
-    let names = field(g.raw, "keys")
+    let names = kiln.base.field(g.raw, "keys")
     let mask = 0u64
     for part in text.split("+") {
         let found = false
         for i in 0..names.len() { if (names.at(i) ?? .Null).as_str() == .Some(part.trim().clone()) { mask |= 1u64 << i; found = true } }
-        if !found { fail Invalid { message: "${g.settings.title} has no key '$part'. It knows ${std.text.join(stage_strings(names), ", ")} and none" } }
+        if !found { fail kiln.base.Invalid { message: "${g.settings.title} has no key '$part'. It knows ${std.text.join(kiln.base.strings(names), ", ")} and none" } }
     }
     mask
 }
 
 priv fn room_inspect(root: str, cwd: str, g: RoomGame, exe: str, file: str, shown: str, given: Map<str, str>) -> str
-    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { Invalid } {
+    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { kiln.base.Invalid } {
     let mode = ""
     for key in ["at", "when", "track", "against"] {
         if !given.contains(key) { continue }
-        if mode != "" { fail Invalid { message: "Ask one question at a time, not --$mode and --$key" } }
+        if mode != "" { fail kiln.base.Invalid { message: "Ask one question at a time, not --$mode and --$key" } }
         mode = key.clone()
     }
     if mode == "" { mode = "at" }
-    if given.contains("fields") && mode != "at" && mode != "against" { fail Invalid { message: "--fields goes with --at or --against" } }
+    if given.contains("fields") && mode != "at" && mode != "against" { fail kiln.base.Invalid { message: "--fields goes with --at or --against" } }
     let types = room_layout(root, g)?
     let world = room_world(g)
     let all = read_lenses(types, world, 0, .Null)?.fields
     let project = std.json.object()
-    project.push("name", string_value(g.name))
-    project.push("title", string_value(g.settings.title))
+    project.push("name", kiln.base.string_value(g.name))
+    project.push("title", kiln.base.string_value(g.settings.title))
     project.push("typed", .Bool { value: true })
-    project.push("policies", media_list([]))
+    project.push("policies", kiln.base.list_value([]))
     project.push("roomRules", g.raw)
     let q = Query { project: project.finish(), game: g.called.clone(), file: file.clone(), shown: shown.clone(), given: given.clone(), scripts: [], mode: "inspect", save: "" }
     let text = given.lookup(mode) ?? ""
@@ -498,8 +498,8 @@ priv fn room_inspect(root: str, cwd: str, g: RoomGame, exe: str, file: str, show
     let result = try {
         t.start()?
         if mode == "against" {
-            let other = path_resolve(cwd, text)
-            if !path_exists(other) || !room_taped(other) { fail Invalid { message: "--against needs another recording of this room" } }
+            let other = kiln.base.path_resolve(cwd, text)
+            if !path_exists(other) || !room_taped(other) { fail kiln.base.Invalid { message: "--against needs another recording of this room" } }
             inspect_pair(mut t, q, all, [], world, other, true, exe)?
         } else if asked is .Some(c) { inspect_when(mut t, q.project, c, text)? }
         else if mode == "track" { inspect_track(mut t, q.project, chosen, text)? }
@@ -507,7 +507,7 @@ priv fn room_inspect(root: str, cwd: str, g: RoomGame, exe: str, file: str, show
     }
     let raw = finish_trace(move t, move result)?
     let report = std.json.object()
-    report.push("game", string_value(g.settings.title))
+    report.push("game", kiln.base.string_value(g.settings.title))
     play_fields(mut report, raw)
     report.push("ticksPerSecond", std.json.Value.from_u64(g.settings.ticks))
     let done = report.finish()

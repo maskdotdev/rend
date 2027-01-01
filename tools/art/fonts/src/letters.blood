@@ -1,7 +1,7 @@
 namespace fonts
 
 // Outlined capitals for the fixed Canvas.text grid.
-priv fn letters(root: str, obj: std.json.Value) -> Patch needs { std.sys.Fs } fails { projects.Invalid } {
+priv fn letters(root: str, obj: std.json.Value) -> Patch needs { std.sys.Fs } fails { kiln.base.Invalid } {
     let family = family_name(obj,"cinzel")?
     let weight = number(obj,"weight",900)?
     let x = number(obj,"x",4097)?
@@ -14,7 +14,7 @@ priv fn letters(root: str, obj: std.json.Value) -> Patch needs { std.sys.Fs } fa
 }
 
 /// Replace the whole letter grid, including its empty cells and clear gutters.
-pub fn stamp_letters(mut image: projects.Texture, path: str, x: u64, y: u64, w: u64, h: u64, cols: u64) -> str needs { std.sys.Fs } fails { projects.Invalid } {
+pub fn stamp_letters(mut image: projects.Texture, path: str, x: u64, y: u64, w: u64, h: u64, cols: u64) -> str needs { std.sys.Fs } fails { kiln.base.Invalid } {
     let patch = letter_patch(path,x,y,w,h,cols,(h*78+50)/100)?
     if x+patch.w > image.width || y+patch.h > image.height { fail bad("The letters do not fit in the atlas.") }
     for j in 0..patch.h {
@@ -24,7 +24,7 @@ pub fn stamp_letters(mut image: projects.Texture, path: str, x: u64, y: u64, w: 
     patch.source
 }
 
-priv fn letter_patch(path: str, x: u64, y: u64, w: u64, h: u64, cols: u64, size: u64) -> Patch needs { std.sys.Fs } fails { projects.Invalid } {
+priv fn letter_patch(path: str, x: u64, y: u64, w: u64, h: u64, cols: u64, size: u64) -> Patch needs { std.sys.Fs } fails { kiln.base.Invalid } {
     if w < 4 || h < 4 || cols < 1 || size < 4 || size > 128 { fail bad("Invalid letter grid or size.") }
     if x > 4096 || y > 4096 || cols > 4096 || w > 256 || h > 256 { fail bad("Invalid letter grid or size.") }
     let width = cols*w

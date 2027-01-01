@@ -3,20 +3,20 @@
 namespace projects
 
 priv fn pace_mac(job: PaceJob) -> std.json.Value
-    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { Invalid } {
-    if !single_quads(job.project) { fail Invalid { message: "The Mac player measures games that draw quads" } }
+    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { kiln.base.Invalid } {
+    if !single_quads(job.project) { fail kiln.base.Invalid { message: "The Mac player measures games that draw quads" } }
     let options = std.json.object()
     options.push("qa", .Bool { value: true })
-    options.push("qaHeader", string_value("tools/pixels/pace.h"))
+    options.push("qaHeader", kiln.base.string_value("tools/pixels/pace.h"))
     let app = app_build(job.root, job.project, options.finish())?
     let dir = export_scratch(job.root, "pace")?
     defer { let _ = try build_clear(dir) }
     let file = "$dir/rows.json"
     let plist = app_run("plutil", ["-extract", "LSEnvironment", "json", "-o", "-", "$app/Contents/Info.plist"], job.root)?
-    let settings = parse_settings(plist)?
+    let settings = kiln.base.parse_settings(plist)?
     let change: Vec<(str, str)> = [( "REND_PACE", file.clone()), ("REND_SECONDS", "${job.options.seconds}")]
-    for key in core_keys(settings) { change.push((key.clone(), explain_text(settings, key))) }
-    let program = "$app/Contents/MacOS/${explain_text(job.project, "title")}"
+    for key in kiln.base.keys(settings) { change.push((key.clone(), kiln.base.text(settings, key))) }
+    let program = "$app/Contents/MacOS/${kiln.base.text(job.project, "title")}"
     let command = std.sys.command(program)
     command.env = .Some(["$name=$value" for (name, value) in device_env(change) if name != ""])
     if job.tape.is_empty() {
@@ -30,27 +30,27 @@ priv fn pace_mac(job: PaceJob) -> std.json.Value
     let watch = pace_begin()
     let deadline = std.sys.Clock.now() + (job.options.seconds + 30) * SERVE_SECOND
     let child = std.sys.spawn_io(command, std.sys.SpawnOptions { stdin: .Null, stdout: .Null, stderr: .Inherit, own_group: true, reset_sigpipe: true })
-        ?? fail Invalid { message: "Cannot start $program" }
+        ?? fail kiln.base.Invalid { message: "Cannot start $program" }
     loop {
         let now = std.sys.Clock.now()
         if now >= deadline {
             child.abort()
-            fail Invalid { message: "The Mac player did not finish the measurement" }
+            fail kiln.base.Invalid { message: "The Mac player did not finish the measurement" }
         }
         let wait = std.num.min(deadline - now, watch.next.saturating_sub(now))
         if (child.wait_within(wait) ?? .Some(.Unknown)).is_some() { break }
         pace_sample(mut watch)
     }
-    if (child.close_exit() ?? .Unknown) != .Code(0) { fail Invalid { message: "The Mac player stopped before finishing the measurement" } }
-    let data = std.json.Value.parse_bytes(player_bytes(file)?) ?? fail Invalid { message: PACE_INCOMPLETE }
+    if (child.close_exit() ?? .Unknown) != .Code(0) { fail kiln.base.Invalid { message: "The Mac player stopped before finishing the measurement" } }
+    let data = std.json.Value.parse_bytes(player_bytes(file)?) ?? fail kiln.base.Invalid { message: PACE_INCOMPLETE }
     pace_mac_rows(data)?
-    pace_take(job, "mac", assess_with(data, "build", string_value(export_sha(player_bytes(program)?))), watch)?
+    pace_take(job, "mac", kiln.base.with_field(data, "build", kiln.base.string_value(kiln.base.sha256_hex(player_bytes(program)?))), watch)?
 }
 
-priv fn pace_mac_rows(data: std.json.Value) fails { Invalid } {
+priv fn pace_mac_rows(data: std.json.Value) fails { kiln.base.Invalid } {
     let _ = pace_duration(data, 12)?
     let _ = pace_memory(data)?
-    let bad = Invalid { message: PACE_INCOMPLETE }
+    let bad = kiln.base.Invalid { message: PACE_INCOMPLETE }
     let .Some(card) = data.get_view("card") else { fail bad }
     if !pace_values(card, card.len(), card.len()) { fail bad }
     let .Some(rows) = data.get_view("rows") else { fail bad }
@@ -73,11 +73,11 @@ priv fn pace_mac_rows(data: std.json.Value) fails { Invalid } {
         }
     }
     if data.get_view("mask") is .Some(mask) {
-        let pictures = core_integer(field(mask, "pictures")) ?? fail bad
-        let panels = core_integer(field(mask, "panels")) ?? fail bad
+        let pictures = core_integer(kiln.base.field(mask, "pictures")) ?? fail bad
+        let panels = core_integer(kiln.base.field(mask, "panels")) ?? fail bad
         if pictures > rows.len() || panels < pictures || panels > pictures * 32 { fail bad }
     }
-    if has(data, "surfaceChanges") && pace_three(data, rows.len()).is_none() { fail bad }
+    if kiln.base.has(data, "surfaceChanges") && pace_three(data, rows.len()).is_none() { fail bad }
 }
 
 /// A limit applies to submissions up to the next change. A missed refresh adds no picture.
@@ -98,7 +98,7 @@ priv fn pace_three(data: std.json.Value, pictures: u64) -> Option<u64> {
         limit = next
         first = at
     }
-    if has(data, "surfaceLimit") && core_integer(field(data, "surfaceLimit")) != .Some(limit) { return .None }
+    if kiln.base.has(data, "surfaceLimit") && core_integer(kiln.base.field(data, "surfaceLimit")) != .Some(limit) { return .None }
     if limit == 3 { total += pictures - first }
     .Some(total)
 }

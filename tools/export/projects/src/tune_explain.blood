@@ -2,12 +2,12 @@ namespace projects
 
 /// The report of ./rend tune for a person.
 priv fn tune_explain(report: std.json.Value) -> str {
-    let game = explain_text(report, "game")
-    let knobs = field(report, "knobs")
-    let status = explain_text(report, "status")
-    let runs = explain_count(field(report, "fresh"), "runs")
-    let took = "${report_fixed(report_number(field(report, "timing"), "total") / 1000.0, 1)} s"
-    let current = field(field(report, "current"), "results")
+    let game = kiln.base.text(report, "game")
+    let knobs = kiln.base.field(report, "knobs")
+    let status = kiln.base.text(report, "status")
+    let runs = explain_count(kiln.base.field(report, "fresh"), "runs")
+    let took = "${report_fixed(report_number(kiln.base.field(report, "timing"), "total") / 1000.0, 1)} s"
+    let current = kiln.base.field(kiln.base.field(report, "current"), "results")
     let lines: Vec<str> = []
     if status == "met" {
         lines.push("$game already meets the goal on ${tune_count(runs, "fresh seed")}. Nothing was changed.")
@@ -16,36 +16,36 @@ priv fn tune_explain(report: std.json.Value) -> str {
         lines.push(took)
         return std.text.join(lines, "\n")
     }
-    let answers = field(report, "answers")
+    let answers = kiln.base.field(report, "answers")
     lines.push(if status == "found" {
         "$game: ${tune_count(answers.len(), "setting")} ${if answers.len() == 1 { "meets" } else { "meet" }} the goal on ${tune_count(runs, "seed")} the search never saw. Play them before you choose."
     } else { "$game: nothing in these ranges meets the goal." })
     let now: Vec<str> = []
     for i in 0..knobs.len() {
-        let knob = explain_item(knobs, i)
-        now.push("${explain_text(knob, "name")} ${explain_text(knob, "now")}")
+        let knob = kiln.base.item(knobs, i)
+        now.push("${kiln.base.text(knob, "name")} ${kiln.base.text(knob, "now")}")
     }
     lines.push("")
     lines.push("Now, ${std.text.join(now, ", ")}")
     tune_lines(current, mut lines)
-    for i in 0..answers.len() { tune_answer(knobs, explain_item(answers, i), i + 1, mut lines) }
+    for i in 0..answers.len() { tune_answer(knobs, kiln.base.item(answers, i), i + 1, mut lines) }
     if explain_known(report, "closest") {
-        let closest = field(report, "closest")
+        let closest = kiln.base.field(report, "closest")
         lines.push("")
-        lines.push("Closest, ${tune_settings(knobs, field(closest, "values"))}")
-        tune_lines(field(closest, "results"), mut lines)
-        let limits = field(closest, "limits")
+        lines.push("Closest, ${tune_settings(knobs, kiln.base.field(closest, "values"))}")
+        tune_lines(kiln.base.field(closest, "results"), mut lines)
+        let limits = kiln.base.field(closest, "limits")
         let pushed: Vec<str> = []
         for i in 0..limits.len() {
-            let limit = explain_item(limits, i)
-            pushed.push("${explain_text(limit, "name")} ${explain_text(limit, "limit")}, the ${explain_text(limit, "side")} you allowed")
+            let limit = kiln.base.item(limits, i)
+            pushed.push("${kiln.base.text(limit, "name")} ${kiln.base.text(limit, "limit")}, the ${kiln.base.text(limit, "side")} you allowed")
         }
         lines.push(if pushed.is_empty() { "  No limit is in the way. These knobs cannot do it, or the goals pull against each other." }
             else { "  It pushes against ${std.text.join(pushed, ", and ")}." })
     }
-    let notes = field(report, "notes")
+    let notes = kiln.base.field(report, "notes")
     if notes.len() > 0 { lines.push("") }
-    for i in 0..notes.len() { lines.push(explain_show(explain_item(notes, i))) }
+    for i in 0..notes.len() { lines.push(kiln.base.show(kiln.base.item(notes, i))) }
     lines.push("")
     lines.push("${tune_count(explain_count(report, "settings"), "setting")}, ${tune_count(explain_count(report, "runs"), "run")}, $took. These are bots. Only playing tells you whether it is better.")
     std.text.join(lines, "\n")
@@ -53,48 +53,48 @@ priv fn tune_explain(report: std.json.Value) -> str {
 
 priv fn tune_answer(knobs: std.json.Value, answer: std.json.Value, number: u64, mut lines: Vec<str>) {
     lines.push("")
-    lines.push("$number. ${tune_settings(knobs, field(answer, "values"))}")
-    tune_lines(field(answer, "results"), mut lines)
-    if !typed_flag(answer, "sure") { lines.push("  The range reaches past the goal, so other seeds could miss it.") }
+    lines.push("$number. ${tune_settings(knobs, kiln.base.field(answer, "values"))}")
+    tune_lines(kiln.base.field(answer, "results"), mut lines)
+    if !kiln.base.flag(answer, "sure") { lines.push("  The range reaches past the goal, so other seeds could miss it.") }
     lines.push("  What else moved, per run")
-    if field(answer, "moved") is .Object { keys, values } {
+    if kiln.base.field(answer, "moved") is .Object { keys, values } {
         for i in 0..keys.len() {
-            lines.push("    ${keys.get(i)}, ${explain_text(values.get(i), "runs")} runs. ${tune_shifts(values.get(i))}")
+            lines.push("    ${keys.get(i)}, ${kiln.base.text(values.get(i), "runs")} runs. ${tune_shifts(values.get(i))}")
         }
     }
-    let problems = field(answer, "problems")
+    let problems = kiln.base.field(answer, "problems")
     for i in 0..problems.len() {
-        let problem = explain_item(problems, i)
-        lines.push("  ! ./rend check would now fail \"${explain_text(problem, "title")}\". ${explain_text(problem, "problem")}")
+        let problem = kiln.base.item(problems, i)
+        lines.push("  ! ./rend check would now fail \"${kiln.base.text(problem, "title")}\". ${kiln.base.text(problem, "problem")}")
     }
-    let already = field(answer, "already")
+    let already = kiln.base.field(answer, "already")
     let titles: Vec<str> = []
     for i in 0..already.len() {
-        let title = explain_text(explain_item(already, i), "title")
-        if !core_among(titles, title) { titles.push(title) }
+        let title = kiln.base.text(kiln.base.item(already, i), "title")
+        if !kiln.base.among(titles, title) { titles.push(title) }
     }
     if !titles.is_empty() { lines.push("  ./rend check still fails \"${std.text.join(titles, "\", \"")}\", as it does now.") }
     if problems.len() == 0 && titles.is_empty() { lines.push("  ./rend check finds nothing broken.") }
-    for reason in check_strings(field(answer, "unchecked")) { lines.push("  Not checked: $reason") }
-    let commands = field(answer, "commands")
-    lines.push("  Play     ${explain_text(commands, "play")}")
+    for reason in check_strings(kiln.base.field(answer, "unchecked")) { lines.push("  Not checked: $reason") }
+    let commands = kiln.base.field(answer, "commands")
+    lines.push("  Play     ${kiln.base.text(commands, "play")}")
     if explain_known(answer, "recording") {
-        let recording = field(answer, "recording")
-        let outcome = explain_text(recording, "outcome")
+        let recording = kiln.base.field(answer, "recording")
+        let outcome = kiln.base.text(recording, "outcome")
         let kind = if outcome == "loss" { "loss" } else if outcome == "win" { "win, since it lost none" } else { "run" }
-        lines.push("  Watch    ${explain_text(commands, "watch")}")
-        lines.push("           a typical $kind of ${explain_text(recording, "policy")}, seed ${explain_text(recording, "seed")}, ${explain_text(recording, "seconds")} s")
+        lines.push("  Watch    ${kiln.base.text(commands, "watch")}")
+        lines.push("           a typical $kind of ${kiln.base.text(recording, "policy")}, seed ${kiln.base.text(recording, "seed")}, ${kiln.base.text(recording, "seconds")} s")
     }
-    lines.push("  Compare  ${explain_text(commands, "compare")}")
-    lines.push("  Apply    ${explain_text(commands, "apply")}")
+    lines.push("  Compare  ${kiln.base.text(commands, "compare")}")
+    lines.push("  Apply    ${kiln.base.text(commands, "apply")}")
 }
 
 /// The measures of one policy that moved for sure.
 priv fn tune_shifts(moved: std.json.Value) -> str {
     let clear: Vec<str> = []
-    for name in core_keys(moved) {
-        let measure = field(moved, name)
-        if name == "runs" || !typed_flag(measure, "sure") { continue }
+    for name in kiln.base.keys(moved) {
+        let measure = kiln.base.field(moved, name)
+        if name == "runs" || !kiln.base.flag(measure, "sure") { continue }
         let unit = if name == "wins" { "%" } else { "" }
         clear.push("$name ${tune_brief(report_number(measure, "before"))}$unit to ${tune_brief(report_number(measure, "after"))}$unit ± ${tune_brief(report_number(measure, "margin"))}")
     }
@@ -104,10 +104,10 @@ priv fn tune_shifts(moved: std.json.Value) -> str {
 priv fn tune_settings(knobs: std.json.Value, own: std.json.Value) -> str {
     let parts: Vec<str> = []
     for i in 0..knobs.len() {
-        let knob = explain_item(knobs, i)
-        let name = explain_text(knob, "name")
-        let now = explain_text(knob, "now")
-        let value = explain_text(own, name)
+        let knob = kiln.base.item(knobs, i)
+        let name = kiln.base.text(knob, "name")
+        let now = kiln.base.text(knob, "now")
+        let value = kiln.base.text(own, name)
         parts.push(if value == now { "$name stays $now" } else { "$name $now -> $value" })
     }
     std.text.join(parts, ", ")
@@ -115,20 +115,20 @@ priv fn tune_settings(knobs: std.json.Value, own: std.json.Value) -> str {
 
 priv fn tune_lines(results: std.json.Value, mut lines: Vec<str>) {
     for i in 0..results.len() {
-        let result = explain_item(results, i)
-        let goal = explain_text(result, "goal")
+        let result = kiln.base.item(results, i)
+        let goal = kiln.base.text(result, "goal")
         let percent = goal.contains("%")
-        let range = field(result, "range")
+        let range = kiln.base.field(result, "range")
         // An end that is missing is as far away as it can be.
-        let low = tune_shown(explain_item(range, 0).as_f64() ?? std.f64.NEG_INFINITY, percent)
-        let high = tune_shown(explain_item(range, 1).as_f64() ?? std.f64.INFINITY, percent)
+        let low = tune_shown(kiln.base.item(range, 0).as_f64() ?? std.f64.NEG_INFINITY, percent)
+        let high = tune_shown(kiln.base.item(range, 1).as_f64() ?? std.f64.INFINITY, percent)
         let verb = if report_number(result, "miss") > 0.0 { "misses" } else { "meets" }
         lines.push("  $verb '$goal' with ${tune_shown(report_number(result, "value"), percent)}, 95% range $low to $high")
     }
 }
 
 priv fn tune_shown(value: f64, percent: bool) -> str {
-    if percent { "${explain_show(tune_number(tune_round(100.0 * value, 1)))}%" } else { tune_brief(value) }
+    if percent { "${kiln.base.show(tune_number(tune_round(100.0 * value, 1)))}%" } else { tune_brief(value) }
 }
 
 /// About three digits, with commas between thousands. A small negative number keeps its sign, so -0.001 is -0.
@@ -136,7 +136,7 @@ priv fn tune_brief(value: f64) -> str {
     let size = value.abs()
     let sign = if value < 0.0 { "-" } else { "" }
     if !size.is_finite() { return "$sign∞" }
-    let text = explain_show(media_number(tune_round(size, if size >= 100.0 { 0 } else if size >= 10.0 { 1 } else { 2 })))
+    let text = kiln.base.show(kiln.base.number_value(tune_round(size, if size >= 100.0 { 0 } else if size >= 10.0 { 1 } else { 2 })))
     // Only a number this size is written with thousands. It is whole, and too large for u64 only with an exponent.
     if size < 999.5 || size >= 18446744073709551616.0 { return "$sign$text" }
     "$sign${typed_commas(std.num.parse_u64(text) ?? 0)}"

@@ -37,13 +37,13 @@ pub struct WasmMachine {
 }
 
 /// Starts a module whose bytes were read into `m`.
-pub fn wasm_open(m: WasmModule, bytes: [u8]) -> WasmMachine fails { Invalid } {
+pub fn wasm_open(m: WasmModule, bytes: [u8]) -> WasmMachine fails { kiln.base.Invalid } {
     wasm_open_with_fuel(m, bytes, WASM_FUEL)?
 }
 
 /// A shorter budget for a host that must remain responsive, including during
 /// the module's start function. Every subsequent call gets this same budget.
-priv fn wasm_open_with_fuel(m: WasmModule, bytes: [u8], fuel: u64) -> WasmMachine fails { Invalid } {
+priv fn wasm_open_with_fuel(m: WasmModule, bytes: [u8], fuel: u64) -> WasmMachine fails { kiln.base.Invalid } {
     let machine = WasmMachine {
         fuel,
         memory: std.Vec.zeroed_u8(m.pages * WASM_PAGE),
@@ -64,10 +64,10 @@ priv fn wasm_function(m: WasmModule, name: str) -> Option<u64> {
 }
 
 /// Calls an exported function and gives back its result, or 0 if it has none.
-pub fn wasm_call(m: WasmModule, mut machine: WasmMachine, name: str, given: [u64]) -> u64 fails { Invalid } {
-    let .Some(index) = wasm_function(m, name) else { fail Invalid { message: "The module does not export $name" } }
+pub fn wasm_call(m: WasmModule, mut machine: WasmMachine, name: str, given: [u64]) -> u64 fails { kiln.base.Invalid } {
+    let .Some(index) = wasm_function(m, name) else { fail kiln.base.Invalid { message: "The module does not export $name" } }
     wasm_play(m, mut machine, index, given) catch {
-        Invalid { message } => fail Invalid { message: "The module stopped in $name: $message" }
+        kiln.base.Invalid { message } => fail kiln.base.Invalid { message: "The module stopped in $name: $message" }
     }
 }
 
@@ -78,17 +78,17 @@ priv fn wasm_value(m: WasmModule, machine: WasmMachine, name: str) -> Option<u64
 }
 
 /// Calls a function by its number. A vector counts as two values.
-priv fn wasm_play(m: WasmModule, mut machine: WasmMachine, index: u64, given: [u64]) -> u64 fails { Invalid } {
+priv fn wasm_play(m: WasmModule, mut machine: WasmMachine, index: u64, given: [u64]) -> u64 fails { kiln.base.Invalid } {
     let f = m.functions[index]
-    if given.len() != f.params.to_u64() { fail Invalid { message: "it takes ${f.params} values, not ${given.len()}" } }
+    if given.len() != f.params.to_u64() { fail kiln.base.Invalid { message: "it takes ${f.params} values, not ${given.len()}" } }
     // The first frame. The rest of a call is the same as inside the module.
     for i in 0..given.len() { machine.slots[i] = given[i] }
     let state = WasmState { pc: f.start.to_u64(), base: 0, depth: 0, fuel: machine.fuel }
-    if !wasm_enter(f, m.pool, mut machine.slots, 0) { fail Invalid { message: wasm_reason(WASM_DEEP) } }
+    if !wasm_enter(f, m.pool, mut machine.slots, 0) { fail kiln.base.Invalid { message: wasm_reason(WASM_DEEP) } }
     loop {
         let stop = wasm_run(m.functions, m.ops, m.pool, m.table, mut machine.globals, mut machine.slots, mut machine.calls, mut machine.memory, mut state)
         if stop == WASM_DONE { break if f.gives == 0 { 0u64 } else { machine.slots[0] } }
-        if stop != WASM_GROW { fail Invalid { message: wasm_reason(stop) } }
+        if stop != WASM_GROW { fail kiln.base.Invalid { message: wasm_reason(stop) } }
         // The op before this one asked for more memory.
         let op = m.ops[state.pc - 1]
         let before = machine.memory.len() / WASM_PAGE
@@ -566,30 +566,30 @@ priv struct WasmCall { name: str, given: Vec<u64> }
 /// Plays modules for a comparison with another machine. The input repeats the length of a module, the module, how
 /// many calls follow and for each the length of its name, the name, how many values it takes and these. Every module
 /// answers with a line: what each call gave or what stopped it, a hash of the memory and the globals.
-priv fn wasm_batch(input: [u8]) -> str fails { Invalid } {
+priv fn wasm_batch(input: [u8]) -> str fails { kiln.base.Invalid } {
     let lines: Vec<str> = []
     let at: u64 = 0
     while at < input.len() {
         let length = wasm_fixed(input, mut at, 4)?
-        if length > input.len() - at { fail Invalid { message: "A module ends too early" } }
+        if length > input.len() - at { fail kiln.base.Invalid { message: "A module ends too early" } }
         let bytes = input[at..at + length]
         at = at + length
         let calls: Vec<WasmCall> = []
         for _ in 0..wasm_fixed(input, mut at, 4)? {
             let count = wasm_byte(input, mut at)?.to_u64()
-            if count > input.len() - at { fail Invalid { message: "A name ends too early" } }
-            let name = std.text.from_utf8_slice(input[at..at + count]) ?? fail Invalid { message: "A name is not text" }
+            if count > input.len() - at { fail kiln.base.Invalid { message: "A name ends too early" } }
+            let name = std.text.from_utf8_slice(input[at..at + count]) ?? fail kiln.base.Invalid { message: "A name is not text" }
             at = at + count
             let given: Vec<u64> = []
             for _ in 0..wasm_byte(input, mut at)? { given.push(wasm_fixed(input, mut at, 8)?) }
             calls.push(WasmCall { name, given })
         }
-        lines.push(wasm_answers(bytes, calls) catch { Invalid { message } => "!$message" })
+        lines.push(wasm_answers(bytes, calls) catch { kiln.base.Invalid { message } => "!$message" })
     }
     std.text.join(lines, "\n")
 }
 
-priv fn wasm_answers(bytes: [u8], calls: [WasmCall]) -> str fails { Invalid } {
+priv fn wasm_answers(bytes: [u8], calls: [WasmCall]) -> str fails { kiln.base.Invalid } {
     let m = wasm_read(bytes)?
     let machine = wasm_open(m, bytes)?
     let answers: Vec<str> = []
@@ -599,9 +599,9 @@ priv fn wasm_answers(bytes: [u8], calls: [WasmCall]) -> str fails { Invalid } {
             let first = wasm_play(m, mut machine, index, one.given)?
             let gives = m.functions[index].gives
             answers.push(if gives == 0 { "-" } else if gives == 1 { "$first" } else { "$first:${machine.slots[1]}" })
-        } catch { Invalid { message } => answers.push("!$message") }
+        } catch { kiln.base.Invalid { message } => answers.push("!$message") }
     }
-    answers.push("#${build_hex(std.crypto.sha256(machine.memory))}")
+    answers.push("#${kiln.base.short_hex(std.crypto.sha256(machine.memory))}")
     for one in machine.globals { answers.push("=$one") }
     std.text.join(answers, "\t")
 }

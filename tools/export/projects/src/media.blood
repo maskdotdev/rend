@@ -4,9 +4,9 @@ namespace projects
 /// `config` names the manifest in errors and `home` is the game's folder from `root`. The result
 /// holds only the settings that the manifest has, with their defaults filled in.
 pub fn media(project: std.json.Value, config: str, root: str, home: str) -> std.json.Value
-    needs { std.sys.Fs } fails { Invalid } {
+    needs { std.sys.Fs } fails { kiln.base.Invalid } {
     // The compiler knows the size of a typed world, so only a world of words names it.
-    let typed = !has(project, "words")
+    let typed = !kiln.base.has(project, "words")
     let out = std.json.object()
     if project.get_view("sounds") is .Some(sounds) {
         // An empty value turns sound off, and the resolved project keeps it as it is.
@@ -29,8 +29,8 @@ pub fn media(project: std.json.Value, config: str, root: str, home: str) -> std.
     }
     if project.get_view("settings") is .Some(settings) {
         if (settings.as_str() ?? "") != "game" { fail media_invalid(config, "takes only \"game\" for settings") }
-        let detail = field(field(project, "presentation"), "detail").as_bool() ?? false
-        if !typed || !has(project, "music") && !has(project, "vibration") && !detail {
+        let detail = kiln.base.field(kiln.base.field(project, "presentation"), "detail").as_bool() ?? false
+        if !typed || !kiln.base.has(project, "music") && !kiln.base.has(project, "vibration") && !detail {
             fail media_invalid(config, "needs a typed world with music, vibration or presentation.detail for settings")
         }
         out.push("settings", settings)
@@ -48,24 +48,24 @@ pub fn media(project: std.json.Value, config: str, root: str, home: str) -> std.
     (move out).finish()
 }
 
-priv fn media_invalid(where: str, why: str) -> Invalid { Invalid { message: "${where} ${why}" } }
+priv fn media_invalid(where: str, why: str) -> kiln.base.Invalid { kiln.base.Invalid { message: "${where} ${why}" } }
 
 /// Events have ids from 1 to 31, written without a leading zero.
 priv fn media_event(id: str) -> bool {
-    let .Some(number) = core_index(id) else { return false }
+    let .Some(number) = kiln.base.array_index(id) else { return false }
     number >= 1 && number <= 31
 }
 
 /// The table of sounds and the recordings it plays. Two games may share a file.
 priv fn media_sounds(sounds: std.json.Value, config: str, root: str, home: str) -> std.json.Value
-    needs { std.sys.Fs } fails { Invalid } {
+    needs { std.sys.Fs } fails { kiln.base.Invalid } {
     core_record(sounds, "sound setting", ["table", "recordings"], config)?
     let table = media_sound_file(sounds.get("table") ?? .Null, "a sound table", ["json", "mjs"], config, root, home)?
     let recordings = std.json.object()
     let names: Vec<str> = []
     if sounds.get_view("recordings") is .Some(listed) {
         core_record(listed, "recordings", [], config)?
-        for name in core_keys(listed) {
+        for name in kiln.base.keys(listed) {
             if name.len() > 32 || !media_name(name, "-") {
                 fail media_invalid(config, "has an invalid recording name '${name}'")
             }
@@ -83,7 +83,7 @@ priv fn media_sounds(sounds: std.json.Value, config: str, root: str, home: str) 
 
 /// The path of a sound file from the repository.
 priv fn media_sound_file(value: std.json.Value, name: str, kinds: [str], config: str, root: str, home: str) -> str
-    fails { Invalid } {
+    fails { kiln.base.Invalid } {
     if value.as_str() is .Some(file) {
         if is_file(file, kinds) {
             let base = std.path.normalize(root)
@@ -100,13 +100,13 @@ priv fn media_sound_file(value: std.json.Value, name: str, kinds: [str], config:
 
 /// Names a mistake in a table of sounds that is data, before anything is built from it.
 /// platform/web/sound.mjs plays it.
-priv fn media_cues(file: str, recordings: [str]) needs { std.sys.Fs } fails { Invalid } {
-    let table = try { media_json(file)? } catch { Invalid { message } => fail media_invalid(file, "— ${message}") }
+priv fn media_cues(file: str, recordings: [str]) needs { std.sys.Fs } fails { kiln.base.Invalid } {
+    let table = try { media_json(file)? } catch { kiln.base.Invalid { message } => fail media_invalid(file, "— ${message}") }
     let cues = table.get("cues") ?? .Null
-    if !cues.is_object() || core_keys(table).len() > 1 {
+    if !cues.is_object() || kiln.base.keys(table).len() > 1 {
         fail media_invalid(file, "needs { \"cues\": { ... } } and nothing else. Only a .mjs table can have a voice")
     }
-    for id in core_keys(cues) {
+    for id in kiln.base.keys(cues) {
         if !media_event(id) { fail media_invalid(file, "has a cue '${id}'. Events have ids from 1 to 31") }
         let cue = cues.get(id) ?? .Null
         if cue.is_array() {
@@ -116,16 +116,16 @@ priv fn media_cues(file: str, recordings: [str]) needs { std.sys.Fs } fails { In
     }
 }
 
-priv fn media_part(part: std.json.Value, id: str, file: str, recordings: [str]) fails { Invalid } {
+priv fn media_part(part: std.json.Value, id: str, file: str, recordings: [str]) fails { kiln.base.Invalid } {
     let kinds = 0u64
-    for name in ["sound", "tone", "noise"] { if has(part, name) { kinds += 1 } }
+    for name in ["sound", "tone", "noise"] { if kiln.base.has(part, name) { kinds += 1 } }
     if kinds != 1 { fail media_invalid(file, "needs one of sound, tone and noise in each part of cue ${id}") }
-    for name in core_keys(part) {
+    for name in kiln.base.keys(part) {
         let value = part.get(name) ?? .Null
         let (valid, wanted) = match name {
             "sound" => (media_recorded(value, recordings), "the name of a recording in export.json, or a list of them"),
             "tone" | "noise" => (value.len() <= 2 && media_all_above(value), "one or two numbers above 0 in a list, in hertz"),
-            "wave" => (core_among(["sine", "square", "sawtooth", "triangle"], value.as_str() ?? ""), "sine, square, sawtooth or triangle"),
+            "wave" => (kiln.base.among(["sine", "square", "sawtooth", "triangle"], value.as_str() ?? ""), "sine, square, sawtooth or triangle"),
             "band" | "gain" => (media_above(value), "a number above 0"),
             "time" => (media_above(value), "seconds above 0"),
             "after" => ((value.as_f64() ?? -1.0) >= 0.0, "seconds from 0"),
@@ -145,18 +145,18 @@ priv fn media_all_above(value: std.json.Value) -> bool {
 }
 
 priv fn media_recorded(value: std.json.Value, recordings: [str]) -> bool {
-    if value.as_str() is .Some(name) { return core_among(recordings, name) }
+    if value.as_str() is .Some(name) { return kiln.base.among(recordings, name) }
     if !value.is_array() || value.len() == 0 { return false }
     for i in 0..value.len() {
         let .Some(name) = (value.at(i) ?? .Null).as_str() else { return false }
-        if !core_among(recordings, name) { return false }
+        if !kiln.base.among(recordings, name) { return false }
     }
     true
 }
 
-priv fn media_vibration(vibration: std.json.Value, config: str) -> std.json.Value fails { Invalid } {
+priv fn media_vibration(vibration: std.json.Value, config: str) -> std.json.Value fails { kiln.base.Invalid } {
     core_record(vibration, "vibration", [], config)?
-    let ids = core_keys(vibration)
+    let ids = kiln.base.keys(vibration)
     if ids.is_empty() { fail media_invalid(config, "needs at least one vibration pattern") }
     let out = std.json.object()
     for id in ids {
@@ -173,13 +173,13 @@ priv fn media_vibration(vibration: std.json.Value, config: str) -> std.json.Valu
             kept.push(std.json.Value.from_u64(ms))
         }
         if total > 300 { fail media_invalid(config, "needs vibration ${id} to last at most 300 ms including gaps") }
-        out.push(id, media_list(move kept))
+        out.push(id, kiln.base.list_value(move kept))
     }
     (move out).finish()
 }
 
 priv fn media_server(server: std.json.Value, config: str, root: str, home: str) -> std.json.Value
-    needs { std.sys.Fs } fails { Invalid } {
+    needs { std.sys.Fs } fails { kiln.base.Invalid } {
     if !local_file(root, home, "host/package.blood") {
         fail media_invalid(config, "needs a local server in host/package.blood without links")
     }
@@ -199,7 +199,7 @@ priv fn media_server(server: std.json.Value, config: str, root: str, home: str) 
     (move out).finish()
 }
 
-priv fn media_music(music: std.json.Value, config: str, home: str) -> std.json.Value fails { Invalid } {
+priv fn media_music(music: std.json.Value, config: str, home: str) -> std.json.Value fails { kiln.base.Invalid } {
     core_record(music, "music setting", ["tracks", "fade"], config)?
     let fade = media_real(music, "fade", 1.0) ?? 0.0
     if fade < 0.01 || fade > 60.0 { fail media_invalid(config, "needs a music fade from 0.01 to 60 seconds") }
@@ -212,8 +212,8 @@ priv fn media_music(music: std.json.Value, config: str, home: str) -> std.json.V
         kept.push(media_track(tracks.at(i) ?? .Null, "music track ${i + 1}", config, home)?)
     }
     let out = std.json.object()
-    out.push("fade", media_number(fade))
-    out.push("tracks", media_list(move kept))
+    out.push("fade", kiln.base.number_value(fade))
+    out.push("tracks", kiln.base.list_value(move kept))
     (move out).finish()
 }
 
@@ -222,7 +222,7 @@ priv fn media_real(value: std.json.Value, key: str, fallback: f64) -> Option<f64
     match value.get_view(key) { .Some(found) => found.as_f64(), .None => .Some(fallback) }
 }
 
-priv fn media_track(track: std.json.Value, name: str, config: str, home: str) -> std.json.Value fails { Invalid } {
+priv fn media_track(track: std.json.Value, name: str, config: str, home: str) -> std.json.Value fails { kiln.base.Invalid } {
     core_record(track, name, ["file", "volume", "loopStart", "loopEnd"], config)?
     let file = (track.get("file") ?? .Null).as_str() ?? ""
     if !is_file(file, ["wav", "flac", "mp3"]) {
@@ -233,19 +233,19 @@ priv fn media_track(track: std.json.Value, name: str, config: str, home: str) ->
     let start = media_real(track, "loopStart", 0.0) ?? -1.0
     // An end that is no number counts as one before the start.
     let end = media_real(track, "loopEnd", start + 1.0) ?? -1.0
-    if start < 0.0 || has(track, "loopEnd") && end <= start {
+    if start < 0.0 || kiln.base.has(track, "loopEnd") && end <= start {
         fail media_invalid(config, "needs loopStart at or above zero and loopEnd after it in seconds for ${name}")
     }
     let out = std.json.object()
     out.push("file", .Str { value: source_path(home, file) })
-    out.push("volume", media_number(volume))
-    out.push("loopStart", media_number(start))
-    if has(track, "loopEnd") { out.push("loopEnd", media_number(end)) }
+    out.push("volume", kiln.base.number_value(volume))
+    out.push("loopStart", kiln.base.number_value(start))
+    if kiln.base.has(track, "loopEnd") { out.push("loopEnd", kiln.base.number_value(end)) }
     (move out).finish()
 }
 
 priv fn media_audio(audio: std.json.Value, art: bool, config: str, root: str, home: str) -> std.json.Value
-    needs { std.sys.Fs } fails { Invalid } {
+    needs { std.sys.Fs } fails { kiln.base.Invalid } {
     core_record(audio, "audio setting", ["rate"], config)?
     let rate = core_whole(audio.get("rate") ?? .Null, "an audio rate", 8000, 48000, config)?
     if !art { fail media_invalid(config, "needs art to hold its audio") }

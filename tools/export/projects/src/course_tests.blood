@@ -62,13 +62,13 @@ priv layer CourseFakes(m: view std.sync.Mutex<CourseFake>): CourseGame {
     fn after(_tick: u32, _world: [u32]) -> bool { true }
 }
 
-priv fn course_faked(ticks: u32, spoil: CourseSpoil, every: u32 = 10) -> CourseFound fails { Invalid } {
+priv fn course_faked(ticks: u32, spoil: CourseSpoil, every: u32 = 10) -> CourseFound fails { kiln.base.Invalid } {
     let stage = CourseStage { world: 4, span: 4, history: 4, wall: 0, frame: 3, list: 0, inbox: 0, batch: 0 }
     let plan = CoursePlan { ticks, report: 1000, words: 4, legs: [CourseLeg { seed: 1, profile: 0, version: 1, every, runs: [CourseRun { keys: 0, x: 0, y: 0, ticks }] }] }
     let m = std.sync.Mutex.new(CourseFake { spoil })
     let found = try { provide { CourseFakes(m) } { course_play(stage, plan, [])? } }
     let _ = std.sync.Mutex.into_inner(move m)
-    match found { .Ok(found) => found, .Err(Invalid { message }) => fail Invalid { message } }
+    match found { .Ok(found) => found, .Err(kiln.base.Invalid { message }) => fail kiln.base.Invalid { message } }
 }
 
 priv fn course_told(parting: Option<CourseParting>) -> str {
@@ -180,6 +180,6 @@ test "course: what a device sends comes back, and nothing else counts" {
     for wrong in ["", "{}", r#"{"ticks":1000}"#, text.replace("\"ticks\":1999", "\"ticks\":-1"), text.replace("[1000,\"", "[1000,\"x")] {
         assert (try { course_said(wrong)? }) is .Err(_)
     }
-    let said = try { course_said(r#"{"error":"game trapped"}"#)? } catch { Invalid { message } => { assert message == "game trapped"; return } }
+    let said = try { course_said(r#"{"error":"game trapped"}"#)? } catch { kiln.base.Invalid { message } => { assert message == "game trapped"; return } }
     assert said.ticks == 1 // It must fail before this.
 }

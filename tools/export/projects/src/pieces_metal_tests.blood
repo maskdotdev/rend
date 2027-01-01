@@ -15,27 +15,27 @@ priv const PIECES_WOOD: str = "1c1410"
 
 /// Builds a program with everything that the app of this game would have but its window.
 priv fn pieces_mac(root: str, dir: str, kind: str, changes: [(str, str, str)] = [], blocks: bool = false) -> PieceMac
-    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { Invalid } {
+    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { kiln.base.Invalid } {
     let game = pieces_game(root, changes, "", blocks)?
     pieces_made(root, dir, kind, game.project)?
     PieceMac { game, root: root.clone(), dir: dir.clone(), kind: kind.clone() }
 }
 
 /// The same for any game. `opener` is the folder of one that takes the place of its own.
-priv fn pieces_made(root: str, dir: str, kind: str, project: std.json.Value, opener: str = "") needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { Invalid } {
+priv fn pieces_made(root: str, dir: str, kind: str, project: std.json.Value, opener: str = "") needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { kiln.base.Invalid } {
     if kind == "metal" { pieces_mac_made(root, dir, project, "{}", opener)? } else { pieces_gl_made(root, dir, project, kind == "interpreted", opener)? }
 }
 
 /// tests/pixels/pieces.m for this game.
-priv fn pieces_mac_made(root: str, dir: str, plain: std.json.Value, options: str = "{}", other: str = "") needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { Invalid } {
+priv fn pieces_mac_made(root: str, dir: str, plain: std.json.Value, options: str = "{}", other: str = "") needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { kiln.base.Invalid } {
     let own = player_checked(root, plain, "native", "")?
     let project = html_sized(plain, own)?
-    let painter = if player_pieces(project) { path_folder(kernel_built(root, kernel_pieces(root, project, "native")?)?) } else { "" }
-    let blocks = draw_truthy(field(field(project, "library"), "blocks"))
-    let opener = if other != "" { other.clone() } else if library_of(project) { path_folder(kernel_built(root, kernel_opener(root, "native", blocks)?)?) } else { "" }
+    let painter = if player_pieces(project) { kiln.base.path_folder(kernel_built(root, kernel_pieces(root, project, "native")?)?) } else { "" }
+    let blocks = kiln.base.truthy(kiln.base.field(kiln.base.field(project, "library"), "blocks"))
+    let opener = if other != "" { other.clone() } else if library_of(project) { kiln.base.path_folder(kernel_built(root, kernel_opener(root, "native", blocks)?)?) } else { "" }
     build_make(dir)?
     let art = packet_prefix(player_bytes(art_build(root, project)?)?)?
-    let files = packet_files(root, assess_with(project, "presentation", assess_with(field(project, "presentation"), "atlas", .Null)), "")?
+    let files = packet_files(root, kiln.base.with_field(project, "presentation", kiln.base.with_field(kiln.base.field(project, "presentation"), "atlas", .Null)), "")?
     build_write("$dir/project.h", app_header(project)?)?
     let shaders = app_shaders(art, files)?
     let library = app_quads(root, shaders.0, shaders.1, dir, app_compiler(root)?)?
@@ -54,16 +54,16 @@ priv fn pieces_mac_made(root: str, dir: str, plain: std.json.Value, options: str
 }
 
 /// Plays these steps in one run: the keys, for how many ticks, the milliseconds between two of them, and what to wait for.
-fn PieceMac.play(m: PieceMac, steps: [(u32, u64, u64, str)]) -> Vec<PieceTold> needs { std.sys.Fs, std.sys.Process } fails { Invalid } {
+fn PieceMac.play(m: PieceMac, steps: [(u32, u64, u64, str)]) -> Vec<PieceTold> needs { std.sys.Fs, std.sys.Process } fails { kiln.base.Invalid } {
     pieces_mac_play(m.root, m.dir, m.kind, steps)?
 }
 
-priv fn pieces_mac_play(root: str, dir: str, kind: str, steps: [(u32, u64, u64, str)], hole: str = PIECES_WOOD) -> Vec<PieceTold> needs { std.sys.Fs, std.sys.Process } fails { Invalid } {
+priv fn pieces_mac_play(root: str, dir: str, kind: str, steps: [(u32, u64, u64, str)], hole: str = PIECES_WOOD) -> Vec<PieceTold> needs { std.sys.Fs, std.sys.Process } fails { kiln.base.Invalid } {
     // Metal's own checks stop the program at any wrong call.
     let args: Vec<str> = ["MTL_DEBUG_LAYER=1", "REND_PREVIEW=$dir", "$dir/pieces", if kind == "metal" { "$dir/art" } else { "$dir/bundle/game/" }, hole.clone()]
     for i in 0..steps.len() { for word in ["${steps[i].0}", "${steps[i].1}", "${steps[i].2}", steps[i].3.clone(), "$dir/$i"] { args.push(word.clone()) } }
     let said = app_run("/usr/bin/env", args, root)?.split("\n")
-    if said.len() != steps.len() { fail Invalid { message: "The player told of ${said.len()} steps and not of ${steps.len()}" } }
+    if said.len() != steps.len() { fail kiln.base.Invalid { message: "The player told of ${said.len()} steps and not of ${steps.len()}" } }
     let out: Vec<PieceTold> = []
     for i in 0..steps.len() {
         out.push(pieces_mac_told(dir, kind, i, said[i])?)
@@ -72,18 +72,18 @@ priv fn pieces_mac_play(root: str, dir: str, kind: str, steps: [(u32, u64, u64, 
 }
 
 /// What the program printed and wrote for step `i`.
-priv fn pieces_mac_told(dir: str, kind: str, i: u64, said: str) -> PieceTold needs { std.sys.Fs } fails { Invalid } {
+priv fn pieces_mac_told(dir: str, kind: str, i: u64, said: str) -> PieceTold needs { std.sys.Fs } fails { kiln.base.Invalid } {
     let n = [word.parse_u64() ?? 1_000_000 for word in said.split(" ")]
     let picture = player_bytes("$dir/$i")?
     if kind == "metal" { for p in 0..picture.len() / 4 { let blue = picture[4 * p]; picture[4 * p] = picture[4 * p + 2]; picture[4 * p + 2] = blue } }
     PieceTold { picture, world: player_bytes("$dir/$i.world")?, list: player_bytes("$dir/$i.list")?, empty: n[0], unfinished: n[1], used: n[2], worst: n[3], bare: n[4], packs: n[5] + n[6] > 0, named: n[6], painted: if n.len() > 7 { n[7] } else { 0 } }
 }
 
-fn PieceMac.agrees(m: PieceMac, told: PieceTold, what: str) needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { Invalid } {
+fn PieceMac.agrees(m: PieceMac, told: PieceTold, what: str) needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { kiln.base.Invalid } {
     pond_agrees(what, m.game.paint(m.root, told.world)?, told.picture, PIECES_WIDE[0])?
 }
 
-priv fn pieces_mac_walk(root: str, dir: str, kind: str) needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { Invalid } {
+priv fn pieces_mac_walk(root: str, dir: str, kind: str) needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { kiln.base.Invalid } {
     let m = pieces_mac(root, dir, kind)?
     let steps: Vec<(u32, u64, u64, str)> = [(1, 1, 0, "now"), (0, 0, 0, "draft"), (0, 20, 0, "idle"), (1, 100, 0, "idle"), (4, 1, 0, "rest"), (1, 400, 4, "rest"), (2, 600, 4, "rest")]
     // While it walks, no drawer may come into view before its piece is there. That is a question of when the desk asks for a piece and
@@ -92,30 +92,30 @@ priv fn pieces_mac_walk(root: str, dir: str, kind: str) needs { std.sys.Fs, std.
     if kind != "metal" { steps.push((0, 0, 0, "lost")) }
     let told = m.play(steps)?
     for i in 0..told.len() { std.sys.Stdio.eprintln("step $i: ${told[i].empty} empty, ${told[i].unfinished} unfinished, ${told[i].used} on the card, ${told[i].worst} empty at worst, ${told[i].bare} bare pixels") }
-    if told[0].bare < 100_000 { fail Invalid { message: "The first picture waited for its pieces, only ${told[0].bare} pixels are bare" } }
+    if told[0].bare < 100_000 { fail kiln.base.Invalid { message: "The first picture waited for its pieces, only ${told[0].bare} pixels are bare" } }
     let draft = pond_apart(told[1].picture, told[2].picture, PIECES_WIDE[0])
-    if draft.off < 2000 { fail Invalid { message: "No draft came before the finished pieces: ${draft.off} pixels changed" } }
-    if told[3].worst != 0 { fail Invalid { message: "A walk showed ${told[3].worst} empty drawers" } }
+    if draft.off < 2000 { fail kiln.base.Invalid { message: "No draft came before the finished pieces: ${draft.off} pixels changed" } }
+    if told[3].worst != 0 { fail kiln.base.Invalid { message: "A walk showed ${told[3].worst} empty drawers" } }
     // The new version replaces the old one only when it is whole, so no picture has more wood than the rims.
-    if told[4].bare > pieces_bare(told[3].picture) + 50 { fail Invalid { message: "A drawer lost its old version: ${told[4].bare} pixels of wood" } }
-    if kind != "metal" && told[7].bare < 100_000 { fail Invalid { message: "The card lost nothing, only ${told[7].bare} pixels were bare" } }
+    if told[4].bare > pieces_bare(told[3].picture) + 50 { fail kiln.base.Invalid { message: "A drawer lost its old version: ${told[4].bare} pixels of wood" } }
+    if kind != "metal" && told[7].bare < 100_000 { fail kiln.base.Invalid { message: "The card lost nothing, only ${told[7].bare} pixels were bare" } }
     for i in 2..told.len() { m.agrees(told[i], "The $kind player at step $i")? }
     let turned = pond_apart(told[3].picture, told[4].picture, PIECES_WIDE[0])
-    if turned.off < 2000 { fail Invalid { message: "The new version changed only ${turned.off} pixels" } }
+    if turned.off < 2000 { fail kiln.base.Invalid { message: "The new version changed only ${turned.off} pixels" } }
 }
 
-priv fn pieces_mac_fail(root: str, dir: str, kind: str) needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { Invalid } {
+priv fn pieces_mac_fail(root: str, dir: str, kind: str) needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { kiln.base.Invalid } {
     // The painter refuses two drawers or stops at them, which reaches both of its threads. Only those two stay empty.
     for code in ["if job.piece.place / 2 == 1 { return .Failed }", "if job.piece.place / 2 == 1 { let none = p.papers[99].number; if none == 7 { return .Failed } }"] {
         let m = pieces_mac(root, dir, kind, [("painter/src/painter.blood", "let seed = mix(", "$code\n        let seed = mix(")])?
         let told = m.play([(0, 200, 5, "now"), (1, 100, 16, "rest")])?
-        if told[0].empty != 2 { fail Invalid { message: "Two broken pieces left ${told[0].empty} empty" } }
+        if told[0].empty != 2 { fail kiln.base.Invalid { message: "Two broken pieces left ${told[0].empty} empty" } }
         m.agrees(told[1], "The drawers behind the broken ones")?
         build_clear(dir)?
     }
 }
 
-priv fn pieces_mac_blocks(root: str, dir: str, kind: str) needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { Invalid } {
+priv fn pieces_mac_blocks(root: str, dir: str, kind: str) needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { kiln.base.Invalid } {
     // The drafts have 29 by 25 pixels, which end within a block.
     let m = pieces_mac(root, dir, kind, [("src/museum.blood", "width: 256, height: 256", "width: 232, height: 200")], true)?
     let told = m.play([(1, 1, 0, "draft"), (1, 60, 0, "rest"), (4, 1, 0, "rest")])?
@@ -123,16 +123,16 @@ priv fn pieces_mac_blocks(root: str, dir: str, kind: str) needs { std.sys.Fs, st
         let by = pond_apart(m.game.paint(root, told[i].world)?, told[i].picture, PIECES_WIDE[0])
         std.sys.Stdio.eprintln("blocks at step $i: ${by.mean} apart, ${by.off} pixels, ${by.square} in a square, ${told[i].used} on the card")
         if !told[i].packs { m.agrees(told[i], "The $kind player without blocks at step $i")?; continue }
-        if by.mean > 1500 || by.mean == 0 { fail Invalid { message: "Blocks look different: ${by.mean} apart" } }
+        if by.mean > 1500 || by.mean == 0 { fail kiln.base.Invalid { message: "Blocks look different: ${by.mean} apart" } }
     }
 }
 
 /// Ground from a painter with the water of a package on it, which reads what lies beside the colors.
-priv fn pieces_mac_lagoon(root: str, dir: str, kind: str, blocks: bool = false) needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { Invalid } {
+priv fn pieces_mac_lagoon(root: str, dir: str, kind: str, blocks: bool = false) needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { kiln.base.Invalid } {
     build_make(dir)?
     let l = lagoon_build(root, dir)?
     let project = l.game.project.clone()
-    if blocks { project = pond_with(project, "pieces", pond_with(field(project, "pieces"), "blocks", .Bool { value: true })) }
+    if blocks { project = pond_with(project, "pieces", pond_with(kiln.base.field(project, "pieces"), "blocks", .Bool { value: true })) }
     pieces_made(root, dir, kind, project)?
     let told = pieces_mac_play(root, dir, kind, [(1, 40, 0, "rest"), (0, 90, 4, "rest"), (1, 151, 4, "rest")])?
     for i in 0..told.len() {
@@ -142,12 +142,12 @@ priv fn pieces_mac_lagoon(root: str, dir: str, kind: str, blocks: bool = false) 
             // Blocks for colors make that 340. With one line in each they were 600 apart, and water beside a road became road.
             let by = pond_apart(wanted, told[i].picture, 480)
             let most: (u64, u64) = if told[i].packs { (450, 9000) } else { (400, 9000) }
-            if by.mean < 20 || by.mean > most.0 || by.square > most.1 { fail Invalid { message: "The shore in blocks is ${by.mean} apart and ${by.square} in a square" } }
+            if by.mean < 20 || by.mean > most.0 || by.square > most.1 { fail kiln.base.Invalid { message: "The shore in blocks is ${by.mean} apart and ${by.square} in a square" } }
             continue
         }
         pond_agrees("The lagoon of the $kind player at step $i", wanted, told[i].picture, 480)?
     }
-    if pond_apart(told[0].picture, told[2].picture, 480).off < 2000 { fail Invalid { message: "The boat did not move" } }
+    if pond_apart(told[0].picture, told[2].picture, 480).off < 2000 { fail kiln.base.Invalid { message: "The boat did not move" } }
 }
 
 /// What the server of the wall does while a step runs.
@@ -158,12 +158,12 @@ priv struct StoneStep { mood: StoneMood, keys: u32 = 0, ticks: u64 = 0, pause: u
 
 /// Plays the steps while this test is the server, and also returns how often the tile that is too large was fetched until each end.
 priv fn pieces_mac_stones_play(dir: str, kind: str, mut w: Stones, mut s: Serve, steps: [StoneStep]) -> (Vec<PieceTold>, Vec<u64>, bool)
-    needs { std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { Invalid } {
+    needs { std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { kiln.base.Invalid } {
     let command = std.sys.command("/usr/bin/env")
     for word in ["MTL_DEBUG_LAYER=1", "REND_PREVIEW=$dir", "$dir/pieces", if kind == "metal" { "$dir/art" } else { "$dir/bundle/game/" }, "141820"] { std.sys.arg(mut command, word) }
     for i in 0..steps.len() { for word in ["${steps[i].keys}", "${steps[i].ticks}", "${steps[i].pause}", steps[i].until.clone(), "$dir/$i"] { std.sys.arg(mut command, word) } }
     let options = std.sys.SpawnOptions { stdin: .Null, stdout: .Capture, stderr: .Inherit, own_group: true, reset_sigpipe: true }
-    let child = std.sys.spawn_io(command, options) ?? fail Invalid { message: "The player did not start" }
+    let child = std.sys.spawn_io(command, options) ?? fail kiln.base.Invalid { message: "The player did not start" }
     errdefer std.sys.IoChild.abort(move child)
     let got = std.bytes.Bytes.new()
     let floods: Vec<u64> = []
@@ -183,9 +183,9 @@ priv fn pieces_mac_stones_play(dir: str, kind: str, mut w: Stones, mut s: Serve,
             for i in 0..w.waiting.len() { w.waiting[i].1 = std.num.min(w.waiting[i].1, std.sys.Clock.now() + w.late) }
         }
         w.turn(mut s)?
-        if std.sys.Clock.now() > end { fail Invalid { message: "The player never ended step $done" } }
+        if std.sys.Clock.now() > end { fail kiln.base.Invalid { message: "The player never ended step $done" } }
         let more = try { child.read_stdout_within(mut got, 2_000_000)? } catch { std.sys.IoError { kind: .TimedOut, .. } => continue, std.sys.IoError { .. } => 0 }
-        if more == 0 { fail Invalid { message: "The player ended by itself in step $done" } }
+        if more == 0 { fail kiln.base.Invalid { message: "The player ended by itself in step $done" } }
     }
     let lines = std.text.from_utf8_lossy(got.view_of()).trim().split("\n")
     let out: Vec<PieceTold> = []
@@ -197,7 +197,7 @@ priv fn pieces_mac_stones_play(dir: str, kind: str, mut w: Stones, mut s: Serve,
 }
 
 /// The wall with the tiles of a server that is silent, slow and wrong, compared with arithmetic that knows nothing else of the game.
-priv fn pieces_mac_stones(root: str, dir: str, kind: str, mut s: Serve) needs { std.sys.Fs, std.sys.Env, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { Invalid } {
+priv fn pieces_mac_stones(root: str, dir: str, kind: str, mut s: Serve) needs { std.sys.Fs, std.sys.Env, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { kiln.base.Invalid } {
     let port = try { std.sys.Net.local_port(s.door)? } catch { std.sys.IoError { .. } => 0 }
     let g = pieces_game(root, [], "http://127.0.0.1:$port")?
     pieces_made(root, dir, kind, g.project)?
@@ -219,7 +219,7 @@ priv fn pieces_mac_stones(root: str, dir: str, kind: str, mut s: Serve) needs { 
     ]
     if kind != "metal" { steps.push(StoneStep { mood: .Awake, keys: 34, ticks: 61 }); steps.push(StoneStep { mood: .Awake, until: "lost" }) }
     let (told, floods, well) = pieces_mac_stones_play(dir, kind, mut w, mut s, steps)?
-    if !well { fail Invalid { message: "The player failed after its last step" } }
+    if !well { fail kiln.base.Invalid { message: "The player failed after its last step" } }
     let ticks = 0u64
     let at: Vec<(u64, u64, str)> = []
     for i in 0..told.len() {
@@ -229,36 +229,36 @@ priv fn pieces_mac_stones(root: str, dir: str, kind: str, mut s: Serve) needs { 
         let word = [world[4 * n].to_u64() | world[4 * n + 1].to_u64() << 8 | world[4 * n + 2].to_u64() << 16 for n in 0..6u64]
         at.push((word[1], word[2], if word[5] == 0 { "day" } else { "night" }))
         std.sys.Stdio.eprintln("step $i at ${at[i].0}, ${at[i].1}: ${one.empty} empty, ${one.unfinished} unfinished, ${one.used} on the card, ${one.worst} empty at worst, ${floods[i]} floods")
-        if word[0] != ticks { fail Invalid { message: "Tiles changed the run: ${word[0]} ticks and not $ticks at step $i" } }
+        if word[0] != ticks { fail kiln.base.Invalid { message: "Tiles changed the run: ${word[0]} ticks and not $ticks at step $i" } }
         if steps[i].until != "rest" && steps[i].until != "lost" { continue }
         let by = pond_apart(stone_wall(at[i].2, at[i].0, at[i].1), one.picture, PIECES_WIDE[0])
-        if by.off != 0 { fail Invalid { message: "The $kind player at step $i: ${by.off} pixels of the wall are wrong" } }
+        if by.off != 0 { fail kiln.base.Invalid { message: "The $kind player at step $i: ${by.off} pixels of the wall are wrong" } }
     }
-    if told[0].empty != 6 { fail Invalid { message: "${told[0].empty} pieces were empty without a server" } }
-    if pond_apart(told[1].picture, told[3].picture, PIECES_WIDE[0]).off < 2000 { fail Invalid { message: "The draft looks like the finished wall" } }
+    if told[0].empty != 6 { fail kiln.base.Invalid { message: "${told[0].empty} pieces were empty without a server" } }
+    if pond_apart(told[1].picture, told[3].picture, PIECES_WIDE[0]).off < 2000 { fail kiln.base.Invalid { message: "The draft looks like the finished wall" } }
     let wall = stone_wall("day", 0, 0)
     let seam = 240 * 4 * PIECES_WIDE[0]
     let upper = 256 * 4 * PIECES_WIDE[0]
-    if told[2].picture[..seam] != wall[..seam] || told[2].picture[seam..upper] == wall[seam..upper] { fail Invalid { message: "The upper row is not finished without the tiles below it" } }
-    if told[6].worst != 0 { fail Invalid { message: "A walk showed ${told[6].worst} empty pieces" } }
-    if at[7].0 != 8400 || at[10].0 != 13400 { fail Invalid { message: "The runs ended at ${at[7].0} and ${at[10].0}" } }
-    if told[8].empty != 0 { fail Invalid { message: "The night left a hole" } }
-    if told[10].empty == 0 { fail Invalid { message: "Pieces came from a server that said nothing" } }
+    if told[2].picture[..seam] != wall[..seam] || told[2].picture[seam..upper] == wall[seam..upper] { fail kiln.base.Invalid { message: "The upper row is not finished without the tiles below it" } }
+    if told[6].worst != 0 { fail kiln.base.Invalid { message: "A walk showed ${told[6].worst} empty pieces" } }
+    if at[7].0 != 8400 || at[10].0 != 13400 { fail kiln.base.Invalid { message: "The runs ended at ${at[7].0} and ${at[10].0}" } }
+    if told[8].empty != 0 { fail kiln.base.Invalid { message: "The night left a hole" } }
+    if told[10].empty == 0 { fail kiln.base.Invalid { message: "Pieces came from a server that said nothing" } }
     if told[14].unfinished != 2 || told[14].empty != 0 || floods[13] == 0 || floods[14] != floods[13] {
-        fail Invalid { message: "A tile that is too large was fetched ${floods[13]} times, then ${floods[14]} times, and left ${told[14].unfinished} unfinished" }
+        fail kiln.base.Invalid { message: "A tile that is too large was fetched ${floods[13]} times, then ${floods[14]} times, and left ${told[14].unfinished} unfinished" }
     }
-    if (w.asked.get("/stones/day/6/2/0") ?? 0) != 2 || (w.asked.get("/moved/day/6/3/0") ?? 0) != 1 { fail Invalid { message: "Not every tile of the start came as it should" } }
+    if (w.asked.get("/stones/day/6/2/0") ?? 0) != 2 || (w.asked.get("/moved/day/6/3/0") ?? 0) != 1 { fail kiln.base.Invalid { message: "Not every tile of the start came as it should" } }
 }
 
-priv fn pieces_mac_served(root: str, dir: str, kind: str) needs { std.sys.Fs, std.sys.Env, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { Invalid } {
-    let s = try { serve_open(std.sys.SocketAddr.localhost(0), 1 << 16)? } catch { std.sys.IoError { .. } => fail Invalid { message: "The test's server did not start" } }
+priv fn pieces_mac_served(root: str, dir: str, kind: str) needs { std.sys.Fs, std.sys.Env, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { kiln.base.Invalid } {
+    let s = try { serve_open(std.sys.SocketAddr.localhost(0), 1 << 16)? } catch { std.sys.IoError { .. } => fail kiln.base.Invalid { message: "The test's server did not start" } }
     let done = try { pieces_mac_stones(root, dir, kind, mut s)? }
     serve_shut(move s)
     done?
 }
 
-priv fn pieces_mac_in(kind: str, what: str) needs { std.sys.Fs, std.sys.Env, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { Invalid } {
-    let root = try { std.sys.Fs.resolve(".")? } catch { std.sys.IoError { .. } => fail Invalid { message: "No folder" } }
+priv fn pieces_mac_in(kind: str, what: str) needs { std.sys.Fs, std.sys.Env, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { kiln.base.Invalid } {
+    let root = try { std.sys.Fs.resolve(".")? } catch { std.sys.IoError { .. } => fail kiln.base.Invalid { message: "No folder" } }
     let dir = "$root/.rend/qa/pieces-$kind-$what-${std.sys.Process.pid()}"
     let done = try { if what == "walk" { pieces_mac_walk(root, dir, kind)? } else if what == "fail" { pieces_mac_fail(root, dir, kind)? } else if what == "lagoon" { pieces_mac_lagoon(root, dir, kind)? } else if what == "stones" { pieces_mac_served(root, dir, kind)? } else if what == "shore" { pieces_mac_lagoon(root, dir, kind, true)? } else { pieces_mac_blocks(root, dir, kind)? } }
     build_clear(dir)?
@@ -266,7 +266,7 @@ priv fn pieces_mac_in(kind: str, what: str) needs { std.sys.Fs, std.sys.Env, std
 }
 
 priv fn pieces_mac_said(kind: str, what: str) -> str needs { std.sys.Fs, std.sys.Env, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Clock, std.sys.Stdio } {
-    try { pieces_mac_in(kind, what)?; "" } catch { Invalid { message } => { std.sys.Stdio.eprintln(message); message.clone() } }
+    try { pieces_mac_in(kind, what)?; "" } catch { kiln.base.Invalid { message } => { std.sys.Stdio.eprintln(message); message.clone() } }
 }
 
 @tag("metal") @timeout(ms: 180000)

@@ -58,14 +58,14 @@ priv fn report_options(policy: u64, seed: u64, count: u64) -> PlayOptions {
 priv const REPORT_EXE: str = "/work/.rend/workers/grove/0123456789abcdef01234567/trials"
 
 priv fn report_error(exe: str, options: PlayOptions, earlier: bool) -> str needs { std.sys.Process } {
-    try { campaign(exe, options, false, earlier)?.totals.encode() } catch { Invalid { message } => message }
+    try { campaign(exe, options, false, earlier)?.totals.encode() } catch { kiln.base.Invalid { message } => message }
 }
 
 test "a batch has its totals, the name of its rules and a row for each seed" {
     provide { ReportWorker } {
         let batch = campaign(REPORT_EXE, report_options(0, 7, 3), true, false)?
-        assert field(batch.totals, "rules").as_str() == .Some("0123456789ab")
-        assert field(batch.totals, "jobs").as_u64() == .Some(3)
+        assert kiln.base.field(batch.totals, "rules").as_str() == .Some("0123456789ab")
+        assert kiln.base.field(batch.totals, "jobs").as_u64() == .Some(3)
         assert batch.rows == [Trial { outcome: 2, inputs: 10, hash: 0 }, Trial { outcome: 1, inputs: 10, hash: 7 },
                               Trial { outcome: 2, inputs: 10, hash: 14 }]
         assert campaign_report(batch.totals).encode() == r#"{"format":1,"game":"grove","observations":3,"seed":7,"policy":"steady","ticks":99,"runs":3,"jobs":3,"wins":1,"losses":2,"unfinished":0,"longest":10,"inputs":30,"metrics":{"fruit":9},"rules":"0123456789ab","wallMs":2.5,"cpuMs":4,"inputsPerSecond":12000}"#
@@ -149,8 +149,8 @@ test "a comparison follows from the rows and reads like the JavaScript one" {
     assert watch_description(before.totals, .Null, 1, 10, "play") == "1 win in 4 runs (25%), 0.01 s\nSave a change to the rules to compare. Ctrl-C stops.\n"
 
     let still = compare_campaigns(before, before, metrics)?
-    assert field(still, "identical").as_u64() == .Some(4) && field(still, "change").encode() == "0"
-    assert !has(still, "margin") && !has(still, "firstGained") && !has(still, "firstDropped")
+    assert kiln.base.field(still, "identical").as_u64() == .Some(4) && kiln.base.field(still, "change").encode() == "0"
+    assert !kiln.base.has(still, "margin") && !kiln.base.has(still, "firstGained") && !kiln.base.has(still, "firstDropped")
     assert watch_description(before.totals, still, 1, 10, "play") == "1 win in 4 runs (25%), 0.01 s\n  Every run played out exactly as before.\n"
     assert watch_failure("broken\n") == "broken\nStill comparing with the last rules that worked.\n"
 
@@ -158,7 +158,7 @@ test "a comparison follows from the rows and reads like the JavaScript one" {
     let lost = report_batch("a", ["loss", "loss"], [0, 1], 2)
     let won = report_batch("b", ["win", "win"], [0, 1], 2)
     let all = compare_campaigns(lost, won, .Null)?
-    assert field(all, "margin").encode() == "0" && field(all, "averages").encode() == "{}"
+    assert kiln.base.field(all, "margin").encode() == "0" && kiln.base.field(all, "averages").encode() == "{}"
     assert !watch_description(won.totals, all, 0, 10, "play").contains("±")
     assert watch_description(lost.totals, compare_campaigns(won, lost, .Null)?, 2, 10, "play").contains("(0%), -100 points, ")
 }
@@ -167,7 +167,7 @@ priv fn report_refused(before: Batch, after: Batch) -> bool {
     try {
         let _ = compare_campaigns(before, after, .Null)?
         false
-    } catch { Invalid { message } => message == "Compare the same seeds and tick limit." }
+    } catch { kiln.base.Invalid { message } => message == "Compare the same seeds and tick limit." }
 }
 
 test "only the same seeds and ticks compare" {
@@ -186,9 +186,9 @@ test "the largest batch is read and compared whole" {
     provide { ReportWorker } {
         let batch = campaign(REPORT_EXE, report_options(0, 4294867296, 100000), true, false)?
         assert batch.rows.len() == 100000
-        let diff = compare_campaigns(batch, batch, field(report_options(0, 1, 1).project, "metrics"))?
-        assert field(diff, "identical").as_u64() == .Some(100000)
-        assert field(diff, "averages").encode() == r#"{"fruit":[3,3]}"#
+        let diff = compare_campaigns(batch, batch, kiln.base.field(report_options(0, 1, 1).project, "metrics"))?
+        assert kiln.base.field(diff, "identical").as_u64() == .Some(100000)
+        assert kiln.base.field(diff, "averages").encode() == r#"{"fruit":[3,3]}"#
     }
 }
 

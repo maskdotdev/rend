@@ -1,7 +1,7 @@
 namespace projects
 
-priv fn check_sample_state(typed: bool) -> CheckState fails { Invalid } {
-    let project = parse_settings("{\"name\":\"moth\",\"home\":\"examples/moth\",\"typed\":$typed,\"policies\":[\"glide\"],\"width\":320,\"height\":180}")?
+priv fn check_sample_state(typed: bool) -> CheckState fails { kiln.base.Invalid } {
+    let project = kiln.base.parse_settings("{\"name\":\"moth\",\"home\":\"examples/moth\",\"typed\":$typed,\"policies\":[\"glide\"],\"width\":320,\"height\":180}")?
     let s = check_state("/r", project, "blood", ".rend/check/moth", 1, false)
     s.exe = "/r/.rend/workers/moth/abc/trials"
     s
@@ -86,7 +86,7 @@ test "the sweep counts each combination once" {
 }
 
 test "a key has the name of its first binding" {
-    let project = parse_settings(r#"{"bindings":{"Space":8,"Enter":8,"KeyA":1},"controls":{"primary":8,"left":2,"KeyA":4}}"#)?
+    let project = kiln.base.parse_settings(r#"{"bindings":{"Space":8,"Enter":8,"KeyA":1},"controls":{"primary":8,"left":2,"KeyA":4}}"#)?
     assert check_key(project, 8) == "Space"
     assert check_key(project, 2) == "left"
     assert check_key(project, 4) == "KeyA"
@@ -99,7 +99,7 @@ test "profiles cover small masks and the bits of large ones" {
     assert check_values(31) == [1, 2, 4, 8, 16, 30, 29, 27, 23, 15, 31]
     let wide = check_values(0xffffffff)
     assert wide.len() == 65 && wide[31] == 2147483648 && wide[64] == 0xffffffff
-    assert check_declared(parse_settings(r#"{"1":"a","2147483648":"b"}"#)?) == 2147483649
+    assert check_declared(kiln.base.parse_settings(r#"{"1":"a","2147483648":"b"}"#)?) == 2147483649
 }
 
 test "players near an even chance compare profiles" {
@@ -129,15 +129,15 @@ test "changed results are counted against the same seeds" {
 }
 
 test "both builds write facts the same way" {
-    let native = parse_settings(r#"{"seed":4,"outcome":"win","inputs":9,"metrics":{"a":1.0},"hash":5}"#)?
-    let wasm = parse_settings(r#"{"outcome":"win","inputs":9,"metrics":{"a":1},"hash":5,"bytes":"x"}"#)?
+    let native = kiln.base.parse_settings(r#"{"seed":4,"outcome":"win","inputs":9,"metrics":{"a":1.0},"hash":5}"#)?
+    let wasm = kiln.base.parse_settings(r#"{"outcome":"win","inputs":9,"metrics":{"a":1},"hash":5,"bytes":"x"}"#)?
     assert check_facts(native) == check_facts(wasm)
-    assert check_facts(native) != check_facts(parse_settings(r#"{"outcome":"win","inputs":9,"metrics":{"a":2},"hash":5}"#)?)
+    assert check_facts(native) != check_facts(kiln.base.parse_settings(r#"{"outcome":"win","inputs":9,"metrics":{"a":2},"hash":5}"#)?)
 }
 
 test "one fault is explained once and a recording is never replaced" {
     let s = check_sample_state(true)?
-    let broken = parse_settings(r#"{"wasmError":true,"error":"unreachable","tick":7,"frames":3,"bytes":"d/run.moth"}"#)?
+    let broken = kiln.base.parse_settings(r#"{"wasmError":true,"error":"unreachable","tick":7,"frames":3,"bytes":"d/run.moth"}"#)?
     assert !check_judge(mut s, "glide", 1, true, broken)
     assert !check_judge(mut s, "glide", 2, true, broken)
     let found = s.parts[CHECK_TRAP].findings
@@ -151,7 +151,7 @@ test "one fault is explained once and a recording is never replaced" {
 
 test "flashes, late steps and leaks name their evidence" {
     let s = check_sample_state(true)?
-    let result = parse_settings(r#"{"outcome":"loss","inputs":90,"metrics":{},"hash":1,"bytes":"d/a.moth","frames":60,
+    let result = kiln.base.parse_settings(r#"{"outcome":"loss","inputs":90,"metrics":{},"hash":1,"bytes":"d/a.moth","frames":60,
         "flash":{"kind":"red","from":100,"to":111,"share":0.5,"x":10,"y":20,"bytes":"d/f.moth"},
         "moved":{"word":3,"field":"World.passed","input":[5,0,0],"rests":false,"bytes":"d/m.moth"},"differs":true}"#)?
     assert !check_judge(mut s, "glide", 4, true, result)
@@ -168,7 +168,7 @@ test "flashes, late steps and leaks name their evidence" {
 test "a worker that played nothing else tells a leak from a difference" {
     let s = check_sample_state(false)?
     s.portable = true
-    let result = parse_settings(r#"{"outcome":"loss","inputs":90,"metrics":{},"hash":1,"bytes":"d/a.moth"}"#)?
+    let result = kiln.base.parse_settings(r#"{"outcome":"loss","inputs":90,"metrics":{},"hash":1,"bytes":"d/a.moth"}"#)?
     let row = check_row(result)
     check_differs(mut s, "glide", 4, 7200, row, result)
     row.facts = "another"
@@ -182,17 +182,17 @@ test "a worker that played nothing else tells a leak from a difference" {
 
 test "a run that could not be repeated is not called clear" {
     let s = check_sample_state(true)?
-    let result = parse_settings(r#"{"unchecked":"No Wasm here."}"#)?
+    let result = kiln.base.parse_settings(r#"{"unchecked":"No Wasm here."}"#)?
     assert check_unsure(mut s, result) && check_unsure(mut s, result)
     assert s.parts[CHECK_SAME].unchecked == ["No Wasm here."]
     assert s.parts[CHECK_FLASH].unchecked == ["No Wasm here."]
     let report = check_report(s.parts, "moth", "", 1, .Null, 0)
-    assert explain_text(explain_item(field(report, "checks"), 3), "status") == "not checked"
+    assert kiln.base.text(kiln.base.item(kiln.base.field(report, "checks"), 3), "status") == "not checked"
 }
 
 test "a game's own material is drawn like every other quad" {
     let s = check_sample_state(true)?
-    s.project = assess_with(s.project, "presentation", parse_settings(r#"{"quads":true,"fragment":["own.frag"]}"#)?)
+    s.project = kiln.base.with_field(s.project, "presentation", kiln.base.parse_settings(r#"{"quads":true,"fragment":["own.frag"]}"#)?)
     s.judged = true
     s.frames = 60
     check_summary(mut s)
@@ -203,13 +203,13 @@ test "a renderer that stops is not called clear" {
     let s = check_sample_state(true)?
     s.judged = true
     s.frames = 60
-    check_undrawn(mut s, parse_settings(r#"{"frames":60}"#)?)
+    check_undrawn(mut s, kiln.base.parse_settings(r#"{"frames":60}"#)?)
     assert s.judged && s.parts[CHECK_FLASH].unchecked.is_empty()
-    check_undrawn(mut s, parse_settings(r#"{"frames":60,"undrawn":"The painter stopped."}"#)?)
+    check_undrawn(mut s, kiln.base.parse_settings(r#"{"frames":60,"undrawn":"The painter stopped."}"#)?)
     check_summary(mut s)
     assert s.parts[CHECK_FLASH].unchecked == ["The painter stopped."]
     let report = check_report(s.parts, "moth", "", 1, .Null, 0)
-    assert explain_text(explain_item(field(report, "checks"), CHECK_FLASH), "status") == "not checked"
+    assert kiln.base.text(kiln.base.item(kiln.base.field(report, "checks"), CHECK_FLASH), "status") == "not checked"
 }
 
 test "the report keeps its format and its words" {
@@ -224,7 +224,7 @@ test "the report keeps its format and its words" {
     assert check_explain(report).starts_with("moth: BROKEN. 1 check found a problem.\n\nok · It can end\n  Tried.\nBROKEN · It can be won and lost\n  ! Bad. 2 other runs did the same.\n    How sure: certain.\n    ./rend x\nnot checked · Play without thought does not win\n  Not checked: Why.\n")
     assert check_explain(report).ends_with("\n\n1.3 s")
     let clear = check_report(check_parts(), "moth", "", 5, .Null, 0)
-    assert !has(clear, "rules")
+    assert !kiln.base.has(clear, "rules")
     assert check_explain(clear).starts_with("moth: not found broken. That does not mean it is good.\n\n")
 }
 
@@ -238,12 +238,12 @@ test "a world that depends on old memory is a finding" {
 test "native findings identify the recorder even if a portable comparison was requested" {
     let s = check_sample_state(true)?
     s.portable = true
-    let broken = parse_settings(r#"{"error":"unreachable","tick":7,"frames":3,"bytes":"d/run.moth"}"#)?
+    let broken = kiln.base.parse_settings(r#"{"error":"unreachable","tick":7,"frames":3,"bytes":"d/run.moth"}"#)?
     assert !check_judge(mut s, "glide", 1, true, broken)
     assert s.parts[CHECK_TRAP].findings[0].problem.starts_with("The native recorder stopped")
     s.portable = false
-    let row = check_row(parse_settings(r#"{"outcome":"loss","inputs":90,"metrics":{},"hash":1}"#)?)
-    check_differs(mut s, "glide", 4, 7200, row, parse_settings(r#"{"outcome":"win","inputs":90,"metrics":{},"hash":2}"#)?)
+    let row = check_row(kiln.base.parse_settings(r#"{"outcome":"loss","inputs":90,"metrics":{},"hash":1}"#)?)
+    check_differs(mut s, "glide", 4, 7200, row, kiln.base.parse_settings(r#"{"outcome":"win","inputs":90,"metrics":{},"hash":2}"#)?)
     assert s.parts[CHECK_SAME].findings[0].problem.contains("and the native recorder (win after 90)")
 }
 
@@ -258,7 +258,7 @@ test "a game that its room ends is not judged without one" {
         assert s.parts[CHECK_END].findings[0].problem == "No policy finishes any of 3 seeds."
 
         let meets = check_sample_state(true)?
-        meets.project = assess_with(meets.project, "room", parse_settings(r#"{"home":"examples/moth/room","name":"moths"}"#)?)
+        meets.project = kiln.base.with_field(meets.project, "room", kiln.base.parse_settings(r#"{"home":"examples/moth/room","name":"moths"}"#)?)
         meets.total = check_count(alone.rows)
         let why = "Its room ends a match, and nobody here has one. Play whole matches with ./rend room examples/moth --matches 100"
         check_ends(mut meets, [alone.clone()], .None)?

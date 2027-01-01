@@ -26,19 +26,19 @@ priv struct ScriptStage {
 
 /// The steps in `file` as little-endian words: ticks, keys, x, y, the number of message words and those words.
 /// What happens once stands in a step of one tick, so a longer step with messages becomes two.
-priv fn play_script(project: std.json.Value, file: str) -> Vec<u8> needs { std.sys.Fs } fails { Invalid } {
+priv fn play_script(project: std.json.Value, file: str) -> Vec<u8> needs { std.sys.Fs } fails { kiln.base.Invalid } {
     let info = try { std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(file))? } catch {
-        std.sys.IoError { kind, .. } => fail path_failure(kind, "stat", file)
+        std.sys.IoError { kind, .. } => fail kiln.base.path_failure(kind, "stat", file)
     }
     if !(info.kind is .File) || info.len > SCRIPT_FILE {
-        fail Invalid { message: "--inputs needs a JSON file of at most 2 MiB" }
+        fail kiln.base.Invalid { message: "--inputs needs a JSON file of at most 2 MiB" }
     }
     let text = script_text(path_read(file)?)
     try { script_steps(script_stage(project), text)? } catch {
-        Invalid { message } => fail Invalid { message },
+        kiln.base.Invalid { message } => fail kiln.base.Invalid { message },
         bad => {
             let at = bad.location(text)
-            fail Invalid { message: "${bad.format()} (line ${at.line} column ${at.column})" }
+            fail kiln.base.Invalid { message: "${bad.format()} (line ${at.line} column ${at.column})" }
         }
     }
 }
@@ -46,33 +46,33 @@ priv fn play_script(project: std.json.Value, file: str) -> Vec<u8> needs { std.s
 priv fn script_stage(project: std.json.Value) -> ScriptStage {
     let names: Vec<ScriptKey> = []
     for group in ["bindings", "controls"] {
-        let masks = field(project, group)
-        for name in core_keys(masks) {
-            let mask = field(masks, name).as_u64() ?? 0
+        let masks = kiln.base.field(project, group)
+        for name in kiln.base.keys(masks) {
+            let mask = kiln.base.field(masks, name).as_u64() ?? 0
             if mask != 0 { names.push(ScriptKey { name: name.clone(), mask }) }
         }
     }
-    let width = field(project, "width").as_u64() ?? 0
-    let height = field(project, "height").as_u64() ?? 0
-    let largest = field(field(project, "screen"), "max")
-    let typing = field(project, "typing")
+    let width = kiln.base.field(project, "width").as_u64() ?? 0
+    let height = kiln.base.field(project, "height").as_u64() ?? 0
+    let largest = kiln.base.field(kiln.base.field(project, "screen"), "max")
+    let typing = kiln.base.field(project, "typing")
     ScriptStage {
-        keys: field(project, "keys").as_u64() ?? 0,
+        keys: kiln.base.field(project, "keys").as_u64() ?? 0,
         names,
-        point: field(field(project, "controls"), "point").as_u64() ?? 0,
+        point: kiln.base.field(kiln.base.field(project, "controls"), "point").as_u64() ?? 0,
         width,
         height,
         reach: ((largest.at(0) ?? .Null).as_u64() ?? width, (largest.at(1) ?? .Null).as_u64() ?? height),
-        fingers: field(project, "fingers").as_u64() ?? 0,
-        wheel: field(project, "wheel").as_bool() ?? false,
-        typing: field(typing, "kind").as_u64() ?? 0,
-        bytes: field(typing, "bytes").as_u64() ?? 0,
+        fingers: kiln.base.field(project, "fingers").as_u64() ?? 0,
+        wheel: kiln.base.field(project, "wheel").as_bool() ?? false,
+        typing: kiln.base.field(typing, "kind").as_u64() ?? 0,
+        bytes: kiln.base.field(typing, "bytes").as_u64() ?? 0,
     }
 }
 
 /// Check the whole file before judging the first step, so a syntax error still wins.
 /// Only one step and its normalized fields need to live alongside the output.
-priv fn script_steps(stage: ScriptStage, text: str) -> Vec<u8> fails { Invalid, std.json.Bad } {
+priv fn script_steps(stage: ScriptStage, text: str) -> Vec<u8> fails { kiln.base.Invalid, std.json.Bad } {
     let check = std.json.Cursor.new(text)
     check.skip_value()?
     if !check.at_end() {
@@ -81,7 +81,7 @@ priv fn script_steps(stage: ScriptStage, text: str) -> Vec<u8> fails { Invalid, 
         fail std.json.Bad { at, expected: "the end of the input", found: std.json.lex(text, mut after) }
     }
     let steps = std.json.Cursor.new(text)
-    let empty = Invalid { message: "--inputs needs a nonempty array of input steps" }
+    let empty = kiln.base.Invalid { message: "--inputs needs a nonempty array of input steps" }
     if steps.kind()? != .Array { fail empty }
     let out = std.bytes.Bytes.new()
     let total: u64 = 0
@@ -92,14 +92,14 @@ priv fn script_steps(stage: ScriptStage, text: str) -> Vec<u8> fails { Invalid, 
     for _ in 0..stage.fingers { down.push(.None) }
     let index: u64 = 0
     while steps.next_elem()? is .Some(item) {
-        let step = canonical(item.decode<std.json.Value>()?)
+        let step = kiln.base.canonical(item.decode<std.json.Value>()?)
         let keys = script_shape(step, index)?
         let ticks: u64 = 1
         if step.get_view("ticks") is .Some(given) {
             ticks = core_integer(given) ?? 0
         }
         if ticks < 1 || ticks > SCRIPT_TICKS - total {
-            fail Invalid {
+            fail kiln.base.Invalid {
                 message: "Input step $index needs positive whole ticks, up to $SCRIPT_TICKS in total"
             }
         }
@@ -133,20 +133,20 @@ priv fn script_words(mut out: std.bytes.Bytes, words: [u64]) {
 }
 
 // Checks the types of a step and returns its keys as text.
-priv fn script_shape(step: std.json.Value, index: u64) -> str fails { Invalid } {
+priv fn script_shape(step: std.json.Value, index: u64) -> str fails { kiln.base.Invalid } {
     let good = script_only(step, ["keys", "point", "ticks", "fingers", "wheel", "typed"])
     if step.get_view("point") is .Some(point) { good = good && point.as_str().is_some() }
-    let keys: Option<str> = match field(step, "keys") {
+    let keys: Option<str> = match kiln.base.field(step, "keys") {
         .Str { value } => .Some(value.clone()),
         given => if script_whole(given) is .Some(n) { .Some(script_number(n)) } else { .None },
     }
     if good { if keys is .Some(text) { return text.clone() } }
-    fail Invalid { message: "Invalid input step $index" }
+    fail kiln.base.Invalid { message: "Invalid input step $index" }
 }
 
 priv fn script_only(value: std.json.Value, allowed: [str]) -> bool {
     if !value.is_object() { return false }
-    for key in core_keys(value) { if !core_among(allowed, key) { return false } }
+    for key in kiln.base.keys(value) { if !kiln.base.among(allowed, key) { return false } }
     true
 }
 
@@ -203,7 +203,7 @@ priv fn script_number(n: f64) -> str {
 }
 
 // One spelling for inputs in live commands, recordings, scripts and forks.
-priv fn script_option(text: str, name: str, max: u64) -> u64 fails { Invalid } {
+priv fn script_option(text: str, name: str, max: u64) -> u64 fails { kiln.base.Invalid } {
     let good = !text.is_empty()
     let n: u64 = 0
     for i in 0..text.len() {
@@ -211,15 +211,15 @@ priv fn script_option(text: str, name: str, max: u64) -> u64 fails { Invalid } {
         if c < '0' || c > '9' { good = false }
         if good && n <= max { n = n * 10 + (c - '0').to_u64() }
     }
-    if !good || n > max { fail Invalid { message: "--$name must be a whole number from 0 to $max" } }
+    if !good || n > max { fail kiln.base.Invalid { message: "--$name must be a whole number from 0 to $max" } }
     n
 }
 
-priv fn script_keys(stage: ScriptStage, text: str) -> u64 fails { Invalid } {
+priv fn script_keys(stage: ScriptStage, text: str) -> u64 fails { kiln.base.Invalid } {
     if text == "none" { return 0 }
-    if script_digits(text) {
+    if kiln.base.digits(text) {
         let mask = script_option(text, "keys", stage.keys)?
-        if (mask & stage.keys) != mask { fail Invalid { message: "--keys contains an unbound bit" } }
+        if (mask & stage.keys) != mask { fail kiln.base.Invalid { message: "--keys contains an unbound bit" } }
         return mask
     }
     let mask: u64 = 0
@@ -229,7 +229,7 @@ priv fn script_keys(stage: ScriptStage, text: str) -> u64 fails { Invalid } {
         if bits == 0 {
             let known: Vec<str> = []
             for key in stage.names { known.push(key.name.clone()) }
-            fail Invalid {
+            fail kiln.base.Invalid {
                 message: "Unknown key '$name'. Use none, a mask up to ${stage.keys} or ${std.text.join(known, ", ")}"
             }
         }
@@ -238,9 +238,9 @@ priv fn script_keys(stage: ScriptStage, text: str) -> u64 fails { Invalid } {
     mask
 }
 
-priv fn script_point(stage: ScriptStage, text: str) -> (u64, u64) fails { Invalid } {
+priv fn script_point(stage: ScriptStage, text: str) -> (u64, u64) fails { kiln.base.Invalid } {
     let parts = text.split(",")
-    if parts.len() != 2 { fail Invalid { message: "--point needs X,Y in game pixels" } }
+    if parts.len() != 2 { fail kiln.base.Invalid { message: "--point needs X,Y in game pixels" } }
     let x = script_option(parts[0], "point X", stage.reach.0 - 1)?
     let y = script_option(parts[1], "point Y", stage.reach.1 - 1)?
     (x, y)
@@ -248,11 +248,11 @@ priv fn script_point(stage: ScriptStage, text: str) -> (u64, u64) fails { Invali
 
 // Each step names the fingers still down. Send the ones that left at their last place, once.
 priv fn script_fingers(stage: ScriptStage, mut down: Vec<Option<u64>>, list: std.json.Value, index: u64,
-    mut batch: Vec<u64>) fails { Invalid } {
+    mut batch: Vec<u64>) fails { kiln.base.Invalid } {
     let most = stage.fingers
-    if most == 0 { fail Invalid { message: "Add fingers to export.json before using fingers in --inputs" } }
+    if most == 0 { fail kiln.base.Invalid { message: "Add fingers to export.json before using fingers in --inputs" } }
     if !list.is_array() || list.len() > most {
-        fail Invalid { message: "Input step $index needs a list of at most $most fingers" }
+        fail kiln.base.Invalid { message: "Input step $index needs a list of at most $most fingers" }
     }
     let next: Vec<Option<u64>> = []
     for _ in 0..most { next.push(.None) }
@@ -260,14 +260,14 @@ priv fn script_fingers(stage: ScriptStage, mut down: Vec<Option<u64>>, list: std
         let finger = list.at(i) ?? .Null
         let whole = finger.is_array() && finger.len() == 3
         for part in 0..finger.len() { whole = whole && script_whole(finger.at(part) ?? .Null).is_some() }
-        if !whole { fail Invalid { message: "Input step $index needs [id, x, y] in whole numbers for each finger" } }
+        if !whole { fail kiln.base.Invalid { message: "Input step $index needs [id, x, y] in whole numbers for each finger" } }
         let id = script_place(finger.at(0) ?? .Null, most)
         let x = script_place(finger.at(1) ?? .Null, stage.width)
         let y = script_place(finger.at(2) ?? .Null, stage.height)
         let free = false
         if id is .Some(n) { free = next[n].is_none() }
         if !free || x.is_none() || y.is_none() {
-            fail Invalid {
+            fail kiln.base.Invalid {
                 message: "Input step $index needs distinct finger numbers from 0 to ${most - 1} and places on the stage"
             }
         }
@@ -297,16 +297,16 @@ priv fn script_place(value: std.json.Value, size: u64) -> Option<u64> {
     .None
 }
 
-priv fn script_wheel(stage: ScriptStage, turn: std.json.Value, mut batch: Vec<u64>) fails { Invalid } {
-    if !stage.wheel { fail Invalid { message: "Add wheel to export.json before using wheel in --inputs." } }
+priv fn script_wheel(stage: ScriptStage, turn: std.json.Value, mut batch: Vec<u64>) fails { kiln.base.Invalid } {
+    if !stage.wheel { fail kiln.base.Invalid { message: "Add wheel to export.json before using wheel in --inputs." } }
     let bad = "Give wheel a point x, y on the stage, a move across and down in whole pixels from -32767 to 32767 and true or false for pinch."
-    if !script_only(turn, ["x", "y", "across", "down", "pinch"]) { fail Invalid { message: bad } }
-    let .Some(x) = script_place(field(turn, "x"), stage.width) else { fail Invalid { message: bad } }
-    let .Some(y) = script_place(field(turn, "y"), stage.height) else { fail Invalid { message: bad } }
-    let .Some(across) = script_within(field(turn, "across"), -32767, 32767) else { fail Invalid { message: bad } }
-    let .Some(down) = script_within(field(turn, "down"), -32767, 32767) else { fail Invalid { message: bad } }
-    let .Some(pinch) = field(turn, "pinch").as_bool() else { fail Invalid { message: bad } }
-    if across == 0 && down == 0 { fail Invalid { message: bad } }
+    if !script_only(turn, ["x", "y", "across", "down", "pinch"]) { fail kiln.base.Invalid { message: bad } }
+    let .Some(x) = script_place(kiln.base.field(turn, "x"), stage.width) else { fail kiln.base.Invalid { message: bad } }
+    let .Some(y) = script_place(kiln.base.field(turn, "y"), stage.height) else { fail kiln.base.Invalid { message: bad } }
+    let .Some(across) = script_within(kiln.base.field(turn, "across"), -32767, 32767) else { fail kiln.base.Invalid { message: bad } }
+    let .Some(down) = script_within(kiln.base.field(turn, "down"), -32767, 32767) else { fail kiln.base.Invalid { message: bad } }
+    let .Some(pinch) = kiln.base.field(turn, "pinch").as_bool() else { fail kiln.base.Invalid { message: bad } }
+    if across == 0 && down == 0 { fail kiln.base.Invalid { message: bad } }
     batch.push(SCRIPT_WHEEL)
     batch.push(2)
     batch.push(x | (y << 12) | (if pinch { 1 << 24 } else { 0 }))
@@ -317,18 +317,18 @@ priv fn script_wheel(stage: ScriptStage, turn: std.json.Value, mut batch: Vec<u6
 priv fn script_half(n: i64) -> u64 { (if n < 0 { n + 65536 } else { n }).to_u64() }
 
 // As in rend.play.valid_line, the last word is padded with zeroes.
-priv fn script_typed(stage: ScriptStage, edit: std.json.Value, mut batch: Vec<u64>) fails { Invalid } {
-    if stage.bytes == 0 { fail Invalid { message: "Add typing to export.json before sending typed text." } }
+priv fn script_typed(stage: ScriptStage, edit: std.json.Value, mut batch: Vec<u64>) fails { kiln.base.Invalid } {
+    if stage.bytes == 0 { fail kiln.base.Invalid { message: "Add typing to export.json before sending typed text." } }
     let bad = "Give typed a positive field id, a single line of text and a state of editing, finished or left."
-    if !script_only(edit, ["field", "text", "state"]) { fail Invalid { message: bad } }
-    let .Some(id) = script_within(field(edit, "field"), 1, 4294967295) else { fail Invalid { message: bad } }
-    let .Some(text) = field(edit, "text").as_str() else { fail Invalid { message: bad } }
-    let state = if has(edit, "state") { field(edit, "state").as_str() ?? "" } else { "editing" }
+    if !script_only(edit, ["field", "text", "state"]) { fail kiln.base.Invalid { message: bad } }
+    let .Some(id) = script_within(kiln.base.field(edit, "field"), 1, 4294967295) else { fail kiln.base.Invalid { message: bad } }
+    let .Some(text) = kiln.base.field(edit, "text").as_str() else { fail kiln.base.Invalid { message: bad } }
+    let state = if kiln.base.has(edit, "state") { kiln.base.field(edit, "state").as_str() ?? "" } else { "editing" }
     let code: u64 = if state == "editing" { 0 } else if state == "finished" { 1 } else if state == "left" { 2 }
-        else { fail Invalid { message: bad } }
-    if text.contains("\n") || text.contains("\r") { fail Invalid { message: bad } }
+        else { fail kiln.base.Invalid { message: bad } }
+    if text.contains("\n") || text.contains("\r") { fail kiln.base.Invalid { message: bad } }
     let size = text.len()
-    if size > stage.bytes { fail Invalid { message: "Give typed at most ${stage.bytes} UTF-8 bytes." } }
+    if size > stage.bytes { fail kiln.base.Invalid { message: "Give typed at most ${stage.bytes} UTF-8 bytes." } }
     let words = (size + 3) / 4
     batch.push(stage.typing)
     batch.push(3 + words)

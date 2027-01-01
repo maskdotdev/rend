@@ -12,7 +12,7 @@ priv struct LibraryKept { id: u32, texels: u64, used: u64 }
 /// The files of a game's library by their numbers, and what our painter has of them.
 pub struct LibraryDesk { files: Map<u32, LibraryPicture>, kept: Vec<LibraryKept> = [], lists: u64 = 0, room: u64 = LIBRARY_TEXELS }
 
-priv fn library_desk(root: str, project: std.json.Value) -> LibraryDesk needs { std.sys.Fs } fails { Invalid } {
+priv fn library_desk(root: str, project: std.json.Value) -> LibraryDesk needs { std.sys.Fs } fails { kiln.base.Invalid } {
     let files = Map.new<u32, LibraryPicture>()
     for one in library_pictures(root, project)? { files.insert(one.id, one.clone()) }
     LibraryDesk { files }
@@ -33,14 +33,14 @@ priv fn library_listed(list: [u8]) -> Vec<u32> {
 }
 
 /// What of the next list our painter lacks.
-pub fn LibraryDesk.lacks(mut d: LibraryDesk, ids: [u32]) -> Vec<LibraryPicture> fails { Invalid } {
+pub fn LibraryDesk.lacks(mut d: LibraryDesk, ids: [u32]) -> Vec<LibraryPicture> fails { kiln.base.Invalid } {
     d.lists += 1
     let has = Map.new<u32, u64>()
     for i in 0..d.kept.len() { has.insert(d.kept[i].id, i) }
     let out: Vec<LibraryPicture> = []
     for id in ids {
         if has.lookup(id) is .Some(i) { d.kept[i].used = d.lists; continue }
-        out.push(d.files.lookup(id) ?? fail Invalid { message: "The game shows picture $id, and no file of library.folder has that number" })
+        out.push(d.files.lookup(id) ?? fail kiln.base.Invalid { message: "The game shows picture $id, and no file of library.folder has that number" })
     }
     out
 }
@@ -64,7 +64,7 @@ pub fn LibraryDesk.full(d: LibraryDesk, more: [LibraryPicture]) -> bool {
 }
 
 /// Drops what no list named for longest until these fit or everything left belongs to this list.
-pub fn Easel.clear(mut e: Easel, more: [LibraryPicture]) needs { std.sys.Process } fails { Invalid } {
+pub fn Easel.clear(mut e: Easel, more: [LibraryPicture]) needs { std.sys.Process } fails { kiln.base.Invalid } {
     while !e.library[0].kept.is_empty() && e.library[0].over(more) != 0 {
         let oldest = 0u64
         for i in 1..e.library[0].kept.len() { if e.library[0].kept[i].used < e.library[0].kept[oldest].used { oldest = i } }
@@ -75,31 +75,31 @@ pub fn Easel.clear(mut e: Easel, more: [LibraryPicture]) needs { std.sys.Process
     }
 }
 
-pub fn Easel.fetch(mut e: Easel, more: [LibraryPicture]) needs { std.sys.Fs, std.sys.Process } fails { Invalid } {
+pub fn Easel.fetch(mut e: Easel, more: [LibraryPicture]) needs { std.sys.Fs, std.sys.Process } fails { kiln.base.Invalid } {
     for one in more {
         let colors = export_colors(player_bytes("${e.root}/${one.file}")?)?
-        if colors.width != one.width || colors.height != one.height { fail Invalid { message: "${one.file} changed meanwhile" } }
+        if colors.width != one.width || colors.height != one.height { fail kiln.base.Invalid { message: "${one.file} changed meanwhile" } }
         e.say(picture_message(PAINT_NAMED, colors.pixels.len(), [one.id.to_u64(), one.width, one.height]))?
-        e.say(picture_bytes(colors.pixels))?
+        e.say(kiln.base.word_bytes(colors.pixels))?
         let used = e.library[0].lists
         e.library[0].kept.push(LibraryKept { id: one.id, texels: library_texels(one), used })
     }
 }
 
 /// The backdrops of a game: none, one picture or a list with a directory before it.
-priv fn export_backdrops(bytes: [u8]) -> Vec<Vec<u8>> fails { Invalid } {
+priv fn export_backdrops(bytes: [u8]) -> Vec<Vec<u8>> fails { kiln.base.Invalid } {
     if bytes.is_empty() { return [] }
-    if bytes.len() < 4 || !packet_has(bytes, 0, "RBG1") { return [bytes.to_vec()] }
-    let count = if bytes.len() < 8 { 0 } else { packet_u32(bytes, 4) }
+    if bytes.len() < 4 || !kiln.base.has_text(bytes, 0, "RBG1") { return [bytes.to_vec()] }
+    let count = if bytes.len() < 8 { 0 } else { kiln.base.u32_at(bytes, 4) }
     let at = 8 + count * 4
-    if count == 0 || count > 64 || at > bytes.len() { fail packet_invalid("Invalid background list") }
+    if count == 0 || count > 64 || at > bytes.len() { fail kiln.base.invalid("Invalid background list") }
     let out: Vec<Vec<u8>> = []
     for i in 0..count {
-        let size = packet_u32(bytes, 8 + i * 4)
-        if size == 0 || at + size > bytes.len() { fail packet_invalid("Invalid background list") }
+        let size = kiln.base.u32_at(bytes, 8 + i * 4)
+        if size == 0 || at + size > bytes.len() { fail kiln.base.invalid("Invalid background list") }
         out.push(bytes[at..at + size].to_vec())
         at += size
     }
-    if at != bytes.len() { fail packet_invalid("Invalid background list") }
+    if at != bytes.len() { fail kiln.base.invalid("Invalid background list") }
     out
 }

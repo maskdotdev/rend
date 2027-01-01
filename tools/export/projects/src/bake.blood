@@ -5,12 +5,12 @@ namespace projects
 // 32-row boundary, so no block in any level crosses a band boundary.
 // 0 and 2 are permanent filtered and sharp pages. 1 requests blocks
 // unconditionally. 3 and 4 compare native and browser payloads respectively.
-priv fn bake_gpu(input: [u8], format: u32, layout: u8, progressive: bool) -> Vec<u8> fails { Invalid } {
+priv fn bake_gpu(input: [u8], format: u32, layout: u8, progressive: bool) -> Vec<u8> fails { kiln.base.Invalid } {
     let sharp = layout == 2
     let stream = layout == 1 || layout >= 3
     let chunks: Vec<Vec<u8>> = []
-    if format < 1 || format > 3 || (stream && (sharp || format == 2)) { fail packet_invalid("Invalid GPU page format") }
-    let image = if input.len() >= 4 && packet_has(input,0,"RIFF") {
+    if format < 1 || format > 3 || (stream && (sharp || format == 2)) { fail kiln.base.invalid("Invalid GPU page format") }
+    let image = if input.len() >= 4 && kiln.base.has_text(input,0,"RIFF") {
         web_chunks("GPU picture",input,layout == 3,mut chunks)?
     } else { texture_png(input,"GPU picture")? }
     let w = image.width
@@ -31,7 +31,7 @@ priv fn bake_gpu(input: [u8], format: u32, layout: u8, progressive: bool) -> Vec
         for i in 0..area { rgba[i] = multiply(image.pixels[y*w+i]) }
         mipmaps(mut rgba,w,rows)
         let n = blocks(mut rgba,w.to_u32(),rows.to_u32(),0,format).to_u64()
-        if n != area/64*85 { fail packet_invalid("Could not encode GPU blocks") }
+        if n != area/64*85 { fail kiln.base.invalid("Could not encode GPU blocks") }
         let at = 0u64
         for level in 0..levels {
             let end = at+((area/4)>>(level*2))

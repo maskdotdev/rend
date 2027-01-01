@@ -17,7 +17,7 @@ priv const DIAGNOSE_VALUES: [str; 10] = ["--target", "--seed", "--patch", "--at"
 
 /// These commands otherwise take no --json. Watching has its own reports.
 priv fn diagnose_args(args: [str]) -> Vec<str> {
-    let reports = args.len() > 2 && core_among(DIAGNOSE_REPORTS, args[2]) && !core_among(args, "--watch")
+    let reports = args.len() > 2 && kiln.base.among(DIAGNOSE_REPORTS, args[2]) && !kiln.base.among(args, "--watch")
     let out: Vec<str> = []
     for arg in args { if !(reports && arg == "--json") { out.push(arg.clone()) } }
     out
@@ -31,8 +31,8 @@ priv fn diagnose_asked(args: [str]) -> str {
         i += 1
         if !arg.starts_with("-") { return arg }
         let end = arg.find("=") ?? arg.len()
-        if core_among(DIAGNOSE_VALUES, arg[..end]) { if end == arg.len() { i += 1 } }
-        else if !core_among(DIAGNOSE_FLAGS, arg) { return "" }
+        if kiln.base.among(DIAGNOSE_VALUES, arg[..end]) { if end == arg.len() { i += 1 } }
+        else if !kiln.base.among(DIAGNOSE_FLAGS, arg) { return "" }
     }
     ""
 }
@@ -45,7 +45,7 @@ priv fn diagnose_at(text: str, part: str, from: u64) -> Option<u64> { try text.f
 /// such path in the compiler's text. A path without a file there, such as a generated one, stays as it is.
 priv fn diagnose_sources(root: str, game: Found, text: str) -> str needs { std.sys.Fs } {
     if !path_outside(game.home) && !game.home.starts_with("/") { return text.clone() }
-    let home = path_resolve(root, game.home)
+    let home = kiln.base.path_resolve(root, game.home)
     let own = "games/${game.name}/"
     let out = ""
     let done = 0u64
@@ -56,11 +56,11 @@ priv fn diagnose_sources(root: str, game: Found, text: str) -> str needs { std.s
         let end = last + ".blood".len()
         from = at + 1
         let staged = text[at..end].clone()
-        if staged.contains("\n") || (at > 0 && !core_among([" ", "(", "\n", "\"", "'"], text[at - 1..at].clone())) { continue }
-        let file = if staged.starts_with(own) { path_join(home, staged[own.len()..].clone()) }
-            else { path_join(std.path.parent(home) ?? "/", staged["games/".len()..].clone()) }
+        if staged.contains("\n") || (at > 0 && !kiln.base.among([" ", "(", "\n", "\"", "'"], text[at - 1..at].clone())) { continue }
+        let file = if staged.starts_with(own) { kiln.base.path_join(home, staged[own.len()..].clone()) }
+            else { kiln.base.path_join(std.path.parent(home) ?? "/", staged["games/".len()..].clone()) }
         // The adapter of a game with words is copied into its sources.
-        if !path_exists(file) && file.ends_with("/src/session.blood") { file = path_join(home, "session.blood") }
+        if !path_exists(file) && file.ends_with("/src/session.blood") { file = kiln.base.path_join(home, "session.blood") }
         if !path_exists(file) { continue }
         out.push(text[done..at])
         out.push(file)
@@ -79,9 +79,9 @@ priv fn diagnose_compiler(root: str, text: str) -> Option<Place> needs { std.sys
         let parts = row[4..].clone().split(":")
         let n = parts.len()
         if n < 3 { continue }
-        let file = path_resolve(root, std.text.join(parts.slice(0, n - 2), ":"))
-        let number = build_number(parts[n - 2])
-        if number > 0 && path_exists(file) { return .Some(Place { file, line: number, column: build_number(parts[n - 1]) }) }
+        let file = kiln.base.path_resolve(root, std.text.join(parts.slice(0, n - 2), ":"))
+        let number = kiln.base.loose_number(parts[n - 2])
+        if number > 0 && path_exists(file) { return .Some(Place { file, line: number, column: kiln.base.loose_number(parts[n - 1]) }) }
     }
     .None
 }
@@ -90,7 +90,7 @@ priv fn diagnose_compiler(root: str, text: str) -> Option<Place> needs { std.sys
 priv fn diagnose_file(root: str, line: str, end: u64) -> str needs { std.sys.Fs } {
     let start = 0u64
     while true {
-        let path = path_resolve(root, line[start..end].clone())
+        let path = kiln.base.path_resolve(root, line[start..end].clone())
         if path_exists(path) && !path_is_dir(path) { return path }
         let .Some(space) = diagnose_at(line, " ", start) else { break }
         if space >= end { break }
@@ -105,7 +105,7 @@ priv fn diagnose_line(root: str, text: str) -> Option<Place> needs { std.sys.Fs 
     let .Some(last) = diagnose_at(first, ".blood:", 0) else { return .None }
     let end = last + ".blood".len()
     let file = diagnose_file(root, first, end)
-    let line = build_number(first[end + 1..].clone().split(" ")[0].split(":")[0])
+    let line = kiln.base.loose_number(first[end + 1..].clone().split(" ")[0].split(":")[0])
     if file == "" || line == 0 { .None } else { .Some(Place { file, line, column: 0 }) }
 }
 
@@ -120,8 +120,8 @@ priv fn diagnose_settings(root: str, text: str) -> Option<Place> needs { std.sys
     if diagnose_at(rest, "line ", 0) is .Some(at) {
         let words = rest[at..].clone().split(" ")
         if words.len() > 3 && words[2] == "column" {
-            let line = build_number(words[1])
-            if line > 0 { return .Some(Place { file, line, column: build_number(words[3].replace(")", "")) }) }
+            let line = kiln.base.loose_number(words[1])
+            if line > 0 { return .Some(Place { file, line, column: kiln.base.loose_number(words[3].replace(")", "")) }) }
         }
     }
     let settings = path_read(file) ?? ""
@@ -185,8 +185,8 @@ priv fn diagnose_where(place: Place) -> str { if place.line > 0 { "${place.file}
 priv fn diagnose(root: str, cwd: str, feature: str, asked: str, said: str) -> Diagnosis needs { std.sys.Fs } {
     let game: Option<Found> = if asked == "" { .None } else { try find_game(root, cwd, asked) }
     let target = if asked == "" { "" }
-        else if path_is_folder(asked) { path_resolve(cwd, asked) }
-        else if game is .Some(known) { path_resolve(root, known.home) }
+        else if path_is_folder(asked) { kiln.base.path_resolve(cwd, asked) }
+        else if game is .Some(known) { kiln.base.path_resolve(root, known.home) }
         else { asked.clone() }
     let message = if game is .Some(known) { diagnose_sources(root, known, said) } else { said.clone() }
     let place = diagnose_compiler(root, message)
@@ -194,7 +194,7 @@ priv fn diagnose(root: str, cwd: str, feature: str, asked: str, said: str) -> Di
     if place.is_none() { place = diagnose_settings(root, message) }
     let stale = diagnose_stale(message)
     let first = diagnose_first(message)
-    let next = if stale { "Undo the last edit to the rules, or record this version with ./rend playtest ${if asked == "" { "GAME" } else { explain_shell(asked) }} --policy NAME --save NEW_FILE" }
+    let next = if stale { "Undo the last edit to the rules, or record this version with ./rend playtest ${if asked == "" { "GAME" } else { kiln.base.shell_word(asked) }} --policy NAME --save NEW_FILE" }
         else if diagnose_at(message, DIAGNOSE_DRAWN, 0) is .Some(at) { message[at + DIAGNOSE_DRAWN.len()..].clone() }
         // The starter does not use CMake, so its check cannot diagnose a missing installation.
         else if message.contains("install CMake ") { "Install CMake, then run the same command again" }
@@ -219,20 +219,20 @@ priv fn diagnose_live(move d: Diagnosis) -> Diagnosis {
 
 /// Adds the fields that every failed command shares. A file or line that is not known is left out.
 priv fn diagnose_push(mut out: std.json.ObjectBuilder, d: Diagnosis) {
-    out.push("error", string_value(d.message))
-    out.push("cause", string_value(d.cause))
+    out.push("error", kiln.base.string_value(d.message))
+    out.push("cause", kiln.base.string_value(d.cause))
     if d.place is .Some(place) {
-        out.push("file", string_value(place.file))
+        out.push("file", kiln.base.string_value(place.file))
         if place.line > 0 { out.push("line", std.json.Value.from_u64(place.line)) }
         if place.column > 0 { out.push("column", std.json.Value.from_u64(place.column)) }
     }
-    out.push("next", string_value(d.next))
+    out.push("next", kiln.base.string_value(d.next))
 }
 
 priv fn diagnose_json(d: Diagnosis) -> str {
     let out = std.json.object()
-    out.push("feature", string_value(d.feature))
-    out.push("target", string_value(d.target))
+    out.push("feature", kiln.base.string_value(d.feature))
+    out.push("target", kiln.base.string_value(d.target))
     out.push("ok", .Bool { value: false })
     diagnose_push(mut out, d)
     out.finish().encode()

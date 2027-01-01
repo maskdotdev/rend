@@ -18,10 +18,10 @@ priv fn fit_tap(origin: u64, side: u64, size: u64, extent: u64, mid: f32, x: u64
     filter_sample(center,extent)
 }
 
-priv fn fit_cells(mut out: Vec<u8>, image: Texture, webp: bool, row: FitRow, first: u64, count: u64) fails { Invalid } {
+priv fn fit_cells(mut out: Vec<u8>, image: Texture, webp: bool, row: FitRow, first: u64, count: u64) fails { kiln.base.Invalid } {
     let w = if row.cell_w == 0 { image.width } else { row.cell_w }
     let h = if row.cell_h == 0 { image.height } else { row.cell_h }
-    if w > image.width || h > image.height { fail packet_invalid("Sprite cell exceeds its picture") }
+    if w > image.width || h > image.height { fail kiln.base.invalid("Sprite cell exceeds its picture") }
     let left = w
     let top = h
     let right = 0u64
@@ -35,13 +35,13 @@ priv fn fit_cells(mut out: Vec<u8>, image: Texture, webp: bool, row: FitRow, fir
             bottom = std.num.max(bottom,y+1)
         }
     }
-    if right <= left { fail packet_invalid("Empty sprite in cell $first") }
+    if right <= left { fail kiln.base.invalid("Empty sprite in cell $first") }
     let sw = right-left
     let sh = bottom-top
     let scale = std.num.min((row.width-2).to_f64()/sw.to_f64(),(row.height-2).to_f64()/sh.to_f64())*(row.percent.to_f64()/100.0)
     let dw = (scale*sw.to_f64()+0.5).to_u64()
     let dh = (scale*sh.to_f64()+0.5).to_u64()
-    if dw == 0 || dh == 0 { fail packet_invalid("Sprite too narrow to fit") }
+    if dw == 0 || dh == 0 { fail kiln.base.invalid("Sprite too narrow to fit") }
     let y0 = (row.height-dh)/2
     let y1 = (row.height+dh+1)/2
     let ys = [fit_tap(top,sh,dh,image.height,row.height.to_f32()*0.5,y,false) for y in y0..y1]
@@ -70,17 +70,17 @@ priv fn fit_cells(mut out: Vec<u8>, image: Texture, webp: bool, row: FitRow, fir
     }
 }
 
-priv fn fit_buffer(row: FitRow) -> Vec<u8> fails { Invalid } {
+priv fn fit_buffer(row: FitRow) -> Vec<u8> fails { kiln.base.Invalid } {
     if row.width < 3 || row.width > 256 || row.height < 3 || row.height > 256 || row.count == 0 ||
         row.count > TEXTURE_SIDE/row.width || row.percent == 0 || row.percent > 100 || row.threshold > 255 {
-        fail packet_invalid("Invalid sprite row")
+        fail kiln.base.invalid("Invalid sprite row")
     }
     Vec.filled<u8>(4*row.count*row.width*row.height, 0)
 }
 
-priv fn fit_image(mut out: Vec<u8>, row: FitRow, src: [u8], name: str, i: u64, repeat: bool) fails { Invalid } {
-    if src.len() < 8 { fail packet_invalid("Invalid sprite length: $name") }
-    let webp = packet_has(src,0,"RIFF")
+priv fn fit_image(mut out: Vec<u8>, row: FitRow, src: [u8], name: str, i: u64, repeat: bool) fails { kiln.base.Invalid } {
+    if src.len() < 8 { fail kiln.base.invalid("Invalid sprite length: $name") }
+    let webp = kiln.base.has_text(src,0,"RIFF")
     let image = if webp { recipe_webp(name,src)? } else { texture_png(src,name)? }
     fit_cells(mut out,image,webp,row,i,if repeat { row.count } else { 1u64 })?
 }

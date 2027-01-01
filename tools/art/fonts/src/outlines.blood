@@ -2,7 +2,7 @@ namespace fonts
 
 // The outlines of a font for programs that draw letters of any size: ASCII and what the file has of Latin-1.
 // The file is RFO1 and, compressed, the number of letters, their codes and what projects.glyph_batch writes for them.
-priv fn outlines(root: str, obj: std.json.Value) -> Vec<u8> needs { std.sys.Fs } fails { projects.Invalid } {
+priv fn outlines(root: str, obj: std.json.Value) -> Vec<u8> needs { std.sys.Fs } fails { kiln.base.Invalid } {
     let family = family_name(obj,"")?
     let weight = number(obj,"weight",700)?
     let face = read_face("$root/tools/art/node_modules/@fontsource/$family/files/$family-latin-$weight-normal.woff2")?

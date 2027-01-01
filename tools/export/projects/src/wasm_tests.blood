@@ -38,7 +38,7 @@ priv fn wasm_go_with(bytes: [u8], given: [u64]) -> str {
         let machine = wasm_open(m, bytes)?
         let value = wasm_call(m, mut machine, "go", given)?
         "$value"
-    } catch { Invalid { message } => message }
+    } catch { kiln.base.Invalid { message } => message }
 }
 
 test "a call through the table needs the right type and a function" {
@@ -72,7 +72,7 @@ test "a machine goes on after a call that stopped" {
     let machine = wasm_open(m, bytes)?
     assert wasm_call(m, mut machine, "go", [4])? == 3
     try { let _ = wasm_call(m, mut machine, "go", [0])?; assert false } catch {
-        Invalid { message } => assert message == "The module stopped in go: it divided by zero"
+        kiln.base.Invalid { message } => assert message == "The module stopped in go: it divided by zero"
     }
     assert std.bytes.load_u32_le(machine.memory, 0) == 0
     assert wasm_call(m, mut machine, "go", [0xffff_fffd])? == 0xffff_fffc
@@ -83,7 +83,7 @@ test "a wrong use says what is wrong" {
     let m = wasm_read(bytes)?
     let machine = wasm_open(m, bytes)?
     try { let _ = wasm_call(m, mut machine, "come", [])?; assert false } catch {
-        Invalid { message } => assert message == "The module does not export come"
+        kiln.base.Invalid { message } => assert message == "The module does not export come"
     }
     assert wasm_go_with(bytes, [1]) == "The module stopped in go: it takes 0 values, not 1"
     assert wasm_go_with(bytes[0..19], []) == "This is not a WebAssembly module that Rend can play: section 1 ends too early"
@@ -95,10 +95,10 @@ test "a package without the functions of a game is refused by name" {
         let bytes = wasm_small([0u8], [[0x41u8, 7]])
         let project = std.json.Value.parse("{\"typed\":true,\"width\":8,\"height\":8,\"policies\":[\"still\"],\"keys\":1,\"tape\":{\"magic\":[\"ONE1\"]}}")?
         try { let _ = module_play(project, bytes, [], 1, 2)?; assert false } catch {
-            Invalid { message } => assert message == "The module does not export __wasm_call_ctors"
+            kiln.base.Invalid { message } => assert message == "The module does not export __wasm_call_ctors"
         }
         try { let _ = module_replay([9u8, 0, 0, 0, 1], 1, 1)?; assert false } catch {
-            Invalid { message } => assert message == "The request ends too early"
+            kiln.base.Invalid { message } => assert message == "The request ends too early"
         }
     }
 }

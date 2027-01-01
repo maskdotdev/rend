@@ -3,17 +3,17 @@ namespace projects
 priv fn layout_game() -> std.json.Value { std.json.Value.parse(r#"{"name":"g","home":"games/g","typed":true,"messages":{"server":{}}}"#) ?? .Null }
 
 priv fn layout_told(header: str, facts: std.json.Value, asked: Option<str>, compact: bool) -> str {
-    try { layout_text(layout_game(), header, facts, asked, compact)? } catch { Invalid { message } => message.clone() }
+    try { layout_text(layout_game(), header, facts, asked, compact)? } catch { kiln.base.Invalid { message } => message.clone() }
 }
 
 priv fn layout_refusal(given: Map<str, str>, files: [str]) -> str {
-    try { layout_options(given, files)?; "" } catch { Invalid { message } => message.clone() }
+    try { layout_options(given, files)?; "" } catch { kiln.base.Invalid { message } => message.clone() }
 }
 
 /// The fields alone.
 priv fn layout_fields(header: str, facts: std.json.Value, asked: str, compact: bool) -> str {
     let told = std.json.Value.parse(layout_told(header, facts, .Some(asked.clone()), compact)) ?? .Null
-    field(told, "fields").encode()
+    kiln.base.field(told, "fields").encode()
 }
 
 test "layout: a number deep in an array has the byte and the type that the compiler gave it" {
@@ -23,7 +23,7 @@ test "layout: a number deep in an array has the byte and the type that the compi
     assert layout_fields(lens_header(), .Null, "foes[*][*].on,tiny,heat", true)
         == r#"[{"path":"foes[*][*].on","at":11,"kind":"bool","counts":[2,3],"steps":[12,4]},{"path":"heat","at":48,"kind":"float"},{"path":"tiny[*]","at":52,"kind":"int8_t","counts":[4],"steps":[1]}]"#
     let whole = std.json.Value.parse(layout_told(lens_header(), .Null, .None, false))?
-    assert core_keys(whole) == ["game", "words", "layout", "fields"] && typed_whole(whole, "words") == 16 && field(whole, "fields").len() == 28
+    assert kiln.base.keys(whole) == ["game", "words", "layout", "fields"] && kiln.base.whole(whole, "words") == 16 && kiln.base.field(whole, "fields").len() == 28
 }
 
 test "layout: a row of a server says where its count and its place in the order are" {

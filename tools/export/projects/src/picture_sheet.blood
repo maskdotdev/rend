@@ -57,7 +57,7 @@ priv fn sheet_digits(text: str) -> bool {
 }
 
 /// The moments that --at names, such as '480-540/2,600', in order and each once.
-priv fn sheet_moments(text: str, length: u64) -> Vec<u64> fails { Invalid } {
+priv fn sheet_moments(text: str, length: u64) -> Vec<u64> fails { kiln.base.Invalid } {
     let out: Vec<u64> = []
     for piece in text.split(",") {
         let part = piece.trim()
@@ -70,7 +70,7 @@ priv fn sheet_moments(text: str, length: u64) -> Vec<u64> fails { Invalid } {
         let to = play_whole(part[dash + 1..slash], "at", 0, length)?
         // A step with more digits than any number here has only its first moment.
         let step = if slash == part.len() { 1 } else { std.num.min(std.num.parse_u64(part[slash + 1..]) ?? PLAY_MOST_TICKS, PLAY_MOST_TICKS) }
-        if at > to || step == 0 { fail Invalid { message: "--at $part names no moments. Write FROM-TO or FROM-TO/STEP" } }
+        if at > to || step == 0 { fail kiln.base.Invalid { message: "--at $part names no moments. Write FROM-TO or FROM-TO/STEP" } }
         while at <= to { out.push(at); at += step }
     }
     out.sort()

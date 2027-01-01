@@ -3,19 +3,19 @@ namespace projects
 // WOFF2 section 5.1. Brotli belongs to the file host. Expand the seven
 // transformed streams once per subset, then reuse the TrueType reader for
 // all requested glyphs, including forward references in composites.
-priv fn wf_bad() -> Invalid { packet_invalid("Invalid or unsupported WOFF2 font") }
-priv fn wf_byte(src: [u8], mut pos: u64) -> u64 fails { Invalid } {
+priv fn wf_bad() -> kiln.base.Invalid { kiln.base.invalid("Invalid or unsupported WOFF2 font") }
+priv fn wf_byte(src: [u8], mut pos: u64) -> u64 fails { kiln.base.Invalid } {
     if pos >= src.len() { fail wf_bad() }
     pos += 1
     src[pos-1].to_u64()
 }
-priv fn wf_count(src: [u8], mut pos: u64) -> u64 fails { Invalid } {
+priv fn wf_count(src: [u8], mut pos: u64) -> u64 fails { kiln.base.Invalid } {
     let b = wf_byte(src,mut pos)?
     if b < 253 { return b }
     if b == 253 { pos += 2; return tt_u16(src,pos-2)? }
     wf_byte(src,mut pos)?+if b == 255 { 253u64 } else { 506u64 }
 }
-priv fn wf_delta(flag: u64, src: [u8], mut pos: u64) -> (i64,i64) fails { Invalid } {
+priv fn wf_delta(flag: u64, src: [u8], mut pos: u64) -> (i64,i64) fails { kiln.base.Invalid } {
     let f = flag&127
     let b = wf_byte(src,mut pos)?
     let x = 0u64
@@ -40,13 +40,13 @@ priv fn wf_delta(flag: u64, src: [u8], mut pos: u64) -> (i64,i64) fails { Invali
     let sy = if f < 10 { f } else { f>>1 }
     (if f&1 == 1 { x.to_i64() } else { -x.to_i64() },if sy&1 == 1 { y.to_i64() } else { -y.to_i64() })
 }
-priv fn wf_short(mut out: std.bytes.Bytes, n: i64) fails { Invalid } {
+priv fn wf_short(mut out: std.bytes.Bytes, n: i64) fails { kiln.base.Invalid } {
     if n < -32768 || n > 32767 { fail wf_bad() }
     out.push_byte(((n>>8)&255).to_u8())
     out.push_byte((n&255).to_u8())
 }
 priv struct WFOutlines { loc: Vec<u8>, glyf: Vec<u8> }
-priv fn wf_transform(src: [u8], count: u64) -> WFOutlines fails { Invalid } {
+priv fn wf_transform(src: [u8], count: u64) -> WFOutlines fails { kiln.base.Invalid } {
     if src.len() < 36 || tt_u16(src,0)? != 0 || tt_u16(src,2)? > 1 || tt_u16(src,4)? != count { fail wf_bad() }
     let offsets = [36u64;8]
     for k in 0..7 { offsets[k+1] = offsets[k]+tt_u32(src,8+k*4)? }

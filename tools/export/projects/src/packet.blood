@@ -17,7 +17,7 @@ priv struct PacketFiles { vertex: str, fragment: Vec<str>, atlas: Vec<str>, lake
 
 /// The files that decide a package, from the repository and in the order of packetFiles. A cache has to hash these,
 /// the resolved project and the game's own artwork. `prepared` is the atlas that a tool made, or empty.
-priv fn packet_inputs(root: str, project: std.json.Value, prepared: str) -> Vec<str> needs { std.sys.Fs } fails { Invalid } {
+priv fn packet_inputs(root: str, project: std.json.Value, prepared: str) -> Vec<str> needs { std.sys.Fs } fails { kiln.base.Invalid } {
     packet_listed(packet_files(root, project, prepared)?)
 }
 
@@ -29,89 +29,89 @@ priv fn packet_listed(files: PacketFiles) -> Vec<str> {
     out
 }
 
-priv fn packet_files(root: str, project: std.json.Value, prepared: str) -> PacketFiles needs { std.sys.Fs } fails { Invalid } {
-    let p = field(project, "presentation")
-    if !p.is_object() { fail packet_invalid("The project needs a presentation to package") }
-    let .Some(home) = field(project, "home").as_str() else { fail packet_invalid("The project needs its folder to package a presentation") }
-    let renderer = field(project, "renderer").as_str() ?? ""
-    if !core_among(["quads", "sprites", "stage"], renderer) {
-        fail packet_invalid("The '${renderer}' renderer has no presentation to package")
+priv fn packet_files(root: str, project: std.json.Value, prepared: str) -> PacketFiles needs { std.sys.Fs } fails { kiln.base.Invalid } {
+    let p = kiln.base.field(project, "presentation")
+    if !p.is_object() { fail kiln.base.invalid("The project needs a presentation to package") }
+    let .Some(home) = kiln.base.field(project, "home").as_str() else { fail kiln.base.invalid("The project needs its folder to package a presentation") }
+    let renderer = kiln.base.field(project, "renderer").as_str() ?? ""
+    if !kiln.base.among(["quads", "sprites", "stage"], renderer) {
+        fail kiln.base.invalid("The '${renderer}' renderer has no presentation to package")
     }
     let shader = "engine/shaders/${renderer}"
-    let quads = draw_truthy(field(p, "quads"))
+    let quads = kiln.base.truthy(kiln.base.field(p, "quads"))
 
     // A game's own shader replaces the one for packets and adds a material to the one for quads.
-    let vertex = if draw_truthy(field(p, "vertex")) { packet_source(home, field(p, "vertex"))? } else { "${shader}.vert" }
-    let own = field(p, "fragment")
+    let vertex = if kiln.base.truthy(kiln.base.field(p, "vertex")) { packet_source(home, kiln.base.field(p, "vertex"))? } else { "${shader}.vert" }
+    let own = kiln.base.field(p, "fragment")
     let fragment: Vec<str> = []
-    if quads || !draw_truthy(own) { fragment.push("${shader}.frag") }
+    if quads || !kiln.base.truthy(own) { fragment.push("${shader}.frag") }
     if !own.is_null() { packet_sources(home, own, mut fragment)? }
 
     let atlas: Vec<str> = []
-    let pages = field(p, "atlas")
+    let pages = kiln.base.field(p, "atlas")
     if pages.is_array() { packet_sources(home, pages, mut atlas)? }
     else if !prepared.is_empty() { atlas.push(prepared.clone()) }
-    else { atlas.push(if draw_truthy(pages) { packet_source(home, pages)? } else { "" }) }
+    else { atlas.push(if kiln.base.truthy(pages) { packet_source(home, pages)? } else { "" }) }
 
     let lake: Vec<str> = []
-    let background = field(p, "background")
+    let background = kiln.base.field(p, "background")
     let stage = renderer != "sprites"
     if stage && background.is_array() { packet_sources(home, background, mut lake)? }
-    else if stage && draw_truthy(background) { lake.push(packet_source(home, background)?) }
+    else if stage && kiln.base.truthy(background) { lake.push(packet_source(home, background)?) }
     let repeats: Vec<str> = []
-    if draw_truthy(field(p, "repeats")) { packet_sources(home, field(p, "repeats"), mut repeats)? }
-    let material = if stage && !quads && !draw_truthy(field(p, "material")) { path_join(home, "assets/material.json") } else { "" }
+    if kiln.base.truthy(kiln.base.field(p, "repeats")) { packet_sources(home, kiln.base.field(p, "repeats"), mut repeats)? }
+    let material = if stage && !quads && !kiln.base.truthy(kiln.base.field(p, "material")) { kiln.base.path_join(home, "assets/material.json") } else { "" }
 
     let files = PacketFiles { vertex, fragment, atlas, lake, lakes: stage && background.is_array(), repeats, material }
-    let base = try { std.sys.Fs.resolve(root)? } catch { std.sys.IoError { kind, .. } => fail path_failure(kind, "lstat", root) }
+    let base = try { std.sys.Fs.resolve(root)? } catch { std.sys.IoError { kind, .. } => fail kiln.base.path_failure(kind, "lstat", root) }
     for file in packet_listed(files) {
-        let path = path_join(base, file)
-        let real = try { std.sys.Fs.resolve(path)? } catch { std.sys.IoError { kind, .. } => fail path_failure(kind, "lstat", path) }
-        if real != path { fail packet_invalid("${file} must be in the repository without links") }
-        if !path_exists(path) { fail path_failure(.NotFound, "lstat", path) }
+        let path = kiln.base.path_join(base, file)
+        let real = try { std.sys.Fs.resolve(path)? } catch { std.sys.IoError { kind, .. } => fail kiln.base.path_failure(kind, "lstat", path) }
+        if real != path { fail kiln.base.invalid("${file} must be in the repository without links") }
+        if !path_exists(path) { fail kiln.base.path_failure(.NotFound, "lstat", path) }
     }
     files
 }
 
-priv fn packet_source(home: str, file: std.json.Value) -> str fails { Invalid } {
-    let .Some(name) = file.as_str() else { fail packet_invalid("The presentation needs file names. Pack a prepared atlas first") }
+priv fn packet_source(home: str, file: std.json.Value) -> str fails { kiln.base.Invalid } {
+    let .Some(name) = file.as_str() else { fail kiln.base.invalid("The presentation needs file names. Pack a prepared atlas first") }
     source_path(home, name)
 }
 
-priv fn packet_sources(home: str, files: std.json.Value, mut out: Vec<str>) fails { Invalid } {
-    let .List { items } = files else { fail packet_invalid("The presentation needs a list of files") }
+priv fn packet_sources(home: str, files: std.json.Value, mut out: Vec<str>) fails { kiln.base.Invalid } {
+    let .List { items } = files else { fail kiln.base.invalid("The presentation needs a list of files") }
     for item in items.view_of() { out.push(packet_source(home, item)?) }
 }
 
-priv fn packet_read(root: str, file: str) -> Vec<u8> needs { std.sys.Fs } fails { Invalid } {
-    let path = path_join(root, file)
-    try { std.sys.Fs.read(path)? } catch { std.sys.IoError { kind, .. } => fail path_failure(kind, "open", path) }
+priv fn packet_read(root: str, file: str) -> Vec<u8> needs { std.sys.Fs } fails { kiln.base.Invalid } {
+    let path = kiln.base.path_join(root, file)
+    try { std.sys.Fs.read(path)? } catch { std.sys.IoError { kind, .. } => fail kiln.base.path_failure(kind, "open", path) }
 }
 
 /// The finished game.rpk, a size and a zlib stream. `prefix` holds the bytes of the game's own packed artwork as
 /// its recipe writes them, or none. `prepared` is the atlas that a tool made, or empty.
-priv fn packet_pack(root: str, project: std.json.Value, prefix: [u8], prepared: str) -> Vec<u8> needs { std.sys.Fs } fails { Invalid } {
+priv fn packet_pack(root: str, project: std.json.Value, prefix: [u8], prepared: str) -> Vec<u8> needs { std.sys.Fs } fails { kiln.base.Invalid } {
     packet_compress(packet_block(root, project, prefix, prepared)?)
 }
 
 /// The project for a host that shows what a compiler said. Its package numbers the game's own shaders, and draw_named
 /// gives them their names back. The package of a finished game stays as it is.
 priv fn packet_numbered(project: std.json.Value) -> std.json.Value {
-    let p = field(project, "presentation")
-    if !draw_truthy(field(p, "quads")) || !draw_truthy(field(p, "fragment")) { return project.clone() }
-    assess_with(project, "numbered", .Bool { value: true })
+    let p = kiln.base.field(project, "presentation")
+    if !kiln.base.truthy(kiln.base.field(p, "quads")) || !kiln.base.truthy(kiln.base.field(p, "fragment")) { return project.clone() }
+    kiln.base.with_field(project, "numbered", .Bool { value: true })
 }
 
 /// What the package holds once it is unpacked.
-priv fn packet_block(folder: str, project: std.json.Value, prefix: [u8], prepared: str) -> Vec<u8> needs { std.sys.Fs } fails { Invalid } {
-    let root = try { std.sys.Fs.resolve(folder)? } catch { std.sys.IoError { kind, .. } => fail path_failure(kind, "lstat", folder) }
+priv fn packet_block(folder: str, project: std.json.Value, prefix: [u8], prepared: str) -> Vec<u8> needs { std.sys.Fs } fails { kiln.base.Invalid } {
+    let root = try { std.sys.Fs.resolve(folder)? } catch { std.sys.IoError { kind, .. } => fail kiln.base.path_failure(kind, "lstat", folder) }
     let files = packet_files(root, project, prepared)?
-    let p = field(project, "presentation")
-    let sprites = (field(project, "renderer").as_str() ?? "") == "sprites"
-    let quads = draw_truthy(field(p, "quads"))
-    let clips = draw_truthy(field(p, "clips"))
-    let values = quads && draw_truthy(field(p, "values"))
-    let large = draw_truthy(field(p, "largeAtlas"))
+    let p = kiln.base.field(project, "presentation")
+    let sprites = (kiln.base.field(project, "renderer").as_str() ?? "") == "sprites"
+    let quads = kiln.base.truthy(kiln.base.field(p, "quads"))
+    let clips = kiln.base.truthy(kiln.base.field(p, "clips"))
+    let values = quads && kiln.base.truthy(kiln.base.field(p, "values"))
+    let large = kiln.base.truthy(kiln.base.field(p, "largeAtlas"))
     let material = packet_material(root, p, files.material, sprites || quads)?
 
     let black_atlas = files.atlas.len() == 1 && files.atlas[0].is_empty()
@@ -135,18 +135,18 @@ priv fn packet_block(folder: str, project: std.json.Value, prefix: [u8], prepare
     }
     let atlas = packet_atlas(pages)?
 
-    let count: u64 = if quads { pages.len() + (field(field(project, "pictures"), "places").as_u64() ?? 0) } else { 0 }
-    if files.repeats.len() > 0 && count > REPEAT_PAGES { fail packet_invalid("A game with repeats has at most $REPEAT_PAGES pages of the atlas, with pictures.places") }
+    let count: u64 = if quads { pages.len() + (kiln.base.field(kiln.base.field(project, "pictures"), "places").as_u64() ?? 0) } else { 0 }
+    if files.repeats.len() > 0 && count > REPEAT_PAGES { fail kiln.base.invalid("A game with repeats has at most $REPEAT_PAGES pages of the atlas, with pictures.places") }
     // Keep the original filtering and projection at the reference size. Other dimensions use the session's
     // logical stage, just like the sprite shader.
-    let usual = field(project, "width").as_u64() == .Some(960) && field(project, "height").as_u64() == .Some(540)
+    let usual = kiln.base.field(project, "width").as_u64() == .Some(960) && kiln.base.field(project, "height").as_u64() == .Some(540)
     let vertex = std.bytes.Bytes.new()
-    if !sprites && !quads && !draw_truthy(field(p, "vertex")) && !usual { vertex.push_str(PACKET_SIZED) }
-    let adaptive = quads && draw_truthy(field(field(project,"pictures"),"residencyMiB"))
+    if !sprites && !quads && !kiln.base.truthy(kiln.base.field(p, "vertex")) && !usual { vertex.push_str(PACKET_SIZED) }
+    let adaptive = quads && kiln.base.truthy(kiln.base.field(kiln.base.field(project,"pictures"),"residencyMiB"))
     let library = quads && library_of(project)
-    let variants = adaptive && !clips && !library && !has(project, "pieces") && !draw_truthy(field(p, "vertex")) && !draw_truthy(field(p, "fragment"))
-    let pieces = quads && has(project, "pieces")
-    let beside = pieces && draw_truthy(field(field(project, "pieces"), "beside"))
+    let variants = adaptive && !clips && !library && !kiln.base.has(project, "pieces") && !kiln.base.truthy(kiln.base.field(p, "vertex")) && !kiln.base.truthy(kiln.base.field(p, "fragment"))
+    let pieces = quads && kiln.base.has(project, "pieces")
+    let beside = pieces && kiln.base.truthy(kiln.base.field(kiln.base.field(project, "pieces"), "beside"))
     let code = packet_code(root, files.vertex, count, clips, pieces, beside, values, library)?
     // The vertex shader asks for the size before the pixel reads the atlas. Only skip
     // the empty texture when neither stage has any other use for it.
@@ -157,19 +157,19 @@ priv fn packet_block(folder: str, project: std.json.Value, prefix: [u8], prepare
     }
     vertex.push_bytes(code)
     let fragment = std.bytes.Bytes.new()
-    if quads && draw_truthy(field(p, "fragment")) { fragment.push_str("${PACKET_MATERIAL}${PACKET_NEXT}") }
-    let fonts = quads && draw_truthy(field(field(project, "pictures"), "fonts"))
-    let outlines = field(p, "outlines").as_bool() ?? true
+    if quads && kiln.base.truthy(kiln.base.field(p, "fragment")) { fragment.push_str("${PACKET_MATERIAL}${PACKET_NEXT}") }
+    let fonts = quads && kiln.base.truthy(kiln.base.field(kiln.base.field(project, "pictures"), "fonts"))
+    let outlines = kiln.base.field(p, "outlines").as_bool() ?? true
     fragment.push_bytes(packet_fragment(root, files.fragment, count, clips, outlines,
-        if fonts { pages.len() } else { 0 }, if adaptive { pages.len() } else { 0 }, draw_truthy(field(project, "numbered")),
+        if fonts { pages.len() } else { 0 }, if adaptive { pages.len() } else { 0 }, kiln.base.truthy(kiln.base.field(project, "numbered")),
         PacketVariants {
             enabled: variants,
             black_atlas, black_back: files.lake.is_empty()
-        }, field(p, "packages"), files.repeats.len() > 0, pieces, beside, values, library)?)
+        }, kiln.base.field(p, "packages"), files.repeats.len() > 0, pieces, beside, values, library)?)
     for code in [vertex.view_of(), fragment.view_of()] {
         let valid = code.len() > 0 && code.len() <= PACKET_SHADER_LIMIT
         if valid { for byte in code { if byte == 0 { valid = false } } }
-        if !valid { fail packet_invalid("Invalid shader size or encoding") }
+        if !valid { fail kiln.base.invalid("Invalid shader size or encoding") }
     }
 
     let own = packet_prefix(prefix)?
@@ -182,45 +182,45 @@ priv fn packet_block(folder: str, project: std.json.Value, prefix: [u8], prepare
     out.push_u32_le(if quads { 3 } else if sprites { 1 } else if large { 2 } else { 0 })
     for size in [vertex.len(), fragment.len(), atlas.len(), lake.len()] { out.push_u32_le(size.to_u32()) }
     // A sharp atlas has no custom material, only level zero.
-    let sharp = quads && draw_truthy(field(p, "sharp"))
+    let sharp = quads && kiln.base.truthy(kiln.base.field(p, "sharp"))
     for i in 0..4u64 { out.push_u32_le(if sharp && i == 0 { 1 } else { std.f32.to_bits(material[i]) }) }
-    if out.len() > PACKET_LIMIT { fail packet_invalid("Combined game and presentation assets exceed 16 MiB") }
+    if out.len() > PACKET_LIMIT { fail kiln.base.invalid("Combined game and presentation assets exceed 16 MiB") }
     std.bytes.Bytes.into_vec(move out)
 }
 
 /// The game's own artwork without its size and compression.
-priv fn packet_prefix(prefix: [u8]) -> Vec<u8> fails { Invalid } {
+priv fn packet_prefix(prefix: [u8]) -> Vec<u8> fails { kiln.base.Invalid } {
     let own: Vec<u8> = []
     if prefix.is_empty() { return own }
-    if prefix.len() < 4 { fail packet_invalid("Invalid game artwork size") }
-    if packet_u32(prefix, 0) > PACKET_LIMIT { fail packet_invalid("The game's own artwork exceeds 16 MiB") }
-    let options = std.compress.deflate.Options { max_out: PACKET_LIMIT, size_hint: packet_u32(prefix, 0) }
+    if prefix.len() < 4 { fail kiln.base.invalid("Invalid game artwork size") }
+    if kiln.base.u32_at(prefix, 0) > PACKET_LIMIT { fail kiln.base.invalid("The game's own artwork exceeds 16 MiB") }
+    let options = std.compress.deflate.Options { max_out: PACKET_LIMIT, size_hint: kiln.base.u32_at(prefix, 0) }
     // Node also ignores what follows the stream.
     let _ = try { std.compress.deflate.inflate_zlib_consumed_into(prefix[4..prefix.len()], options, mut own)? } catch {
-        std.compress.deflate.Error.OutputTooLarge => fail packet_invalid("The game's own artwork exceeds 16 MiB"),
-        _ => fail packet_invalid("The game's own artwork is damaged"),
+        std.compress.deflate.Error.OutputTooLarge => fail kiln.base.invalid("The game's own artwork exceeds 16 MiB"),
+        _ => fail kiln.base.invalid("The game's own artwork is damaged"),
     }
-    if own.len() != packet_u32(prefix, 0) || own.len() % 4 != 0 { fail packet_invalid("Invalid game artwork size") }
+    if own.len() != kiln.base.u32_at(prefix, 0) || own.len() % 4 != 0 { fail kiln.base.invalid("Invalid game artwork size") }
     own
 }
 
 /// The four numbers that shade a stage, from the project or from the file beside its artwork.
-priv fn packet_material(root: str, p: std.json.Value, file: str, none: bool) -> Vec<f32> needs { std.sys.Fs } fails { Invalid } {
+priv fn packet_material(root: str, p: std.json.Value, file: str, none: bool) -> Vec<f32> needs { std.sys.Fs } fails { kiln.base.Invalid } {
     let given: Vec<std.json.Value> = []
     if !file.is_empty() {
         let text = std.text.from_utf8_lossy(packet_read(root, file)?)
-        let saved = try { std.json.Value.parse(text)? } catch { bad => fail packet_invalid("${file} — ${bad.format()}") }
-        if field(p, "material").is_null() && !none {
+        let saved = try { std.json.Value.parse(text)? } catch { bad => fail kiln.base.invalid("${file} — ${bad.format()}") }
+        if kiln.base.field(p, "material").is_null() && !none {
             for name in ["water", "glow", "exposure", "hue"] { given.push(packet_last(saved, name)) }
         }
     }
-    if field(p, "material") is .List { items } { for item in items.view_of() { given.push(item.clone()) } }
+    if kiln.base.field(p, "material") is .List { items } { for item in items.view_of() { given.push(item.clone()) } }
     else if none { for _ in 0..4u64 { given.push(std.json.Value.from_u64(0)) } }
     let out: Vec<f32> = []
     for value in given {
         if value.as_f64() is .Some(n) { if std.f32.is_finite(n.to_f32()) { out.push(n.to_f32()) } }
     }
-    if given.len() != 4 || out.len() != 4 { fail packet_invalid("Invalid stage material") }
+    if given.len() != 4 || out.len() != 4 { fail kiln.base.invalid("Invalid stage material") }
     out
 }
 
@@ -234,7 +234,7 @@ priv fn packet_last(value: std.json.Value, name: str) -> std.json.Value {
 }
 
 /// One page of the atlas. Its size has to fit the renderer.
-priv fn packet_page(root: str, file: str, quads: bool, sprites: bool, large: bool) -> Vec<u8> needs { std.sys.Fs } fails { Invalid } {
+priv fn packet_page(root: str, file: str, quads: bool, sprites: bool, large: bool) -> Vec<u8> needs { std.sys.Fs } fails { kiln.base.Invalid } {
     if file.is_empty() {
         return if quads { packet_empty(8, 8) } else if sprites { packet_empty(512, 256) } else { packet_empty(1024, 512) }
     }
@@ -248,24 +248,24 @@ priv fn packet_page(root: str, file: str, quads: bool, sprites: bool, large: boo
         else { width == 1024 && height == 512 }
     if !valid {
         let why = if quads { ". Both sides need a multiple of 8" } else { "" }
-        fail packet_invalid("Invalid ${width}x${height} atlas at ${file}${why}")
+        fail kiln.base.invalid("Invalid ${width}x${height} atlas at ${file}${why}")
     }
     let most: u64 = if quads { 12 } else { 4 }
-    if page.len() > most << 20 { fail packet_invalid("Reduce ${file} to at most ${most} MiB") }
+    if page.len() > most << 20 { fail kiln.base.invalid("Reduce ${file} to at most ${most} MiB") }
     page
 }
 
 /// A PNG, or a lossy WebP where a background is wanted. The players decode the original file.
-priv fn packet_texture(root: str, file: str, background: bool) -> Vec<u8> needs { std.sys.Fs } fails { Invalid } {
+priv fn packet_texture(root: str, file: str, background: bool) -> Vec<u8> needs { std.sys.Fs } fails { kiln.base.Invalid } {
     let bytes = packet_read(root, file)?
-    if bytes.len() < 32 || bytes.len() > PACKET_LIMIT { fail packet_invalid("Invalid texture size at ${file}") }
+    if bytes.len() < 32 || bytes.len() > PACKET_LIMIT { fail kiln.base.invalid("Invalid texture size at ${file}") }
     let png = bytes.view_of()[0..16] == PACKET_PNG
-    let webp = background && packet_has(bytes, 0, "RIFF") && packet_has(bytes, 8, "WEBPVP8 ") &&
-        packet_u32(bytes, 4) == bytes.len() - 8
-    if !png && !webp { fail packet_invalid("Expected a PNG atlas or a PNG or WebP background at ${file}") }
-    let width = if png { packet_side(bytes, 16) } else { packet_u32(bytes, 26) & 16383 }
-    let height = if png { packet_side(bytes, 20) } else { packet_u32(bytes, 28) & 16383 }
-    if width == 0 || height == 0 || width > 4096 || height > 4096 { fail packet_invalid("Invalid dimensions at ${file}") }
+    let webp = background && kiln.base.has_text(bytes, 0, "RIFF") && kiln.base.has_text(bytes, 8, "WEBPVP8 ") &&
+        kiln.base.u32_at(bytes, 4) == bytes.len() - 8
+    if !png && !webp { fail kiln.base.invalid("Expected a PNG atlas or a PNG or WebP background at ${file}") }
+    let width = if png { packet_side(bytes, 16) } else { kiln.base.u32_at(bytes, 26) & 16383 }
+    let height = if png { packet_side(bytes, 20) } else { kiln.base.u32_at(bytes, 28) & 16383 }
+    if width == 0 || height == 0 || width > 4096 || height > 4096 { fail kiln.base.invalid("Invalid dimensions at ${file}") }
     bytes
 }
 
@@ -275,27 +275,27 @@ priv fn packet_side(bytes: [u8], at: u64) -> u64 {
 }
 
 /// One PNG as before, or a count and one byte length per PNG, all little-endian, then the PNGs.
-priv fn packet_atlas(pages: [Vec<u8>]) -> Vec<u8> fails { Invalid } {
-    if pages.len() < 1 || pages.len() > 14 { fail packet_invalid("Supply 1 to 14 pages for the atlas.") }
+priv fn packet_atlas(pages: [Vec<u8>]) -> Vec<u8> fails { kiln.base.Invalid } {
+    if pages.len() < 1 || pages.len() > 14 { fail kiln.base.invalid("Supply 1 to 14 pages for the atlas.") }
     if pages.len() == 1 { return pages[0].clone() }
     packet_table("", pages, "Reduce the atlas pages to fit the 16 MiB artwork limit")?
 }
 
 /// Keep a single background in its original format. A list has a directory followed by independent images so
 /// that changing scenes never requires decoding a whole sheet.
-priv fn packet_backgrounds(images: [Vec<u8>]) -> Vec<u8> fails { Invalid } {
-    if images.len() < 1 || images.len() > 64 { fail packet_invalid("Invalid background list") }
+priv fn packet_backgrounds(images: [Vec<u8>]) -> Vec<u8> fails { kiln.base.Invalid } {
+    if images.len() < 1 || images.len() > 64 { fail kiln.base.invalid("Invalid background list") }
     packet_table("RBG1", images, "Invalid background list")?
 }
 
 /// Pictures that repeat come before the backgrounds: RPR1, how many there are and the bytes of each, then the PNGs. What
 /// follows is the background part of a game without them.
-priv fn packet_repeated(images: [Vec<u8>], back: [u8]) -> Vec<u8> fails { Invalid } {
+priv fn packet_repeated(images: [Vec<u8>], back: [u8]) -> Vec<u8> fails { kiln.base.Invalid } {
     for image in images {
         let side = packet_side(image, 16)
-        if side < 64 || side > 1024 || side & (side - 1) != 0 || packet_side(image, 20) != side { fail packet_invalid("Pictures that repeat are squares of 64, 128, 256, 512 or 1024 pixels a side") }
-        if side != packet_side(images[0], 16) { fail packet_invalid("Pictures that repeat need the same size") }
-        if image[24] != 8 || image[25] != 6 { fail packet_invalid("Pictures that repeat are PNG files with 8 bits for red, green, blue and alpha") }
+        if side < 64 || side > 1024 || side & (side - 1) != 0 || packet_side(image, 20) != side { fail kiln.base.invalid("Pictures that repeat are squares of 64, 128, 256, 512 or 1024 pixels a side") }
+        if side != packet_side(images[0], 16) { fail kiln.base.invalid("Pictures that repeat need the same size") }
+        if image[24] != 8 || image[25] != 6 { fail kiln.base.invalid("Pictures that repeat are PNG files with 8 bits for red, green, blue and alpha") }
         packet_ended(image)?
     }
     let table = packet_table("RPR1", images, "Reduce the pictures that repeat to fit the 16 MiB artwork limit")?
@@ -304,42 +304,42 @@ priv fn packet_repeated(images: [Vec<u8>], back: [u8]) -> Vec<u8> fails { Invali
 }
 
 /// Every part of a PNG but the last is whole when a file was cut there or goes on, so no checksum tells.
-priv fn packet_ended(image: [u8]) fails { Invalid } {
+priv fn packet_ended(image: [u8]) fails { kiln.base.Invalid } {
     let at = 8u64
     while at + 12 <= image.len() {
         let next = at + 12 + packet_side(image, at)
-        if packet_has(image, at + 4, "IEND") {
-            if next != at + 12 { fail packet_invalid("A picture that repeats has data in its last part, which has to be empty. Save it again.") }
-            if next != image.len() { fail packet_invalid("A picture that repeats has data after its end. Save it again.") }
+        if kiln.base.has_text(image, at + 4, "IEND") {
+            if next != at + 12 { fail kiln.base.invalid("A picture that repeats has data in its last part, which has to be empty. Save it again.") }
+            if next != image.len() { fail kiln.base.invalid("A picture that repeats has data after its end. Save it again.") }
             return
         }
         at = next
     }
-    fail packet_invalid("A picture that repeats is cut short. Save it again.")
+    fail kiln.base.invalid("A picture that repeats is cut short. Save it again.")
 }
 
 /// The pictures that repeat and where the backgrounds begin behind them.
 priv struct Repeats { images: Vec<Vec<u8>>, end: u64 }
 
-priv fn packet_repeats(bytes: [u8]) -> Repeats fails { Invalid } {
+priv fn packet_repeats(bytes: [u8]) -> Repeats fails { kiln.base.Invalid } {
     let images: Vec<Vec<u8>> = []
-    if bytes.len() < 8 || !packet_has(bytes, 0, "RPR1") { return Repeats { images, end: 0 } }
-    let count = packet_u32(bytes, 4)
+    if bytes.len() < 8 || !kiln.base.has_text(bytes, 0, "RPR1") { return Repeats { images, end: 0 } }
+    let count = kiln.base.u32_at(bytes, 4)
     let at = 8 + 4 * count
-    if count < 1 || count > REPEAT_MOST || at > bytes.len() { fail packet_invalid("Invalid list of pictures that repeat") }
+    if count < 1 || count > REPEAT_MOST || at > bytes.len() { fail kiln.base.invalid("Invalid list of pictures that repeat") }
     for i in 0..count {
-        let size = packet_u32(bytes, 8 + 4 * i)
-        if size < 32 || at + size > bytes.len() { fail packet_invalid("Invalid list of pictures that repeat") }
+        let size = kiln.base.u32_at(bytes, 8 + 4 * i)
+        if size < 32 || at + size > bytes.len() { fail kiln.base.invalid("Invalid list of pictures that repeat") }
         images.push(bytes[at..at + size].to_vec())
         at += size
     }
     Repeats { images, end: at }
 }
 
-priv fn packet_table(magic: str, images: [Vec<u8>], large: str) -> Vec<u8> fails { Invalid } {
+priv fn packet_table(magic: str, images: [Vec<u8>], large: str) -> Vec<u8> fails { kiln.base.Invalid } {
     let size = magic.len() + 4 + 4 * images.len()
     for image in images { size += image.len() }
-    if size > PACKET_LIMIT { fail packet_invalid(large) }
+    if size > PACKET_LIMIT { fail kiln.base.invalid(large) }
     let out = std.bytes.Bytes.with_capacity(size)
     out.push_str(magic)
     out.push_u32_le(images.len().to_u32())

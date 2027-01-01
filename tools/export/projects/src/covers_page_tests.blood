@@ -21,10 +21,10 @@ fn CoversPair.tabs(p: CoversPair) -> [str; 2] { [p.page.clone(), p.all.clone()] 
 /// What a page has drawn: its list, and how many pieces in it show nothing or are not finished.
 priv struct CoversFrame { list: Vec<u8>, empty: u64, unfinished: u64, busy: bool }
 
-priv fn covers_game(root: str, whole: bool, blocks: bool, ordered: bool = false) -> PieceGame needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { Invalid } {
+priv fn covers_game(root: str, whole: bool, blocks: bool, ordered: bool = false) -> PieceGame needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { kiln.base.Invalid } {
     let project = covers_project(root)?
-    if blocks { project = pond_with(project, "pieces", pond_with(field(project, "pieces"), "blocks", .Bool { value: true })) }
-    if ordered { project = pond_with(project, "pieces", pond_with(field(project, "pieces"), "painters", std.json.Value.from_u64(1))) }
+    if blocks { project = pond_with(project, "pieces", pond_with(kiln.base.field(project, "pieces"), "blocks", .Bool { value: true })) }
+    if ordered { project = pond_with(project, "pieces", pond_with(kiln.base.field(project, "pieces"), "painters", std.json.Value.from_u64(1))) }
     let changes: Vec<(str, str, str)> = [("painter/src/painter.blood", COVERS_KEYS.clone(), "$COVERS_KEYS$COVERS_FAILS$COVERS_LATE")]
     if whole { changes.push(("src/atrium.blood", COVERS_MARK.clone(), "")) }
     if ordered { for (from, to) in [("sample(i)", "sample(i, w.seed)"), (COVERS_SAMPLE, COVERS_SMALL)] { changes.push(("src/atrium.blood", from.clone(), to.clone())) } }
@@ -36,43 +36,43 @@ priv fn covers_game(root: str, whole: bool, blocks: bool, ordered: bool = false)
 }
 
 priv const COVERS_HOME: str = "tests/games/atrium"
-priv fn covers_project(root: str) -> std.json.Value needs { std.sys.Fs } fails { Invalid } { resolve_game(root, Found { name: "atrium", home: COVERS_HOME.clone() }, .None, false, true)?.project.clone() }
+priv fn covers_project(root: str) -> std.json.Value needs { std.sys.Fs } fails { kiln.base.Invalid } { resolve_game(root, Found { name: "atrium", home: COVERS_HOME.clone() }, .None, false, true)?.project.clone() }
 
 /// The project with other text in some of its files. Each change is a file, what stands there and what takes its place.
-priv fn covers_edited(root: str, project: std.json.Value, changes: [(str, str, str)]) -> std.json.Value needs { std.sys.Fs } fails { Invalid } {
+priv fn covers_edited(root: str, project: std.json.Value, changes: [(str, str, str)]) -> std.json.Value needs { std.sys.Fs } fails { kiln.base.Invalid } {
     let home = COVERS_HOME
     let texts = Map.new<str, str>()
     for (file, from, to) in changes {
         let text = texts.lookup(file) ?? path_read("$root/$home/$file")?
-        if !text.contains(from) { fail Invalid { message: "$file has no '$from' any more" } }
+        if !text.contains(from) { fail kiln.base.Invalid { message: "$file has no '$from' any more" } }
         texts.insert(file.clone(), text.replace(from, to))
     }
     let edits = std.json.object()
-    for file in texts.keys() { edits.push("$home/$file", string_value(texts.lookup(file) ?? "")) }
+    for file in texts.keys() { edits.push("$home/$file", kiln.base.string_value(texts.lookup(file) ?? "")) }
     pond_with(project, "edits", edits.finish())
 }
 
-priv fn covers_open(mut c: Chrome, page: PieceGame, all: PieceGame, seed: u64) -> CoversPair needs { std.sys.Process, std.sys.Clock } fails { Invalid } {
+priv fn covers_open(mut c: Chrome, page: PieceGame, all: PieceGame, seed: u64) -> CoversPair needs { std.sys.Process, std.sys.Clock } fails { kiln.base.Invalid } {
     let first = chrome_visit(mut c, page.url.replace("seed=5", "seed=$seed"), PIECES_WIDE, true)?
     CoversPair { page: first, all: chrome_visit(mut c, all.url.replace("seed=5", "seed=$seed"), PIECES_WIDE, true)? }
 }
 
-fn CoversPair.close(p: CoversPair, mut c: Chrome) needs { std.sys.Process } fails { Invalid } { c.close_tab(p.page)?; c.close_tab(p.all)? }
+fn CoversPair.close(p: CoversPair, mut c: Chrome) needs { std.sys.Process } fails { kiln.base.Invalid } { c.close_tab(p.page)?; c.close_tab(p.all)? }
 
 /// Holds a key for so many ticks and plays one without it.
-priv fn covers_press(mut c: Chrome, tab: str, key: str, ticks: u64) needs { std.sys.Process } fails { Invalid } {
+priv fn covers_press(mut c: Chrome, tab: str, key: str, ticks: u64) needs { std.sys.Process } fails { kiln.base.Invalid } {
     chrome_hold(mut c, tab, key)?
     let _ = c.ask(tab, "advance($ticks)")?
     chrome_release(mut c, tab, key)?
     let _ = c.ask(tab, "advance(1)")?
 }
-fn CoversPair.press(p: CoversPair, mut c: Chrome, key: str, ticks: u64) needs { std.sys.Process } fails { Invalid } { for tab in p.tabs() { covers_press(mut c, tab, key, ticks)? } }
+fn CoversPair.press(p: CoversPair, mut c: Chrome, key: str, ticks: u64) needs { std.sys.Process } fails { kiln.base.Invalid } { for tab in p.tabs() { covers_press(mut c, tab, key, ticks)? } }
 
 /// Draws what changed without a tick.
-priv fn covers_frame(mut c: Chrome, tab: str) -> CoversFrame needs { std.sys.Process } fails { Invalid } {
+priv fn covers_frame(mut c: Chrome, tab: str) -> CoversFrame needs { std.sys.Process } fails { kiln.base.Invalid } {
     let now = c.ask(tab, "advance(1, 0); rendPieces()")?
-    let (empty, unfinished) = (field(now, "empty").as_u64() ?? 999, field(now, "unfinished").as_u64() ?? 999)
-    CoversFrame { list: chrome_words(mut c, tab, "rendTest.packets()")?, empty, unfinished, busy: field(now, "painting").as_u64() != .Some(0) }
+    let (empty, unfinished) = (kiln.base.field(now, "empty").as_u64() ?? 999, kiln.base.field(now, "unfinished").as_u64() ?? 999)
+    CoversFrame { list: chrome_words(mut c, tab, "rendTest.packets()")?, empty, unfinished, busy: kiln.base.field(now, "painting").as_u64() != .Some(0) }
 }
 
 /// How often a list paints its stage, in all and with dust, as ./rend replay --paint counts it.
@@ -94,7 +94,7 @@ priv struct CoversWay { kept: u64 = 0, late: u64 = 0 }
 /// picture leaves out dust, all pieces over that dust are there in full size and each pixel of it is as in the end. Once all are
 /// finished the whole picture is. `whole` is the list of the page that draws everything, at rest in the same world, and `under` of
 /// its quads stand in. That page itself has no such list and never leaves anything out.
-priv fn covers_rest(mut c: Chrome, tab: str, what: str, open: u64, whole: [u8] = [], under: u64 = 2) -> CoversWay needs { std.sys.Process, std.sys.Clock } fails { Invalid } {
+priv fn covers_rest(mut c: Chrome, tab: str, what: str, open: u64, whole: [u8] = [], under: u64 = 2) -> CoversWay needs { std.sys.Process, std.sys.Clock } fails { kiln.base.Invalid } {
     let end = std.sys.Clock.now() + 20 * SERVE_SECOND
     let quiet = 0u64
     let way = CoversWay {}
@@ -108,10 +108,10 @@ priv fn covers_rest(mut c: Chrome, tab: str, what: str, open: u64, whole: [u8] =
         for i in 0..module_word(now.list, 0, 32) {
             if module_word(now.list, 160 + 32 * i, 7) & 255 == COVERS_DUST && !covers_sized(now.list, 160 + 32 * i) { gone.push(i) }
         }
-        if whole.is_empty() && gone.len() != 0 { fail Invalid { message: "$what: the page that draws everything left out ${gone.len()} times dust" } }
+        if whole.is_empty() && gone.len() != 0 { fail kiln.base.Invalid { message: "$what: the page that draws everything left out ${gone.len()} times dust" } }
         for i in gone {
             let missing = covers_unready(now.list, whole, i, first + under, size)?
-            if missing != 0 { fail Invalid { message: "$what: quad $i was left out while $missing pieces over it were not there" } }
+            if missing != 0 { fail kiln.base.Invalid { message: "$what: quad $i was left out while $missing pieces over it were not there" } }
         }
         if gone.is_empty() { way.kept += 1 }
         let done = now.unfinished == open
@@ -121,16 +121,16 @@ priv fn covers_rest(mut c: Chrome, tab: str, what: str, open: u64, whole: [u8] =
             if !same { seen.push((move gone, done, move picture)) }
         }
         if done && !now.busy { quiet += 1; if quiet == 3 { break } } else { quiet = 0 }
-        if std.sys.Clock.now() > end { fail Invalid { message: "$what never came to rest with ${now.unfinished} unfinished pieces" } }
+        if std.sys.Clock.now() > end { fail kiln.base.Invalid { message: "$what never came to rest with ${now.unfinished} unfinished pieces" } }
         std.sys.Clock.sleep(std.time.millis(4))
     }
     let last = chrome_look(mut c, tab)?
     for (gone, done, picture) in seen {
         if picture == last { continue }
-        if done { fail Invalid { message: "$what: a picture with all of its pieces changed" } }
+        if done { fail kiln.base.Invalid { message: "$what: a picture with all of its pieces changed" } }
         for i in gone {
             let off = covers_apart(picture, last, covers_pixels(whole, i, size), size)?
-            if off != 0 { fail Invalid { message: "$what: quad $i was left out and $off pixels in its place were not as in the end" } }
+            if off != 0 { fail kiln.base.Invalid { message: "$what: quad $i was left out and $off pixels in its place were not as in the end" } }
         }
         way.late = std.num.max(way.late, gone.len())
     }
@@ -167,9 +167,9 @@ priv fn covers_pixels(list: [u8], i: u64, size: [u8]) -> [u64; 4] {
 }
 
 /// How many pieces from quad `from` on share a pixel with quad `i` and are missing or coarse in `now`.
-priv fn covers_unready(now: [u8], whole: [u8], i: u64, from: u64, size: [u8]) -> u64 fails { Invalid } {
+priv fn covers_unready(now: [u8], whole: [u8], i: u64, from: u64, size: [u8]) -> u64 fails { kiln.base.Invalid } {
     let count = module_word(whole, 0, 32)
-    if module_word(now, 0, 32) != count || !covers_sized(whole, 160 + 32 * i) { fail Invalid { message: "The pages list other pictures" } }
+    if module_word(now, 0, 32) != count || !covers_sized(whole, 160 + 32 * i) { fail kiln.base.Invalid { message: "The pages list other pictures" } }
     let a = covers_pixels(whole, i, size)
     let (over, open) = (0u64, 0u64)
     for j in from..count {
@@ -180,14 +180,14 @@ priv fn covers_unready(now: [u8], whole: [u8], i: u64, from: u64, size: [u8]) ->
         over += 1
         if !covers_sized(now, at) || module_word(now, at, 3) >> 16 & 15 != 0 { open += 1 }
     }
-    if over == 0 { fail Invalid { message: "Quad $i was left out with no piece over it" } }
+    if over == 0 { fail kiln.base.Invalid { message: "Quad $i was left out with no piece over it" } }
     open
 }
 
 /// How many pixels in there differ.
-priv fn covers_apart(a: [u8], b: [u8], box: [u64; 4], size: [u8]) -> u64 fails { Invalid } {
+priv fn covers_apart(a: [u8], b: [u8], box: [u64; 4], size: [u8]) -> u64 fails { kiln.base.Invalid } {
     let wide = module_word(size, 0, 0)
-    if a.len() != b.len() || a.len() != 4 * wide * module_word(size, 0, 1) || box[0] >= box[2] || box[1] >= box[3] { fail Invalid { message: "A picture has another size" } }
+    if a.len() != b.len() || a.len() != 4 * wide * module_word(size, 0, 1) || box[0] >= box[2] || box[1] >= box[3] { fail kiln.base.Invalid { message: "A picture has another size" } }
     let off = 0u64
     for y in box[1]..box[3] { for x in box[0]..box[2] {
         let at = 4 * (y * wide + x)
@@ -198,19 +198,19 @@ priv fn covers_apart(a: [u8], b: [u8], box: [u64; 4], size: [u8]) -> u64 fails {
 
 /// Compares both pages. `under` says how many quads from the first dust on stand in. All others have to be alike, and the page has to
 /// paint less by exactly what it left out. Returns how many quads those are.
-fn CoversPair.same(p: CoversPair, mut c: Chrome, what: str, under: u64 = 2) -> u64 needs { std.sys.Process, std.sys.Stdio } fails { Invalid } {
-    if chrome_words(mut c, p.page, "rendTest.snapshot()")? != chrome_words(mut c, p.all, "rendTest.snapshot()")? { fail Invalid { message: "$what: the pages play different worlds" } }
+fn CoversPair.same(p: CoversPair, mut c: Chrome, what: str, under: u64 = 2) -> u64 needs { std.sys.Process, std.sys.Stdio } fails { kiln.base.Invalid } {
+    if chrome_words(mut c, p.page, "rendTest.snapshot()")? != chrome_words(mut c, p.all, "rendTest.snapshot()")? { fail kiln.base.Invalid { message: "$what: the pages play different worlds" } }
     let (page, all) = (chrome_look(mut c, p.page)?, chrome_look(mut c, p.all)?)
-    if page.is_empty() || page != all { fail Invalid { message: "$what: the pictures differ without what stands in" } }
+    if page.is_empty() || page != all { fail kiln.base.Invalid { message: "$what: the pictures differ without what stands in" } }
     covers_lists(what, chrome_words(mut c, p.page, "rendTest.packets()")?, chrome_words(mut c, p.all, "rendTest.packets()")?, under)?
 }
 
 /// Holds the list of a player against the whole one, as `same` says.
-priv fn covers_lists(what: str, less: [u8], whole: [u8], under: u64) -> u64 fails { Invalid } {
+priv fn covers_lists(what: str, less: [u8], whole: [u8], under: u64) -> u64 fails { kiln.base.Invalid } {
     let count = module_word(whole, 0, 32)
-    if count == 0 || less.len() != whole.len() || module_word(less, 0, 32) != count { fail Invalid { message: "$what: the lists have other lengths" } }
+    if count == 0 || less.len() != whole.len() || module_word(less, 0, 32) != count { fail kiln.base.Invalid { message: "$what: the lists have other lengths" } }
     let first = covers_first(whole)
-    if first + under > count { fail Invalid { message: "$what: nothing stands in" } }
+    if first + under > count { fail kiln.base.Invalid { message: "$what: nothing stands in" } }
     let gone = 0u64
     let out = whole[..160].to_vec()
     for i in 0..count {
@@ -220,7 +220,7 @@ priv fn covers_lists(what: str, less: [u8], whole: [u8], under: u64) -> u64 fail
         let alike = true
         for n in 0..8u64 { if module_word(less, at, n) != module_word(whole, at, n) && !(place && n == 3) { alike = false } }
         if alike { continue }
-        if i < first || i >= first + under || covers_sized(less, at) || !covers_sized(whole, at) { fail Invalid { message: "$what: quad $i changed and does not stand in" } }
+        if i < first || i >= first + under || covers_sized(less, at) || !covers_sized(whole, at) { fail kiln.base.Invalid { message: "$what: quad $i changed and does not stand in" } }
         gone += 1
         out.append_move(whole[at..at + 32].to_vec())
     }
@@ -228,41 +228,41 @@ priv fn covers_lists(what: str, less: [u8], whole: [u8], under: u64) -> u64 fail
     std.bytes.store_u32_le_slice(mut out, 132, 0)
     std.bytes.store_u32_le_slice(mut out, 152, 0)
     let (mine, full, left) = (covers_area(less).0, covers_area(whole).0, covers_area(out).0)
-    if !covers_near(full - mine, left) || (gone != 0) != (left > 0.0) { fail Invalid { message: "$what: the player paints $mine and not $full, and left out $left" } }
+    if !covers_near(full - mine, left) || (gone != 0) != (left > 0.0) { fail kiln.base.Invalid { message: "$what: the player paints $mine and not $full, and left out $left" } }
     gone
 }
 
-priv fn covers_want(what: str, got: u64, good: u64) fails { Invalid } { if got != good { fail Invalid { message: "$what: $got and not $good" } } }
+priv fn covers_want(what: str, got: u64, good: u64) fails { kiln.base.Invalid } { if got != good { fail kiln.base.Invalid { message: "$what: $got and not $good" } } }
 
 /// Lets both rest and compares them. Returns how many quads were left out, and what the page showed on the way.
-fn CoversPair.rest(p: CoversPair, mut c: Chrome, what: str, open: u64 = 0, under: u64 = 2) -> (u64, CoversWay) needs { std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { Invalid } {
+fn CoversPair.rest(p: CoversPair, mut c: Chrome, what: str, open: u64 = 0, under: u64 = 2) -> (u64, CoversWay) needs { std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { kiln.base.Invalid } {
     let _ = covers_rest(mut c, p.all, what, open)?
     let way = covers_rest(mut c, p.page, what, open, chrome_words(mut c, p.all, "rendTest.packets()")?, under)?
     (p.same(mut c, what, under)?, way)
 }
 
 /// Takes the graphics card from the page. It has nothing left then, so all that stands in has to come back before the pieces do.
-fn CoversPair.lose(p: CoversPair, mut c: Chrome) needs { std.sys.Process, std.sys.Clock } fails { Invalid } {
+fn CoversPair.lose(p: CoversPair, mut c: Chrome) needs { std.sys.Process, std.sys.Clock } fails { kiln.base.Invalid } {
     let dust = covers_area(chrome_words(mut c, p.all, "rendTest.packets()")?).1
     chrome_lose(mut c, p.page)?
     let end = std.sys.Clock.now() + 20 * SERVE_SECOND
     loop {
         let now = covers_frame(mut c, p.page)?
-        if covers_near(covers_area(now.list).1, dust) { if now.empty == 0 { fail Invalid { message: "The new card had its pieces at once" } }; return }
-        if std.sys.Clock.now() > end { fail Invalid { message: "What stands in never came back" } }
+        if covers_near(covers_area(now.list).1, dust) { if now.empty == 0 { fail kiln.base.Invalid { message: "The new card had its pieces at once" } }; return }
+        if std.sys.Clock.now() > end { fail kiln.base.Invalid { message: "What stands in never came back" } }
     }
 }
 
 /// Gives both a picture of so many pixels. A page under test keeps the size of its game, whatever window it has, so its canvas is set.
-fn CoversPair.size(p: CoversPair, mut c: Chrome, size: [u64]) needs { std.sys.Process } fails { Invalid } {
+fn CoversPair.size(p: CoversPair, mut c: Chrome, size: [u64]) needs { std.sys.Process } fails { kiln.base.Invalid } {
     for tab in p.tabs() {
         let _ = c.ask(tab, "game.width = ${size[0]}, game.height = ${size[1]}, advance(1)")?
-        if chrome_look(mut c, tab)?.len() != 4 * size[0] * size[1] { fail Invalid { message: "A picture does not have ${size[0]} x ${size[1]} pixels" } }
+        if chrome_look(mut c, tab)?.len() != 4 * size[0] * size[1] { fail kiln.base.Invalid { message: "A picture does not have ${size[0]} x ${size[1]} pixels" } }
     }
 }
 
 /// Everything that a page may show in place of the second slab for good, and that it goes on as soon as that is out of sight.
-priv fn covers_open_ends(mut c: Chrome, kind: str, page: PieceGame, all: PieceGame) needs { std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { Invalid } {
+priv fn covers_open_ends(mut c: Chrome, kind: str, page: PieceGame, all: PieceGame) needs { std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { kiln.base.Invalid } {
     for (seed, what, empty) in [(1u64, "A missing slab", 1u64), (2, "A slab with only a draft", 0), (3, "A slab in its older light", 0)] {
         let p = covers_open(mut c, page, all, seed)?
         if seed == 3 {
@@ -279,7 +279,7 @@ priv fn covers_open_ends(mut c: Chrome, kind: str, page: PieceGame, all: PieceGa
 }
 
 /// How long the pages take for a picture of a walk to and fro, in turns, so that whatever else this computer does meets both alike.
-fn CoversPair.time(p: CoversPair, mut c: Chrome, kind: str) needs { std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { Invalid } {
+fn CoversPair.time(p: CoversPair, mut c: Chrome, kind: str) needs { std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { kiln.base.Invalid } {
     let times: [Vec<u64>; 2] = [[], []]
     for round in 0..16u64 {
         let key = if round % 2 == 0 { "ArrowRight" } else { "ArrowLeft" }
@@ -297,21 +297,21 @@ fn CoversPair.time(p: CoversPair, mut c: Chrome, kind: str) needs { std.sys.Proc
     std.sys.Stdio.eprintln("$kind: half of all pictures take less than ${times[0][8]} microseconds and not ${times[1][8]}, reading one in 20 included")
 }
 
-priv fn covers_play(root: str, mut c: Chrome, kind: str) needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { Invalid } {
+priv fn covers_play(root: str, mut c: Chrome, kind: str) needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { kiln.base.Invalid } {
     let page = covers_game(root, false, false)?
     let all = covers_game(root, true, false)?
     let p = covers_open(mut c, page, all, 5)?
     // A page draws once as it opens. No painter has begun by then, so nothing but what stands in is there.
     let start = covers_area(chrome_words(mut c, p.page, "rendTest.packets()")?)
-    if !covers_near(start.1, 1.0) || start.0 > 1.1 { fail Invalid { message: "The first picture paints ${start.0} with ${start.1} of dust" } }
+    if !covers_near(start.1, 1.0) || start.0 > 1.1 { fail kiln.base.Invalid { message: "The first picture paints ${start.0} with ${start.1} of dust" } }
     covers_want("The first picture", p.same(mut c, "The first picture")?, 0)?
     let (gone, way) = p.rest(mut c, "The start")?
     covers_want("The start", gone, 2)?
-    if way.kept == 0 { fail Invalid { message: "No picture had dust until the slabs came" } }
+    if way.kept == 0 { fail kiln.base.Invalid { message: "No picture had dust until the slabs came" } }
     let less = covers_area(chrome_words(mut c, p.page, "rendTest.packets()")?).0
     let full = covers_area(chrome_words(mut c, p.all, "rendTest.packets()")?).0
     std.sys.Stdio.eprintln("$kind: the stage is painted $less times and not $full times")
-    if less > 1.05 || less > full - 1.9 { fail Invalid { message: "The picture at rest is painted $less times after $full" } }
+    if less > 1.05 || less > full - 1.9 { fail kiln.base.Invalid { message: "The picture at rest is painted $less times after $full" } }
     page.agrees(root, mut c, p.page, "the atrium")?
     p.time(mut c, kind)?
     let _ = p.rest(mut c, "The walk to and fro")?
@@ -331,14 +331,14 @@ priv fn covers_play(root: str, mut c: Chrome, kind: str) needs { std.sys.Fs, std
         }
     }
     std.sys.Stdio.eprintln("$kind: of 48 places of a walk $hidden leave out what stands in, $late of them after they had it")
-    if hidden < 40 { fail Invalid { message: "Only $hidden places of a walk left something out" } }
+    if hidden < 40 { fail kiln.base.Invalid { message: "Only $hidden places of a walk left something out" } }
     p.size(mut c, PIECES_WIDE)?
     let _ = p.rest(mut c, "The end of the walk")?
 
     // While a new version comes, the old one stands in, and so does all under it.
     p.press(mut c, "Space", 1)?
     let old = covers_frame(mut c, p.page)?
-    if old.empty != 0 || old.unfinished == 0 || !covers_near(covers_area(old.list).1, 1.0) { fail Invalid { message: "Another light: ${old.empty} empty and ${old.unfinished} unfinished pieces without all of the dust" } }
+    if old.empty != 0 || old.unfinished == 0 || !covers_near(covers_area(old.list).1, 1.0) { fail kiln.base.Invalid { message: "Another light: ${old.empty} empty and ${old.unfinished} unfinished pieces without all of the dust" } }
     covers_want("Another light", p.rest(mut c, "Another light")?.0, 2)?
     // Slabs that lie askew have soft borders between them.
     p.press(mut c, "KeyT", 1)?
@@ -364,7 +364,7 @@ priv fn covers_play(root: str, mut c: Chrome, kind: str) needs { std.sys.Fs, std
 
 /// Has one sample after another come last, over its older light and on an empty card. The last sample keeps its dust for good, so
 /// when it is late, all the dust that can go has gone and the picture still changes.
-priv fn covers_order(root: str, mut c: Chrome, kind: str) needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { Invalid } {
+priv fn covers_order(root: str, mut c: Chrome, kind: str) needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { kiln.base.Invalid } {
     let page = covers_game(root, false, false, true)?
     let all = covers_game(root, true, false, true)?
     for last in 0..COVERS_SAMPLES {
@@ -395,7 +395,7 @@ priv fn covers_in(kind: str, order: bool = false) needs { std.sys.Fs, std.sys.En
         let done = try { if order { covers_order(root, mut c, kind)? } else { covers_play(root, mut c, kind)? } }
         "${pond_said(done)}${chrome_close(move c)}"
     }
-    let said = match done { .Ok(thrown) => thrown.clone(), .Err(Invalid { message }) => message.clone() }
+    let said = match done { .Ok(thrown) => thrown.clone(), .Err(kiln.base.Invalid { message }) => message.clone() }
     if said != "" { std.sys.Stdio.eprintln("$kind: $said") }
     assert said == ""
 }

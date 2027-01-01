@@ -56,7 +56,7 @@ priv struct MetalWriter {
 }
 
 /// Translates both shaders.
-priv fn metal_shaders(job: MetalJob) -> str fails { Invalid } {
+priv fn metal_shaders(job: MetalJob) -> str fails { kiln.base.Invalid } {
     let int = shade_type(.Int, 1)
     let four = shade_type(.Float, 4)
     let shared = metal_hosts(job)
@@ -74,12 +74,12 @@ priv fn metal_shaders(job: MetalJob) -> str fails { Invalid } {
         for given in vertex.vars {
             if given.out && given.name == one.name && given.flat != one.flat {
                 let kind = if given.flat { "flat" } else { "smooth" }
-                fail Invalid { message: "${fragment.files[0]}: ${one.name} must be $kind, as in ${vertex.files[0]}" }
+                fail kiln.base.Invalid { message: "${fragment.files[0]}: ${one.name} must be $kind, as in ${vertex.files[0]}" }
             }
         }
     }
     let color = shade_find(fragment, "oColor")
-    if color == SHADE_NONE { fail Invalid { message: "${fragment.files[0]}: there is no out vec4 oColor" } }
+    if color == SHADE_NONE { fail kiln.base.Invalid { message: "${fragment.files[0]}: there is no out vec4 oColor" } }
 
     let first = metal_writer(true)
     let vertex_text = metal_struct(mut first, vertex, "Vertex")?
@@ -127,8 +127,8 @@ priv fn metal_hosts(job: MetalJob) -> Vec<ShadeHost> {
     out
 }
 
-priv fn metal_named(text: str) -> ShadeType fails { Invalid } {
-    shade_named_type(text) ?? fail Invalid { message: "GLSL has no type called $text" }
+priv fn metal_named(text: str) -> ShadeType fails { kiln.base.Invalid } {
+    shade_named_type(text) ?? fail kiln.base.Invalid { message: "GLSL has no type called $text" }
 }
 
 priv fn metal_field(name: str, of: ShadeType, mark: str) -> str { "    ${metal_type(of)} host_$name$mark;\n" }
@@ -159,7 +159,7 @@ priv fn metal_writer(vertex: bool) -> MetalWriter {
 }
 
 /// The struct of one shader.
-priv fn metal_struct(mut w: MetalWriter, r: ShadeReader, name: str) -> str fails { Invalid } {
+priv fn metal_struct(mut w: MetalWriter, r: ShadeReader, name: str) -> str fails { kiln.base.Invalid } {
     let members = ""
     for i in 0..r.vars.len() {
         if !r.vars[i].global { continue }
@@ -181,7 +181,7 @@ priv fn metal_struct(mut w: MetalWriter, r: ShadeReader, name: str) -> str fails
     "struct $name {\n$members${(move lines).into_str_lossy()}};\n"
 }
 
-priv fn metal_define(mut w: MetalWriter, r: ShadeReader, own: u64) fails { Invalid } {
+priv fn metal_define(mut w: MetalWriter, r: ShadeReader, own: u64) fails { kiln.base.Invalid } {
     w.result = r.functions[own].of
     let name = metal_function(mut w, r, own)
     let params: Vec<str> = []
@@ -231,19 +231,19 @@ priv fn metal_put(mut w: MetalWriter, text: str) {
 // ---- Expressions ----
 
 /// `e` with every number turned into `base`.
-priv fn metal_as(mut w: MetalWriter, r: ShadeReader, e: u64, base: ShadeBase) -> str fails { Invalid } {
+priv fn metal_as(mut w: MetalWriter, r: ShadeReader, e: u64, base: ShadeBase) -> str fails { kiln.base.Invalid } {
     let of = r.exprs[e].of
     let text = metal_value(mut w, r, e)?
     if of.base == base { text } else { "${metal_type(shade_type(base, of.n))}($text)" }
 }
 
 /// `e` as `of`, where one number stands for all of a vector.
-priv fn metal_wide(mut w: MetalWriter, r: ShadeReader, e: u64, of: ShadeType) -> str fails { Invalid } {
+priv fn metal_wide(mut w: MetalWriter, r: ShadeReader, e: u64, of: ShadeType) -> str fails { kiln.base.Invalid } {
     let text = metal_value(mut w, r, e)?
     if r.exprs[e].of == of { text } else { "${metal_type(of)}($text)" }
 }
 
-priv fn metal_values(mut w: MetalWriter, r: ShadeReader, list: [u64]) -> str fails { Invalid } {
+priv fn metal_values(mut w: MetalWriter, r: ShadeReader, list: [u64]) -> str fails { kiln.base.Invalid } {
     let out: Vec<str> = []
     for one in list { out.push(metal_value(mut w, r, one)?) }
     std.text.join(out, ", ")
@@ -257,13 +257,13 @@ priv fn metal_number(base: ShadeBase, bits: u32) -> str {
         _ => {
             let value = std.f32.from_bits(bits)
             if !std.f32.is_finite(value) { return "INFINITY" }
-            let text = core_number(std.json.Value.from_f64(value.to_f64())).encode()
+            let text = kiln.base.canonical_number(std.json.Value.from_f64(value.to_f64())).encode()
             if text.contains(".") || text.contains("e") { "${text}f" } else { "$text.0f" }
         },
     }
 }
 
-priv fn metal_two(mut w: MetalWriter, r: ShadeReader, e: u64) -> str fails { Invalid } {
+priv fn metal_two(mut w: MetalWriter, r: ShadeReader, e: u64) -> str fails { kiln.base.Invalid } {
     let op = r.exprs[e].op.clone()
     let of = r.exprs[e].of
     let left = r.exprs[r.exprs[e].a].of
@@ -284,7 +284,7 @@ priv fn metal_two(mut w: MetalWriter, r: ShadeReader, e: u64) -> str fails { Inv
     "($x $op $by)"
 }
 
-priv fn metal_make(mut w: MetalWriter, r: ShadeReader, e: u64) -> str fails { Invalid } {
+priv fn metal_make(mut w: MetalWriter, r: ShadeReader, e: u64) -> str fails { kiln.base.Invalid } {
     let of = r.exprs[e].of
     let args = r.exprs[e].args.clone()
     if of.side > 0 {
@@ -317,7 +317,7 @@ priv fn metal_make(mut w: MetalWriter, r: ShadeReader, e: u64) -> str fails { In
     if parts.len() == 1 { parts[0].clone() } else { "${metal_type(of)}(${std.text.join(parts, ", ")})" }
 }
 
-priv fn metal_built(mut w: MetalWriter, r: ShadeReader, e: u64) -> str fails { Invalid } {
+priv fn metal_built(mut w: MetalWriter, r: ShadeReader, e: u64) -> str fails { kiln.base.Invalid } {
     let name = r.exprs[e].op.clone()
     let of = r.exprs[e].of
     let args = r.exprs[e].args.clone()
@@ -362,7 +362,7 @@ priv fn metal_built(mut w: MetalWriter, r: ShadeReader, e: u64) -> str fails { I
     }
 }
 
-priv fn metal_sample(mut w: MetalWriter, r: ShadeReader, e: u64) -> str fails { Invalid } {
+priv fn metal_sample(mut w: MetalWriter, r: ShadeReader, e: u64) -> str fails { kiln.base.Invalid } {
     let name = r.exprs[e].op.clone()
     let picture = metal_var(mut w, r, r.exprs[e].var)
     if name == "textureSize" {
@@ -378,7 +378,7 @@ priv fn metal_sample(mut w: MetalWriter, r: ShadeReader, e: u64) -> str fails { 
 }
 
 /// A call that changes its arguments. GLSL hands over copies and puts them back, which also allows p.xz.
-priv fn metal_change(mut w: MetalWriter, r: ShadeReader, e: u64) -> str fails { Invalid } {
+priv fn metal_change(mut w: MetalWriter, r: ShadeReader, e: u64) -> str fails { kiln.base.Invalid } {
     let to = r.exprs[e].to
     let of = r.exprs[e].of
     if !w.known {
@@ -418,7 +418,7 @@ priv fn metal_letters(picks: [u64]) -> str {
     out
 }
 
-priv fn metal_value(mut w: MetalWriter, r: ShadeReader, e: u64) -> str fails { Invalid } {
+priv fn metal_value(mut w: MetalWriter, r: ShadeReader, e: u64) -> str fails { kiln.base.Invalid } {
     let of = r.exprs[e].of
     match r.exprs[e].k {
         .Number => metal_number(of.base, r.exprs[e].value),
@@ -458,7 +458,7 @@ priv fn metal_value(mut w: MetalWriter, r: ShadeReader, e: u64) -> str fails { I
 }
 
 /// Something that can be assigned to. Metal takes one swizzle and no index after it.
-priv fn metal_place(mut w: MetalWriter, r: ShadeReader, e: u64) -> str fails { Invalid } {
+priv fn metal_place(mut w: MetalWriter, r: ShadeReader, e: u64) -> str fails { kiln.base.Invalid } {
     let kind = r.exprs[e].k
     if kind == .Name || r.exprs[r.exprs[e].a].k != .Pick { return metal_value(mut w, r, e)? }
     let picks = r.exprs[e].picks.clone()
@@ -477,20 +477,20 @@ priv fn metal_place(mut w: MetalWriter, r: ShadeReader, e: u64) -> str fails { I
 
 // ---- Statements ----
 
-priv fn metal_within(mut w: MetalWriter, r: ShadeReader, list: [u64]) fails { Invalid } {
+priv fn metal_within(mut w: MetalWriter, r: ShadeReader, list: [u64]) fails { kiln.base.Invalid } {
     w.depth += 1
     for one in list { metal_step(mut w, r, one)? }
     w.depth -= 1
 }
 
 /// An assignment or a call without what ends it.
-priv fn metal_set(mut w: MetalWriter, r: ShadeReader, s: u64) -> str fails { Invalid } {
+priv fn metal_set(mut w: MetalWriter, r: ShadeReader, s: u64) -> str fails { kiln.base.Invalid } {
     if r.steps[s].s == .Call { return metal_value(mut w, r, r.steps[s].e)? }
     let to = metal_place(mut w, r, r.steps[s].to)?
     "$to = ${metal_value(mut w, r, r.steps[s].e)?}"
 }
 
-priv fn metal_step(mut w: MetalWriter, r: ShadeReader, s: u64) fails { Invalid } {
+priv fn metal_step(mut w: MetalWriter, r: ShadeReader, s: u64) fails { kiln.base.Invalid } {
     let e = r.steps[s].e
     match r.steps[s].s {
         .Let => {
@@ -550,22 +550,22 @@ priv fn metal_step(mut w: MetalWriter, r: ShadeReader, s: u64) fails { Invalid }
 
 /// Translates the shaders of a request on standard input: `vertex` and `fragment` as lists of { file, text },
 /// `attributes` and `uniforms` as objects of types, `samplers` as a list of names, `height` and `clips`.
-priv fn metal_request(request: std.json.Value) -> str fails { Invalid } {
-    let parts = [metal_parts(field(request, "vertex")), metal_parts(field(request, "fragment"))]
+priv fn metal_request(request: std.json.Value) -> str fails { kiln.base.Invalid } {
+    let parts = [metal_parts(kiln.base.field(request, "vertex")), metal_parts(kiln.base.field(request, "fragment"))]
     metal_shaders(MetalJob {
         vertex: parts[0].clone(), fragment: parts[1].clone(),
-        attributes: metal_types(field(request, "attributes")), uniforms: metal_types(field(request, "uniforms")),
-        samplers: stage_strings(field(request, "samplers")), stacks: stage_strings(field(request, "stacks")),
-        height: draw_truthy(field(request, "height")), clips: draw_truthy(field(request, "clips")),
+        attributes: metal_types(kiln.base.field(request, "attributes")), uniforms: metal_types(kiln.base.field(request, "uniforms")),
+        samplers: kiln.base.strings(kiln.base.field(request, "samplers")), stacks: kiln.base.strings(kiln.base.field(request, "stacks")),
+        height: kiln.base.truthy(kiln.base.field(request, "height")), clips: kiln.base.truthy(kiln.base.field(request, "clips")),
     })?
 }
 
 priv fn metal_parts(list: std.json.Value) -> Vec<(str, str)> {
     let out: Vec<(str, str)> = []
-    if list is .List { items } { for one in items.view_of() { out.push((explain_text(one, "file"), explain_text(one, "text"))) } }
+    if list is .List { items } { for one in items.view_of() { out.push((kiln.base.text(one, "file"), kiln.base.text(one, "text"))) } }
     out
 }
 
 priv fn metal_types(object: std.json.Value) -> Vec<(str, str)> {
-    [(name.clone(), explain_text(object, name)) for name in core_keys(object)]
+    [(name.clone(), kiln.base.text(object, name)) for name in kiln.base.keys(object)]
 }

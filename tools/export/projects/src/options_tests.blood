@@ -38,7 +38,7 @@ priv fn play_split(line: str) -> Vec<str> {
     args
 }
 
-priv fn play_ask(line: str) -> PlayOptions needs { std.sys.Fs, std.sys.Env } fails { Invalid } {
+priv fn play_ask(line: str) -> PlayOptions needs { std.sys.Fs, std.sys.Env } fails { kiln.base.Invalid } {
     play_options("/repo", "/games", play_split(line), 10)?
 }
 
@@ -46,7 +46,7 @@ priv fn play_said(line: str) -> str needs { std.sys.Fs, std.sys.Env } {
     try {
         let o = play_ask(line)?
         "seed ${o.seed} policy ${o.policy} ticks ${o.ticks} count ${o.count} jobs ${o.jobs} inputs [${o.inputs}] save [${o.save}] against [${o.against}] ${o.watch} ${o.json}"
-    } catch { Invalid { message } => message }
+    } catch { kiln.base.Invalid { message } => message }
 }
 
 priv fn play_expect(rows: [(str, str)]) needs { std.sys.Fs, std.sys.Env } {
@@ -141,12 +141,12 @@ test "play: the screen sets the stage and its first message" {
     provide { std.sys.MemFs, PlayEnv } {
         play_fixture()?
         let project = play_ask("moth --policy pilot --screen 390x844")?.project
-        assert field(project, "width").as_u64() == .Some(390)
-        assert field(project, "height").as_u64() == .Some(844)
-        assert field(project, "initial").encode() == "[1,6,390,844,0,0,0,0]"
+        assert kiln.base.field(project, "width").as_u64() == .Some(390)
+        assert kiln.base.field(project, "height").as_u64() == .Some(844)
+        assert kiln.base.field(project, "initial").encode() == "[1,6,390,844,0,0,0,0]"
         let own = play_ask("moth --policy pilot")?.project
-        assert field(own, "width").as_u64() == .Some(640)
-        assert !has(own, "initial") && !has(own, "patch")
+        assert kiln.base.field(own, "width").as_u64() == .Some(640)
+        assert !kiln.base.has(own, "initial") && !kiln.base.has(own, "patch")
         let shape = "--screen needs WIDTHxHEIGHT in game pixels, such as 390x844"
         play_expect([
             ("ant --screen 390x844", "--screen needs a game with screen in export.json"),
@@ -164,10 +164,10 @@ test "play: paths, folders and renderers reach the project" {
     provide { std.sys.MemFs, PlayEnv } {
         play_fixture()?
         let bee = play_ask("./bee --patch ../fix.patch")?.project
-        assert field(bee, "name").as_str() == .Some("bee")
-        assert field(bee, "home").as_str() == .Some("../games/bee")
-        assert field(bee, "patch").as_str() == .Some("/fix.patch")
-        assert field(play_ask("ant")?.project, "renderer").as_str() == .Some("quads")
+        assert kiln.base.field(bee, "name").as_str() == .Some("bee")
+        assert kiln.base.field(bee, "home").as_str() == .Some("../games/bee")
+        assert kiln.base.field(bee, "patch").as_str() == .Some("/fix.patch")
+        assert kiln.base.field(play_ask("ant")?.project, "renderer").as_str() == .Some("quads")
         // The renderer chosen in the environment only belongs to its own game.
         assert play_said("wasp") == "examples/wasp/export.json does not declare a 'pixels' presentation"
     }

@@ -33,17 +33,17 @@ priv struct DevParty {
 }
 
 /// Reads who plays and how bad their line is, and finds the room of the game.
-priv fn dev_party(root: str, cwd: str, game: Found, typed: str, given: DevGiven) -> DevParty needs { std.sys.Fs, std.sys.Env } fails { Invalid } {
+priv fn dev_party(root: str, cwd: str, game: Found, typed: str, given: kiln.base.Given) -> DevParty needs { std.sys.Fs, std.sys.Env } fails { kiln.base.Invalid } {
     let text = given.values.lookup("--players") ?? return DevParty {}
     let p = DevParty { players: play_whole(text, "players", 1, 16)? }
     if given.values.lookup("--delay") is .Some(value) { p.delay = room_number_given(value, "delay")? }
     if given.values.lookup("--uneven") is .Some(value) { p.uneven = room_number_given(value, "uneven")? }
     if given.values.lookup("--loss") is .Some(value) { p.loss = room_share(value)? }
     let project = resolve_game(root, game, renderer_for(root, game), false, true)?.project.clone()
-    let room = field(project, "room")
-    if core_empty(room) { fail Invalid { message: "$typed joins no room. Its export.json needs \"room\", the folder of one. See docs/rooms.md" } }
-    let own = explain_text(room, "home")
-    p.name = explain_text(room, "name")
+    let room = kiln.base.field(project, "room")
+    if core_empty(room) { fail kiln.base.Invalid { message: "$typed joins no room. Its export.json needs \"room\", the folder of one. See docs/rooms.md" } }
+    let own = kiln.base.text(room, "home")
+    p.name = kiln.base.text(room, "name")
     let settings = room_read(root, own, p.name)?
     dev_seats(mut p, given, cwd, settings.title, settings.seats)?
     let home = std.path.parent(own) ?? ""
@@ -53,11 +53,11 @@ priv fn dev_party(root: str, cwd: str, game: Found, typed: str, given: DevGiven)
 }
 
 /// Only people get windows. A recording must have room for both kinds of player at the chosen tick.
-priv fn dev_seats(mut p: DevParty, given: DevGiven, cwd: str, title: str, seats: u64) fails { Invalid } {
+priv fn dev_seats(mut p: DevParty, given: kiln.base.Given, cwd: str, title: str, seats: u64) fails { kiln.base.Invalid } {
     p.bots = dev_number(given, "--bots", 15)? ?? 0
-    if p.players + p.bots > seats { fail Invalid { message: "$title has $seats seats" } }
+    if p.players + p.bots > seats { fail kiln.base.Invalid { message: "$title has $seats seats" } }
     if given.values.lookup("--from") is .Some(file) {
-        p.from = path_resolve(cwd, file)
+        p.from = kiln.base.path_resolve(cwd, file)
         p.at = play_whole(given.values.lookup("--at") ?? "", "at", 1, 0xffff_fffe)?
         p.seat = dev_number(given, "--seat", seats - 1)? ?? 16
     }
@@ -65,8 +65,8 @@ priv fn dev_seats(mut p: DevParty, given: DevGiven, cwd: str, title: str, seats:
 
 /// Compiles the room that a game joins and says where its program is.
 priv fn dev_room_built(root: str, project: std.json.Value) -> str
-    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { Invalid } {
-    let home = std.path.parent(explain_text(field(project, "room"), "home")) ?? ""
+    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { kiln.base.Invalid } {
+    let home = std.path.parent(kiln.base.text(kiln.base.field(project, "room"), "home")) ?? ""
     room_live_built(root, room_game_in(root, home, home)?)?
 }
 
@@ -76,7 +76,7 @@ priv fn dev_room_built(root: str, project: std.json.Value) -> str
 priv fn dev_who(p: DevParty, path: str) -> (u64, str) {
     if p.players == 0 { return (0, path.clone()) }
     let end = path[std.num.min(1, path.len())..].find("/") ?? return (0, path.clone())
-    let who = dev_whole(path[1..end + 1]) ?? 0
+    let who = kiln.base.parsed_digits(path[1..end + 1]) ?? 0
     if who == 0 || who > p.players || path[1..end + 1] != "$who" { return (0, path.clone()) }
     (who, path[end + 1..].clone())
 }
@@ -105,7 +105,7 @@ priv fn dev_ticket(p: DevParty, who: u64) -> Option<str> needs { std.sys.Net, st
         let line = std.text.from_utf8_lossy(heard.view_of())
         if line.ends_with("\n") {
             let words = std.text.split_whitespace(line)
-            return if words.len() == 2 && runs_hex(words[1], 32) { .Some(words[1].clone()) } else { .None }
+            return if words.len() == 2 && kiln.base.is_hex(words[1], 32) { .Some(words[1].clone()) } else { .None }
         }
         if n == 0 { return .None }
     }
@@ -119,7 +119,7 @@ priv fn dev_child(run: DevRun, kind: DevKind) -> Option<u64> {
     .None
 }
 
-priv fn dev_room_start(mut s: Dev, mut run: DevRun) needs { std.sys.Process, std.sys.Clock } fails { Invalid } {
+priv fn dev_room_start(mut s: Dev, mut run: DevRun) needs { std.sys.Process, std.sys.Clock } fails { kiln.base.Invalid } {
     s.party.life += 1
     s.party.again = false
     s.party.edited = false
@@ -133,7 +133,7 @@ priv fn dev_room_start(mut s: Dev, mut run: DevRun) needs { std.sys.Process, std
 
 priv fn dev_room_job(s: Dev) -> std.json.Value {
     let job = std.json.object()
-    job.push("dir", string_value(s.party.dir))
+    job.push("dir", kiln.base.string_value(s.party.dir))
     for (name, n) in [("open", 1u64), ("players", 0u64), ("windows", s.party.players), ("bots", s.party.bots),
         ("at", s.party.at), ("seat", s.party.seat), ("seed", s.seed), ("piece", 60u64), ("life", s.party.life)] { job.push(name, std.json.Value.from_u64(n)) }
     (move job).finish()
@@ -149,13 +149,13 @@ priv fn dev_room_new(mut p: DevParty, exe: str) {
 /// Looks whether the room listens. It writes its name last of all when it begins once more, for its ports stay.
 priv fn dev_room_ready(mut p: DevParty) needs { std.sys.Fs } {
     if !path_exists("${p.dir}/room-${p.life}") { return }
-    let desk = dev_whole((path_read("${p.dir}/desk") ?? "").trim()) ?? 0
-    let port = dev_whole((path_read("${p.dir}/port") ?? "").trim()) ?? 0
+    let desk = kiln.base.parsed_digits((path_read("${p.dir}/desk") ?? "").trim()) ?? 0
+    let port = kiln.base.parsed_digits((path_read("${p.dir}/port") ?? "").trim()) ?? 0
     if desk > 0 && port > 0 { p.desk = desk; p.port = port }
 }
 
 /// Keeps a room open: another one follows a match that is over, and a new program replaces the one that runs.
-priv fn dev_room(mut s: Dev, mut run: DevRun) needs { std.sys.Fs, std.sys.Process, std.sys.Clock } fails { Invalid } {
+priv fn dev_room(mut s: Dev, mut run: DevRun) needs { std.sys.Fs, std.sys.Process, std.sys.Clock } fails { kiln.base.Invalid } {
     if s.party.players == 0 { return }
     if dev_child(run, .Room) is .Some(at) {
         if s.party.runs != "" && (s.party.edited || s.party.again || s.party.runs != s.party.exe) {
@@ -190,8 +190,8 @@ priv fn dev_room_over(mut s: Dev, output: std.sys.Output, now: u64) needs { std.
 priv fn dev_room_said(mut s: Dev, text: str, ok: bool, file: str = "") {
     if !s.json { s.said.push("room   $text"); return }
     let out = dev_row("room", s.current.revision, ok)
-    out.push(if ok { "said" } else { "error" }, string_value(text))
-    if file != "" { out.push("recording", string_value(file)) }
+    out.push(if ok { "said" } else { "error" }, kiln.base.string_value(text))
+    if file != "" { out.push("recording", kiln.base.string_value(file)) }
     s.said.push((move out).finish().encode())
 }
 
@@ -199,31 +199,31 @@ priv fn dev_room_said(mut s: Dev, text: str, ok: bool, file: str = "") {
 priv fn dev_room_kept(root: str, p: DevParty) -> Option<str> needs { std.sys.Fs } {
     let from = "${p.dir}/server-${p.life}.rpc"
     if (std.sys.Fs.stat(from) ?? return .None).len == 0 { return .None }
-    let folder = path_join(std.path.parent(p.dir) ?? "", "played")
+    let folder = kiln.base.path_join(std.path.parent(p.dir) ?? "", "played")
     build_make(folder) ?? return .None
     let numbers: Vec<u64> = []
-    for entry in std.sys.Fs.list(folder) ?? [] { if dev_whole(entry.name) is .Some(n) { numbers.push(n) } }
+    for entry in std.sys.Fs.list(folder) ?? [] { if kiln.base.parsed_digits(entry.name) is .Some(n) { numbers.push(n) } }
     numbers.sort()
     while numbers.len() >= DEV_KEEPS { std.sys.Fs.remove("$folder/${numbers.remove(0) ?? 0}") ?? () }
     let to = "$folder/${if numbers.is_empty() { 1 } else { numbers[numbers.len() - 1] + 1 }}"
     std.sys.Fs.rename(from, to) ?? return .None
-    .Some(path_relative(root, to))
+    .Some(kiln.base.path_relative(root, to))
 }
 
 /// Makes the folder of this preview's room. Those of previews that were killed go, and their recordings stay.
-priv fn dev_room_folder(root: str, name: str) -> str needs { std.sys.Fs, std.sys.Process, std.sys.Clock } fails { Invalid } {
+priv fn dev_room_folder(root: str, name: str) -> str needs { std.sys.Fs, std.sys.Process, std.sys.Clock } fails { kiln.base.Invalid } {
     let parent = "$root/.rend/pixels/rooms/$name"
     build_make(parent)?
     for entry in std.sys.Fs.list(parent) ?? [] {
         if !entry.name.starts_with("dev-") { continue }
         let rest = entry.name[4..].clone()
-        let owner = dev_whole(rest[..rest.find("-") ?? 0]) ?? continue
+        let owner = kiln.base.parsed_digits(rest[..rest.find("-") ?? 0]) ?? continue
         if (try { std.sys.Process.kill(owner, 0)? }) is .Ok(_) { continue }
         for life in 1..65 { let _ = dev_room_kept(root, DevParty { dir: "$parent/${entry.name}", life }) }
         std.sys.Fs.remove_tree("$parent/${entry.name}") ?? ()
     }
     let folder = "$parent/dev-${std.sys.Process.pid()}-${std.sys.Clock.now()}"
-    try { std.sys.Fs.create_dir_mode(folder, 0x1c0)? } catch { std.sys.IoError { kind, .. } => fail path_failure(kind, "mkdir", folder) }
+    try { std.sys.Fs.create_dir_mode(folder, 0x1c0)? } catch { std.sys.IoError { kind, .. } => fail kiln.base.path_failure(kind, "mkdir", folder) }
     folder
 }
 
@@ -233,7 +233,7 @@ priv fn dev_line_bad(p: DevParty) -> bool { p.delay + p.uneven + p.loss > 0 }
 priv fn dev_percent(hundredths: u64) -> str { "${hundredths / 100}${if hundredths % 100 == 0 { "" } else { ".${hundredths % 100 / 10}${if hundredths % 10 == 0 { "" } else { "${hundredths % 10}" }}" }}" }
 
 /// Puts a bad line before the room. ./rend line shares the uneven part between both ways, and each way of a room has it.
-priv fn dev_line_start(s: Dev, mut run: DevRun) needs { std.sys.Process } fails { Invalid } {
+priv fn dev_line_start(s: Dev, mut run: DevRun) needs { std.sys.Process } fails { kiln.base.Invalid } {
     let command = std.sys.command("/bin/sh")
     for word in ["-c", DEV_LINE.clone(), "sh", "${s.party.dir}/line", "${s.root}/rend", "line", "ws://127.0.0.1:${s.party.port}", "--delay", "${s.party.delay}",
         "--uneven", "${s.party.uneven * 2}", "--loss", dev_percent(s.party.loss)] { std.sys.arg(mut command, word) }
@@ -250,13 +250,13 @@ priv fn dev_line_heard(dir: str) -> str needs { std.sys.Fs } {
 
 /// Opens the room and its line for the first time. Returns false when somebody stopped it.
 priv fn dev_room_open(mut s: Dev, mut run: DevRun) -> bool
-    needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Random, std.sys.Signals } fails { Invalid } {
+    needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Random, std.sys.Signals } fails { kiln.base.Invalid } {
     if s.party.players == 0 { return true }
     s.party.dir = dev_room_folder(s.root, s.party.name)?
     if s.party.from != "" {
-        let _ = std.sys.Fs.copy_file(s.party.from, "${s.party.dir}/start.rpc") ?? fail Invalid { message: "Cannot read the room recording ${s.party.from}." }
+        let _ = std.sys.Fs.copy_file(s.party.from, "${s.party.dir}/start.rpc") ?? fail kiln.base.Invalid { message: "Cannot read the room recording ${s.party.from}." }
     }
-    let random = std.sys.Random.bytes(16) ?? fail Invalid { message: "This computer gave no random numbers" }
+    let random = std.sys.Random.bytes(16) ?? fail kiln.base.Invalid { message: "This computer gave no random numbers" }
     s.party.key = std.enc.hex_str(random)
     build_write("${s.party.dir}/key", s.party.key)?
     dev_room_start(mut s, mut run)?
@@ -266,8 +266,8 @@ priv fn dev_room_open(mut s: Dev, mut run: DevRun) -> bool
         if stop.is_some() { return false }
         std.sys.Clock.sleep(std.time.millis(5))
         dev_children(mut s, mut run)?
-        if s.party.tries > 0 { fail Invalid { message: s.party.wrong.clone() } }
-        if std.sys.Clock.now() > end { fail Invalid { message: "The room did not open" } }
+        if s.party.tries > 0 { fail kiln.base.Invalid { message: s.party.wrong.clone() } }
+        if std.sys.Clock.now() > end { fail kiln.base.Invalid { message: "The room did not open" } }
         if s.party.port == 0 { dev_room_ready(mut s.party); continue }
         if !dev_line_bad(s.party) { s.party.line = "ws://127.0.0.1:${s.party.port}/" }
         else if dev_child(run, .Line).is_none() { dev_line_start(s, mut run)? }
@@ -280,14 +280,14 @@ priv fn dev_room_open(mut s: Dev, mut run: DevRun) -> bool
 }
 
 /// The same loopback address a window gets in its invitation, even when there is a bad line.
-priv fn dev_bot_port(p: DevParty) -> str fails { Invalid } {
+priv fn dev_bot_port(p: DevParty) -> str fails { kiln.base.Invalid } {
     let prefix = "ws://127.0.0.1:"
     if p.line.starts_with(prefix) {
         let port = p.line[prefix.len()..].clone().split("/")[0].clone()
-        let n = dev_whole(port) ?? 0
+        let n = kiln.base.parsed_digits(port) ?? 0
         if n > 0 && n <= 65535 { return port }
     }
-    fail Invalid { message: "The bots have no address for the room." }
+    fail kiln.base.Invalid { message: "The bots have no address for the room." }
 }
 
 /// What the room of this preview is like, for the terminal.
@@ -318,14 +318,14 @@ priv fn dev_tiles(addresses: Vec<str>, players: u64) -> str {
     for i in 0..addresses.len() {
         let (left, top, width, height) = dev_tile(i, players)
         let place = "\"left\":$left,\"top\":$top,\"width\":$width,\"height\":$height"
-        out = "$out{\"id\":${i + 1},\"method\":\"Target.createTarget\",\"params\":{\"url\":${string_value(addresses[i]).encode()},\"newWindow\":true,$place}}\u{0}"
+        out = "$out{\"id\":${i + 1},\"method\":\"Target.createTarget\",\"params\":{\"url\":${kiln.base.string_value(addresses[i]).encode()},\"newWindow\":true,$place}}\u{0}"
     }
     out
 }
 
 /// Opens a window for each player, in a browser of their own if this computer has one that takes orders. It ends with
 /// the preview, stores nothing and reaches only this computer.
-priv fn dev_windows(s: Dev, mut run: DevRun) needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { Invalid } {
+priv fn dev_windows(s: Dev, mut run: DevRun) needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { kiln.base.Invalid } {
     let addresses = dev_addresses(s)
     let file = page_browser("chromium", true) ?? "" // then the ordinary one has to do
     if file == "" {
@@ -333,7 +333,7 @@ priv fn dev_windows(s: Dev, mut run: DevRun) needs { std.sys.Fs, std.sys.Env, st
         return
     }
     let dir = std.path.join(std.sys.temp_dir(), "rend-players-${std.sys.Process.pid()}-${std.sys.Clock.now()}")
-    try { std.sys.Fs.create_dir_mode(dir, 0x1c0)? } catch { std.sys.IoError { kind, .. } => fail path_failure(kind, "mkdir", dir) }
+    try { std.sys.Fs.create_dir_mode(dir, 0x1c0)? } catch { std.sys.IoError { kind, .. } => fail kiln.base.path_failure(kind, "mkdir", dir) }
     let command = std.sys.command("/bin/sh")
     for word in ["-c", DEV_WINDOWS.clone(), "sh", dir.clone(), file, "--remote-debugging-pipe", "--user-data-dir=$dir/data", "--no-first-run", "--no-default-browser-check",
         "--disable-extensions", "--disable-background-networking", "--disable-component-update", "--disable-default-apps", "--disable-sync", "--use-mock-keychain",
@@ -348,5 +348,5 @@ priv fn dev_windows(s: Dev, mut run: DevRun) needs { std.sys.Fs, std.sys.Env, st
 priv fn dev_browser(mut run: DevRun, address: str) needs { std.sys.Process, std.sys.Stdio } {
     let command = std.sys.command(if player_mac() { "open" } else { "xdg-open" })
     std.sys.arg(mut command, address)
-    dev_spawn(mut run, .Browser, DevRevision {}, command, "") catch { Invalid { .. } => std.sys.Stdio.eprintln("Open this address in a browser") }
+    dev_spawn(mut run, .Browser, DevRevision {}, command, "") catch { kiln.base.Invalid { .. } => std.sys.Stdio.eprintln("Open this address in a browser") }
 }

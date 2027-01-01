@@ -3,7 +3,7 @@ namespace projects
 priv fn pieces_asked(more: str, pages: u64 = 1) -> str needs { std.sys.Fs } {
     let atlas = std.text.join(["\"a.png\"" for _ in 0..pages], ",")
     let raw = std.json.Value.parse("{\"renderer\":\"quads\",\"presentation\":{\"atlas\":[$atlas]},\"pieces\":{$more}}") ?? .Null
-    try { pieces_settings(raw, true, "game", "/work", "games/x")?.encode() } catch { Invalid { message } => message }
+    try { pieces_settings(raw, true, "game", "/work", "games/x")?.encode() } catch { kiln.base.Invalid { message } => message }
 }
 
 test "pieces: the settings have limits and usual values" {
@@ -61,7 +61,7 @@ test "pieces: a player maps the files of a painter as one" {
         assert packed[48..53] == b"paper" && packed[64..81] == b"seventeen letters" && packed[96..] == b"paper"
         assert pieces_packed("/work", std.json.Value.parse(r#"{"pieces":{"painter":"p"}}"#)?)?.len() == 16
         let other = std.json.Value.parse(r#"{"pieces":{"files":["d.bin"]}}"#)?
-        let gone = try { "${pieces_packed("/work", other)?.len()}" } catch { Invalid { message } => message.clone() }
+        let gone = try { "${pieces_packed("/work", other)?.len()}" } catch { kiln.base.Invalid { message } => message.clone() }
         assert gone.contains("d.bin")
     }
 }
@@ -70,7 +70,7 @@ test "pieces: a player maps the files of a painter as one" {
 priv struct PieceBench { box: u64, order: u64, table: u64, given: u64, room: u64, shelf: u64, sizes: u64, asked: u64, out: u64, beside: u64 }
 priv const PIECE_ROOM: u64 = 16384
 
-priv fn piece_bench(m: WasmModule, bytes: [u8], order: [(u64, u32)], sizes: [u32]) -> (WasmMachine, PieceBench) fails { Invalid } {
+priv fn piece_bench(m: WasmModule, bytes: [u8], order: [(u64, u32)], sizes: [u32]) -> (WasmMachine, PieceBench) fails { kiln.base.Invalid } {
     let machine = wasm_open(m, bytes)?
     let _ = wasm_call(m, mut machine, "__wasm_call_ctors", [])?
     let box = wasm_call(m, mut machine, "rend_painter_new", [])?
@@ -86,13 +86,13 @@ priv fn piece_bench(m: WasmModule, bytes: [u8], order: [(u64, u32)], sizes: [u32
 }
 
 /// Asks the painter what it needs until that is nothing and brings it. Returns the numbers in the order in which it asked.
-priv fn piece_gather(m: WasmModule, mut machine: WasmMachine, mut e: PieceBench, stage: u64, files: Vec<Vec<u8>>) -> Vec<u32> fails { Invalid } {
+priv fn piece_gather(m: WasmModule, mut machine: WasmMachine, mut e: PieceBench, stage: u64, files: Vec<Vec<u8>>) -> Vec<u32> fails { kiln.base.Invalid } {
     e.given = 0
     let all: Vec<u32> = []
     loop {
         let more = wasm_call(m, mut machine, "rend_more", [e.box, e.order, 1, stage, e.table, 3 * e.given, e.room, PIECE_ROOM, e.table, 0, e.room, 0, e.asked + 4 * e.given, 16 - e.given])? & 0xffff_ffff
         if more == 0 { return move all }
-        if more > 16 || all.len() > 16 { fail Invalid { message: "The painter asked for $more files" } }
+        if more > 16 || all.len() > 16 { fail kiln.base.Invalid { message: "The painter asked for $more files" } }
         for i in 0..more { all.push(std.bytes.load_u32_le(machine.memory, e.asked + 4 * (e.given + i))) }
         e.given += more
         let missing = wasm_call(m, mut machine, "rend_shelf_place", [e.shelf, 1, e.asked, e.given, e.sizes, files.len(), e.room, PIECE_ROOM, e.table, 3 * e.given])? & 0xffff_ffff
@@ -104,11 +104,11 @@ priv fn piece_gather(m: WasmModule, mut machine: WasmMachine, mut e: PieceBench,
     }
 }
 
-priv fn piece_paint(m: WasmModule, mut machine: WasmMachine, e: PieceBench, stage: u64, from: u64, to: u64, width: u64) -> Vec<u8> fails { Invalid } {
+priv fn piece_paint(m: WasmModule, mut machine: WasmMachine, e: PieceBench, stage: u64, from: u64, to: u64, width: u64) -> Vec<u8> fails { kiln.base.Invalid } {
     let size = (to - from) * width
     std.slice.fill(mut machine.memory[e.out..e.out + 4 * size], 9)
     let got = wasm_call(m, mut machine, "rend_paint", [e.box, e.order, 1, stage, from, to, e.table, 3 * e.given, e.room, PIECE_ROOM, e.table, 0, e.room, 0, e.out, size, e.beside, size])?
-    if got & 0xff != 2 { fail Invalid { message: "The painter answered $got" } }
+    if got & 0xff != 2 { fail kiln.base.Invalid { message: "The painter answered $got" } }
     let out: Vec<u8> = []
     for b in machine.memory[e.out..e.out + 4 * size] { out.push(b) }
     out
@@ -134,7 +134,7 @@ test "pieces: a painter is read only inside the folder of its game" {
         // What stands behind a link is not even read, so nothing of it shows in the message.
         std.sys.Fs.symlink("/away/package.blood", "/work/games/x/painter/package.blood")?
         let project = std.json.Value.parse(r#"{"home":"games/x","pieces":{"painter":"games/x/painter"}}"#)?
-        let said = try { pieces_painter("/work", project)?.name } catch { Invalid { message } => message }
+        let said = try { pieces_painter("/work", project)?.name } catch { kiln.base.Invalid { message } => message }
         assert said == "games/x/painter/package.blood must be in this repository or the game's folder, without links"
     }
 }
@@ -143,7 +143,7 @@ test "pieces: a compiled painter gives the same pixels in any bands and on any i
     provide { std.sys.Host } {
         let root = std.sys.Fs.resolve(".")?
         let project = std.json.Value.parse(r#"{"name":"museum","title":"Museum","home":"tests/games/museum","typed":true,"width":640,"height":360,"presentation":{"quads":64},"pieces":{"painter":"tests/games/museum/painter"}}"#) ?? .Null
-        let module = try { kernel_built(root, kernel_pieces(root, project)?)? } catch { Invalid { message } => { assert message == ""; "" } }
+        let module = try { kernel_built(root, kernel_pieces(root, project)?)? } catch { kiln.base.Invalid { message } => { assert message == ""; "" } }
         let bytes = player_bytes(module)?
         let m = wasm_read(bytes)?
         let files: Vec<Vec<u8>> = []

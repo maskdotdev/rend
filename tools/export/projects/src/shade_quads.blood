@@ -4,19 +4,19 @@
 namespace projects
 
 /// Translates the shader in the opened artwork `block` of a game with quads.
-priv fn shade_quads(root: str, project: std.json.Value, block: [u8]) -> str needs { std.sys.Fs } fails { Invalid } {
+priv fn shade_quads(root: str, project: std.json.Value, block: [u8]) -> str needs { std.sys.Fs } fails { kiln.base.Invalid } {
     let atlas = pages_atlas(block)?
-    let from = packet_u32(block, atlas.info + 4) + packet_u32(block, atlas.info + 12)
+    let from = kiln.base.u32_at(block, atlas.info + 4) + kiln.base.u32_at(block, atlas.info + 12)
     let own = pages_list(block[atlas.from..atlas.to])?.len()
-    let pictures = field(project, "pictures")
-    let pages = own + typed_whole(pictures, "places")
+    let pictures = kiln.base.field(project, "pictures")
+    let pages = own + kiln.base.whole(pictures, "places")
     let files = packet_files(root, project, "")?.fragment
     // Pages of letters have one number for each texel, which a shader reads as red.
-    shade_material_file(app_parts(std.text.from_utf8_lossy(block[from..atlas.from]), files), pages, if draw_truthy(field(pictures, "fonts")) { own } else { pages })?
+    shade_material_file(app_parts(std.text.from_utf8_lossy(block[from..atlas.from]), files), pages, if kiln.base.truthy(kiln.base.field(pictures, "fonts")) { own } else { pages })?
 }
 
 /// The same for the parts of a shader. The pages from `letters` on have only one number for each texel.
-priv fn shade_material_file(parts: [(str, str)], pages: u64, letters: u64) -> str fails { Invalid } {
+priv fn shade_material_file(parts: [(str, str)], pages: u64, letters: u64) -> str fails { kiln.base.Invalid } {
     let hosts: Vec<ShadeHost> = []
     for (name, way, kind) in [("uTime", "uniform", "float"), ("uStage", "uniform", "vec2"), ("uScreen", "uniform", "vec2"), ("uAtlas", "uniform", "sampler2D"),
         ("uBack", "uniform", "sampler2D"), ("vAt", "in", "vec4"), ("vEdges", "in", "vec4"), ("oColor", "out", "vec4")] {
@@ -60,7 +60,7 @@ priv fn shade_material_file(parts: [(str, str)], pages: u64, letters: u64) -> st
         filled = "$filled$SHADE_VALUES"
     }
     let r = shade_read_with(parts, ShadeGiven { hosts: move hosts, ready: [("gl_FragCoord", shade_type(.Float, 4))], levels: true })?
-    if shade_find(r, "oColor") == SHADE_NONE { fail Invalid { message: "${r.files[0]}: there is no out vec4 oColor" } }
+    if shade_find(r, "oColor") == SHADE_NONE { fail kiln.base.Invalid { message: "${r.files[0]}: there is no out vec4 oColor" } }
     let inputs = SHADE_QUADS.replace("    // PAGES\n", fields).replace("        // FILLED\n", filled)
     if repeats { inputs = "$inputs$SHADE_REPEATS" }
     if pieces || beside || named {

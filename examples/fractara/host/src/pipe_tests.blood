@@ -2,7 +2,7 @@ namespace encounter_host
 
 // Real child processes exercise both ends of the pipe without starting a database. A worker cleans up on EOF.
 // Only the window understands STOP. A successful write alone says nothing about the child's exit status.
-priv fn pipe_standin(script: str) -> HostPipe needs { std.sys.Process } fails { projects.Invalid } {
+priv fn pipe_standin(script: str) -> HostPipe needs { std.sys.Process } fails { kiln.base.Invalid } {
     host_pipe("/bin/sh", ["-c", script.clone()], ".", "the test fixture", ["PATH=/usr/bin:/bin"])?
 }
 
@@ -23,7 +23,7 @@ if IFS= read -r line; then exit 3; fi
 sleep 0.05 || exit 4
 dd if=/dev/zero bs=4096 count=128 2>/dev/null || exit 5
 "#)?
-        let posted = try { pipe.post("start")?; true } catch { projects.Invalid { .. } => false }
+        let posted = try { pipe.post("start")?; true } catch { kiln.base.Invalid { .. } => false }
         let ready = pipe_ready(mut pipe)
         let began = std.sys.Clock.now()
         let cleaned = host_pipe_close(move pipe, true)
@@ -68,7 +68,7 @@ test "pipe: an unavailable executable fails at startup and leaves no worker to c
             let pipe = host_pipe(exe, [], ".", "the test fixture", [])?
             let _ = host_pipe_close(move pipe, true)
             ""
-        } catch { projects.Invalid { message } => message }
+        } catch { kiln.base.Invalid { message } => message }
         assert error.contains("Cannot start the test fixture") && error.contains(exe)
     }
 }

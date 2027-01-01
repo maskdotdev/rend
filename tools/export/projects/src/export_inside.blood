@@ -18,29 +18,29 @@ priv const INSIDE_ART: u64 = 16777216
 priv const INSIDE_PICTURE: u64 = 33554432
 priv const INSIDE_HEAD: u64 = 65536
 
-priv fn inside_phone(target: str) -> bool { core_among(["ios", "ios-simulator", "android"], target) }
+priv fn inside_phone(target: str) -> bool { kiln.base.among(["ios", "ios-simulator", "android"], target) }
 
 /// Opens a package. `expected` is the hash in its receipt or empty, `compiled` says that its game is machine code and
 /// `stream` that its pictures need a library of their own. Only an `outgoing` package has to keep to the size limit of the
 /// Android player, so one that people already have can still be checked.
 priv fn export_inside(project: std.json.Value, target: ExportTarget, artifact: str, expected: str, compiled: bool, stream: bool, outgoing: bool) -> ExportOpened
-    needs { std.sys.Fs } fails { Invalid } {
+    needs { std.sys.Fs } fails { kiln.base.Invalid } {
     let data = player_bytes(artifact)?
-    let hash = export_sha(data)
-    if expected != "" && hash != expected { fail Invalid { message: "Download changed after export at $artifact" } }
+    let hash = kiln.base.sha256_hex(data)
+    if expected != "" && hash != expected { fail kiln.base.Invalid { message: "Download changed after export at $artifact" } }
     let entries: Vec<ZipEntry> = []
     let opened = try {
         entries = zip_open(data)?
         inside_read(project, target, data, entries, hash, compiled, stream)?
     } catch {
-        Invalid { message } => fail Invalid { message: "$artifact: $message" }
+        kiln.base.Invalid { message } => fail kiln.base.Invalid { message: "$artifact: $message" }
     }
     if outgoing && target.name == "android" { let _ = inside_budget(inside_parts(data, move entries)?)? }
     opened
 }
 
 /// Checks a package in memory. `entries` is what zip_open found in `data`.
-priv fn inside_read(project: std.json.Value, target: ExportTarget, data: [u8], entries: [ZipEntry], hash: str, compiled: bool, stream: bool) -> ExportOpened fails { Invalid } {
+priv fn inside_read(project: std.json.Value, target: ExportTarget, data: [u8], entries: [ZipEntry], hash: str, compiled: bool, stream: bool) -> ExportOpened fails { kiln.base.Invalid } {
     let android = target.name == "android"
     inside_names(entries)?
     let folder = inside_folder(entries, target.name)?
@@ -81,7 +81,7 @@ priv fn inside_read(project: std.json.Value, target: ExportTarget, data: [u8], e
         }
     }
     export_need(!module.is_empty(), "missing game files: game.wasm")?
-    inside_player(outside, target, explain_text(project, "title"), compiled, stream)?
+    inside_player(outside, target, kiln.base.text(project, "title"), compiled, stream)?
     // The painter and what opens a library are machine code beside an interpreted game too. Elsewhere they are part of the executable.
     for (name, needed) in [("painter", player_pieces(project)), ("opener", library_of(project))] {
         if needed && target.name == "windows" { inside_windows(outside, "$name.dll", target.arch, true)? }
@@ -90,7 +90,7 @@ priv fn inside_read(project: std.json.Value, target: ExportTarget, data: [u8], e
     pictures.sort_by_key({ page => page.number })
     atlases.sort_by_key({ page => page.number })
     inside_fits(project, target.name, module, art, pictures, atlases)?
-    if player_pieces(project) { inside_pieces(pieces, field(field(project, "pieces"), "files").len())? }
+    if player_pieces(project) { inside_pieces(pieces, kiln.base.field(kiln.base.field(project, "pieces"), "files").len())? }
     if library_of(project) { inside_shelf(library)? }
 
     let files: Vec<std.json.Value> = [inside_row("game.wasm", module, []) ]
@@ -99,11 +99,11 @@ priv fn inside_read(project: std.json.Value, target: ExportTarget, data: [u8], e
     if !library.is_empty() { files.push(inside_row("library.bin", library, [])) }
     for page in pictures { files.push(page.row.clone()) }
     for page in atlases { files.push(page.row.clone()) }
-    ExportOpened { sizes: inside_sizes(hash, data.len(), android, unpacked, content, media_list(move files)), module, art, exe: "" }
+    ExportOpened { sizes: inside_sizes(hash, data.len(), android, unpacked, content, kiln.base.list_value(move files)), module, art, exe: "" }
 }
 
 /// Keeps the beginning of a file that is not part of the game. A folder only has to be a sound entry.
-priv fn inside_beside(data: [u8], entry: ZipEntry, android: bool, mut outside: Map<str, InsideFile>) fails { Invalid } {
+priv fn inside_beside(data: [u8], entry: ZipEntry, android: bool, mut outside: Map<str, InsideFile>) fails { kiln.base.Invalid } {
     if android && entry.name.ends_with(".so") {
         export_need(entry.method == 0, "'${entry.name}' is compressed, so Android cannot map it from the APK")?
     }
@@ -121,7 +121,7 @@ priv fn inside_sizes(hash: str, size: u64, android: bool, unpacked: u64, content
     let rows: Vec<(str, u64)> = [("downloadBytes", size), ("installedBytes", if android { size } else { unpacked }), ("compressedBytes", size),
         ("shellBytes", size - content), ("contentBytes", content)]
     if android { rows.push(("expandedBytes", unpacked)) }
-    sizes.push("sha256", string_value(hash))
+    sizes.push("sha256", kiln.base.string_value(hash))
     for row in rows { sizes.push(row.0, std.json.Value.from_u64(row.1)) }
     sizes.push("files", files)
     (move sizes).finish()
@@ -146,13 +146,13 @@ priv fn inside_part(name: str) -> str {
     let file = player_base(name)
     if file == "Notices.txt" { return "notices" }
     if name.starts_with("game/") || name.contains("/game/") { return if file == "game.wasm" { "game rules" } else { "art" } }
-    if core_among(["libgame.so", "libpainter.so", "libopener.so"], file) { return "game machine code" }
+    if kiln.base.among(["libgame.so", "libpainter.so", "libopener.so"], file) { return "game machine code" }
     if file == "libSDL3.so" { return "SDL" }
-    if core_among(["stream.so", "stream.dll", "stream.dylib", "libstream.so", "libstream.dll", "libstream.dylib"], file) { return "picture decoder" }
+    if kiln.base.among(["stream.so", "stream.dll", "stream.dylib", "libstream.so", "libstream.dll", "libstream.dylib"], file) { return "picture decoder" }
     if file.ends_with(".dex") { return "Java" }
     if name.contains("/_CodeSignature/") || name.starts_with("META-INF/") { return "signatures" }
     if name.starts_with("res/") || inside_ends(file, [".icns", ".png", ".car"]) { return "icon" }
-    if core_among(["AndroidManifest.xml", "resources.arsc", "PkgInfo"], file) || inside_ends(file, [".plist", ".lproj", ".strings"]) { return "metadata" }
+    if kiln.base.among(["AndroidManifest.xml", "resources.arsc", "PkgInfo"], file) || inside_ends(file, [".plist", ".lproj", ".strings"]) { return "metadata" }
     "player"
 }
 
@@ -164,7 +164,7 @@ priv fn inside_add(mut parts: Vec<InsidePart>, name: str, bytes: u64) {
 
 /// Attributes every byte of a package to one part, so nothing that a download needs can be left out. `entries` is what
 /// zip_open found in `data`.
-priv fn inside_parts(data: [u8], move entries: Vec<ZipEntry>) -> Vec<InsidePart> fails { Invalid } {
+priv fn inside_parts(data: [u8], move entries: Vec<ZipEntry>) -> Vec<InsidePart> fails { kiln.base.Invalid } {
     entries.sort_by_key({ entry => entry.head })
     let parts: Vec<InsidePart> = []
     let at = 0u64
@@ -178,8 +178,8 @@ priv fn inside_parts(data: [u8], move entries: Vec<ZipEntry>) -> Vec<InsidePart>
         at = entry.at + entry.packed
     }
     // The only thing between the last file and the directory is the signature of an APK. zip_open found every file before it.
-    let from = packet_u32(data, zip_end(data)? + 16)
-    let signed = from >= at + 16 && packet_has(data, from - 16, "APK Sig Block 42")
+    let from = kiln.base.u32_at(data, zip_end(data)? + 16)
+    let signed = from >= at + 16 && kiln.base.has_text(data, from - 16, "APK Sig Block 42")
     inside_add(mut parts, if signed { "signatures" } else { "alignment" }, from - at)
     inside_add(mut parts, "ZIP directory", data.len() - from)
     parts
@@ -187,21 +187,21 @@ priv fn inside_parts(data: [u8], move entries: Vec<ZipEntry>) -> Vec<InsidePart>
 
 /// Refuses an APK whose player outgrew its limit and names what is largest in it. An unknown part counts against the
 /// player. Returns the size of the player.
-priv fn inside_budget(parts: [InsidePart]) -> u64 fails { Invalid } {
-    let player: Vec<InsidePart> = [part.clone() for part in parts if !core_among(INSIDE_OWN, part.name)]
+priv fn inside_budget(parts: [InsidePart]) -> u64 fails { kiln.base.Invalid } {
+    let player: Vec<InsidePart> = [part.clone() for part in parts if !kiln.base.among(INSIDE_OWN, part.name)]
     player.sort_by({ (a: InsidePart, b: InsidePart) -> Ordering => if a.bytes == b.bytes { a.name.cmp(b.name) } else { b.bytes.cmp(a.bytes) } })
     let bytes = 0u64
     for part in player { bytes += part.bytes }
     if bytes >= INSIDE_ANDROID {
         let largest: Vec<str> = []
         for i in 0..std.num.min(5u64, player.len()) { largest.push("${player[i].name} ${typed_commas(player[i].bytes)}") }
-        fail Invalid { message: "The android player adds ${typed_commas(bytes)} bytes to the game and must stay under ${typed_commas(INSIDE_ANDROID)}. Largest: ${std.text.join(largest, ", ")}" }
+        fail kiln.base.Invalid { message: "The android player adds ${typed_commas(bytes)} bytes to the game and must stay under ${typed_commas(INSIDE_ANDROID)}. Largest: ${std.text.join(largest, ", ")}" }
     }
     bytes
 }
 
 /// Refuses names that could leave the folder they are unpacked into, or that a Mac or Windows would take for the same file.
-priv fn inside_names(entries: [ZipEntry]) fails { Invalid } {
+priv fn inside_names(entries: [ZipEntry]) fails { kiln.base.Invalid } {
     let seen = Map.new<str, bool>()
     for entry in entries {
         let folder = entry.name.ends_with("/")
@@ -218,7 +218,7 @@ priv fn inside_names(entries: [ZipEntry]) fails { Invalid } {
 }
 
 /// The only folder with a game, where the player of `target` reads it.
-priv fn inside_folder(entries: [ZipEntry], target: str) -> str fails { Invalid } {
+priv fn inside_folder(entries: [ZipEntry], target: str) -> str fails { kiln.base.Invalid } {
     let folders: Vec<str> = []
     let apk = false
     for entry in entries {
@@ -228,16 +228,16 @@ priv fn inside_folder(entries: [ZipEntry], target: str) -> str fails { Invalid }
         for i in 0..parts.len() - 1 {
             path = if i == 0 { parts[0].clone() } else { "$path/${parts[i]}" }
             if std.text.ascii_lower_str(parts[i]) != "game" { continue }
-            if !core_among(folders, path) { folders.push(path.clone()) }
+            if !kiln.base.among(folders, path) { folders.push(path.clone()) }
             break
         }
     }
     if (target == "android") != apk {
-        fail Invalid { message: if apk { "this is an APK, not a $target export" } else { "no AndroidManifest.xml, so this is not an APK" } }
+        fail kiln.base.Invalid { message: if apk { "this is an APK, not a $target export" } else { "no AndroidManifest.xml, so this is not an APK" } }
     }
     if folders.len() != 1 {
         folders.sort()
-        fail Invalid { message: "expected one game folder, found ${if folders.is_empty() { "none" } else { std.text.join(folders, ", ") }}" }
+        fail kiln.base.Invalid { message: "expected one game folder, found ${if folders.is_empty() { "none" } else { std.text.join(folders, ", ") }}" }
     }
     let parts = folders[0].split("/")
     let app = parts.len() > 1 && parts[0].ends_with(".app") && parts[0].len() > 4
@@ -259,33 +259,33 @@ priv fn inside_number(name: str, start: str, end: str) -> u64 {
     let text = name[start.len()..name.len() - end.len()]
     if text.len() > 10 || text.byte(0) == '0' { return 0 }
     for i in 0..text.len() { if text.byte(i) < '0' || text.byte(i) > '9' { return 0 } }
-    build_number(text)
+    kiln.base.loose_number(text)
 }
 
 /// The entry of a file in a receipt.
 priv fn inside_row(name: str, bytes: [u8], more: [(str, u64)]) -> std.json.Value {
     let row = std.json.object()
-    row.push("name", string_value(name))
+    row.push("name", kiln.base.string_value(name))
     row.push("bytes", std.json.Value.from_u64(bytes.len()))
-    row.push("sha256", string_value(export_sha(bytes)))
+    row.push("sha256", kiln.base.string_value(kiln.base.sha256_hex(bytes)))
     for one in more { row.push(one.0, std.json.Value.from_u64(one.1)) }
     (move row).finish()
 }
 
 /// Whether these are the files of this game: its pictures without a gap, and the packed pages of its own atlas.
-priv fn inside_fits(project: std.json.Value, target: str, module: [u8], art: [u8], pictures: [InsidePage], atlases: [InsidePage]) fails { Invalid } {
-    let presentation = field(project, "presentation")
-    export_need(!art.is_empty() == (draw_truthy(field(project, "art")) || draw_truthy(presentation)), "Invalid session content")?
-    let wanted = field(field(project, "pictures"), "files").len()
-    let channels = if draw_truthy(field(field(project, "pictures"), "fonts")) { 1 } else { 4 }
+priv fn inside_fits(project: std.json.Value, target: str, module: [u8], art: [u8], pictures: [InsidePage], atlases: [InsidePage]) fails { kiln.base.Invalid } {
+    let presentation = kiln.base.field(project, "presentation")
+    export_need(!art.is_empty() == (kiln.base.truthy(kiln.base.field(project, "art")) || kiln.base.truthy(presentation)), "Invalid session content")?
+    let wanted = kiln.base.field(kiln.base.field(project, "pictures"), "files").len()
+    let channels = if kiln.base.truthy(kiln.base.field(kiln.base.field(project, "pictures"), "fonts")) { 1 } else { 4 }
     let whole = pictures.len() == wanted
     for i in 0..pictures.len() { if pictures[i].number != i + 1 || pictures[i].channels != channels { whole = false } }
     export_need(whole, "Missing or mismatched native pictures")?
     if atlases.is_empty() { return }
-    export_need(!art.is_empty() && draw_truthy(field(presentation, "blocks")), "Unexpected permanent GPU pages")?
+    export_need(!art.is_empty() && kiln.base.truthy(kiln.base.field(presentation, "blocks")), "Unexpected permanent GPU pages")?
     let place = pages_atlas(art)?
     let pages = pages_list(art[place.from..place.to])?
-    let levels: u32 = if packet_u32(art, place.info + 28) != 0 { 1 } else { 4 }
+    let levels: u32 = if kiln.base.u32_at(art, place.info + 28) != 0 { 1 } else { 4 }
     let format: u32 = if inside_phone(target) { 3 } else { 1 }
     for one in atlases {
         let same = one.number <= pages.len() && one.format == format && one.levels == levels && one.source == std.hash.crc32(pages[one.number - 1])
@@ -294,36 +294,36 @@ priv fn inside_fits(project: std.json.Value, target: str, module: [u8], art: [u8
 }
 
 /// Whether a painter finds each of its files.
-priv fn inside_pieces(data: [u8], files: u64) fails { Invalid } {
+priv fn inside_pieces(data: [u8], files: u64) fails { kiln.base.Invalid } {
     export_need(!data.is_empty(), "missing game files: pieces.bin")?
     let from = 4 + 8 * files + 15 & ~15
-    export_need(data.len() >= from && packet_u32(data, 0) == files, "pieces.bin has other files than the game")?
+    export_need(data.len() >= from && kiln.base.u32_at(data, 0) == files, "pieces.bin has other files than the game")?
     for i in 0..files {
-        export_need(from + packet_u32(data, 4 + 8 * i) + packet_u32(data, 8 + 8 * i) <= data.len(), "truncated file ${i + 1} in pieces.bin")?
+        export_need(from + kiln.base.u32_at(data, 4 + 8 * i) + kiln.base.u32_at(data, 8 + 8 * i) <= data.len(), "truncated file ${i + 1} in pieces.bin")?
     }
 }
 
 /// Whether a player finds each picture of its library, whole and undamaged. library_packed has the format.
-priv fn inside_shelf(data: [u8]) fails { Invalid } {
+priv fn inside_shelf(data: [u8]) fails { kiln.base.Invalid } {
     export_need(!data.is_empty(), "missing game files: library.bin")?
-    let count = if data.len() < 4 { 0u64 } else { packet_u32(data, 0) }
+    let count = if data.len() < 4 { 0u64 } else { kiln.base.u32_at(data, 0) }
     let from = 4 + 20 * count + 15 & ~15
     export_need(count > 0 && count <= 4096 && data.len() >= from, "library.bin has no table of its pictures")?
     for i in 0..count {
         let (row, place) = (4 + 12 * i, 4 + 12 * count + 8 * i)
-        let (at, size) = (from + packet_u32(data, place), packet_u32(data, place + 4))
-        let sides = packet_u32(data, row + 4)
-        export_need(i == 0 || packet_u32(data, row - 12) < packet_u32(data, row), "library.bin has its pictures in the wrong order")?
+        let (at, size) = (from + kiln.base.u32_at(data, place), kiln.base.u32_at(data, place + 4))
+        let sides = kiln.base.u32_at(data, row + 4)
+        export_need(i == 0 || kiln.base.u32_at(data, row - 12) < kiln.base.u32_at(data, row), "library.bin has its pictures in the wrong order")?
         export_need(size > 16 && at + size <= data.len(), "truncated picture ${i + 1} in library.bin")?
-        let same = packet_has(data, at, "RPI2") && packet_u32(data, at + 4) == sides & 65535 && packet_u32(data, at + 8) == sides >> 16
+        let same = kiln.base.has_text(data, at, "RPI2") && kiln.base.u32_at(data, at + 4) == sides & 65535 && kiln.base.u32_at(data, at + 8) == sides >> 16
         export_need(same, "library.bin has another picture ${i + 1} than its table says")?
-        let known = (packet_u32(data, at + 12) == 4 || packet_u32(data, at + 12) == 8) && sides & 65535 > 0 && sides & 65535 <= 2048 && sides >> 16 > 0 && sides >> 16 <= 2048
+        let known = (kiln.base.u32_at(data, at + 12) == 4 || kiln.base.u32_at(data, at + 12) == 8) && sides & 65535 > 0 && sides & 65535 <= 2048 && sides >> 16 > 0 && sides >> 16 <= 2048
         export_need(known, "library.bin has a picture ${i + 1} that no player opens")?
         let next = at + 16
         while next < at + size {
             export_need(next + 8 <= at + size, "truncated picture ${i + 1} in library.bin")?
-            let end = next + 8 + packet_u32(data, next)
-            let whole = end <= at + size && std.hash.crc32(data[next + 8..end]).to_u64() == packet_u32(data, next + 4)
+            let end = next + 8 + kiln.base.u32_at(data, next)
+            let whole = end <= at + size && std.hash.crc32(data[next + 8..end]).to_u64() == kiln.base.u32_at(data, next + 4)
             export_need(whole, "damaged picture ${i + 1} in library.bin")?
             next = end
         }
@@ -331,9 +331,9 @@ priv fn inside_shelf(data: [u8]) fails { Invalid } {
 }
 
 /// The next strip of a picture: its length, its checksum and its bytes. Returns where these begin.
-priv fn inside_strip(data: [u8], mut at: u64, most: u64, name: str) -> u64 fails { Invalid } {
+priv fn inside_strip(data: [u8], mut at: u64, most: u64, name: str) -> u64 fails { kiln.base.Invalid } {
     export_need(at + 8 <= data.len(), "truncated picture $name")?
-    let size = packet_u32(data, at)
+    let size = kiln.base.u32_at(data, at)
     let from = at + 8
     export_need(size > 0 && size <= most, "invalid strip length in $name")?
     export_need(from + size <= data.len(), "truncated picture $name")?
@@ -343,7 +343,7 @@ priv fn inside_strip(data: [u8], mut at: u64, most: u64, name: str) -> u64 fails
 }
 
 /// One size of a picture in blocks for the graphics card.
-priv fn inside_level(data: [u8], mut at: u64, width: u64, height: u64, level: u64, name: str) fails { Invalid } {
+priv fn inside_level(data: [u8], mut at: u64, width: u64, height: u64, level: u64, name: str) fails { kiln.base.Invalid } {
     let w = width >> level
     let h = height >> level
     let step = 65536 / w / 4 * 4
@@ -351,42 +351,42 @@ priv fn inside_level(data: [u8], mut at: u64, width: u64, height: u64, level: u6
     while y < h {
         let from = inside_strip(data, mut at, 70000, name)?
         let size = w * std.num.min(step, h - y)
-        let done = try { export_inflate(data[from..at], size)? } catch { Invalid { .. } => fail Invalid { message: "invalid GPU strip in $name" } }
+        let done = try { export_inflate(data[from..at], size)? } catch { kiln.base.Invalid { .. } => fail kiln.base.Invalid { message: "invalid GPU strip in $name" } }
         export_need(done.bytes.len() == size && done.used == at - from, "invalid GPU strip in $name")?
         y += step
     }
 }
 
 priv fn inside_sides(data: [u8], at: u64, step: u64) -> bool {
-    let w = packet_u32(data, at)
-    let h = packet_u32(data, at + 4)
+    let w = kiln.base.u32_at(data, at)
+    let h = kiln.base.u32_at(data, at + 4)
     w > 0 && h > 0 && w <= 4096 && h <= 4096 && w % step == 0 && h % step == 0
 }
 
 /// Checks a streamed picture as docs/drawing.md and its decoder read it.
-priv fn inside_picture(name: str, number: u64, data: [u8]) -> InsidePage fails { Invalid } {
+priv fn inside_picture(name: str, number: u64, data: [u8]) -> InsidePage fails { kiln.base.Invalid } {
     export_need(data.len() >= 24, "truncated picture $name")?
-    let early = packet_has(data, 0, "RMP1")
-    let w = packet_u32(data, 4)
-    let h = packet_u32(data, 8)
-    let codec = packet_u32(data, 12)
+    let early = kiln.base.has_text(data, 0, "RMP1")
+    let w = kiln.base.u32_at(data, 4)
+    let h = kiln.base.u32_at(data, 8)
+    let codec = kiln.base.u32_at(data, 12)
     let at = 16u64
     if early {
         // A small version comes first, with its length and the checksum of what follows it.
-        let end = packet_u32(data, 16) + 24
+        let end = kiln.base.u32_at(data, 16) + 24
         export_need((codec == 1 || codec == 3) && inside_sides(data, 4, 32), "invalid mip prefix in $name")?
         at = 24
         inside_level(data, mut at, w, h, 3, name)?
         export_need(at == end, "invalid mip length in $name")?
         export_need(end + 16 <= data.len(), "truncated picture $name")?
-        let next = packet_u32(data, end + 12)
-        export_need(packet_u32(data, end + 4) == w && packet_u32(data, end + 8) == h && (next == 4 || next == 8 || next == codec + 32), "wrong refinement in $name")?
+        let next = kiln.base.u32_at(data, end + 12)
+        export_need(kiln.base.u32_at(data, end + 4) == w && kiln.base.u32_at(data, end + 8) == h && (next == 4 || next == 8 || next == codec + 32), "wrong refinement in $name")?
         export_need(std.hash.crc32(data[end..]) == std.bytes.load_u32_le(data, 20), "mismatched mip in $name")?
         codec = next
         at = end + 16
     }
     let kinds = [1u64, 4, 8, 17, 19]
-    export_need(packet_has(data, at - 16, "RPI2") && (early || std.slice.any(kinds, { one => one == codec })) && inside_sides(data, at - 12, 8), "invalid picture $name")?
+    export_need(kiln.base.has_text(data, at - 16, "RPI2") && (early || std.slice.any(kinds, { one => one == codec })) && inside_sides(data, at - 12, 8), "invalid picture $name")?
     if codec >= 17 {
         export_need(w % 32 == 0 && h % 32 == 0, "unaligned GPU picture $name")?
         for i in 0..(if early { 3u64 } else { 4u64 }) { inside_level(data, mut at, w, h, if early { 2 - i } else { i }, name)? }
@@ -398,8 +398,8 @@ priv fn inside_picture(name: str, number: u64, data: [u8]) -> InsidePage fails {
             let from = inside_strip(data, mut at, 280000, name)?
             if codec == 8 {
                 let size = at - from
-                let head = if size >= 28 { packet_u32(data, from) } else { size }
-                export_need(head + 28 <= size && head + 28 + packet_u32(data, from + head + 24) <= size, "invalid VP8 row in $name")?
+                let head = if size >= 28 { kiln.base.u32_at(data, from) } else { size }
+                export_need(head + 28 <= size && head + 28 + kiln.base.u32_at(data, from + head + 24) <= size, "invalid VP8 row in $name")?
             }
             y += step
         }
@@ -410,14 +410,14 @@ priv fn inside_picture(name: str, number: u64, data: [u8]) -> InsidePage fails {
 }
 
 /// Checks a page of the atlas in blocks for the graphics card.
-priv fn inside_atlas(name: str, number: u64, data: [u8]) -> InsidePage fails { Invalid } {
+priv fn inside_atlas(name: str, number: u64, data: [u8]) -> InsidePage fails { kiln.base.Invalid } {
     export_need(data.len() >= 24, "truncated GPU atlas $name")?
-    let w = packet_u32(data, 4)
-    let h = packet_u32(data, 8)
-    let format = packet_u32(data, 12)
-    let levels = packet_u32(data, 16)
+    let w = kiln.base.u32_at(data, 4)
+    let h = kiln.base.u32_at(data, 8)
+    let format = kiln.base.u32_at(data, 12)
+    let levels = kiln.base.u32_at(data, 16)
     let source = std.bytes.load_u32_le(data, 20)
-    export_need(packet_has(data, 0, "RGT1") && inside_sides(data, 4, 32) && format >= 1 && format <= 3 && (levels == 1 || levels == 4), "invalid GPU atlas $name")?
+    export_need(kiln.base.has_text(data, 0, "RGT1") && inside_sides(data, 4, 32) && format >= 1 && format <= 3 && (levels == 1 || levels == 4), "invalid GPU atlas $name")?
     let end = 24 + (if levels == 1 { w * h } else { w * h / 64 * 85 })
     export_need(data.len() >= end, "short GPU atlas $name")?
     export_need(data.len() == end + 4 && std.hash.crc32(data[0..end]) == std.bytes.load_u32_le(data, end), "damaged GPU atlas $name")?
@@ -427,8 +427,8 @@ priv fn inside_atlas(name: str, number: u64, data: [u8]) -> InsidePage fails { I
 
 // The player beside the game.
 
-priv fn inside_file(files: Map<str, InsideFile>, name: str) -> InsideFile fails { Invalid } {
-    files.lookup(name) ?? fail Invalid { message: "the player is incomplete, there is no '$name'" }
+priv fn inside_file(files: Map<str, InsideFile>, name: str) -> InsideFile fails { kiln.base.Invalid } {
+    files.lookup(name) ?? fail kiln.base.Invalid { message: "the player is incomplete, there is no '$name'" }
 }
 
 /// The player for Android, and SDL where it is a library of its own.
@@ -438,7 +438,7 @@ priv const INSIDE_SDL: str = "lib/arm64-v8a/libSDL3.so"
 priv const INSIDE_ENTRIES: [str; 2] = ["JNI_OnLoad", "SDL_main"]
 
 /// Checks that a package holds the player that ./rend export builds for its device.
-priv fn inside_player(files: Map<str, InsideFile>, target: ExportTarget, title: str, compiled: bool, stream: bool) fails { Invalid } {
+priv fn inside_player(files: Map<str, InsideFile>, target: ExportTarget, title: str, compiled: bool, stream: bool) fails { kiln.base.Invalid } {
     let arch = target.arch
     let phone = inside_phone(target.name)
     export_need(arch == "arm64" || arch == "x64" && !phone, "there is no player for ${target.name} $arch")?
@@ -461,7 +461,7 @@ priv fn inside_player(files: Map<str, InsideFile>, target: ExportTarget, title: 
             if beside { inside_elf(files, INSIDE_SDL, arch, true)? }
             if compiled { inside_elf(files, "lib/arm64-v8a/libgame.so", arch, true)? }
             let dex = inside_file(files, "classes.dex")?.head
-            let fine = dex.len() >= 8 && packet_has(dex, 0, "dex\n") && dex[7] == 0
+            let fine = dex.len() >= 8 && kiln.base.has_text(dex, 0, "dex\n") && dex[7] == 0
             for i in 4..7u64 { if !fine || dex[i] < '0' || dex[i] > '9' { fine = false } }
             export_need(fine, "'classes.dex' is not Android bytecode")?
         },
@@ -474,22 +474,22 @@ priv fn inside_player(files: Map<str, InsideFile>, target: ExportTarget, title: 
 }
 
 /// Unpacking restores the mode of a file.
-priv fn inside_runs(files: Map<str, InsideFile>, name: str) fails { Invalid } {
+priv fn inside_runs(files: Map<str, InsideFile>, name: str) fails { kiln.base.Invalid } {
     export_need(inside_file(files, name)?.mode & 0x40 != 0, "'$name' has no executable permission")?
 }
 
-priv fn inside_cpu(name: str, number: u64, arm: u64, intel: u64, arch: str) fails { Invalid } {
+priv fn inside_cpu(name: str, number: u64, arm: u64, intel: u64, arch: str) fails { kiln.base.Invalid } {
     let found = if number == arm { "arm64" } else if number == intel { "x64" } else { "processor $number" }
     export_need(found == arch, "'$name' is built for $found, expected $arch")?
 }
 
-priv fn inside_elf(files: Map<str, InsideFile>, name: str, arch: str, library: bool) fails { Invalid } {
+priv fn inside_elf(files: Map<str, InsideFile>, name: str, arch: str, library: bool) fails { kiln.base.Invalid } {
     let head = inside_file(files, name)?.head
-    export_need(head.len() >= 64 && packet_u32(head, 0) == 0x464c457f && head[4] == 2 && head[5] == 1, "'$name' is not a 64-bit ELF file")?
+    export_need(head.len() >= 64 && kiln.base.u32_at(head, 0) == 0x464c457f && head[4] == 2 && head[5] == 1, "'$name' is not a 64-bit ELF file")?
     inside_cpu(name, zip_u16(head, 18), 183, 62, arch)?
     // A position independent program has the type of a library, but also an entry point.
     let kind = zip_u16(head, 16)
-    let entry = packet_u32(head, 24) | packet_u32(head, 28)
+    let entry = kiln.base.u32_at(head, 24) | kiln.base.u32_at(head, 28)
     if library { export_need(kind == 3, "'$name' is not a shared library")? }
     else { export_need((kind == 2 || kind == 3) && entry != 0, "'$name' is not an executable")? }
 }
@@ -503,14 +503,14 @@ priv fn inside_section(data: [u8], table: u64, index: u64) -> InsideSection {
     let from = std.bytes.load_u64_le(data, at + 24)
     let size = std.bytes.load_u64_le(data, at + 32)
     let held = from <= data.len() && size <= data.len() - from
-    InsideSection { kind: packet_u32(data, at + 4), flags: std.bytes.load_u64_le(data, at + 8), address: std.bytes.load_u64_le(data, at + 16),
-        from: if held { from } else { 0 }, size: if held { size } else { 0 }, link: packet_u32(data, at + 40) }
+    InsideSection { kind: kiln.base.u32_at(data, at + 4), flags: std.bytes.load_u64_le(data, at + 8), address: std.bytes.load_u64_le(data, at + 16),
+        from: if held { from } else { 0 }, size: if held { size } else { 0 }, link: kiln.base.u32_at(data, at + 40) }
 }
 
 /// Whether a whole library supplies both functions of INSIDE_ENTRIES itself, as only a player with SDL in it does. Reads
 /// the list of sections and passes once over the dynamic symbols. Whatever it cannot read counts as no.
 priv fn inside_linked(data: [u8]) -> bool {
-    if data.len() < 64 || packet_u32(data, 0) != 0x464c457f || data[4] != 2 || data[5] != 1 { return false }
+    if data.len() < 64 || kiln.base.u32_at(data, 0) != 0x464c457f || data[4] != 2 || data[5] != 1 { return false }
     let table = std.bytes.load_u64_le(data, 40)
     let many = zip_u16(data, 60)
     if zip_u16(data, 58) != 64 || table < 64 || table > data.len() || many * 64 > data.len() - table { return false }
@@ -525,7 +525,7 @@ priv fn inside_linked(data: [u8]) -> bool {
         for n in 0..symbols.size / 24 {
             let at = symbols.from + n * 24
             if !inside_supplied(data, table, many, at) { continue }
-            for k in 0..2u64 { if inside_named(data, names, packet_u32(data, at), INSIDE_ENTRIES[k]) { found = found | 1 << k } }
+            for k in 0..2u64 { if inside_named(data, names, kiln.base.u32_at(data, at), INSIDE_ENTRIES[k]) { found = found | 1 << k } }
         }
         return found == 3
     }
@@ -549,13 +549,13 @@ priv fn inside_supplied(data: [u8], table: u64, many: u64, at: u64) -> bool {
 priv fn inside_named(data: [u8], names: InsideSection, start: u64, name: str) -> bool {
     if start >= names.size || name.len() >= names.size - start { return false }
     let at = names.from + start
-    packet_has(data, at, name) && data[at + name.len()] == 0
+    kiln.base.has_text(data, at, name) && data[at + name.len()] == 0
 }
 
-priv fn inside_windows(files: Map<str, InsideFile>, name: str, arch: str, library: bool) fails { Invalid } {
+priv fn inside_windows(files: Map<str, InsideFile>, name: str, arch: str, library: bool) fails { kiln.base.Invalid } {
     let head = inside_file(files, name)?.head
-    let from = if head.len() >= 64 { packet_u32(head, 60) } else { 4096 }
-    export_need(from <= 4070 && head.len() >= from + 26 && head[0] == 'M' && head[1] == 'Z' && packet_u32(head, from) == 0x4550, "'$name' is not a Windows executable")?
+    let from = if head.len() >= 64 { kiln.base.u32_at(head, 60) } else { 4096 }
+    export_need(from <= 4070 && head.len() >= from + 26 && head[0] == 'M' && head[1] == 'Z' && kiln.base.u32_at(head, from) == 0x4550, "'$name' is not a Windows executable")?
     inside_cpu(name, zip_u16(head, from + 4), 0xaa64, 0x8664, arch)?
     export_need(zip_u16(head, from + 24) == 0x20b, "'$name' is not PE32+")?
     let flags = zip_u16(head, from + 22) & 0x2002
@@ -563,30 +563,30 @@ priv fn inside_windows(files: Map<str, InsideFile>, name: str, arch: str, librar
     else { export_need(flags == 2, "'$name' is a DLL or was not fully linked")? }
 }
 
-priv fn inside_mach(files: Map<str, InsideFile>, name: str, arch: str, library: bool) fails { Invalid } {
+priv fn inside_mach(files: Map<str, InsideFile>, name: str, arch: str, library: bool) fails { kiln.base.Invalid } {
     let head = inside_file(files, name)?.head
-    export_need(head.len() >= 32 && packet_u32(head, 0) == 0xfeedfacf, "'$name' is not a 64-bit Mach-O file for one processor")?
-    inside_cpu(name, packet_u32(head, 4), 0x0100000c, 0x01000007, arch)?
-    let kind = packet_u32(head, 12)
+    export_need(head.len() >= 32 && kiln.base.u32_at(head, 0) == 0xfeedfacf, "'$name' is not a 64-bit Mach-O file for one processor")?
+    inside_cpu(name, kiln.base.u32_at(head, 4), 0x0100000c, 0x01000007, arch)?
+    let kind = kiln.base.u32_at(head, 12)
     if library { export_need(kind == 6, "'$name' is not a dynamic library")? } else { export_need(kind == 2, "'$name' is not an executable")? }
     inside_runs(files, name)?
 }
 
-priv fn inside_apple(files: Map<str, InsideFile>, target: ExportTarget, title: str) fails { Invalid } {
+priv fn inside_apple(files: Map<str, InsideFile>, target: ExportTarget, title: str) fails { kiln.base.Invalid } {
     let mac = target.name == "macos"
     let folder = "$title.app/${if mac { "Contents/" } else { "" }}"
     inside_mach(files, "$folder${if mac { "MacOS/" } else { "" }}$title", target.arch, false)?
     let name = "${folder}Info.plist"
     let info = try { plist_read(std.text.from_utf8_lossy(inside_file(files, name)?.head))? } catch {
-        Invalid { message } => fail Invalid { message: if message.starts_with("the player") { message } else { "'$name' is not a property list: $message" } }
+        kiln.base.Invalid { message } => fail kiln.base.Invalid { message: if message.starts_with("the player") { message } else { "'$name' is not a property list: $message" } }
     }
     let system = ""
     for one in INSIDE_APPLE { if one.0 == target.name { system = one.1.clone() } }
     // The players without SDL name themselves.
-    let own: std.json.Value = if core_among(["blood", "light"], target.player) { string_value(target.player) } else { .Null }
-    let rows = [("CFBundleExecutable", string_value(title)), ("CFBundleSupportedPlatforms", media_list([string_value(system)])), ("RendPlayer", own)]
+    let own: std.json.Value = if kiln.base.among(["blood", "light"], target.player) { kiln.base.string_value(target.player) } else { .Null }
+    let rows = [("CFBundleExecutable", kiln.base.string_value(title)), ("CFBundleSupportedPlatforms", kiln.base.list_value([kiln.base.string_value(system)])), ("RendPlayer", own)]
     for row in rows {
-        let said = field(info, row.0)
+        let said = kiln.base.field(info, row.0)
         export_need(export_same(said, row.1), "'$name' has ${row.0} ${said.encode()}, expected ${row.1.encode()}")?
     }
 }

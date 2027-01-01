@@ -5,8 +5,8 @@ priv const CORE_TYPED: str = r#"{"title":"Moth","id":"a.moth","renderer":"quads"
 priv const CORE_WORDED: str = r#"{"title":"Old","id":"a.old","renderer":"pixels","display":"Old","description":"Run.","width":320,"height":200,"words":64,"keys":3,"bindings":{"Space":1}"#
 
 priv fn core_try(source: str) -> str {
-    try { core(canonical(std.json.Value.parse(source)?), "games/x/export.json")?.encode() } catch {
-        Invalid { message } => message,
+    try { core(kiln.base.canonical(std.json.Value.parse(source)?), "games/x/export.json")?.encode() } catch {
+        kiln.base.Invalid { message } => message,
         std.json.Bad { .. } => "bad json",
     }
 }

@@ -11,15 +11,15 @@ priv struct BuildJob { root: str, name: str, project: std.json.Value, by: Builde
 
 /// The absolute path of an executable built from the current sources.
 priv fn build_worker(root: str, project: std.json.Value, compiler: str, single: bool) -> str
-    needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock } fails { Invalid } {
-    let name = field(project, "name").as_str() ?? ""
-    if !path_valid_name(name) { fail Invalid { message: "'${name}' cannot name a worker" } }
+    needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock } fails { kiln.base.Invalid } {
+    let name = kiln.base.field(project, "name").as_str() ?? ""
+    if !path_valid_name(name) { fail kiln.base.Invalid { message: "'${name}' cannot name a worker" } }
     let by = build_with(compiler)?
     let parent = "${root}/.rend/${if single { "recorders" } else { "workers" }}/${name}"
     loop {
         let room = if single { 0u64 } else { build_room(root, name)? }
         let files = build_files(root, project, room, single)?
-        let typed = field(project, "typed").as_bool() ?? false
+        let typed = kiln.base.field(project, "typed").as_bool() ?? false
         let revision = build_fingerprint(by, files, single && typed)
         let to = "${parent}/${revision}"
         // Other hosts share the campaign cache. A binary alone says nothing about the
@@ -27,7 +27,7 @@ priv fn build_worker(root: str, project: std.json.Value, compiler: str, single: 
         let check = if typed {
             let template = path_read("${root}/tools/pixels/worker/validate.blood.in")?
             let validation = typed_entry(template, project)
-            build_hex(std.crypto.sha256("v1\0${validation}"))
+            kiln.base.short_hex(std.crypto.sha256("v1\0${validation}"))
         } else { "" }
         if build_ready(to, check) { return "${to}/trials" }
         let job = BuildJob { root: root.clone(), name: name.clone(), project: project.clone(), by: by.clone(), single, room, revision }
@@ -39,8 +39,8 @@ priv fn build_worker(root: str, project: std.json.Value, compiler: str, single: 
                 else { build_revision(job, files, parent, to, check)? }
             })?
         } catch {
-            std.sys.IoError { kind, path } => fail path_failure(kind, "lock", path),
-            Invalid { message } => fail Invalid { message },
+            std.sys.IoError { kind, path } => fail kiln.base.path_failure(kind, "lock", path),
+            kiln.base.Invalid { message } => fail kiln.base.Invalid { message },
         }
         if fits { return "${to}/trials" }
     }
@@ -50,10 +50,10 @@ priv fn build_ready(to: str, check: str) -> bool needs { std.sys.Fs } {
     path_exists("${to}/trials") && (check == "" || path_exists("${to}/.checked-${check}"))
 }
 
-priv fn build_with(compiler: str) -> Builder needs { std.sys.Fs, std.sys.Env } fails { Invalid } {
+priv fn build_with(compiler: str) -> Builder needs { std.sys.Fs, std.sys.Env } fails { kiln.base.Invalid } {
     let os = std.os.env("REND_OS") ?? ""
     let arch = std.os.env("REND_ARCH") ?? ""
-    if os == "" || arch == "" { fail Invalid { message: "Building a worker needs REND_OS and REND_ARCH" } }
+    if os == "" || arch == "" { fail kiln.base.Invalid { message: "Building a worker needs REND_OS and REND_ARCH" } }
     Builder {
         compiler: compiler.clone(), stamp: build_stamp(compiler)?, os, arch,
         cpu: std.os.env("BLOOD_CPU") ?? "", cc: std.os.env("BLOOD_CC") ?? "",
@@ -61,9 +61,9 @@ priv fn build_with(compiler: str) -> Builder needs { std.sys.Fs, std.sys.Env } f
 }
 
 priv fn build_files(root: str, project: std.json.Value, room: u64, single: bool) -> Map<str, str>
-    needs { std.sys.Fs } fails { Invalid } {
+    needs { std.sys.Fs } fails { kiln.base.Invalid } {
     let files = worker_files(root, project, room, single)?
-    if !single && field(project, "policies").len() == 0 { fail Invalid { message: "The game has no agent policies" } }
+    if !single && kiln.base.field(project, "policies").len() == 0 { fail kiln.base.Invalid { message: "The game has no agent policies" } }
     files
 }
 
@@ -71,13 +71,13 @@ priv fn build_files(root: str, project: std.json.Value, room: u64, single: bool)
 // A recorder reads a slice and needs no such guess.
 priv fn build_room_file(root: str, name: str) -> str { "${root}/.rend/workers/${name}/room" }
 
-priv fn build_room(root: str, name: str) -> u64 needs { std.sys.Fs } fails { Invalid } {
-    let found = build_number(build_kept_text(build_room_file(root, name))? ?? "")
+priv fn build_room(root: str, name: str) -> u64 needs { std.sys.Fs } fails { kiln.base.Invalid } {
+    let found = kiln.base.loose_number(build_kept_text(build_room_file(root, name))? ?? "")
     if found == 0 { BUILD_ROOM } else { found }
 }
 
 /// Two builds can outgrow the room at once. The larger need stays, whichever of them ends last.
-priv fn build_raise(root: str, name: str, room: u64) needs { std.sys.Fs } fails { Invalid } {
+priv fn build_raise(root: str, name: str, room: u64) needs { std.sys.Fs } fails { kiln.base.Invalid } {
     let file = build_room_file(root, name)
     build_make("${root}/.rend/workers/${name}")?
     try {
@@ -85,8 +85,8 @@ priv fn build_raise(root: str, name: str, room: u64) needs { std.sys.Fs } fails 
             if build_room(root, name)? < room { std.sys.Fs.write_atomic(file, "${room}")? }
         })?
     } catch {
-        std.sys.IoError { kind, .. } => fail path_failure(kind, "write", file),
-        Invalid { message } => fail Invalid { message },
+        std.sys.IoError { kind, .. } => fail kiln.base.path_failure(kind, "write", file),
+        kiln.base.Invalid { message } => fail kiln.base.Invalid { message },
     }
 }
 
@@ -101,7 +101,7 @@ priv fn build_grown(words: u64) -> u64 {
 /// nothing to take and begins with an empty folder. Neither waits or sees the other's files.
 /// Returns false if the world has outgrown its room.
 priv fn build_revision(job: BuildJob, files: Map<str, str>, parent: str, to: str, check: str) -> bool
-    needs { std.sys.Fs, std.sys.Process, std.sys.Clock } fails { Invalid } {
+    needs { std.sys.Fs, std.sys.Process, std.sys.Clock } fails { kiln.base.Invalid } {
     build_make(parent)?
     let none = Map.new<str, str>()
     let kept = "${parent}/.kept-${build_fingerprint(job.by, none)[..8]}"
@@ -109,9 +109,9 @@ priv fn build_revision(job: BuildJob, files: Map<str, str>, parent: str, to: str
     // An ordinary compiler error leaves a sound cache. One that was killed may not.
     let sound = true
     let builds = 0u64
-    let result: Result<bool, Invalid> = try {
+    let result: Result<bool, kiln.base.Invalid> = try {
         if !build_rename(kept, stage)? { build_make(stage)? }
-        builds = build_number(build_kept_text("${stage}/builds")? ?? "")
+        builds = kiln.base.loose_number(build_kept_text("${stage}/builds")? ?? "")
         build_clear("${stage}/result")?
         build_make("${stage}/result")?
         let cached = path_exists("${to}/trials")
@@ -144,28 +144,28 @@ priv fn build_revision(job: BuildJob, files: Map<str, str>, parent: str, to: str
             if check != "" { build_write("${to}/.checked-${check}", "")? }
         }
         .Ok(fits)
-    } catch { Invalid { message } => .Err(Invalid { message }) }
+    } catch { kiln.base.Invalid { message } => .Err(kiln.base.Invalid { message }) }
     if !build_keep(stage, kept, builds + 1, sound) {
         build_clear(stage)?
     }
     match result {
         .Ok(fits) => fits,
-        .Err(Invalid { message }) => {
-            let home = field(job.project, "home").as_str() ?? ""
-            fail Invalid { message: diagnose_sources(job.root, Found { name: job.name.clone(), home }, message) }
+        .Err(kiln.base.Invalid { message }) => {
+            let home = kiln.base.field(job.project, "home").as_str() ?? ""
+            fail kiln.base.Invalid { message: diagnose_sources(job.root, Found { name: job.name.clone(), home }, message) }
         },
     }
 }
 
 /// Another process building the same revision can win. Its worker is as good.
-priv fn build_publish(result: str, to: str) needs { std.sys.Fs } fails { Invalid } {
+priv fn build_publish(result: str, to: str) needs { std.sys.Fs } fails { kiln.base.Invalid } {
     let moved = try { build_rename(result, to)? } catch {
-        Invalid { message } => {
-            if !path_exists("${to}/trials") { fail Invalid { message } }
+        kiln.base.Invalid { message } => {
+            if !path_exists("${to}/trials") { fail kiln.base.Invalid { message } }
             true
         },
     }
-    if !moved { fail Invalid { message: "The finished worker disappeared from '${result}'" } }
+    if !moved { fail kiln.base.Invalid { message: "The finished worker disappeared from '${result}'" } }
 }
 
 /// Leaves the compiler's cache for the next build. If another process left one first, this one goes.
@@ -174,21 +174,21 @@ priv fn build_keep(stage: str, kept: str, builds: u64, sound: bool) -> bool need
     try {
         build_write("${stage}/builds", "${builds}")?
         build_rename(stage, kept)?
-    } catch { Invalid { .. } => false }
+    } catch { kiln.base.Invalid { .. } => false }
 }
 
 /// Compiles to result/trials in `stage`. Returns false if the world has outgrown its room, which is larger the next time.
 priv fn build_compile(job: BuildJob, files: Map<str, str>, stage: str, mut sound: bool) -> bool
-    needs { std.sys.Fs, std.sys.Process } fails { Invalid } {
+    needs { std.sys.Fs, std.sys.Process } fails { kiln.base.Invalid } {
     let source = "${stage}/source"
     let exe = "${stage}/result/trials"
     build_sync(source, files)?
     let tools = build_run("${job.root}/rend", ["tools", "native"], job.root)?
     if tools.killed || tools.status != 0 {
         let reason = tools.err.trim()
-        fail Invalid { message: if reason == "" { "./rend tools native failed" } else { reason.replace("rend: ", "") } }
+        fail kiln.base.Invalid { message: if reason == "" { "./rend tools native failed" } else { reason.replace("rend: ", "") } }
     }
-    let recorder = job.single && (field(job.project, "typed").as_bool() ?? false)
+    let recorder = job.single && (kiln.base.field(job.project, "typed").as_bool() ?? false)
     if recorder {
         validate_typed(job.root, job.project, job.by.compiler, source, job.room, exe)?
     } else {
@@ -200,29 +200,29 @@ priv fn build_compile(job: BuildJob, files: Map<str, str>, stage: str, mut sound
         if built.killed { sound = false }
         if built.killed || built.status != 0 {
             let reason = if built.err != "" { built.err.clone() } else if built.killed { "The compiler was stopped" } else { "It ended with status ${built.status}" }
-            fail Invalid { message: "Blood build failed\n${built.out}${reason}" }
+            fail kiln.base.Invalid { message: "Blood build failed\n${built.out}${reason}" }
         }
     }
     // Another build may have raised the room meanwhile, which is not an edit.
     if build_fingerprint(job.by, build_files(job.root, job.project, job.room, job.single)?, recorder) != job.revision {
-        fail Invalid { message: "${job.name} changed during the build. Run it again." }
+        fail kiln.base.Invalid { message: "${job.name} changed during the build. Run it again." }
     }
     // Without arguments a worker only prints its usage, unless its world has outgrown the room.
-    if !job.single && (field(job.project, "typed").as_bool() ?? false) {
+    if !job.single && (kiln.base.field(job.project, "typed").as_bool() ?? false) {
         let asked = build_run(exe, [], stage)?
-        let words = if !asked.killed && asked.status == BUILD_OUTGROWN { build_number(asked.err) } else { 0 }
+        let words = if !asked.killed && asked.status == BUILD_OUTGROWN { kiln.base.loose_number(asked.err) } else { 0 }
         if words > 0 {
             build_raise(job.root, job.name, build_grown(words))?
             return false
         }
-        if asked.killed || asked.status != 2 { fail Invalid { message: "Could not check the worker size. ${asked.err}" } }
+        if asked.killed || asked.status != 2 { fail kiln.base.Invalid { message: "Could not check the worker size. ${asked.err}" } }
     }
     true
 }
 
 /// Makes `dir` hold these sources and no others. A file that already matches is left alone, and so is the
 /// compiler's own .blood folder, so building there again only repeats the work an edit touched.
-priv fn build_sync(dir: str, files: Map<str, str>) needs { std.sys.Fs } fails { Invalid } {
+priv fn build_sync(dir: str, files: Map<str, str>) needs { std.sys.Fs } fails { kiln.base.Invalid } {
     build_make(dir)?
     let folders: Vec<str> = [""]
     let next = 0u64
@@ -235,7 +235,7 @@ priv fn build_sync(dir: str, files: Map<str, str>) needs { std.sys.Fs } fails { 
             if entry.kind is .Dir { folders.push("${path}/") }
             else if path.ends_with(".blood") && !files.contains(path) {
                 try { std.sys.Fs.remove("${dir}/${path}")? } catch {
-                    std.sys.IoError { kind, .. } => fail path_failure(kind, "unlink", path)
+                    std.sys.IoError { kind, .. } => fail kiln.base.path_failure(kind, "unlink", path)
                 }
             }
         }
@@ -250,8 +250,8 @@ priv fn build_sync(dir: str, files: Map<str, str>) needs { std.sys.Fs } fails { 
 }
 
 /// The text of a file, or nothing if there is none.
-priv fn build_kept_text(path: str) -> Option<str> needs { std.sys.Fs } fails { Invalid } {
+priv fn build_kept_text(path: str) -> Option<str> needs { std.sys.Fs } fails { kiln.base.Invalid } {
     try { .Some(std.text.from_utf8_lossy(std.sys.Fs.read(path)?)) } catch {
-        std.sys.IoError { kind, .. } => if kind == .NotFound { .None } else { fail path_failure(kind, "open", path) }
+        std.sys.IoError { kind, .. } => if kind == .NotFound { .None } else { fail kiln.base.path_failure(kind, "open", path) }
     }
 }

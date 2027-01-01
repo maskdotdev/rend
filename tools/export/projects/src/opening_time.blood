@@ -16,7 +16,7 @@ priv struct OpeningRow { page: u64, round: u64, again: bool, idle: f64, times: s
 /// The options and the samples so far.
 priv struct OpeningRun { o: OpeningOptions, log: str = "" }
 
-priv fn opening_options(cwd: str, args: [str]) -> OpeningOptions fails { Invalid } {
+priv fn opening_options(cwd: str, args: [str]) -> OpeningOptions fails { kiln.base.Invalid } {
     let o = OpeningOptions {}
     let browsers = ""
     let i = 0u64
@@ -29,7 +29,7 @@ priv fn opening_options(cwd: str, args: [str]) -> OpeningOptions fails { Invalid
             "--idle" => o.idle = opening_number(next, "--idle")?,
             "--browsers" => browsers = next,
             "--from" => o.from = next.split(","),
-            "--raw" => { if next == "" { fail opening_wrong("--raw needs a file") }; o.raw = path_resolve(cwd, next) },
+            "--raw" => { if next == "" { fail opening_wrong("--raw needs a file") }; o.raw = kiln.base.path_resolve(cwd, next) },
             "--reload" => { o.reload = true; i -= 1 },
             "--memory" => { o.memory = true; i -= 1 },
             other => { if other.starts_with("--") { fail opening_wrong("Unknown option $other") }; o.pages.push(opening_named(cwd, other)?); i -= 1 },
@@ -46,7 +46,7 @@ priv fn opening_options(cwd: str, args: [str]) -> OpeningOptions fails { Invalid
 }
 
 /// The idle and all ticks of the processor since the start, on Linux.
-priv fn opening_ticks() -> (f64, f64) needs { std.sys.Fs } fails { Invalid } {
+priv fn opening_ticks() -> (f64, f64) needs { std.sys.Fs } fails { kiln.base.Invalid } {
     let total = 0.0
     let idle = 0.0
     let cells: Vec<str> = [cell.clone() for cell in path_read("/proc/stat")?.split("\n")[0].split(" ") if cell != ""]
@@ -59,7 +59,7 @@ priv fn opening_ticks() -> (f64, f64) needs { std.sys.Fs } fails { Invalid } {
 }
 
 /// How much of the processor rested during one second, and the load.
-priv fn opening_busy() -> (f64, f64) needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock } fails { Invalid } {
+priv fn opening_busy() -> (f64, f64) needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock } fails { kiln.base.Invalid } {
     if std.sys.Env.var("REND_OS") == .Some("darwin") {
         // The first line counts since the start of the computer, the second since the first.
         let said = build_run("/usr/sbin/iostat", ["-C", "-n", "0", "-w", "1", "-c", "2"], "/")?.out.trim().split("\n")
@@ -74,7 +74,7 @@ priv fn opening_busy() -> (f64, f64) needs { std.sys.Fs, std.sys.Env, std.sys.Pr
 }
 
 /// Waits for a quiet moment and says how much of the processor rested just before a launch.
-priv fn opening_rest(idle: u64) -> (f64, f64) needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock } fails { Invalid } {
+priv fn opening_rest(idle: u64) -> (f64, f64) needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock } fails { kiln.base.Invalid } {
     let end = std.sys.Clock.now() + 20 * SERVE_SECOND
     loop {
         let busy = opening_busy()?
@@ -101,7 +101,7 @@ priv fn opening_stated(list: [f64]) -> str {
 }
 
 /// A new browser with one page, slowed down where its name asks for that.
-priv fn opening_open(kind: str, html: str, delay: u64) -> (Chrome, str) needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock } fails { Invalid } {
+priv fn opening_open(kind: str, html: str, delay: u64) -> (Chrome, str) needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock } fails { kiln.base.Invalid } {
     let c = chrome_open(if kind == "chromium-4x" { "chromium" } else { kind })?
     let starts = (if html.contains("data-client=\"") { OPENING_OWN } else { OPENING_METER }).replace("$$delay", "$delay")
     match try {
@@ -110,17 +110,17 @@ priv fn opening_open(kind: str, html: str, delay: u64) -> (Chrome, str) needs { 
         tab
     } {
         .Ok(tab) => (move c, tab),
-        .Err(Invalid { message }) => { let _ = chrome_close(move c); fail Invalid { message } },
+        .Err(kiln.base.Invalid { message }) => { let _ = chrome_close(move c); fail kiln.base.Invalid { message } },
     }
 }
 
 /// The times of a visit, with `failed` when it has none that count.
 priv fn opening_checked(said: str) -> std.json.Value {
     let times = std.json.Value.parse(said) ?? .Null
-    let wrong = if has(times, "failed") { explain_text(times, "failed") } else if field(times, "own").as_bool() == .Some(true) { "" } else { opening_fault(times) }
+    let wrong = if kiln.base.has(times, "failed") { kiln.base.text(times, "failed") } else if kiln.base.field(times, "own").as_bool() == .Some(true) { "" } else { opening_fault(times) }
     if wrong == "" { return times }
     let out = std.json.object()
-    out.push("failed", string_value(wrong))
+    out.push("failed", kiln.base.string_value(wrong))
     (move out).finish()
 }
 
@@ -128,7 +128,7 @@ priv fn opening_address(o: OpeningOptions, base: str, page: u64) -> str {
     if base == "" { "file://${o.pages[page].file}?seed=2" } else { "$base/$page?seed=2" }
 }
 
-priv fn opening_keep(mut run: OpeningRun, line: str) needs { std.sys.Fs } fails { Invalid } {
+priv fn opening_keep(mut run: OpeningRun, line: str) needs { std.sys.Fs } fails { kiln.base.Invalid } {
     if run.o.raw == "" { return }
     run.log.push("$line\n")
     build_write(run.o.raw, run.log)?
@@ -136,7 +136,7 @@ priv fn opening_keep(mut run: OpeningRun, line: str) needs { std.sys.Fs } fails 
 
 /// Visits every page of every round, each in a browser of its own.
 priv fn opening_visits(mut run: OpeningRun, kind: str, from: str, base: str) -> Vec<OpeningRow>
-    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { Invalid } {
+    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { kiln.base.Invalid } {
     let rows: Vec<OpeningRow> = []
     let count = run.o.pages.len()
     for round in 0..run.o.rounds { for turn in 0..count {
@@ -149,17 +149,17 @@ priv fn opening_visits(mut run: OpeningRun, kind: str, from: str, base: str) -> 
             let times = try {
                 c.go(tab, if again { "" } else { opening_address(run.o, base, page) })?
                 opening_checked(c.say(tab, OPENING_PLAY)?)
-            } catch { Invalid { message } => {
+            } catch { kiln.base.Invalid { message } => {
                 let out = std.json.object()
-                out.push("failed", string_value(message))
+                out.push("failed", kiln.base.string_value(message))
                 (move out).finish()
             } }
             let name = run.o.pages[page].name.clone()
             let pass = if again { "reload" } else { "fresh" }
-            let failed = explain_text(times, "failed")
+            let failed = kiln.base.text(times, "failed")
             let text = times.encode()
             opening_keep(mut run, "{\"browser\":\"$kind\",\"from\":\"$from\",\"delay\":${run.o.delay},\"name\":${page_quoted(name)},\"round\":$round,\"pass\":\"$pass\",\"idle\":$idle,\"load\":$load,${text[1..]}") catch {
-                Invalid { message } => { let _ = chrome_close(move c); fail Invalid { message } }
+                kiln.base.Invalid { message } => { let _ = chrome_close(move c); fail kiln.base.Invalid { message } }
             }
             rows.push(OpeningRow { page, round, again, idle, times })
             if failed != "" { share_print("FAILED $kind $from $name $pass $failed"); break }
@@ -172,7 +172,7 @@ priv fn opening_visits(mut run: OpeningRun, kind: str, from: str, base: str) -> 
 /// The values of one metric for a page.
 priv fn opening_column(rows: [OpeningRow], page: u64, metric: str) -> Vec<f64> {
     let out: Vec<f64> = []
-    for row in rows { if row.page == page && field(row.times, metric).as_f64() is .Some(value) { out.push(value) } }
+    for row in rows { if row.page == page && kiln.base.field(row.times, metric).as_f64() is .Some(value) { out.push(value) } }
     out
 }
 
@@ -181,7 +181,7 @@ priv fn opening_change(rows: [OpeningRow], page: u64, metric: str) -> str {
     let changes: Vec<f64> = []
     for row in rows { if row.page == page && page > 0 { for other in rows {
         if other.page != 0 || other.round != row.round { continue }
-        if field(row.times, metric).as_f64() is .Some(own) && field(other.times, metric).as_f64() is .Some(first) { changes.push(own - first) }
+        if kiln.base.field(row.times, metric).as_f64() is .Some(own) && kiln.base.field(other.times, metric).as_f64() is .Some(first) { changes.push(own - first) }
     } } }
     if changes.is_empty() { return "-" }
     let middle = opening_middle(changes)
@@ -224,7 +224,7 @@ priv fn opening_show(head: str, table: Vec<Vec<str>>) needs { std.sys.Stdio } {
     share_print(std.text.join(lines, "\n"))
 }
 
-priv fn opening_time(mut run: OpeningRun, kind: str, from: str, base: str) needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { Invalid } {
+priv fn opening_time(mut run: OpeningRun, kind: str, from: str, base: str) needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { kiln.base.Invalid } {
     let rows = opening_visits(mut run, kind, from, base)?
     let line = if from == "file" || from == "http" { from.clone() } else { "$from Mbit/s" }
     for again in [false, true] {
@@ -237,7 +237,7 @@ priv fn opening_time(mut run: OpeningRun, kind: str, from: str, base: str) needs
 }
 
 /// The resident memory of the page's process, from navigation until a second after the refined pair.
-priv fn opening_memory(mut run: OpeningRun, kind: str, from: str, base: str) needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { Invalid } {
+priv fn opening_memory(mut run: OpeningRun, kind: str, from: str, base: str) needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { kiln.base.Invalid } {
     let count = run.o.pages.len()
     let peaks: Vec<Vec<f64>> = [[] for _ in 0..count]
     let rests: Vec<Vec<f64>> = [[] for _ in 0..count]
@@ -252,7 +252,7 @@ priv fn opening_memory(mut run: OpeningRun, kind: str, from: str, base: str) nee
         }
         let _ = chrome_close(move c)
         match seen {
-            .Err(Invalid { message }) => fail opening_wrong("$name in $kind: $message"),
+            .Err(kiln.base.Invalid { message }) => fail opening_wrong("$name in $kind: $message"),
             .Ok(two) => {
                 peaks[page].push(two.0)
                 rests[page].push(two.1)
@@ -270,16 +270,16 @@ priv fn opening_memory(mut run: OpeningRun, kind: str, from: str, base: str) nee
 }
 
 /// The largest and the last size in MiB.
-priv fn opening_watched(mut c: Chrome, tab: str) -> (f64, f64) needs { std.sys.Process, std.sys.Clock } fails { Invalid } {
+priv fn opening_watched(mut c: Chrome, tab: str) -> (f64, f64) needs { std.sys.Process, std.sys.Clock } fails { kiln.base.Invalid } {
     let peak = 0.0
     let last = 0.0
     let end = 0u64
     loop {
         let ids: Vec<str> = []
-        let all = field(c.order("", "SystemInfo.getProcessInfo")?, "processInfo")
+        let all = kiln.base.field(c.order("", "SystemInfo.getProcessInfo")?, "processInfo")
         for i in 0..all.len() {
             let one = all.at(i) ?? .Null
-            if explain_text(one, "type") == "renderer" { ids.push("${explain_number(field(one, "id"))}") }
+            if kiln.base.text(one, "type") == "renderer" { ids.push("${explain_number(kiln.base.field(one, "id"))}") }
         }
         // A process may leave between the two questions.
         let most = 0.0
@@ -290,7 +290,7 @@ priv fn opening_watched(mut c: Chrome, tab: str) -> (f64, f64) needs { std.sys.P
         if end == 0 {
             let said = c.say(tab, "window.openingSaid ?? \"\"")?
             if said != "" {
-                let wrong = explain_text(opening_checked(said), "failed")
+                let wrong = kiln.base.text(opening_checked(said), "failed")
                 if wrong != "" { fail opening_wrong(wrong) }
                 end = std.sys.Clock.now() + SERVE_SECOND
             }
@@ -299,11 +299,11 @@ priv fn opening_watched(mut c: Chrome, tab: str) -> (f64, f64) needs { std.sys.P
     }
 }
 
-priv fn opening_measured(mut run: OpeningRun, kind: str, from: str, base: str) needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { Invalid } {
+priv fn opening_measured(mut run: OpeningRun, kind: str, from: str, base: str) needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { kiln.base.Invalid } {
     if run.o.memory { opening_memory(mut run, kind, from, base)? } else { opening_time(mut run, kind, from, base)? }
 }
 
-priv fn opening_compare(cwd: str, args: [str]) needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio, std.sys.Net, std.sys.Poll, std.tasks.Tasks } fails { Invalid } {
+priv fn opening_compare(cwd: str, args: [str]) needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio, std.sys.Net, std.sys.Poll, std.tasks.Tasks } fails { kiln.base.Invalid } {
     let run = OpeningRun { o: opening_options(cwd, args)? }
     for i in 0..run.o.pages.len() { run.o.pages[i].html = path_read(run.o.pages[i].file)? }
     // A browser that leaves must not end this program.

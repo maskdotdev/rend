@@ -3,7 +3,7 @@
 //     ./rend blood test tools/export/projects -k "pieces: "
 namespace projects
 
-priv fn easel_pond(root: str, name: str) -> Pond needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { Invalid } {
+priv fn easel_pond(root: str, name: str) -> Pond needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { kiln.base.Invalid } {
     let project = resolve_game(root, Found { name: name.clone(), home: "tests/games/$name" }, .None, false, true)?.project.clone()
     let dir = player_checked(root, project, "web", "press")?
     let bytes = player_bytes("$dir/game.wasm")?
@@ -11,7 +11,7 @@ priv fn easel_pond(root: str, name: str) -> Pond needs { std.sys.Fs, std.sys.Env
 }
 
 /// The list after these keys, each for so many ticks, with the orders of its pieces.
-priv fn easel_list(p: Pond, keys: [(u32, u64)]) -> Vec<u8> fails { Invalid } {
+priv fn easel_list(p: Pond, keys: [(u32, u64)]) -> Vec<u8> fails { kiln.base.Invalid } {
     let tape = pond_tape(PIECES_WIDE)
     tape.data = []
     tape.until = 0
@@ -20,12 +20,12 @@ priv fn easel_list(p: Pond, keys: [(u32, u64)]) -> Vec<u8> fails { Invalid } {
     picture_drawn(p.module, mut reel.seat, reel.view, 256)?
 }
 
-priv fn easel_only(p: Pond, list: [u8]) -> Vec<u8> needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { Invalid } {
+priv fn easel_only(p: Pond, list: [u8]) -> Vec<u8> needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { kiln.base.Invalid } {
     p.paint([list.to_vec()], .None)?[0].clone()
 }
 
 /// The pieces of a list and the words that they take.
-priv fn easel_rows(list: [u8], project: std.json.Value) -> (Vec<[u32; 4]>, u64) fails { Invalid } {
+priv fn easel_rows(list: [u8], project: std.json.Value) -> (Vec<[u32; 4]>, u64) fails { kiln.base.Invalid } {
     let keys: Vec<[u32; 4]> = []
     let words = 0u64
     for row in piece_listed(list, 4 * module_used(list, ModulePart { at: 0, words: list.len() / 4 }))? { keys.push(row.key); words += piece_words(project, row.key) }
@@ -33,7 +33,7 @@ priv fn easel_rows(list: [u8], project: std.json.Value) -> (Vec<[u32; 4]>, u64) 
 }
 
 /// The same list with this word of every order changed.
-priv fn easel_ordered(list: [u8], word: u64, value: u32) -> Vec<u8> fails { Invalid } {
+priv fn easel_ordered(list: [u8], word: u64, value: u32) -> Vec<u8> fails { kiln.base.Invalid } {
     let out = list.to_vec()
     for row in piece_listed(list, 4 * module_used(list, ModulePart { at: 0, words: list.len() / 4 }))? { std.bytes.store_u32_le_slice(mut out, row.from + 4 * word, value) }
     out
@@ -77,7 +77,7 @@ test "pieces: the material of a piece looks the same in a game that also has pic
         let library = std.json.Value.parse("{\"folder\":\"$ALBUM/pictures\",\"memoryMiB\":32}")?
         for i in 1..4u64 {
             let project = p.project.clone()
-            if i & 1 != 0 { project = pond_with(project, "presentation", pond_with(field(project, "presentation"), "repeats", repeats)) }
+            if i & 1 != 0 { project = pond_with(project, "presentation", pond_with(kiln.base.field(project, "presentation"), "repeats", repeats)) }
             if i & 2 != 0 { project = pond_with(project, "library", library) }
             assert easel_only(Pond { root: root.clone(), project, module: p.module.clone(), bytes: p.bytes.clone() }, list)? == alone
         }
@@ -90,7 +90,7 @@ test "pieces: the pieces that no list named for longest go first, and a painter 
         let root = std.sys.Fs.resolve(".")?
         let p = easel_pond(root, "museum")?
         // This painter keeps nothing that needs more memory than it began with.
-        p.project = pond_with(p.project, "pieces", pond_with(field(p.project, "pieces"), "stateMiB", std.json.Value.from_u64(0)))
+        p.project = pond_with(p.project, "pieces", pond_with(kiln.base.field(p.project, "pieces"), "stateMiB", std.json.Value.from_u64(0)))
         let dark = easel_list(p, [(1, 40)])?
         let far = easel_list(p, [(1, 300)])?
         let lit = easel_list(p, [(1, 40), (4, 1)])?
@@ -125,7 +125,7 @@ test "pieces: a picture says when a painter fails and what a recording cannot ha
         let root = std.sys.Fs.resolve(".")?
         let p = easel_pond(root, "mosaic")?
         assert piece_bare(p.project).contains("as if none had ever arrived") && !single_draws(p.project)
-        assert piece_bare(field(easel_pond(root, "museum")?.project, "none")) == ""
+        assert piece_bare(kiln.base.field(easel_pond(root, "museum")?.project, "none")) == ""
         let list = easel_list(p, [(5, 50)])?
         // Every tile is missing, so the whole wall is plaster between joints.
         let seen = easel_only(p, list)?
@@ -142,7 +142,7 @@ test "pieces: a picture says when a painter fails and what a recording cannot ha
         for (wrong, why) in [(bare, "The painter failed for painter 1, place 9"), (easel_ordered(list, 290, 1)?, "Invalid order length"),
             (list[..list.len() - 4].to_vec(), "Incomplete order"), (long, "World.piece ordered more than fits"),
             (list[..used].to_vec(), "Only a recording says")] {
-            let said = match (try { easel_only(p, wrong)? }) { .Ok(_) => "", .Err(Invalid { message }) => message.clone() }
+            let said = match (try { easel_only(p, wrong)? }) { .Ok(_) => "", .Err(kiln.base.Invalid { message }) => message.clone() }
             std.sys.Stdio.eprintln(said)
             assert said.contains(why)
         }
@@ -154,7 +154,7 @@ test "pieces: incomplete lists stop before the painter or its library sees them"
         for extra in ["", r#","library":{"folder":"pictures"}"#] {
             let project = std.json.Value.parse("{\"width\":64,\"height\":64,\"presentation\":{\"quads\":64}$extra}")?
             let e = easel_new("", project, .None)
-            let empty = try { easel_develop(mut e, [])?.is_empty() } catch { Invalid { .. } => false }
+            let empty = try { easel_develop(mut e, [])?.is_empty() } catch { kiln.base.Invalid { .. } => false }
             assert empty && e.hosts.is_empty()
             let list = Vec.filled(192, 0u8)
             std.bytes.store_u32_le_slice(mut list, 0, 5)
@@ -162,13 +162,13 @@ test "pieces: incomplete lists stop before the painter or its library sees them"
             std.bytes.store_u32_le_slice(mut list, 4 * 36, 64)
             std.bytes.store_u32_le_slice(mut list, 4 * 37, 64)
             for n in [0u64, 159, 160, 188, 191] {
-                let said = try { let _ = easel_develop(mut e, [list[..n].to_vec()])?; "" } catch { Invalid { message } => message.clone() }
+                let said = try { let _ = easel_develop(mut e, [list[..n].to_vec()])?; "" } catch { kiln.base.Invalid { message } => message.clone() }
                 assert said == "Incomplete quad list" && e.hosts.is_empty()
             }
             for (word, value) in [(0u64, 4u32), (32, 5), (32, 0xffff_ffff), (33, 0xffff_ffff), (36, 0), (37, 0), (38, 0xffff_ffff), (39, 0xffff_ffff)] {
                 let bad = list.clone()
                 std.bytes.store_u32_le_slice(mut bad, 4 * word, value)
-                let said = try { let _ = easel_develop(mut e, [list.clone(), bad])?; "" } catch { Invalid { message } => message.clone() }
+                let said = try { let _ = easel_develop(mut e, [list.clone(), bad])?; "" } catch { kiln.base.Invalid { message } => message.clone() }
                 assert said == "Incomplete quad list" && e.hosts.is_empty()
             }
             easel_leave(move e, false)

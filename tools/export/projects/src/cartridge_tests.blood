@@ -73,7 +73,7 @@ priv fn cart_reply(answer: [u32], question: [u32], status: u32, stepping: bool, 
         std.bytes.store_u32_le_slice(mut cart.machine.memory, CART_SAYS, status)
         cart_call(game, mut cart, question, stepping)?
         ""
-    } catch { Invalid { message } => message }
+    } catch { kiln.base.Invalid { message } => message }
 }
 
 /// The same for a frame, with one word of the answer changed in the state too.
@@ -84,7 +84,7 @@ priv fn cart_with(schema: u32, sprites: bool, word: u64, value: u32) -> str {
 }
 
 priv fn cart_refusal(names: [(str, u8, u8)], input: u64, output: u64) -> str {
-    try { let _ = cart_start(cart_game(cart_fake(input, output, names), false)?)?; "" } catch { Invalid { message } => message }
+    try { let _ = cart_start(cart_game(cart_fake(input, output, names), false)?)?; "" } catch { kiln.base.Invalid { message } => message }
 }
 
 test "cartridge: a module needs its entries, its memory and two buffers" {
@@ -105,7 +105,7 @@ test "cartridge: a module needs its entries, its memory and two buffers" {
     assert cart_refusal(all, 64, 147296) == "" // ends with the memory
     assert cart_refusal(all, 1020, 1024) == "game input and output buffers overlap"
     assert cart_refusal(all, 864, 1024) == ""
-    let large = try { let _ = cart_game(Vec.filled(CART_MODULE + 1, 0u8), false)?; "" } catch { Invalid { message } => message }
+    let large = try { let _ = cart_game(Vec.filled(CART_MODULE + 1, 0u8), false)?; "" } catch { kiln.base.Invalid { message } => message }
     assert large == "game module has 8388609 bytes, the limit is 8388608"
 }
 
@@ -122,11 +122,11 @@ test "cartridge: every status but the first is a refusal, and a trap starts anew
     let game = cart_game(cart_plain(), false)?
     let cart = cart_start(game)?
     std.bytes.store_u32_le_slice(mut cart.machine.memory, CART_STOPS, 1)
-    let first = try { cart_call(game, mut cart, cart_question(answer), false)?; "" } catch { Invalid { message } => message }
+    let first = try { cart_call(game, mut cart, cart_question(answer), false)?; "" } catch { kiln.base.Invalid { message } => message }
     assert first.starts_with("game trapped: ")
     assert cart.trapped && cart.status == 0
     // The flag was in the memory of the copy that stopped. The new one has an empty memory and returns 0.
-    let second = try { cart_call(game, mut cart, cart_question(answer), false)?; "" } catch { Invalid { message } => message }
+    let second = try { cart_call(game, mut cart, cart_question(answer), false)?; "" } catch { kiln.base.Invalid { message } => message }
     assert second == "game trapped"
     assert !cart.trapped
 }
@@ -160,7 +160,7 @@ test "cartridge: the words before the draws have limits" {
     assert cart_with(5, false, 11, 0) == "restart required: checkpoint schema is 5, expected 1, 3 or 4"
 }
 
-priv fn cart_heard(low: u32, high: u32) -> bool { try { cart_events(low, high)?; true } catch { Invalid { message } => false } }
+priv fn cart_heard(low: u32, high: u32) -> bool { try { cart_events(low, high)?; true } catch { kiln.base.Invalid { message } => false } }
 
 test "cartridge: events have an id, come once and leave no gap" {
     assert cart_heard(0, 0) && cart_heard(0x0000_0008, 0) && cart_heard(0x2018_100f, 0x4038_3028)
@@ -193,7 +193,7 @@ test "cartridge: a draw stays on the stage and in its atlas" {
     for row in rows {
         let draw = row.0.clone()
         draw[row.1] = row.2
-        let said = try { cart_draw(draw, 7, row.3, row.4)?; "" } catch { Invalid { message } => message }
+        let said = try { cart_draw(draw, 7, row.3, row.4)?; "" } catch { kiln.base.Invalid { message } => message }
         assert said == (if row.5 == "" { "" } else { "draw 7: ${row.5}" })
     }
 
@@ -296,7 +296,7 @@ test "cartridge: the hash covers the header and the draws in use" {
 }
 
 priv fn cart_scripted(name: str, move bytes: Vec<u8>) -> str {
-    try { let _ = cart_corpus(name, move bytes, 1)?; "" } catch { Invalid { message } => message }
+    try { let _ = cart_corpus(name, move bytes, 1)?; "" } catch { kiln.base.Invalid { message } => message }
 }
 
 test "cartridge: a script exists for two games and names every word that it uses" {
@@ -353,7 +353,7 @@ priv fn light_shade(i: u64, count: u64) -> u32 {
 priv fn light_mixed(i: u64) -> u32 { light_shade((i ^ i >> 7).wrapping_mul(2654435761) >> 24 & 255, 256) }
 
 priv fn light_png(rows: [u8]) -> Vec<u8> { texture_file(LIGHT_WIDTH, LIGHT_HEIGHT, 8, 6, [], rows) }
-priv fn light_says(png: [u8]) -> str { try { let _ = light_atlas(png)?; "" } catch { Invalid { message } => message } }
+priv fn light_says(png: [u8]) -> str { try { let _ = light_atlas(png)?; "" } catch { kiln.base.Invalid { message } => message } }
 
 test "light: the atlas has colors in the order of their appearance, then one index a pixel" {
     // Clear colors stay apart, and nothing is multiplied by alpha. In memory red comes first.
@@ -452,7 +452,7 @@ priv fn light_sample(limits: Vec<u8>, name: str, size: u64) -> Vec<u8> {
     out
 }
 
-priv fn light_fits(bytes: [u8]) -> str { try { light_module(bytes)?; "" } catch { Invalid { message } => message } }
+priv fn light_fits(bytes: [u8]) -> str { try { light_module(bytes)?; "" } catch { kiln.base.Invalid { message } => message } }
 
 test "light: a module is small and has a memory of exactly two pages" {
     let grows = "game.wasm can grow its memory past 131072 bytes. Link it with tools/export/light-link."
@@ -479,7 +479,7 @@ priv fn light_told(settings: str, files: Vec<str>) -> str {
     try {
         let listed = std.json.Value.parse("[${std.text.join(files, ",")}]") ?? .Null
         light_memory("m.json", light_limits("m.json", settings)?, listed)?.encode()
-    } catch { Invalid { message } => message }
+    } catch { kiln.base.Invalid { message } => message }
 }
 
 priv fn light_pair(module: str, atlas: str) -> Vec<str> {
@@ -488,7 +488,7 @@ priv fn light_pair(module: str, atlas: str) -> Vec<str> {
 
 /// The usual settings with another value for one of them.
 priv fn light_set(key: str, value: str) -> str {
-    let usual = typed_whole(std.json.Value.parse(LIGHT_USUAL) ?? .Null, key)
+    let usual = kiln.base.whole(std.json.Value.parse(LIGHT_USUAL) ?? .Null, key)
     LIGHT_USUAL.replace("\"$key\":$usual", "\"$key\":$value")
 }
 
@@ -549,7 +549,7 @@ test "light: a budget counts exactly the two measured files" {
 
 // Pictures, material, pages and receipts.
 
-priv fn cart_shown(png: [u8], width: u64, height: u64) -> str { try { cart_png("a.png", png, width, height)?; "" } catch { Invalid { message } => message } }
+priv fn cart_shown(png: [u8], width: u64, height: u64) -> str { try { cart_png("a.png", png, width, height)?; "" } catch { kiln.base.Invalid { message } => message } }
 priv fn cart_sized(width: u64, height: u64) -> Vec<u8> { texture_wrap([texture_chunk("IHDR", texture_header(width, height, 8, 6))]) }
 
 test "cartridge: a picture has the size of its renderer" {
@@ -579,7 +579,7 @@ priv const CART_OTHER: str = "the page does not match the project or version"
 
 priv fn cart_held() -> str {
     let out = std.json.object()
-    for name in cart_files(true, false) { out.push(name, string_value(html_base64(std.bytes.of_str(name)))) }
+    for name in cart_files(true, false) { out.push(name, kiln.base.string_value(kiln.base.base64(std.bytes.of_str(name)))) }
     (move out).finish().encode()
 }
 
@@ -591,19 +591,19 @@ priv fn cart_opened(page: str) -> str {
     try {
         let project = std.json.Value.parse(CART_PROJECT) ?? .Null
         cart_web(project, 3, std.bytes.of_str(page), "abc")?.sizes.encode()
-    } catch { Invalid { message } => message }
+    } catch { kiln.base.Invalid { message } => message }
 }
 
 test "cartridge: a page holds its game once and exactly" {
     let held = cart_held()
     let good = cart_document("Dot", CART_SAID, held)
     let sizes = std.json.Value.parse(cart_opened(good)) ?? .Null
-    assert typed_whole(sizes, "downloadBytes") == good.len()
-    assert typed_whole(sizes, "shellBytes") + typed_whole(sizes, "contentBytes") == typed_whole(sizes, "compressedBytes")
-    assert typed_whole(sizes, "contentBytes") > 0
-    assert explain_text(explain_item(field(sizes, "files"), 3), "sha256") == export_sha(std.bytes.of_str("stage.frag"))
+    assert kiln.base.whole(sizes, "downloadBytes") == good.len()
+    assert kiln.base.whole(sizes, "shellBytes") + kiln.base.whole(sizes, "contentBytes") == kiln.base.whole(sizes, "compressedBytes")
+    assert kiln.base.whole(sizes, "contentBytes") > 0
+    assert kiln.base.text(kiln.base.item(kiln.base.field(sizes, "files"), 3), "sha256") == kiln.base.sha256_hex(std.bytes.of_str("stage.frag"))
 
-    let atlas = html_base64(std.bytes.of_str("atlas.png"))
+    let atlas = kiln.base.base64(std.bytes.of_str("atlas.png"))
     let cases: [(str, str); 26] = [
         (cart_document("Dots", CART_SAID, held), CART_OTHER.clone()), ("$good<title>Dot</title>", CART_OTHER.clone()), ("$good<title>x</title>", CART_OTHER.clone()),
         (cart_document("Dot", CART_SAID.replace("org.rend.dot", "org.rend.dash"), held), CART_OTHER.clone()), (cart_document("Dot", CART_SAID.replace("3", "4"), held), CART_OTHER.clone()),
@@ -624,17 +624,17 @@ test "cartridge: a page holds its game once and exactly" {
         (cart_document("Dot", CART_SAID, held.replace(atlas, "YQ")), "cartridge file 'atlas.png' is not canonical base64"),
         (cart_document("Dot", CART_SAID, held.replace(atlas, "YR==")), "cartridge file 'atlas.png' is not canonical base64"),
         (cart_document("Dot", CART_SAID, held.replace("\"$atlas\"", "5")), "cartridge file 'atlas.png' is not text"),
-        (cart_document("Dot", CART_SAID, held.replace(html_base64(std.bytes.of_str("game.wasm")), "")), "game.wasm must be 1 byte to 8 MiB unpacked"),
+        (cart_document("Dot", CART_SAID, held.replace(kiln.base.base64(std.bytes.of_str("game.wasm")), "")), "game.wasm must be 1 byte to 8 MiB unpacked"),
     ]
     for one in cases { assert cart_opened(one.0) == one.1 }
 }
 
 priv fn cart_within(target: str, shell: u64, content: u64) -> str {
     let sizes = std.json.Value.parse("{\"shellBytes\":$shell,\"contentBytes\":$content}") ?? .Null
-    try { cart_fits(target, sizes)?; "" } catch { Invalid { message } => message }
+    try { cart_fits(target, sizes)?; "" } catch { kiln.base.Invalid { message } => message }
 }
 
-priv fn cart_allows(name: str, size: u64, light: bool) -> bool { try { cart_size(name, size, light)?; true } catch { Invalid { message } => false } }
+priv fn cart_allows(name: str, size: u64, light: bool) -> bool { try { cart_size(name, size, light)?; true } catch { kiln.base.Invalid { message } => false } }
 
 test "cartridge: a package stays within its limits" {
     assert cart_within("web", 1048576, 8388608) == "" && cart_within("macos", 8388608, 8388608) == ""
@@ -656,7 +656,7 @@ priv fn cart_android(main: [u8], sdl: [u8]) -> str {
     if !main.is_empty() { files.push(inside_made(INSIDE_MAIN, main)) }
     if !sdl.is_empty() { files.push(inside_made(INSIDE_SDL, sdl)) }
     let one = ExportTarget { name: "android", arch: "arm64", player: "", key: "android-arm64" }
-    try { let _ = cart_archive(html_json(CART_PROJECT), one, inside_zip(files), "abc")?; "" } catch { Invalid { message } => message }
+    try { let _ = cart_archive(html_json(CART_PROJECT), one, inside_zip(files), "abc")?; "" } catch { kiln.base.Invalid { message } => message }
 }
 
 test "cartridge: SDL for Android is in the player or beside it" {

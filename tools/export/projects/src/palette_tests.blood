@@ -24,7 +24,7 @@ test "a picture with a fitted palette keeps every pixel it had" {
         for pixel in texture_png(file, "a.png")?.pixels { shown.push_u32_le(pixel) }
         assert std.text.to_hex(std.crypto.sha256(shown.view_of()).to_vec()) == digests[n]
     }
-    let refused = try { let _ = palette_png([1u8, 0, 0, 0, 1, 0, 0, 0, 1, 2, 3])?; "" } catch { Invalid { message } => message }
+    let refused = try { let _ = palette_png([1u8, 0, 0, 0, 1, 0, 0, 0, 1, 2, 3])?; "" } catch { kiln.base.Invalid { message } => message }
     assert refused == "Invalid palette image dimensions"
 }
 
@@ -51,7 +51,7 @@ test "a written PNG gives back its pixels, whatever filter each row got" {
         for y in 0..23u64 { used[rows[y * (4 * width + 1)].to_u64()] += 1 }
     }
     for count in used { assert count > 0 }
-    let short = try { let _ = png_file(Texture { width: 2, height: 2, pixels: [0u32; 3].to_vec() })?; "" } catch { Invalid { message } => message }
+    let short = try { let _ = png_file(Texture { width: 2, height: 2, pixels: [0u32; 3].to_vec() })?; "" } catch { kiln.base.Invalid { message } => message }
     assert short == "Expected a complete RGBA image"
     let wide = Texture { width: 4097, height: 1, pixels: Vec.filled<u32>(4097, 0xff017fe0) }
     assert painting_png(png_file(wide)?, "wide.png")?.pixels == wide.pixels

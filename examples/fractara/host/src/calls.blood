@@ -2,13 +2,13 @@
 // translating to the fixed-width native protocol, including optional guards.
 namespace encounter_host
 
-priv fn call_integer(req: std.json.Value, key: str, low: u64, high: u64, fallback: u64) -> u64 fails { projects.Invalid } {
+priv fn call_integer(req: std.json.Value, key: str, low: u64, high: u64, fallback: u64) -> u64 fails { kiln.base.Invalid } {
     let n = if req.get_view(key).is_none() { fallback } else { field(req, key).as_u64() ?? fail invalid("Invalid $key") }
     if n < low || n > high { fail invalid("Invalid $key") }
     n
 }
 
-fn host_call(req: std.json.Value) -> std.json.Value fails { projects.Invalid } {
+fn host_call(req: std.json.Value) -> std.json.Value fails { kiln.base.Invalid } {
     let call = idle()
     let name = txt(req, "op")
     if req.get_view("expected").is_some() { call = put(call, "expected", number(call_integer(req, "expected", 0, 0xfffffffe, 0)?)) }
@@ -94,7 +94,7 @@ fn receipt_frame(name: str, msg: std.json.Value) -> std.json.Value {
     out.finish()
 }
 
-fn host_screenshot(objects: str, name: str, msg: std.json.Value) -> str needs { std.sys.Fs, std.sys.Random } fails { projects.Invalid } {
+fn host_screenshot(objects: str, name: str, msg: std.json.Value) -> str needs { std.sys.Fs, std.sys.Random } fails { kiln.base.Invalid } {
     let folder = "${objects[0..objects.rfind("/") ?? 0]}/captures"
     let unique = std.enc.hex_str(std.sys.Random.bytes(6) ?? fail invalid("Cannot choose a capture name."))
     let file = "$folder/$name-${txt(msg, "revision")}-t${word(msg, 1)}-$unique.png"

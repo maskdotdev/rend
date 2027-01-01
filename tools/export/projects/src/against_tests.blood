@@ -26,27 +26,27 @@ test "against: the first difference, what it spreads to and where the worlds mee
     against_see(mut s, game, 4, [7, 1], [7, 1], [0, 0, 0], [0, 0, 0])
     against_see(mut s, game, 5, [7, 1], [7, 2], [], [])
     let report = against_text(s, .None)
-    assert field(field(report, "inputs"), "tick").as_u64() == .Some(1)
-    let worlds = field(report, "worlds")
-    assert field(worlds, "tick").as_u64() == .Some(2)
-    assert field(worlds, "count").as_u64() == .Some(1)
-    assert field(worlds, "by").encode() == media_list([held(game, [1, 0, 0]), held(game, [2, 0, 0])]).encode()
-    assert field(worlds, "fields").encode() == r#"{"x":[7,8]}"#
-    assert field(report, "spread").encode() == r#"[{"tick":3,"differ":2,"added":["y"]}]"#
-    assert field(report, "stretches").encode() == "[[2,4],[5,6]]"
-    assert field(report, "moments").as_u64() == .Some(6)
-    assert !has(report, "stopped")
-    assert !has(report, "missing")
+    assert kiln.base.field(kiln.base.field(report, "inputs"), "tick").as_u64() == .Some(1)
+    let worlds = kiln.base.field(report, "worlds")
+    assert kiln.base.field(worlds, "tick").as_u64() == .Some(2)
+    assert kiln.base.field(worlds, "count").as_u64() == .Some(1)
+    assert kiln.base.field(worlds, "by").encode() == kiln.base.list_value([held(game, [1, 0, 0]), held(game, [2, 0, 0])]).encode()
+    assert kiln.base.field(worlds, "fields").encode() == r#"{"x":[7,8]}"#
+    assert kiln.base.field(report, "spread").encode() == r#"[{"tick":3,"differ":2,"added":["y"]}]"#
+    assert kiln.base.field(report, "stretches").encode() == "[[2,4],[5,6]]"
+    assert kiln.base.field(report, "moments").as_u64() == .Some(6)
+    assert !kiln.base.has(report, "stopped")
+    assert !kiln.base.has(report, "missing")
 }
 
 test "against: a recording that ends first has no input there" {
     let fields = [against_lens("x", "uint32_t", 0)]
     let s = against_start(fields, fields, .None, true)?
     against_see(mut s, against_project(), 0, [1], [1], [], [2, 0, 0])
-    let inputs = field(against_text(s, .None), "inputs")
-    assert field(inputs, "tick").as_u64() == .Some(0)
-    assert field(inputs, "a").is_null()
-    assert !field(inputs, "b").is_null()
+    let inputs = kiln.base.field(against_text(s, .None), "inputs")
+    assert kiln.base.field(inputs, "tick").as_u64() == .Some(0)
+    assert kiln.base.field(inputs, "a").is_null()
+    assert !kiln.base.field(inputs, "b").is_null()
 }
 
 test "against: equal runs report nothing and rules leave the inputs out" {
@@ -58,11 +58,11 @@ test "against: equal runs report nothing and rules leave the inputs out" {
     let rules = against_start(fields, fields, .None, false)?
     against_see(mut rules, against_project(), 0, [1], [2], [], [])
     let report = against_text(rules, .None)
-    assert !has(report, "inputs")
-    assert field(report, "compared").as_str() == .Some("rules")
+    assert !kiln.base.has(report, "inputs")
+    assert kiln.base.field(report, "compared").as_str() == .Some("rules")
     // Nothing came before moment 0.
-    assert field(report, "worlds").encode() == r#"{"tick":0,"count":1,"fields":{"x":[1,2]}}"#
-    assert field(report, "spread").encode() == "[]"
+    assert kiln.base.field(report, "worlds").encode() == r#"{"tick":0,"count":1,"fields":{"x":[1,2]}}"#
+    assert kiln.base.field(report, "spread").encode() == "[]"
 }
 
 test "against: fields meet by name when the rules moved or added some" {
@@ -71,8 +71,8 @@ test "against: fields meet by name when the rules moved or added some" {
     let s = against_start(first, second, .None, false)?
     against_see(mut s, against_project(), 0, [7, 1], [2, 7], [], [])
     let report = against_text(s, .None)
-    assert field(report, "worlds").is_null()
-    assert field(report, "missing").encode() == r#"{"a":["new"],"b":["gone"]}"#
+    assert kiln.base.field(report, "worlds").is_null()
+    assert kiln.base.field(report, "missing").encode() == r#"{"a":["new"],"b":["gone"]}"#
 }
 
 test "against: a pattern compares only its fields" {
@@ -81,9 +81,9 @@ test "against: a pattern compares only its fields" {
     against_see(mut s, against_project(), 0, [1, 3], [2, 3], [0, 0, 0], [0, 0, 0])
     against_see(mut s, against_project(), 1, [1, 3], [2, 4], [], [])
     let report = against_text(s, .Some("y"))
-    assert field(report, "only").as_str() == .Some("y")
-    assert field(field(report, "worlds"), "tick").as_u64() == .Some(1)
-    assert field(field(report, "worlds"), "fields").encode() == r#"{"y":[3,4]}"#
+    assert kiln.base.field(report, "only").as_str() == .Some("y")
+    assert kiln.base.field(kiln.base.field(report, "worlds"), "tick").as_u64() == .Some(1)
+    assert kiln.base.field(kiln.base.field(report, "worlds"), "fields").encode() == r#"{"y":[3,4]}"#
 }
 
 test "against: lists stop at 24 fields" {
@@ -101,12 +101,12 @@ test "against: lists stop at 24 fields" {
     against_see(mut s, against_project(), 0, zeros, ones, [0, 0, 0], [0, 0, 0])
     against_see(mut s, against_project(), 1, zeros, last, [], [])
     let report = against_text(s, .None)
-    assert field(field(report, "worlds"), "count").as_u64() == .Some(30)
-    assert field(field(report, "worlds"), "fields").len() == 24
-    let spread = field(report, "spread").at(0)?
-    assert field(spread, "differ").as_u64() == .Some(60)
-    assert field(spread, "added").len() == 24
-    assert field(spread, "more").as_u64() == .Some(6)
+    assert kiln.base.field(kiln.base.field(report, "worlds"), "count").as_u64() == .Some(30)
+    assert kiln.base.field(kiln.base.field(report, "worlds"), "fields").len() == 24
+    let spread = kiln.base.field(report, "spread").at(0)?
+    assert kiln.base.field(spread, "differ").as_u64() == .Some(60)
+    assert kiln.base.field(spread, "added").len() == 24
+    assert kiln.base.field(spread, "more").as_u64() == .Some(6)
 }
 
 test "against: a difference is followed for 601 moments" {
@@ -114,9 +114,9 @@ test "against: a difference is followed for 601 moments" {
     let s = against_start(fields, fields, .None, false)?
     for tick in 0..700u64 { against_see(mut s, against_project(), tick, [1], [if tick < 10 { 1 } else { 2 }], [0, 0, 0], [0, 0, 0]) }
     let report = against_text(s, .None)
-    assert field(report, "stopped").as_u64() == .Some(611)
-    assert field(report, "stretches").encode() == "[[10,611]]"
-    assert field(report, "moments").as_u64() == .Some(700)
+    assert kiln.base.field(report, "stopped").as_u64() == .Some(611)
+    assert kiln.base.field(report, "stretches").encode() == "[[10,611]]"
+    assert kiln.base.field(report, "moments").as_u64() == .Some(700)
 }
 
 test "against: numbers compare as in JavaScript" {
@@ -148,7 +148,7 @@ priv fn against_refusal(a: bool, b: bool, recordings: bool) -> str {
     one.push("recorded", .Bool { value: a })
     let two = std.json.object()
     two.push("recorded", .Bool { value: b })
-    try { against_checked(one.finish(), two.finish(), "abc", "def", recordings)?; "" } catch { Invalid { message } => message }
+    try { against_checked(one.finish(), two.finish(), "abc", "def", recordings)?; "" } catch { kiln.base.Invalid { message } => message }
 }
 
 test "against: a run that does not play out is refused" {
@@ -184,17 +184,17 @@ test "against: a row that left the list still tells two worlds apart" {
     against_see(mut s, against_project(), 0, a, b, [0, 0, 0], [0, 0, 0])
     against_see(mut s, against_project(), 1, gone, other, [], [])
     let report = against_text(s, .None)
-    assert field(field(report, "worlds"), "fields").encode() == r#"{"server.ships[0][0]":[30,99]}"#
-    assert field(report, "spread").encode() == r#"[{"tick":1,"differ":1,"added":["server.words[8]"]}]"#
-    assert field(report, "stretches").encode() == "[[0,2]]"
+    assert kiln.base.field(kiln.base.field(report, "worlds"), "fields").encode() == r#"{"server.ships[0][0]":[30,99]}"#
+    assert kiln.base.field(report, "spread").encode() == r#"[{"tick":1,"differ":1,"added":["server.words[8]"]}]"#
+    assert kiln.base.field(report, "stretches").encode() == "[[0,2]]"
     // One that asks for a field gets an answer about that field.
     let asked = against_start(fields, fields, .Some("server.ships"), true, memory)?
     against_see(mut asked, against_project(), 0, gone, other, [], [])
-    assert field(against_text(asked, .Some("server.ships")), "worlds").is_null()
+    assert kiln.base.field(against_text(asked, .Some("server.ships")), "worlds").is_null()
     // A row in one world only differs, even from zero.
     let late = against_start(fields, fields, .Some("server.ships[1][0]"), true)?
     b[14] = 0
     a[7] = 1
     against_see(mut late, against_project(), 0, a, b, [], [])
-    assert field(field(against_text(late, .None), "worlds"), "fields").encode() == r#"{"server.ships[1][0]":[null,0]}"#
+    assert kiln.base.field(kiln.base.field(against_text(late, .None), "worlds"), "fields").encode() == r#"{"server.ships[1][0]":[null,0]}"#
 }

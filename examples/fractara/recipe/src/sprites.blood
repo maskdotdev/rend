@@ -1,15 +1,15 @@
 namespace fractara_recipe
 
-priv fn image(mut inputs: Vec<str>, path: str) -> projects.Texture needs { std.sys.Fs } fails { projects.Invalid } {
+priv fn image(mut inputs: Vec<str>, path: str) -> projects.Texture needs { std.sys.Fs } fails { kiln.base.Invalid } {
     inputs.push(path.clone())
     brush.load(path)?
 }
 
 /// The item atlases are grids of square cells. Check both dimensions before taking a slice.
-priv fn cell(sheet: projects.Texture, cols: u64, rows: u64, col: u64, row: u64) -> projects.Texture fails { projects.Invalid } {
+priv fn cell(sheet: projects.Texture, cols: u64, rows: u64, col: u64, row: u64) -> projects.Texture fails { kiln.base.Invalid } {
     let side = sheet.width / cols
     if side * cols != sheet.width || side * rows != sheet.height {
-        fail projects.Invalid { message: "Fractara item sheet layout changed" }
+        fail kiln.base.Invalid { message: "Fractara item sheet layout changed" }
     }
     brush.crop(sheet, col * side, row * side, side, side)
 }
@@ -21,7 +21,7 @@ priv fn layer(mut dst: projects.Texture, src: projects.Texture) {
 }
 
 priv fn character(mut atlas: projects.Texture, mut inputs: Vec<str>, art: str, body: projects.Texture,
-    weapon: projects.Texture, briar: bool) needs { std.sys.Fs } fails { projects.Invalid } {
+    weapon: projects.Texture, briar: bool) needs { std.sys.Fs } fails { kiln.base.Invalid } {
     let id = if briar { "female-body-4" } else { "male-body-2" }
     let rig = "$art/character-rig/otherglass-v1"
     let back = image(mut inputs, "$rig/hair-back/$id.png")?
@@ -46,7 +46,7 @@ priv fn character(mut atlas: projects.Texture, mut inputs: Vec<str>, art: str, b
     }
 }
 
-priv fn sprites(mut atlas: projects.Texture, mut inputs: Vec<str>, checkout: str) needs { std.sys.Fs } fails { projects.Invalid } {
+priv fn sprites(mut atlas: projects.Texture, mut inputs: Vec<str>, checkout: str) needs { std.sys.Fs } fails { kiln.base.Invalid } {
     let art = "$checkout/assets/runtime-source"
     let public = "$checkout/packages/client/public/sprites"
     let body = image(mut inputs, "$art/character-rig/modular-v1/body.png")?

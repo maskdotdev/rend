@@ -3,13 +3,13 @@ namespace projects
 // The room and its window in one native program. Only a change to their sources or to the
 // recorder builds it again. The file, the seat and the pictures are choices for a run.
 priv fn room_watch_built(root: str, project: std.json.Value) -> str
-    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { Invalid } {
-    let room = field(project, "room")
-    let package = explain_text(room, "name")
-    let settings = room_read(root, explain_text(room, "home"), package)?
+    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { kiln.base.Invalid } {
+    let room = kiln.base.field(project, "room")
+    let package = kiln.base.text(room, "name")
+    let settings = room_read(root, kiln.base.text(room, "home"), package)?
     let state = "$package.${settings.room}"
-    let name = explain_text(project, "name")
-    let plan = source_plan(root, Found { name: name.clone(), home: explain_text(project, "home") }, "game")?
+    let name = kiln.base.text(project, "name")
+    let plan = source_plan(root, Found { name: name.clone(), home: kiln.base.text(project, "home") }, "game")?
     let files = Map.new<str, str>()
     let members = stage_game(root, project, plan, false, mut files)?
     reels_files(root, [], mut files)?
@@ -24,7 +24,7 @@ priv fn room_watch_built(root: str, project: std.json.Value) -> str
 }
 
 priv fn room_watch(root: str, cwd: str, args: [str]) -> (str, u8)
-    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio, std.sys.Net, std.sys.Poll, std.sys.Random } fails { Invalid } {
+    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio, std.sys.Net, std.sys.Poll, std.sys.Random } fails { kiln.base.Invalid } {
     let given = Map.new<str, str>()
     let game = ""
     let pictures: Vec<str> = []
@@ -33,7 +33,7 @@ priv fn room_watch(root: str, cwd: str, args: [str]) -> (str, u8)
         let word = args[i].clone()
         i += 1
         if !word.starts_with("--") {
-            if game != "" { fail Invalid { message: "Name one game with a window. See ./rend room --help" } }
+            if game != "" { fail kiln.base.Invalid { message: "Name one game with a window. See ./rend room --help" } }
             game = word
             continue
         }
@@ -41,40 +41,40 @@ priv fn room_watch(root: str, cwd: str, args: [str]) -> (str, u8)
         if word == "--calm" { pictures.push(word); continue }
         let end = word.find("=") ?? word.len()
         let key = word[2..end].clone()
-        let own = core_among(["watch", "seat", "save"], key)
-        if !own && !core_among(["sheet", "frame", "at", "piece", "detail"], key) && !core_among(SHEET_OPTIONS, key) {
-            fail Invalid { message: "room --watch has no --$key option. See ./rend room --help" }
+        let own = kiln.base.among(["watch", "seat", "save"], key)
+        if !own && !kiln.base.among(["sheet", "frame", "at", "piece", "detail"], key) && !kiln.base.among(SHEET_OPTIONS, key) {
+            fail kiln.base.Invalid { message: "room --watch has no --$key option. See ./rend room --help" }
         }
         let value = if end < word.len() { word[end + 1..].clone() } else {
-            if i == args.len() || args[i].starts_with("--") { fail Invalid { message: "--$key needs a value" } }
+            if i == args.len() || args[i].starts_with("--") { fail kiln.base.Invalid { message: "--$key needs a value" } }
             i += 1
             args[i - 1].clone()
         }
         if own { given.insert(key, value) } else { pictures.push("--$key=$value") }
     }
-    if game == "" { fail Invalid { message: "Which game has the window? See ./rend room --help" } }
+    if game == "" { fail kiln.base.Invalid { message: "Which game has the window? See ./rend room --help" } }
     let file = play_file(given, "watch", cwd)?
-    if !path_exists(file) || !room_taped(file) { fail Invalid { message: "--watch needs a room recording. There is none at $file" } }
+    if !path_exists(file) || !room_taped(file) { fail kiln.base.Invalid { message: "--watch needs a room recording. There is none at $file" } }
     let found = find_game(root, cwd, game)?
     let project = resolve_game(root, found, renderer_for(root, found), false, true)?.project
-    let room = field(project, "room")
-    if core_empty(room) { fail Invalid { message: "$game needs a window that joins a room. See docs/rooms.md" } }
-    let seats = room_read(root, explain_text(room, "home"), explain_text(room, "name"))?.seats
+    let room = kiln.base.field(project, "room")
+    if core_empty(room) { fail kiln.base.Invalid { message: "$game needs a window that joins a room. See docs/rooms.md" } }
+    let seats = room_read(root, kiln.base.text(room, "home"), kiln.base.text(room, "name"))?.seats
     let seat = play_number(given, "seat", 0, 0, seats - 1)?
-    let ext = explain_text(field(project, "tape"), "extension")
+    let ext = kiln.base.text(kiln.base.field(project, "tape"), "extension")
     let save = play_file(given, "save", cwd)?
     let temporary = save == "" && !pictures.is_empty()
     let dir = "$root/.rend/.watch-${std.sys.Process.pid()}-${std.sys.Clock.now()}"
     if temporary { build_make(dir)? }
     defer { if temporary { let _ = try build_clear(dir) } }
     if save == "" { save = if temporary { "$dir/watch.$ext" } else { "$file.seat-$seat.$ext" } }
-    if play_taken(save) { fail Invalid { message: "$save already exists. Choose a new file for --save." } }
+    if play_taken(save) { fail kiln.base.Invalid { message: "$save already exists. Choose a new file for --save." } }
     let replay: Vec<str> = [game.clone(), save.clone()]
     replay.append_cloned(pictures)
     if !pictures.is_empty() {
         let q = recording_query(root, cwd, "replay", replay)?
-        if !q.given.contains("sheet") && !q.given.contains("frame") { fail Invalid { message: "Choose --sheet or --frame for the pictures." } }
-        if q.given.lookup("sheet") == .Some(save.clone()) || q.given.lookup("frame") == .Some(save.clone()) { fail Invalid { message: "Choose separate files for the pictures and --save." } }
+        if !q.given.contains("sheet") && !q.given.contains("frame") { fail kiln.base.Invalid { message: "Choose --sheet or --frame for the pictures." } }
+        if q.given.lookup("sheet") == .Some(save.clone()) || q.given.lookup("frame") == .Some(save.clone()) { fail kiln.base.Invalid { message: "Choose separate files for the pictures and --save." } }
     }
     let exe = room_watch_built(root, project)?
     let report = run_recording(root, exe, [file, "$seat", save])?

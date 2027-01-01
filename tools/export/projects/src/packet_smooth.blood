@@ -3,7 +3,7 @@ namespace projects
 // At original size the Mitchell kernel has weights [1,16,1]/18 on each
 // axis. Read across cell edges and clamp only at the sheet boundary.
 // Keep three rows of horizontal sums, with no rounding between passes.
-priv fn recipe_smooth(image: Texture, index: u64, grid: RecipeGrid) -> Texture fails { Invalid } {
+priv fn recipe_smooth(image: Texture, index: u64, grid: RecipeGrid) -> Texture fails { kiln.base.Invalid } {
     let w = grid.w
     let h = grid.h
     let ox = index * grid.width % image.width

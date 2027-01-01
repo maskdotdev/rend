@@ -18,7 +18,7 @@ priv const TEXTURE_TRNS: u32 = 0x74524e53
 
 /// Decodes a PNG of 8 bits a channel, or a palette of 1, 2, 4 or 8 bits. Color profiles are
 /// ignored, as in the web player. `name` starts the message of a refusal.
-pub fn texture_png(bytes: [u8], name: str) -> Texture fails { Invalid } {
+pub fn texture_png(bytes: [u8], name: str) -> Texture fails { kiln.base.Invalid } {
     let parts = texture_parts(bytes, name)?
     let header = bytes[parts.head.0..parts.head.1]
     let width = std.bytes.load_u32_be(header, 0).to_u64()
@@ -78,7 +78,7 @@ priv struct TextureParts {
 }
 
 /// Finds the parts and compares every checksum.
-priv fn texture_parts(bytes: [u8], name: str) -> TextureParts fails { Invalid } {
+priv fn texture_parts(bytes: [u8], name: str) -> TextureParts fails { kiln.base.Invalid } {
     if bytes.len() < 33 || std.bytes.load_u64_be(bytes, 0) != 0x89504e470d0a1a0a {
         fail texture_invalid(name, "is not a PNG")
     }
@@ -110,17 +110,17 @@ priv fn texture_part(bytes: [u8], part: Option<(u64, u64)>) -> Option<[u8]> {
 }
 
 /// The rows of a file, each after the number of its filter. Most files have one block, which needs no copy.
-priv fn texture_unpacked(bytes: [u8], parts: TextureParts, size: u64, name: str) -> Vec<u8> fails { Invalid } {
+priv fn texture_unpacked(bytes: [u8], parts: TextureParts, size: u64, name: str) -> Vec<u8> fails { kiln.base.Invalid } {
     if parts.blocks.len() == 1 { return texture_inflate(bytes[parts.blocks[0].0..parts.blocks[0].1], size, name)? }
     let joined: Vec<u8> = []
     for block in parts.blocks { joined.push_bytes(bytes[block.0..block.1]) }
     texture_inflate(joined, size, name)?
 }
 
-priv fn texture_invalid(name: str, why: str) -> Invalid { Invalid { message: "${name} ${why}" } }
+priv fn texture_invalid(name: str, why: str) -> kiln.base.Invalid { kiln.base.Invalid { message: "${name} ${why}" } }
 
 /// Unpacks exactly `size` bytes. Bytes after the end of the stream are ignored, as in Node.
-priv fn texture_inflate(packed: [u8], size: u64, name: str) -> Vec<u8> fails { Invalid } {
+priv fn texture_inflate(packed: [u8], size: u64, name: str) -> Vec<u8> fails { kiln.base.Invalid } {
     let raw: Vec<u8> = []
     // A block takes at least ten bits, so this limit stops no real stream. The size a header claims
     // is reserved only as far as the packed bytes could fill it.

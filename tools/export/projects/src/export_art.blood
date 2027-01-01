@@ -3,12 +3,12 @@
 namespace projects
 
 /// A picture in blocks for the graphics card. A preview holds only its smallest level.
-priv fn export_baked(bytes: [u8], preview: bool) fails { Invalid } {
+priv fn export_baked(bytes: [u8], preview: bool) fails { kiln.base.Invalid } {
     export_need(bytes.len() >= 24, "truncated GPU picture")?
-    let codec = packet_u32(bytes, 12)
-    export_need(if preview { codec == 1 && packet_u32(bytes, 16) == bytes.len() - 24 } else { codec == 17 || codec == 33 }, "invalid browser block format")?
-    let w = packet_u32(bytes, 4)
-    let h = packet_u32(bytes, 8)
+    let codec = kiln.base.u32_at(bytes, 12)
+    export_need(if preview { codec == 1 && kiln.base.u32_at(bytes, 16) == bytes.len() - 24 } else { codec == 17 || codec == 33 }, "invalid browser block format")?
+    let w = kiln.base.u32_at(bytes, 4)
+    let h = kiln.base.u32_at(bytes, 8)
     export_need(export_sides(w, h), "invalid GPU dimensions")?
     let at = if preview { 24u64 } else { 16 }
     let levels: Vec<u64> = if preview { [3] } else if codec == 33 { [2, 1, 0] } else { [0, 1, 2, 3] }
@@ -19,10 +19,10 @@ priv fn export_baked(bytes: [u8], preview: bool) fails { Invalid } {
         let y = 0u64
         while y < height {
             export_need(at + 8 <= bytes.len(), "truncated GPU picture")?
-            let size = packet_u32(bytes, at)
+            let size = kiln.base.u32_at(bytes, at)
             export_need(size > 0 && size <= 70000 && at + 8 + size <= bytes.len(), "damaged GPU strip")?
             let band = bytes[at + 8..at + 8 + size]
-            export_need(std.hash.crc32(band).to_u64() == packet_u32(bytes, at + 4), "damaged GPU strip")?
+            export_need(std.hash.crc32(band).to_u64() == kiln.base.u32_at(bytes, at + 4), "damaged GPU strip")?
             let strip = export_inflate(band, 65536)?
             export_need(strip.bytes.len() == width * std.num.min(step, height - y) && strip.used == size, "invalid GPU strip length")?
             at += size + 8
@@ -43,43 +43,43 @@ priv fn export_atlas_tag(tag: str) -> Option<(u64, u64)> {
     .Some((page, size))
 }
 
-priv fn export_atlases(page: str, elements: [ExportElement], art: [u8]) fails { Invalid } {
+priv fn export_atlases(page: str, elements: [ExportElement], art: [u8]) fails { kiln.base.Invalid } {
     let place = pages_atlas(art)?
     let pages = pages_list(art[place.from..place.to])?
-    let levels = if packet_u32(art, place.info + 28) != 0 { 1u64 } else { 4 }
+    let levels = if kiln.base.u32_at(art, place.info + 28) != 0 { 1u64 } else { 4 }
     let seen = Vec.filled<bool>(pages.len(), false)
     for one in elements {
         let named = export_atlas_tag(one.tag) ?? continue
-        let packed = html_unbase64(page[one.from..one.to]) ?? fail Invalid { message: "invalid GPU atlas" }
+        let packed = kiln.base.unbase64(page[one.from..one.to]) ?? fail kiln.base.Invalid { message: "invalid GPU atlas" }
         let stream = export_inflate(packed, 4096 * 4096 / 64 * 85 + 28)?
         export_need(stream.used == packed.len(), "unexpected data after GPU atlas")?
         let raw = stream.bytes
         export_need(named.0 < pages.len() && raw.len() == named.1 && raw.len() >= 28, "invalid GPU atlas")?
         export_need(!seen[named.0], "invalid GPU atlas")?
         seen[named.0] = true
-        let w = packet_u32(raw, 4)
-        let h = packet_u32(raw, 8)
+        let w = kiln.base.u32_at(raw, 4)
+        let h = kiln.base.u32_at(raw, 8)
         let end = raw.len() - 4
-        export_need(packet_has(raw, 0, "RGT1") && export_sides(w, h) && packet_u32(raw, 12) == 1 && packet_u32(raw, 16) == levels &&
+        export_need(kiln.base.has_text(raw, 0, "RGT1") && export_sides(w, h) && kiln.base.u32_at(raw, 12) == 1 && kiln.base.u32_at(raw, 16) == levels &&
             raw.len() == 28 + (if levels == 1 { w * h } else { w * h / 64 * 85 }) &&
-            packet_u32(raw, 20) == std.hash.crc32(pages[named.0]).to_u64() && packet_u32(raw, end) == std.hash.crc32(raw[0..end]).to_u64(), "damaged GPU atlas")?
+            kiln.base.u32_at(raw, 20) == std.hash.crc32(pages[named.0]).to_u64() && kiln.base.u32_at(raw, end) == std.hash.crc32(raw[0..end]).to_u64(), "damaged GPU atlas")?
     }
 }
 
 /// A picture that a page loads while it runs, with the preview that goes ahead of it.
-priv fn export_picture(pictures: std.json.Value, name: str, bytes: [u8], preview: Option<Vec<u8>>) fails { Invalid } {
-    let blocks = bytes.len() >= 4 && packet_has(bytes, 0, "RPI2")
+priv fn export_picture(pictures: std.json.Value, name: str, bytes: [u8], preview: Option<Vec<u8>>) fails { kiln.base.Invalid } {
+    let blocks = bytes.len() >= 4 && kiln.base.has_text(bytes, 0, "RPI2")
     if preview is .Some(early) {
-        export_need(draw_truthy(field(pictures, "mipFirst")) && early.len() >= 24 && packet_has(early, 0, "RMP1") &&
-            packet_u32(early, 20) == std.hash.crc32(bytes).to_u64(), "mismatched preview")?
+        export_need(kiln.base.truthy(kiln.base.field(pictures, "mipFirst")) && early.len() >= 24 && kiln.base.has_text(early, 0, "RMP1") &&
+            kiln.base.u32_at(early, 20) == std.hash.crc32(bytes).to_u64(), "mismatched preview")?
         export_baked(early, true)?
-        if blocks { export_need(bytes.len() >= 16 && packet_u32(bytes, 12) == 33 && bytes[4..12] == early[4..12], "wrong mip detail")? }
-    } else if blocks { export_need(bytes.len() >= 16 && packet_u32(bytes, 12) != 33, "missing mip preview")? }
-    if draw_truthy(field(pictures, "bake")) && blocks { export_baked(bytes, false)?; return }
-    if !draw_truthy(field(pictures, "fonts")) { let _ = pages_sides(name, bytes)?; return }
+        if blocks { export_need(bytes.len() >= 16 && kiln.base.u32_at(bytes, 12) == 33 && bytes[4..12] == early[4..12], "wrong mip detail")? }
+    } else if blocks { export_need(bytes.len() >= 16 && kiln.base.u32_at(bytes, 12) != 33, "missing mip preview")? }
+    if kiln.base.truthy(kiln.base.field(pictures, "bake")) && blocks { export_baked(bytes, false)?; return }
+    if !kiln.base.truthy(kiln.base.field(pictures, "fonts")) { let _ = pages_sides(name, bytes)?; return }
     let page = export_inflate(bytes, 8 + 4096 * 4096)?
-    export_need(page.used == bytes.len() && page.bytes.len() >= 8 && packet_has(page.bytes, 0, "R8D1"), "invalid font page stream")?
-    let sides = packet_u32(page.bytes, 4)
+    export_need(page.used == bytes.len() && page.bytes.len() >= 8 && kiln.base.has_text(page.bytes, 0, "R8D1"), "invalid font page stream")?
+    let sides = kiln.base.u32_at(page.bytes, 4)
     let w = sides & 65535
     let h = sides >> 16
     export_need(w > 0 && h > 0 && w % 8 == 0 && h % 8 == 0 && w <= 4096 && h <= 4096 && page.bytes.len() == 8 + w * h, "invalid font page dimensions")?
@@ -132,26 +132,26 @@ priv fn export_card(color: u32) -> u32 {
 
 /// The pictures that a game asks for in its first second, before anyone has pressed or said anything. A visit fetches
 /// them at once.
-priv fn export_first(root: str, project: std.json.Value, module: [u8], art: [u8]) -> std.json.Value needs { std.sys.Process, std.sys.Fs } fails { Invalid } {
+priv fn export_first(root: str, project: std.json.Value, module: [u8], art: [u8]) -> std.json.Value needs { std.sys.Process, std.sys.Fs } fails { kiln.base.Invalid } {
     let m = wasm_read(module)?
     let opened = module_open(m, module, project, art)?
     let asked = export_waits(m, mut opened.0, opened.1, opened.2)?
-    let pictures = field(project, "pictures")
-    let files = stage_strings(field(pictures, "files"))
+    let pictures = kiln.base.field(project, "pictures")
+    let files = kiln.base.strings(kiln.base.field(pictures, "files"))
     let pages = pages_open(root)?
-    let early = draw_truthy(field(pictures, "mipFirst"))
-    let small = explain_text(pictures, "bake") == "smaller"
+    let early = kiln.base.truthy(kiln.base.field(pictures, "mipFirst"))
+    let small = kiln.base.text(pictures, "bake") == "smaller"
     let bytes = 0u64
     for id in asked {
-        if id > files.len() { fail Invalid { message: "The game asks for picture $id of ${files.len()}" } }
+        if id > files.len() { fail kiln.base.Invalid { message: "The game asks for picture $id of ${files.len()}" } }
         let picture = pages_picture(root, files[id - 1])?
-        bytes += (if draw_truthy(field(pictures, "bake")) { pages_web(pages, picture, small, early)? }
-            else if draw_truthy(field(pictures, "fonts")) { pages_get(pages, .Mask, picture)? } else { picture }).len()
+        bytes += (if kiln.base.truthy(kiln.base.field(pictures, "bake")) { pages_web(pages, picture, small, early)? }
+            else if kiln.base.truthy(kiln.base.field(pictures, "fonts")) { pages_get(pages, .Mask, picture)? } else { picture }).len()
     }
     let out = std.json.object()
     out.push("count", std.json.Value.from_u64(asked.len()))
-    let route = field(pictures, "forecast")
-    if !draw_truthy(route) {
+    let route = kiln.base.field(pictures, "forecast")
+    if !kiln.base.truthy(route) {
         out.push("bytes", std.json.Value.from_u64(bytes))
         return (move out).finish()
     }
@@ -164,7 +164,7 @@ priv fn export_first(root: str, project: std.json.Value, module: [u8], art: [u8]
     for id in next {
         if id == 0 || id > files.len() || std.slice.any(asked, { known => known == id }) { continue }
         let made = pages_web(pages, pages_picture(root, files[id - 1])?, small, true)?
-        if packet_has(made, 0, "RMP1") { ahead += 24 + packet_u32(made, 16) }
+        if kiln.base.has_text(made, 0, "RMP1") { ahead += 24 + kiln.base.u32_at(made, 16) }
     }
     out.push("bytes", std.json.Value.from_u64(bytes + ahead))
     out.push("prefetchBytes", std.json.Value.from_u64(ahead))
@@ -172,18 +172,18 @@ priv fn export_first(root: str, project: std.json.Value, module: [u8], art: [u8]
 }
 
 /// The numbers of the pictures in the places of a world during sixty ticks without any input.
-priv fn export_waits(m: WasmModule, mut machine: WasmMachine, game: ModuleGame, room: ModuleRoom) -> Vec<u64> fails { Invalid } {
+priv fn export_waits(m: WasmModule, mut machine: WasmMachine, game: ModuleGame, room: ModuleRoom) -> Vec<u64> fails { kiln.base.Invalid } {
     for part in [room.world, room.past, room.before, room.answer] { std.slice.fill(mut machine.memory[part.at..part.at + 4 * part.words], 0) }
     let session = [room.world.at, game.span, room.past.at, room.past.words, room.before.at, game.span, room.answer.at, 16]
     let open: Vec<u64> = [1, 0, game.version, 0]
     open.append_copy(session.to_vec())
-    if wasm_play(m, mut machine, game.open, open)? != 1 { fail Invalid { message: "rend_open refused seed 1" } }
+    if wasm_play(m, mut machine, game.open, open)? != 1 { fail kiln.base.Invalid { message: "rend_open refused seed 1" } }
     let asked: Vec<u64> = []
     for tick in 1..61u64 {
         module_arrivals(mut machine.memory, room.past, game)
         let step: Vec<u64> = [0, 0, 0, game.source]
         step.append_copy(session.to_vec())
-        if wasm_play(m, mut machine, game.advance, step)? != 1 { fail Invalid { message: "rend_advance refused tick $tick without input" } }
+        if wasm_play(m, mut machine, game.advance, step)? != 1 { fail kiln.base.Invalid { message: "rend_advance refused tick $tick without input" } }
         let places = room.past.at + 4 * (room.past.words - game.places)
         for i in 0..game.places {
             let id = module_word(machine.memory, places, i) & 0x3fffffff

@@ -16,11 +16,11 @@ priv fn draw_seed() needs { std.sys.Fs } fails { std.sys.IoError } {
 
 /// The renderers, then what was selected, or the message.
 priv fn draw_told(game: str, project: str, requested: str) -> (str, str) needs { std.sys.Fs } fails { std.json.Bad } {
-    let parsed = canonical(std.json.Value.parse(project)?)
+    let parsed = kiln.base.canonical(std.json.Value.parse(project)?)
     try {
         let views = presentations(parsed, "g.json", Location { root: "/r/", home: "games/${game}" }, requested)?
         (views.renderers.encode(), views.selected.encode())
-    } catch { Invalid { message } => (message, "") }
+    } catch { kiln.base.Invalid { message } => (message, "") }
 }
 
 priv fn draw_settings(renderer: str, settings: str) -> str needs { std.sys.Fs } fails { std.json.Bad } {
@@ -207,7 +207,7 @@ test "links on a real disk are treated the same" {
             let views = presentations(std.json.Value.parse(r#"{"renderer":"sprites"}"#)?, "g.json", Location { root: root.clone(), home: "alias" }, "sprites")?
             let quads = presentations(std.json.Value.parse(r#"{"renderer":"quads"}"#)?, "g.json", Location { root: root.clone(), home: "game" }, "quads")?
             "${local_file(root, "game", "a.blood")} ${local_file(root, "alias", "a.blood")} ${local_file(root, "game", "assets/atlas.png")} ${local_file(root, "game", "linked/atlas.png")} ${views.selected.encode()} ${quads.selected.encode()}"
-        } catch { std.sys.IoError { .. } => "io", std.json.Bad { .. } => "json", Invalid { message } => message }
+        } catch { std.sys.IoError { .. } => "io", std.json.Bad { .. } => "json", kiln.base.Invalid { message } => message }
         temp.close()?
         assert seen == r#"true true false false {"frameWords":12328,"presentation":{"atlas":"assets/atlas.png"}} {"frameWords":8232,"frameSpan":1,"presentation":{"atlas":"assets/atlas.png","quads":1024}}"#
     }

@@ -59,7 +59,7 @@ pub fn main() -> u8 {
 
 /// The strips of every picture, a list for each. Prints how long they took.
 priv fn opener_strips(root: str, file: [u8], format: u32, trap: bool = false) -> Vec<Vec<u8>>
-    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { Invalid } {
+    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { kiln.base.Invalid } {
     let library = if trap {
         let line = "    let real = std.num.min(rows, h - o.given)"
         let faulty = album_opener(root, line, "$line\n    if first && w == 2047 { return data[data.len()].to_u32() }", true)?
@@ -72,12 +72,12 @@ priv fn opener_strips(root: str, file: [u8], format: u32, trap: bool = false) ->
     let play = kernel_built(root, Kernel { home: "library/play", title: "The test of the opener", files, entry: "play.main", target: "program", args: [], output: "play", library })?
     let out: Vec<Vec<u8>> = []
     let dir = "$root/.rend/pixels/library/said-${kept_hash([std.text.from_utf8_lossy(file[0..std.num.min(file.len(), 4096)]), "$format"])}"
-    std.sys.Fs.make_dir_all(dir) ?? fail Invalid { message: "Cannot make $dir" }
+    std.sys.Fs.make_dir_all(dir) ?? fail kiln.base.Invalid { message: "Cannot make $dir" }
     defer { let _ = try build_clear(dir) }
-    std.sys.Fs.write_atomic("$dir/library.bin", file) ?? fail Invalid { message: "Cannot write $dir" }
+    std.sys.Fs.write_atomic("$dir/library.bin", file) ?? fail kiln.base.Invalid { message: "Cannot write $dir" }
     let done = build_run(play, ["$dir/library.bin", dir.clone(), "$format"], dir)?
     std.sys.Stdio.eprintln(done.err)
-    if done.status != 0 { fail Invalid { message: "The opener failed: ${done.out} ${done.err}" } }
+    if done.status != 0 { fail kiln.base.Invalid { message: "The opener failed: ${done.out} ${done.err}" } }
     for i in 0..module_word(file, 0, 0) { out.push(player_bytes("$dir/$i")?) }
     out
 }
@@ -152,8 +152,8 @@ priv fn opener_drawn(width: u64, height: u64) -> Texture {
 /// A lossy file, cropped to `width` and `height` within the last of its blocks, with alpha that is written out in front of it.
 priv fn opener_lossy(file: [u8], width: u64, height: u64) -> Vec<u8> {
     let from = 12u64
-    while !packet_has(file, from, "VP8 ") { let n = packet_u32(file, from + 4); from += 8 + n + n % 2 }
-    let frame = file[from + 8..from + 8 + packet_u32(file, from + 4)].to_vec()
+    while !kiln.base.has_text(file, from, "VP8 ") { let n = kiln.base.u32_at(file, from + 4); from += 8 + n + n % 2 }
+    let frame = file[from + 8..from + 8 + kiln.base.u32_at(file, from + 4)].to_vec()
     for (at, side) in [(6u64, width), (8, height)] {
         let old = std.bytes.load_u16_le(frame, at).to_u64()
         assert (old + 15) / 16 == (side + 15) / 16
@@ -197,8 +197,8 @@ priv fn opener_padded(width: u32, empty: u64) -> Vec<u8> {
     std.bytes.Bytes.into_vec(move page)
 }
 
-priv fn opener_checked() needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { Invalid } {
-    let root = std.sys.Fs.resolve(".") ?? fail Invalid { message: "Run this from the repository" }
+priv fn opener_checked() needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { kiln.base.Invalid } {
+    let root = std.sys.Fs.resolve(".") ?? fail kiln.base.Invalid { message: "Run this from the repository" }
     let pages: Vec<Vec<u8>> = []
     let all: Vec<Texture> = []
     // Odd sides, one pixel, and strips that end within a record of a file.
@@ -241,7 +241,7 @@ priv fn opener_checked() needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.s
 
 test "opener: every strip has the colors of its file, filled and with its smaller copies" {
     provide { std.sys.Host } {
-        try { opener_checked()? } catch { Invalid { message } => { std.sys.Stdio.eprintln(message); assert message == "" } }
+        try { opener_checked()? } catch { kiln.base.Invalid { message } => { std.sys.Stdio.eprintln(message); assert message == "" } }
     }
 }
 
@@ -261,7 +261,7 @@ test "opener: a library goes into one file in the order of its table" {
             assert i == 0 || module_word(file, 4, 3 * i - 3) < id
             let at = head + module_word(file, 4 + 12 * count, 2 * i)
             assert at % 16 == 0 && at + module_word(file, 4 + 12 * count, 2 * i + 1) <= file.len()
-            assert packet_has(file, at, "RPI2") && sizes.lookup(id) == .Some((module_word(file, at, 1), module_word(file, at, 2)))
+            assert kiln.base.has_text(file, at, "RPI2") && sizes.lookup(id) == .Some((module_word(file, at, 1), module_word(file, at, 2)))
         }
     }
 }

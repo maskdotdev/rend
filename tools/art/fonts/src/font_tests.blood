@@ -17,7 +17,7 @@ test "font digits skip the escape character and never truncate a cell" {
     digits(mut out,51,1)?
     digits(mut out,52,1)?
     assert std.text.from_utf8_lossy(out.view_of()) == "[]"
-    let ok = try { digits(mut out,262144,3)?; true } catch { projects.Invalid { .. } => false }
+    let ok = try { digits(mut out,262144,3)?; true } catch { kiln.base.Invalid { .. } => false }
     assert !ok
     assert out.len() == 2
 }

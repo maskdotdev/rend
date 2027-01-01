@@ -62,7 +62,7 @@ priv enum DeviceNews {
     Done,
 }
 
-priv fn devices_args(args: [str], cwd: str) -> DeviceArgs fails { Invalid } {
+priv fn devices_args(args: [str], cwd: str) -> DeviceArgs fails { kiln.base.Invalid } {
     let out = DeviceArgs {}
     let i = 0u64
     while i < args.len() {
@@ -77,37 +77,37 @@ priv fn devices_args(args: [str], cwd: str) -> DeviceArgs fails { Invalid } {
         if arg == "--json" { out.json = true; continue }
         let end = arg.find("=") ?? arg.len()
         let option = arg[..end].clone()
-        if !core_among(["--on", "--ticks", "--recording", "--draw", "--host", "--port"], option) { fail Invalid { message: "devices has no $option option. See ./rend devices --help" } }
+        if !kiln.base.among(["--on", "--ticks", "--recording", "--draw", "--host", "--port"], option) { fail kiln.base.Invalid { message: "devices has no $option option. See ./rend devices --help" } }
         let value = ""
         if end < arg.len() { value = arg[end + 1..].clone() } else {
-            if i == args.len() { fail Invalid { message: "$option needs a value" } }
+            if i == args.len() { fail kiln.base.Invalid { message: "$option needs a value" } }
             value = args[i].clone()
             i += 1
         }
         match option {
             "--on" => out.on = [one.clone() for one in value.split(",")],
             "--ticks" => out.ticks = .Some(play_whole(value, "ticks", COURSE_REPORT.to_u64(), 1000000)?),
-            "--recording" => out.recordings.push(path_resolve(cwd, value)),
+            "--recording" => out.recordings.push(kiln.base.path_resolve(cwd, value)),
             "--draw" => {
                 out.draw = []
                 for one in value.split(",") {
                     let every = play_whole(one, "draw", 0, 1000)?.to_u32()
-                    for other in out.draw { if other == every { fail Invalid { message: "--draw takes up to $DEVICES_DRAWS different numbers" } } }
+                    for other in out.draw { if other == every { fail kiln.base.Invalid { message: "--draw takes up to $DEVICES_DRAWS different numbers" } } }
                     out.draw.push(every)
                 }
-                if out.draw.len() > DEVICES_DRAWS { fail Invalid { message: "--draw takes up to $DEVICES_DRAWS different numbers" } }
+                if out.draw.len() > DEVICES_DRAWS { fail kiln.base.Invalid { message: "--draw takes up to $DEVICES_DRAWS different numbers" } }
             },
             "--host" => out.host = value,
             _ => out.port = play_whole(value, "port", 0, 65535)?.to_u16(),
         }
     }
-    if !out.recordings.is_empty() && (out.games.len() != 1 || out.ticks.is_some()) { fail Invalid { message: "--recording takes one game and plays its whole length, so leave out --ticks" } }
-    for device in out.on { if !core_among(DEVICES_ALL, device) { fail Invalid { message: "--on takes ${std.text.join(DEVICES_ALL.to_vec(), ", ")}" } } }
+    if !out.recordings.is_empty() && (out.games.len() != 1 || out.ticks.is_some()) { fail kiln.base.Invalid { message: "--recording takes one game and plays its whole length, so leave out --ticks" } }
+    for device in out.on { if !kiln.base.among(DEVICES_ALL, device) { fail kiln.base.Invalid { message: "--on takes ${std.text.join(DEVICES_ALL.to_vec(), ", ")}" } } }
     out
 }
 
 /// The settings of the games and what commands call them.
-priv fn devices_games(root: str, cwd: str, asked: [str]) -> Vec<(std.json.Value, str)> needs { std.sys.Fs, std.sys.Env } fails { Invalid } {
+priv fn devices_games(root: str, cwd: str, asked: [str]) -> Vec<(std.json.Value, str)> needs { std.sys.Fs, std.sys.Env } fails { kiln.base.Invalid } {
     let found = share_games(root, cwd, asked)?
     let out: Vec<(std.json.Value, str)> = []
     for one in found {
@@ -171,7 +171,7 @@ priv fn devices_line(entry: DeviceEntry) -> str {
             if entry.place is .Some(place) { text.push(", made by input ${place.input} (${entry.keys}) of ${entry.leg}") }
         }
     } else if entry.found is .Some(found) { text.push("the same, ${report_fixed(found.ticking * 1000.0, 1)} µs a tick, ${report_fixed(found.drawing, 2)} ms a picture") }
-    if entry.agent != "" && core_among(["page", "android-app"], entry.device) { text.push(", ${entry.agent}") }
+    if entry.agent != "" && kiln.base.among(["page", "android-app"], entry.device) { text.push(", ${entry.agent}") }
     if entry.command != "" { text.push("\nRepeat it with ${entry.command}") }
     text
 }
@@ -184,45 +184,45 @@ priv fn devices_list(items: Vec<std.json.Value>) -> std.json.Value {
 
 priv fn devices_digests(found: CourseFound) -> std.json.Value {
     let last = found.marks[found.marks.len() - 1]
-    devices_list([string_value(course_hex(last.worlds)), string_value(course_hex(last.pictures)), string_value(course_hex(last.screens))])
+    devices_list([kiln.base.string_value(course_hex(last.worlds)), kiln.base.string_value(course_hex(last.pictures)), kiln.base.string_value(course_hex(last.screens))])
 }
 
 priv fn devices_row(entry: DeviceEntry) -> std.json.Value {
     let out = std.json.object()
-    out.push("game", string_value(entry.game))
-    out.push("device", string_value(entry.device))
-    if entry.agent != "" { out.push("agent", string_value(entry.agent)) }
+    out.push("game", kiln.base.string_value(entry.game))
+    out.push("device", kiln.base.string_value(entry.device))
+    if entry.agent != "" { out.push("agent", kiln.base.string_value(entry.agent)) }
     if entry.physical is .Some(value) { out.push("physical", .Bool { value }) }
     if entry.found is .Some(found) {
         out.push("same", .Bool { value: entry.differs.is_none() })
         if entry.differs is .Some(by) {
             let differs = std.json.object()
-            differs.push("parts", devices_list([string_value(part) for part in by.parts]))
+            differs.push("parts", devices_list([kiln.base.string_value(part) for part in by.parts]))
             differs.push("after", std.json.Value.from_u64(by.after.to_u64()))
             differs.push("before", std.json.Value.from_u64(by.before.to_u64()))
             out.push("differs", differs.finish())
         }
         if !found.marks.is_empty() { out.push("digests", devices_digests(found)) }
-        for (name, ms) in [("tickMs", found.ticking), ("slowestMs", found.slowest), ("drawMs", found.drawing)] { out.push(name, media_number(ms)) }
+        for (name, ms) in [("tickMs", found.ticking), ("slowestMs", found.slowest), ("drawMs", found.drawing)] { out.push(name, kiln.base.number_value(ms)) }
     }
     if entry.first is .Some(first) {
         let one = std.json.object()
         one.push("tick", std.json.Value.from_u64(first.tick.to_u64()))
-        if first.word is .Some(word) { one.push("word", std.json.Value.from_u64(word)) } else { one.push("field", string_value(first.field)) }
+        if first.word is .Some(word) { one.push("word", std.json.Value.from_u64(word)) } else { one.push("field", kiln.base.string_value(first.field)) }
         one.push("here", first.here.clone())
         one.push("there", first.there.clone())
         out.push("first", one.finish())
     }
-    if entry.leg != "" { out.push("leg", string_value(entry.leg)) }
-    if entry.command != "" { out.push("command", string_value(entry.command)) }
+    if entry.leg != "" { out.push("leg", kiln.base.string_value(entry.leg)) }
+    if entry.command != "" { out.push("command", kiln.base.string_value(entry.command)) }
     if entry.place is .Some(place) {
         let input = std.json.object()
         for (name, value) in [("tick", place.input), ("keys", place.keys.to_u64()), ("x", place.x.to_u64()), ("y", place.y.to_u64())] { input.push(name, std.json.Value.from_u64(value)) }
-        input.push("names", string_value(entry.keys))
+        input.push("names", kiln.base.string_value(entry.keys))
         out.push("input", input.finish())
     }
-    if entry.skipped != "" { out.push("skipped", string_value(entry.skipped)) }
-    if entry.error != "" { out.push("error", string_value(entry.error)) }
+    if entry.skipped != "" { out.push("skipped", kiln.base.string_value(entry.skipped)) }
+    if entry.error != "" { out.push("error", kiln.base.string_value(entry.error)) }
     out.finish()
 }
 
@@ -232,17 +232,17 @@ priv fn devices_report(ticks: u64, jobs: [DeviceJob], broken: [(str, str)], resu
     let games: Vec<std.json.Value> = []
     for job in jobs {
         let game = std.json.object()
-        game.push("game", string_value(job.name))
-        if job.content != "" { game.push("content", string_value(job.content)) }
+        game.push("game", kiln.base.string_value(job.name))
+        if job.content != "" { game.push("content", kiln.base.string_value(job.content)) }
         game.push("digests", devices_digests(job.expected))
         let legs: Vec<std.json.Value> = []
         for i in 0..job.made.legs.len() {
             let leg = std.json.object()
             let end = job.expected.ends[i]
-            if job.made.from[i].file != "" { leg.push("recording", string_value(job.made.from[i].file)) }
+            if job.made.from[i].file != "" { leg.push("recording", kiln.base.string_value(job.made.from[i].file)) }
             for (name, value) in [("seed", job.made.legs[i].seed), ("every", job.made.legs[i].every), ("hash", end.hash)] { leg.push(name, std.json.Value.from_u64(value.to_u64())) }
-            leg.push("worlds", string_value(course_hex(end.worlds)))
-            leg.push("sessions", string_value(course_hex(end.screens)))
+            leg.push("worlds", kiln.base.string_value(course_hex(end.worlds)))
+            leg.push("sessions", kiln.base.string_value(course_hex(end.screens)))
             legs.push(leg.finish())
         }
         game.push("legs", devices_list(legs))
@@ -252,8 +252,8 @@ priv fn devices_report(ticks: u64, jobs: [DeviceJob], broken: [(str, str)], resu
     let not: Vec<std.json.Value> = []
     for (name, why) in broken {
         let one = std.json.object()
-        one.push("game", string_value(name))
-        one.push("error", string_value(why))
+        one.push("game", kiln.base.string_value(name))
+        one.push("error", kiln.base.string_value(why))
         not.push(one.finish())
     }
     out.push("broken", devices_list(not))
@@ -271,7 +271,7 @@ priv fn devices_receipts(ticks: u64, jobs: [DeviceJob], results: [DeviceEntry], 
         for entry in results { if entry.game == job.name && entry.skipped == "" { rows.push(devices_proof(entry)) } }
         if job.content == "" || rows.is_empty() { continue }
         let one = std.json.object()
-        for (name, value) in [("schema", "rend.devices.1"), ("game", job.name.clone()), ("at", at.clone()), ("content", job.content.clone())] { one.push(name, string_value(value)) }
+        for (name, value) in [("schema", "rend.devices.1"), ("game", job.name.clone()), ("at", at.clone()), ("content", job.content.clone())] { one.push(name, kiln.base.string_value(value)) }
         one.push("revision", revision)
         one.push("ticks", std.json.Value.from_u64(ticks))
         one.push("host", host)
@@ -285,13 +285,13 @@ priv fn devices_receipts(ticks: u64, jobs: [DeviceJob], results: [DeviceEntry], 
 /// What a device did, without what only helps to repeat it here.
 priv fn devices_proof(entry: DeviceEntry) -> std.json.Value {
     let out = std.json.object()
-    out.push("device", string_value(entry.device))
-    out.push("agent", string_value(if entry.agent != "" { entry.agent } else { entry.device }))
+    out.push("device", kiln.base.string_value(entry.device))
+    out.push("agent", kiln.base.string_value(if entry.agent != "" { entry.agent } else { entry.device }))
     let row = devices_row(entry)
-    for name in core_keys(row) {
-        if core_among(["game", "device", "agent", "command"], name) { continue }
-        if name == "differs" { if entry.differs is .Some(by) { out.push(name, string_value(devices_between(by))) } }
-        else { out.push(name, field(row, name)) }
+    for name in kiln.base.keys(row) {
+        if kiln.base.among(["game", "device", "agent", "command"], name) { continue }
+        if name == "differs" { if entry.differs is .Some(by) { out.push(name, kiln.base.string_value(devices_between(by))) } }
+        else { out.push(name, kiln.base.field(row, name)) }
     }
     out.finish()
 }
@@ -302,11 +302,11 @@ priv fn devices_first_line(text: str) -> str { (std.text.split(text.trim(), "\n"
 
 /// Returns what to print at the end, and whether the devices that ran agree.
 priv fn devices_command(root: str, cwd: str, args: [str]) -> (str, u8)
-    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio, std.sys.Net, std.sys.Poll, std.sys.Random, std.tasks.Tasks } fails { Invalid } {
+    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio, std.sys.Net, std.sys.Poll, std.sys.Random, std.tasks.Tasks } fails { kiln.base.Invalid } {
     let asked = devices_args(args, cwd)?
     if asked.help { return (DEVICES_USAGE, 0) }
     let own = share_addresses()
-    if asked.host != "" && !core_among(own, asked.host) { fail Invalid { message: "${asked.host} is no address of this computer. It has ${std.text.join(own, " and ")}" } }
+    if asked.host != "" && !kiln.base.among(own, asked.host) { fail kiln.base.Invalid { message: "${asked.host} is no address of this computer. It has ${std.text.join(own, " and ")}" } }
     let games = devices_games(root, cwd, asked.games)?
     let on = asked.on.clone()
     if on.is_empty() { on = if device_wsl() { ["native", "windows", "chromium", "firefox", "webkit"] } else { ["native", "chromium", "firefox", "webkit"] } }
@@ -315,7 +315,7 @@ priv fn devices_command(root: str, cwd: str, args: [str]) -> (str, u8)
     let made: Vec<DeviceJob> = []
     for (game, name) in games {
         try { made.push(device_prepare(root, game, name, ticks, asked.recordings, asked.draw)?) } catch {
-            Invalid { message } => broken.push((explain_text(game, "name"), devices_first_line(message)))
+            kiln.base.Invalid { message } => broken.push((kiln.base.text(game, "name"), devices_first_line(message)))
         }
     }
     // The machine here takes much longer than any device, so the games go side by side.
@@ -325,7 +325,7 @@ priv fn devices_command(root: str, cwd: str, args: [str]) -> (str, u8)
         let job = made[i].clone()
         let wrong = match expected[i] {
             .Ok(found) => { job.expected = found.clone(); course_astray(job.made, found.ends).replace("GAME", job.called) },
-            .Err(Invalid { message }) => devices_first_line(message),
+            .Err(kiln.base.Invalid { message }) => devices_first_line(message),
         }
         if wrong == "" { jobs.push(job) } else { broken.push((job.name.clone(), wrong)) }
     }
@@ -353,11 +353,11 @@ priv fn devices_command(root: str, cwd: str, args: [str]) -> (str, u8)
 /// Plays every game on every device. The devices work side by side, and each plays one game after the other. This thread prints
 /// what they find, and serves the devices that have to ask for the course.
 priv fn devices_run(root: str, jobs: Vec<DeviceJob>, on: Vec<str>, asked: DeviceArgs) -> Vec<DeviceEntry>
-    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio, std.sys.Net, std.sys.Poll, std.sys.Random, std.tasks.Tasks } fails { Invalid } {
+    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio, std.sys.Net, std.sys.Poll, std.sys.Random, std.tasks.Tasks } fails { kiln.base.Invalid } {
     let results: Vec<DeviceEntry> = []
     if jobs.is_empty() { return results }
     let calls = false
-    for device in on { if core_among(DEVICES_CALL, device) { calls = true } }
+    for device in on { if kiln.base.among(DEVICES_CALL, device) { calls = true } }
     let news = std.sync.Channel.new<DeviceNews>(0)
     defer std.sync.Channel.release(move news)
     let builds = std.sync.Mutex.new(0u32)
@@ -428,7 +428,7 @@ priv fn devices_lanes(desk: DeviceDesk, on: [str], news: std.sync.Channel<Device
     if on.is_empty() { return }
     let device = on[0].clone()
     scope {
-        let work = fork { if core_among(DEVICES_CALL, device) { visit_work(desk, device, news, builds, over) } else { device_work(desk, device, news, builds) } }
+        let work = fork { if kiln.base.among(DEVICES_CALL, device) { visit_work(desk, device, news, builds, over) } else { device_work(desk, device, news, builds) } }
         defer std.tasks.Task.join_ok(move work)
         devices_lanes(desk, on[1..], news, builds, over)
     }

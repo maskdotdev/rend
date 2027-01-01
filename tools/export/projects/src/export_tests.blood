@@ -9,7 +9,7 @@ priv fn export_told(line: str, system: str, arch: str) -> str {
         let keys = std.text.join([one.key.clone() for one in o.targets], " ")
         let flags = std.text.join([word.1.clone() for word in [(o.check, "check"), (o.interpret, "interpret"), (o.pace > 0, "pace ${o.pace}"), (o.json, "json"), (o.verbose, "verbose")] if word.0], " ")
         "${o.game} [$keys] [${o.player}] runs ${o.runs} v${o.version} ${o.out} [$flags]"
-    } catch { Invalid { message } => message }
+    } catch { kiln.base.Invalid { message } => message }
 }
 
 priv fn export_expect(system: str, arch: str, rows: [(str, str)]) {
@@ -93,7 +93,7 @@ priv fn export_accepted(line: str) -> str {
         let .Some(options) = read else { return "help" }
         let out = export_accept(html_json(r#"{"title":"Moth"}"#), options, html_json(EXPORT_ROWS))?
         std.text.join(["${one.key} ${one.player}" for one in out], ", ")
-    } catch { Invalid { message } => message }
+    } catch { kiln.base.Invalid { message } => message }
 }
 
 test "export: a session names its second Mac player" {
@@ -145,7 +145,7 @@ priv fn export_wrap(bundle: [u8], more: str) -> str {
 priv fn export_sized(body: [u8], packed: bool) -> Vec<u8> {
     let out = std.bytes.Bytes.new()
     out.push_u32_le(body.len().to_u32())
-    if packed { out.push_bytes(html_deflate(body)) } else { out.push_bytes(body) }
+    if packed { out.push_bytes(kiln.base.deflated(body)) } else { out.push_bytes(body) }
     std.bytes.Bytes.into_vec(move out)
 }
 
@@ -161,26 +161,26 @@ priv fn export_seen(project: std.json.Value, target: str, page: str, hash: str) 
         let file = if target == "online" { "/out/site" } else { "/out/index.html" }
         path_put(if target == "online" { "$file/index.html" } else { file.clone() }, page)?
         let parts = export_open(project, target, 3, file, hash)?
-        "${parts.module.len()} ${parts.art.len()} ${field(parts.sizes, "files").len()} ${typed_whole(parts.sizes, "downloadBytes")}"
+        "${parts.module.len()} ${parts.art.len()} ${kiln.base.field(parts.sizes, "files").len()} ${kiln.base.whole(parts.sizes, "downloadBytes")}"
     } catch {
-        Invalid { message } => message.replace("/out/index.html: ", "").replace("/out/site: ", ""),
+        kiln.base.Invalid { message } => message.replace("/out/index.html: ", "").replace("/out/site: ", ""),
         std.sys.IoError { path, .. } => path,
     }
 }
 
 test "a page opens to its game, and no damage goes unseen" {
     provide { std.sys.MemFs } {
-        let module = html_deflate(html_noise(3000))
+        let module = kiln.base.deflated(html_noise(3000))
         let art = export_sized(html_noise(500), true)
         let list = r#"[["hit",4],["fall",3]]"#
-        let sounds = html_deflate(export_together([export_sized(std.bytes.of_str(list), false), html_noise(7)]))
+        let sounds = kiln.base.deflated(export_together([export_sized(std.bytes.of_str(list), false), html_noise(7)]))
         let whole = export_together([module.clone(), art.clone(), sounds.clone()])
         let project = export_moth(r#","art":"a.mjs","sounds":{"recordings":{"hit":"a.mp3","fall":"b.mp3"}}"#)
         let page = export_wrap(whole, "")
         let fine = "3000 500 2 ${page.len()}"
         assert export_seen(project, "web", page, "") == fine
-        assert export_seen(project, "web", page, export_sha(std.bytes.of_str(page))) == fine
-        assert export_seen(project, "web", page, export_sha([])) == "Download changed after export at /out/index.html"
+        assert export_seen(project, "web", page, kiln.base.sha256_hex(std.bytes.of_str(page))) == fine
+        assert export_seen(project, "web", page, kiln.base.sha256_hex([])) == "Download changed after export at /out/index.html"
 
         let ours = "the page does not match the project or version"
         assert export_seen(project, "web", page.replace("org.example.moth 3", "org.example.moth 4"), "") == ours
@@ -229,13 +229,13 @@ priv fn export_noise(width: u64, height: u64, hidden: u8) -> Vec<u8> {
     let out = std.bytes.Bytes.new()
     out.push_bytes([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])
     packet_chunk("IHDR", head.view_of(), mut out)
-    packet_chunk("IDAT", html_deflate(rows), mut out)
+    packet_chunk("IDAT", kiln.base.deflated(rows), mut out)
     packet_chunk("IEND", [], mut out)
     std.bytes.Bytes.into_vec(move out)
 }
 
 priv fn export_judged(pictures: str, name: str, bytes: [u8], preview: Option<Vec<u8>>) -> str {
-    try { export_picture(html_json(pictures), name, bytes, preview)?; "fine" } catch { Invalid { message } => message }
+    try { export_picture(html_json(pictures), name, bytes, preview)?; "fine" } catch { kiln.base.Invalid { message } => message }
 }
 
 test "every record of a picture is read" {
@@ -256,7 +256,7 @@ test "every record of a picture is read" {
     }
 
     let both = bake_gpu(png, 1, 1, true)?
-    let cut = 24 + packet_u32(both, 16)
+    let cut = 24 + kiln.base.u32_at(both, 16)
     let small = both[0..cut].to_vec()
     let detail = both[cut..].to_vec()
     assert export_judged(early, "a.png", detail, .Some(small.clone())) == "fine"
@@ -271,7 +271,7 @@ test "every record of a picture is read" {
     let mask = pages_make(.Mask, png)?
     assert export_judged(fonts, "a.r8", mask, .None) == "fine"
     assert export_judged(fonts, "a.r8", export_together([mask, [0]]), .None) == "invalid font page stream"
-    assert export_judged(fonts, "a.r8", html_deflate(std.bytes.of_str("R8D1")), .None) == "invalid font page stream"
+    assert export_judged(fonts, "a.r8", kiln.base.deflated(std.bytes.of_str("R8D1")), .None) == "invalid font page stream"
     assert export_judged(r#"{"files":["a.png"]}"#, "a.png", png, .None) == "fine"
     for short in [0u64, 3, 15] { assert export_judged(baked, "a.png", plain[0..short], .None) != "fine" }
     assert export_judged(r#"{"files":["a.png"]}"#, "a.png", png[0..png.len() - 1], .None) == "Supply a valid still PNG or WebP at a.png."
@@ -290,7 +290,7 @@ priv fn export_block(before: str, atlas: [u8], backdrop: [u8], sharp: u32) -> Ve
 test "artwork is the same when it shows the same" {
     let png = export_noise(32, 32, 9)
     let webp = page_smaller(png)?
-    assert packet_has(webp, 0, "RIFF")
+    assert kiln.base.has_text(webp, 0, "RIFF")
     let other = export_noise(32, 32, 9)
     other = packet_empty(32, 32)
     let block = export_block("rows", png, png, 0)
@@ -328,12 +328,12 @@ test "artwork is the same when it shows the same" {
     assert export_backdrops([5, 6])? == [[5u8, 6].to_vec()]
     assert export_backdrops(listed)? == [[1u8, 2, 3].to_vec(), [4u8].to_vec()]
     for wrong in [listed[0..listed.len() - 1].to_vec(), listed[0..7].to_vec(), export_together([listed, [0]])] {
-        assert (try { export_backdrops(wrong)?; "fine" } catch { Invalid { message } => message }) == "Invalid background list"
+        assert (try { export_backdrops(wrong)?; "fine" } catch { kiln.base.Invalid { message } => message }) == "Invalid background list"
     }
 }
 
 priv fn export_copied(id: str, size: u64, bytes: [u8]) -> str {
-    "<script type=\"application/octet-stream\" id=\"atlas$id\" data-bytes=\"$size\">${html_base64(html_deflate(bytes))}</script>"
+    "<script type=\"application/octet-stream\" id=\"atlas$id\" data-bytes=\"$size\">${kiln.base.base64(kiln.base.deflated(bytes))}</script>"
 }
 
 test "the copies of an atlas for a graphics card belong to it" {
@@ -341,15 +341,15 @@ test "the copies of an atlas for a graphics card belong to it" {
         let png = export_noise(32, 32, 9)
         let raw = bake_gpu(png, 1, 0, false)?
         let project = export_moth(r#","presentation":{"blocks":true}"#)
-        let bundle = export_together([html_deflate(html_noise(100)), export_sized(export_block("rows", png, [], 0), true)])
+        let bundle = export_together([kiln.base.deflated(html_noise(100)), export_sized(export_block("rows", png, [], 0), true)])
         let one = export_copied("0", raw.len(), raw)
         let page = export_wrap(bundle, one)
         assert export_seen(project, "web", page, "").starts_with("100 ")
         // The player is what remains without the game and its artwork.
         let bare = export_wrap([], "")
         let sizes = export_open(project, "web", 3, "/out/index.html", "")?.sizes
-        assert typed_whole(sizes, "shellBytes") == export_gzip(std.bytes.of_str(bare))
-        assert typed_whole(sizes, "contentBytes") == export_gzip(std.bytes.of_str(page)) - export_gzip(std.bytes.of_str(bare))
+        assert kiln.base.whole(sizes, "shellBytes") == export_gzip(std.bytes.of_str(bare))
+        assert kiln.base.whole(sizes, "contentBytes") == export_gzip(std.bytes.of_str(page)) - export_gzip(std.bytes.of_str(bare))
 
         assert export_seen(project, "web", export_wrap(bundle, "$one$one"), "") == "invalid GPU atlas"
         assert export_seen(project, "web", export_wrap(bundle, export_copied("1", raw.len(), raw)), "") == "invalid GPU atlas"
@@ -363,7 +363,7 @@ test "the copies of an atlas for a graphics card belong to it" {
 }
 
 /// A picture of a page as its player finds it.
-priv fn export_shown(id: str, bytes: [u8]) -> str { "<script type=\"application/octet-stream\" id=\"$id\">${html_base64(bytes)}</script>" }
+priv fn export_shown(id: str, bytes: [u8]) -> str { "<script type=\"application/octet-stream\" id=\"$id\">${kiln.base.base64(bytes)}</script>" }
 
 /// What a page with these elements is, without its length.
 priv fn export_drawn(project: std.json.Value, module: [u8], more: str) -> str needs { std.sys.Fs } {
@@ -373,11 +373,11 @@ priv fn export_drawn(project: std.json.Value, module: [u8], more: str) -> str ne
 
 test "an adaptive page holds every picture once, in the order of its download" {
     provide { std.sys.MemFs } {
-        let module = html_deflate(html_noise(3000))
+        let module = kiln.base.deflated(html_noise(3000))
         let halves: Vec<(str, str)> = []
         for (i, high) in [(1u64, 256u64), (2, 320)] {
             let both = bake_gpu(export_noise(256, high, 9), 1, 1, true)?
-            let cut = 24 + packet_u32(both, 16)
+            let cut = 24 + kiln.base.u32_at(both, 16)
             halves.push((export_shown("mip$i", both[0..cut]), export_shown("picture$i", both[cut..])))
         }
         let (mip1, one) = halves[0].clone()
@@ -406,8 +406,8 @@ test "an adaptive page holds every picture once, in the order of its download" {
 }
 
 /// Puts a file into the site and returns its name there.
-priv fn export_beside_page(bytes: [u8], extension: str) -> str needs { std.sys.Fs } fails { Invalid } {
-    let name = "files/${export_sha(bytes)[0..24]}.$extension"
+priv fn export_beside_page(bytes: [u8], extension: str) -> str needs { std.sys.Fs } fails { kiln.base.Invalid } {
+    let name = "files/${kiln.base.sha256_hex(bytes)[0..24]}.$extension"
     build_make("/out/site/files")?
     packet_publish("/out/site/$name", bytes)?
     name
@@ -415,7 +415,7 @@ priv fn export_beside_page(bytes: [u8], extension: str) -> str needs { std.sys.F
 
 /// A page for a site with this program, whose bundle is one file.
 priv fn export_dressed(code: str, size: u64, program: str) -> str {
-    let host = html_embed(html_deflate(std.bytes.of_str(program)))
+    let host = html_embed(kiln.base.deflated(std.bytes.of_str(program)))
     "${export_head("Moth &#38; Co", "3")}<link rel=\"preload\" href=\"$code\"><script id=\"bundle\">[[\"$code\",$size]]</script><script id=\"host\">$host</script>"
 }
 
@@ -435,12 +435,12 @@ priv fn export_test_painter() -> Vec<u8> {
 
 test "export: the painter and its inputs belong to the page, online and embedded" {
     provide { std.sys.MemFs } {
-        let game = html_deflate(html_noise(130))
+        let game = kiln.base.deflated(html_noise(130))
         let code = export_beside_page(game, "bin")?
         let module = export_test_painter()
-        let worker = html_deflate(module)
+        let worker = kiln.base.deflated(module)
         let paint = export_beside_page(worker, "bin")?
-        let file = html_deflate(html_noise(3000))
+        let file = kiln.base.deflated(html_noise(3000))
         let input = export_beside_page(file, "bin")?
         let project = export_moth(r#","pieces":{"painter":"painter","files":["book","copy"]}"#)
         let rows = "pieces:{files:[[${module.len()},\"$paint\"],[3e3,\"$input\"],[3e3,\"$input\"]]}"
@@ -454,7 +454,7 @@ test "export: the painter and its inputs belong to the page, online and embedded
         std.sys.Fs.remove("/out/site/$input")?
         assert export_seen(project, "online", online, "") == "the page and the files beside it disagree"
         let table = "pieces:{files:[[${module.len()}],[3e3],[3000]]}"
-        let host = "<script id=\"host\">${html_embed(html_deflate(std.bytes.of_str(table)))}</script>"
+        let host = "<script id=\"host\">${html_embed(kiln.base.deflated(std.bytes.of_str(table)))}</script>"
         let data = std.bytes.Bytes.new()
         html_element(mut data, "application/octet-stream", "piece0", "", worker)
         html_element(mut data, "application/octet-stream", "piece1", "", file)
@@ -462,7 +462,7 @@ test "export: the painter and its inputs belong to the page, online and embedded
         let page = export_wrap(game, "$host${std.text.from_utf8_lossy(data.view_of())}")
         assert export_seen(project, "web", page, "") == "130 0 1 ${page.len()}"
         assert export_seen(project, "web", page.replace("piece2\"", "piece1\""), "") == "the page has a missing or invalid painter file"
-        assert export_seen(project, "web", page.replace(html_base64(file), "AA=="), "") == "a part of the download does not unpack"
+        assert export_seen(project, "web", page.replace(kiln.base.base64(file), "AA=="), "") == "a part of the download does not unpack"
     }
 }
 
@@ -470,8 +470,8 @@ test "a site and its page name the same files" {
     provide { std.sys.MemFs } {
         let png = export_noise(256, 256, 9)
         let both = bake_gpu(png, 1, 1, true)?
-        let cut = 24 + packet_u32(both, 16)
-        let module = html_deflate(html_noise(3000))
+        let cut = 24 + kiln.base.u32_at(both, 16)
+        let module = kiln.base.deflated(html_noise(3000))
         let code = export_beside_page(module, "bin")?
         let small = export_beside_page(both[0..cut], "mip")?
         let detail = export_beside_page(both[cut..], "rpi")?
@@ -482,9 +482,9 @@ test "a site and its page name the same files" {
         let all = page.len() + module.len() + both.len() + 4
         assert export_seen(project, "online", page, "") == "3000 0 1 $all"
         let sizes = export_open(project, "online", 3, "/out/site", "")?.sizes
-        assert field(sizes, "opening").encode() == "{\"page\":${page.len()},\"code\":${module.len()}}"
-        assert typed_whole(sizes, "initialBytes") == page.len() + module.len()
-        assert field(sizes, "site").len() == 5
+        assert kiln.base.field(sizes, "opening").encode() == "{\"page\":${page.len()},\"code\":${module.len()}}"
+        assert kiln.base.whole(sizes, "initialBytes") == page.len() + module.len()
+        assert kiln.base.field(sizes, "site").len() == 5
 
         let apart = "the page and the files beside it disagree"
         assert export_seen(project, "online", export_dressed(code, module.len(), "play(\"$detail\");previews:[\"$small\"]"), "") == apart
@@ -517,13 +517,13 @@ test "the compressor behind a receipt is the one that it names" {
     let text = std.text.join(["$i ${i * i % 97}" for i in 0..4000u64], "\n")
     let packed = std.compress.gzip.compress_level(std.bytes.of_str(text), 9)
     assert EXPORT_GZIP == "blood-2"
-    assert "${packed.len()} ${export_sha(packed)[0..16]}" == "10039 eea0a21766d1479a"
+    assert "${packed.len()} ${kiln.base.sha256_hex(packed)[0..16]}" == "10039 eea0a21766d1479a"
 }
 
 priv fn export_compared(target: str, info: str, sizes: str) -> str {
     let arch = if target == "web" { "wasm32" } else { "arm64" }
     let place = ExportTarget { name: target.clone(), arch, player: "", key: target.clone() }
-    try { export_measured(target, place, html_json(info), html_json(sizes))?; "fine" } catch { Invalid { message } => message }
+    try { export_measured(target, place, html_json(info), html_json(sizes))?; "fine" } catch { kiln.base.Invalid { message } => message }
 }
 
 test "a package measures as its receipt says" {
@@ -548,7 +548,7 @@ test "a package measures as its receipt says" {
 
 priv fn export_written(target: str, more: str) -> std.json.Value {
     let base = r#""format":"rend.export.1","id":"org.example.moth","version":3,"renderer":"quads","controls":{"primary":4}"#
-    html_json("{$base,\"target\":\"$target\",\"file\":\"${export_named("Moth", target)}\",\"sha256\":\"${export_sha([])}\",$more}")
+    html_json("{$base,\"target\":\"$target\",\"file\":\"${export_named("Moth", target)}\",\"sha256\":\"${kiln.base.sha256_hex([])}\",$more}")
 }
 
 priv fn export_fits(name: str, version: u64, info: std.json.Value) -> str {
@@ -566,7 +566,7 @@ test "a receipt fits its folder, its game and its version" {
     assert export_fits("windows-arm64", 3, export_written("windows", r#""arch":"x64","player":"portable""#)) == "none"
     assert export_fits("macos-arm64", 3, export_written("macos", r#""arch":"arm64","player":"blood""#)) == "none"
     assert export_fits("web", 4, web) == "none"
-    for (from, to) in [("moth", "mole"), ("quads", "stage"), (":4", ":5"), ("export.1", "export.2"), (export_sha([])[0..9].clone(), "nothexatx"), ("index.html", "../x")] {
+    for (from, to) in [("moth", "mole"), ("quads", "stage"), (":4", ":5"), ("export.1", "export.2"), (kiln.base.sha256_hex([])[0..9].clone(), "nothexatx"), ("index.html", "../x")] {
         assert export_fits("web", 3, html_json(web.encode().replace(from, to))) == "none"
     }
 }
@@ -574,7 +574,7 @@ test "a receipt fits its folder, its game and its version" {
 priv fn export_owned(target: str) -> str needs { std.sys.Fs } {
     let artifact = "/out/v1/$target/${export_named("Moth", target)}"
     try { if export_ours(html_json(r#"{"id":"moth"}"#), target, artifact, "/out/v1/$target/receipt.json")? { "ours" } else { "not ours" } }
-        catch { Invalid { message } => message }
+        catch { kiln.base.Invalid { message } => message }
 }
 
 test "an export replaces only its own untouched work" {
@@ -582,7 +582,7 @@ test "an export replaces only its own untouched work" {
         assert export_owned("web") == "ours"
         path_put("/out/v1/web/index.html", "page")?
         assert export_owned("web") == "not ours"
-        let hash = export_sha(std.bytes.of_str("page"))
+        let hash = kiln.base.sha256_hex(std.bytes.of_str("page"))
         path_put("/out/v1/web/receipt.json", "{\"format\":\"rend.export.1\",\"id\":\"moth\",\"sha256\":\"$hash\"}")?
         assert export_owned("web") == "ours"
         path_put("/out/v1/web/index.html", "page!")?
@@ -596,7 +596,7 @@ test "an export replaces only its own untouched work" {
     }
 }
 
-priv fn export_release() -> str needs { std.sys.Fs } { try { export_kind("/out/v1")? } catch { Invalid { message } => message } }
+priv fn export_release() -> str needs { std.sys.Fs } { try { export_kind("/out/v1")? } catch { kiln.base.Invalid { message } => message } }
 
 test "a release holds sessions or compact cartridges" {
     provide { std.sys.MemFs } {
@@ -615,7 +615,7 @@ test "a release holds sessions or compact cartridges" {
 }
 
 priv fn export_parted(known: ExportFirst, play: [str]) -> str {
-    try { export_agrees(html_json(r#"{"policies":["pilot","still"]}"#), known, play)?; "fine" } catch { Invalid { message } => message }
+    try { export_agrees(html_json(r#"{"policies":["pilot","still"]}"#), known, play)?; "fine" } catch { kiln.base.Invalid { message } => message }
 }
 
 test "a check says where two packages part" {

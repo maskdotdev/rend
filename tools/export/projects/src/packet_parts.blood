@@ -43,14 +43,14 @@ priv struct RecipeParts {
 
 /// The checked recipe of the game in `folder`, an absolute path. A sheet without a count has 0, and one without a
 /// diamond has a radius of 0. A game without an assets folder has an empty recipe.
-priv fn recipe_parts(folder: str, game: std.json.Value) -> RecipeParts needs { std.sys.Fs } fails { Invalid } {
+priv fn recipe_parts(folder: str, game: std.json.Value) -> RecipeParts needs { std.sys.Fs } fails { kiln.base.Invalid } {
     recipe_checked(media_recipe(folder)?, game)?
 }
 
-priv fn recipe_checked(source: MediaRecipe, game: std.json.Value) -> RecipeParts needs { std.sys.Fs } fails { Invalid } {
+priv fn recipe_checked(source: MediaRecipe, game: std.json.Value) -> RecipeParts needs { std.sys.Fs } fails { kiln.base.Invalid } {
     let path = source.path.clone()
     let assets = source.assets.clone()
-    for side in ["width", "height"] { let _ = recipe_number(field(game, side), "project.$side", 1, 4096)? }
+    for side in ["width", "height"] { let _ = recipe_number(kiln.base.field(game, side), "project.$side", 1, 4096)? }
 
     let plates = recipe_entries(source, "backdrops", RECIPE_PLATES)?
     let backdrops = [recipe_named(assets, plates[i], "$path: backdrops[$i]", [".mrl"])? for i in 0..plates.len()]
@@ -62,16 +62,16 @@ priv fn recipe_checked(source: MediaRecipe, game: std.json.Value) -> RecipeParts
     let sounds = [recipe_named(assets, clips[i], "$path: sounds[$i]", [".wav"])? for i in 0..clips.len()]
 
     // The host plays a fixed number of sounds, so the list has to match it.
-    let audio = field(game, "audio")
+    let audio = kiln.base.field(game, "audio")
     let count = if source.prepared { source.cues } else { sounds.len() }
-    let played = field(audio, "count").as_u64() ?? 0
+    let played = kiln.base.field(audio, "count").as_u64() ?? 0
     if count != played { fail media_invalid_recipe("$path: sounds", "has $count entries but project.audio.count is $played") }
     let rate = 0u64
     if count > 0 {
-        if field(audio, "table").as_u64() != .Some(MEDIA_SOUND_TABLE) {
+        if kiln.base.field(audio, "table").as_u64() != .Some(MEDIA_SOUND_TABLE) {
             fail media_invalid_recipe("project.audio.table", "must be $MEDIA_SOUND_TABLE for version 6 art")
         }
-        rate = recipe_number(field(audio, "rate"), "project.audio.rate", 8000, 48000)?
+        rate = recipe_number(kiln.base.field(audio, "rate"), "project.audio.rate", 8000, 48000)?
     }
     RecipeParts { assets, path, prepared: source.prepared, rate, backdrops, sprites, fonts, sounds }
 }
@@ -80,10 +80,10 @@ priv fn recipe_checked(source: MediaRecipe, game: std.json.Value) -> RecipeParts
 priv fn recipe_inputs(root: str, parts: RecipeParts) -> Vec<str> {
     let files: Vec<str> = []
     for list in [parts.backdrops.clone(), [sheet.file.clone() for sheet in parts.sprites], parts.sounds.clone()] {
-        for name in list { files.push(path_join(parts.assets, name)) }
+        for name in list { files.push(kiln.base.path_join(parts.assets, name)) }
     }
     for font in parts.fonts {
-        files.push(if font.file.is_empty() { recipe_strikes(root, font.family) } else { path_join(parts.assets, font.file) })
+        files.push(if font.file.is_empty() { recipe_strikes(root, font.family) } else { kiln.base.path_join(parts.assets, font.file) })
     }
     files.sort()
     files.dedup()
@@ -92,7 +92,7 @@ priv fn recipe_inputs(root: str, parts: RecipeParts) -> Vec<str> {
 
 priv fn recipe_strikes(root: str, family: str) -> str { "$root/tools/art/strikes/$family.rfs" }
 
-priv fn recipe_entries(source: MediaRecipe, name: str, limit: u64) -> Vec<std.json.Value> fails { Invalid } {
+priv fn recipe_entries(source: MediaRecipe, name: str, limit: u64) -> Vec<std.json.Value> fails { kiln.base.Invalid } {
     let .Some(given) = source.value.get_view(name) else { return [] }
     let where = "${source.path}: $name"
     let .List { items } = given else { fail media_invalid_recipe(where, "must be a list") }
@@ -100,55 +100,55 @@ priv fn recipe_entries(source: MediaRecipe, name: str, limit: u64) -> Vec<std.js
     [item.clone() for item in items.view_of()]
 }
 
-priv fn recipe_number(value: std.json.Value, where: str, min: u64, max: u64) -> u64 fails { Invalid } {
+priv fn recipe_number(value: std.json.Value, where: str, min: u64, max: u64) -> u64 fails { kiln.base.Invalid } {
     media_integer(value, min, max) ?? fail media_invalid_recipe(where, "must be a whole number from $min to $max")
 }
 
-priv fn recipe_named(assets: str, value: std.json.Value, where: str, types: [str]) -> str needs { std.sys.Fs } fails { Invalid } {
+priv fn recipe_named(assets: str, value: std.json.Value, where: str, types: [str]) -> str needs { std.sys.Fs } fails { kiln.base.Invalid } {
     let name = value.as_str() ?? ""
     media_named(name, where, types)?
     media_locate(assets, name, where)?
     name.clone()
 }
 
-priv fn recipe_sheet(assets: str, entry: std.json.Value, where: str) -> RecipeSheet needs { std.sys.Fs } fails { Invalid } {
+priv fn recipe_sheet(assets: str, entry: std.json.Value, where: str) -> RecipeSheet needs { std.sys.Fs } fails { kiln.base.Invalid } {
     media_fields(entry, where, ["file", "width", "height"], ["count", "scaled", "smooth", "diamond"])?
-    let width = recipe_number(field(entry, "width"), "$where.width", 1, 4096)?
-    let height = recipe_number(field(entry, "height"), "$where.height", 1, 4096)?
-    let count = if has(entry, "count") { recipe_number(field(entry, "count"), "$where.count", 1, 65535)? } else { 0u64 }
+    let width = recipe_number(kiln.base.field(entry, "width"), "$where.width", 1, 4096)?
+    let height = recipe_number(kiln.base.field(entry, "height"), "$where.height", 1, 4096)?
+    let count = if kiln.base.has(entry, "count") { recipe_number(kiln.base.field(entry, "count"), "$where.count", 1, 65535)? } else { 0u64 }
     let w = width
     let h = height
-    if has(entry, "scaled") {
-        let sides = field(entry, "scaled")
+    if kiln.base.has(entry, "scaled") {
+        let sides = kiln.base.field(entry, "scaled")
         if !sides.is_array() || sides.len() != 2 { fail media_invalid_recipe("$where.scaled", "must be [width, height]") }
         w = recipe_number(sides.at(0) ?? .Null, "$where.scaled", 1, 4096)?
         h = recipe_number(sides.at(1) ?? .Null, "$where.scaled", 1, 4096)?
     }
-    let smooth = if has(entry, "smooth") {
-        field(entry, "smooth").as_bool() ?? fail media_invalid_recipe("$where.smooth", "must be true or false")
+    let smooth = if kiln.base.has(entry, "smooth") {
+        kiln.base.field(entry, "smooth").as_bool() ?? fail media_invalid_recipe("$where.smooth", "must be true or false")
     } else { false }
     let frame = 0u64
     let radius = 0u64
-    if has(entry, "diamond") {
-        let cut = field(entry, "diamond")
+    if kiln.base.has(entry, "diamond") {
+        let cut = kiln.base.field(entry, "diamond")
         media_fields(cut, "$where.diamond", ["frame", "radius"], [])?
-        frame = recipe_number(field(cut, "frame"), "$where.diamond.frame", 0, 65534)?
-        radius = recipe_number(field(cut, "radius"), "$where.diamond.radius", 1, 8192)?
+        frame = recipe_number(kiln.base.field(cut, "frame"), "$where.diamond.frame", 0, 65534)?
+        radius = recipe_number(kiln.base.field(cut, "radius"), "$where.diamond.radius", 1, 8192)?
     }
-    let file = recipe_named(assets, field(entry, "file"), "$where.file", [".webp", ".png"])?
+    let file = recipe_named(assets, kiln.base.field(entry, "file"), "$where.file", [".webp", ".png"])?
     RecipeSheet { where: where.clone(), file, width, height, w, h, count, smooth, frame, radius }
 }
 
-priv fn recipe_font(assets: str, entry: std.json.Value, where: str) -> RecipeFont needs { std.sys.Fs } fails { Invalid } {
-    if has(entry, "file") {
+priv fn recipe_font(assets: str, entry: std.json.Value, where: str) -> RecipeFont needs { std.sys.Fs } fails { kiln.base.Invalid } {
+    if kiln.base.has(entry, "file") {
         media_fields(entry, where, ["file", "size"], [])?
-        let size = recipe_number(field(entry, "size"), "$where.size", 4, 128)?
-        return RecipeFont { family: "", file: recipe_named(assets, field(entry, "file"), "$where.file", [".ttf"])?, size }
+        let size = recipe_number(kiln.base.field(entry, "size"), "$where.size", 4, 128)?
+        return RecipeFont { family: "", file: recipe_named(assets, kiln.base.field(entry, "file"), "$where.file", [".ttf"])?, size }
     }
     media_fields(entry, where, ["family", "size"], [])?
-    let family = (field(entry, "family").as_str() ?? "").clone()
-    if !core_among(["cinzel", "fira-sans"], family) {
+    let family = (kiln.base.field(entry, "family").as_str() ?? "").clone()
+    if !kiln.base.among(["cinzel", "fira-sans"], family) {
         fail media_invalid_recipe("$where.family", "is not a font in tools/art/package.json: $family")
     }
-    RecipeFont { family, file: "", size: recipe_number(field(entry, "size"), "$where.size", 4, 128)? }
+    RecipeFont { family, file: "", size: recipe_number(kiln.base.field(entry, "size"), "$where.size", 4, 128)? }
 }

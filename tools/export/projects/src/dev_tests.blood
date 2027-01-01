@@ -113,10 +113,10 @@ test "dev: every line can be JSON, and a failed build names the author's line" {
         s.json = true
         dev_wrong(mut s, "build", DEV_FIRST, wrong)
         let reply = html_json(s.said[0])
-        assert core_keys(reply) == ["target", "revision", "ok", "error", "cause", "file", "line", "column", "next"]
-        assert field(reply, "ok").as_bool() == .Some(false) && explain_text(reply, "cause") == "unbound_name: speed"
-        assert explain_text(reply, "file") == "/repo/examples/moth/src/moth.blood" && typed_whole(reply, "line") == 3
-        assert explain_text(reply, "next") == "Correct /repo/examples/moth/src/moth.blood:3 and save it"
+        assert kiln.base.keys(reply) == ["target", "revision", "ok", "error", "cause", "file", "line", "column", "next"]
+        assert kiln.base.field(reply, "ok").as_bool() == .Some(false) && kiln.base.text(reply, "cause") == "unbound_name: speed"
+        assert kiln.base.text(reply, "file") == "/repo/examples/moth/src/moth.blood" && kiln.base.whole(reply, "line") == 3
+        assert kiln.base.text(reply, "next") == "Correct /repo/examples/moth/src/moth.blood:3 and save it"
         dev_report(mut s, "web", DEV_FIRST, "")
         dev_report(mut s, "native", DEV_FIRST, "World changed")
         assert s.said[1] == r#"{"target":"web","revision":"0123456789ab","ok":true}"#
@@ -220,9 +220,9 @@ test "dev: a repository and its packages are not part of a game" {
 
 priv fn dev_words(args: Vec<str>) -> str {
     try {
-        let given = dev_given("dev", args, ["--seed"], ["--paused"])?
+        let given = kiln.base.given("dev", args, ["--seed"], ["--paused"])?
         "${std.text.join(given.words, "+")} ${given.values.lookup("--seed") ?? "-"} ${given.values.contains("--paused")} ${given.values.contains("--help")}"
-    } catch { Invalid { message } => message }
+    } catch { kiln.base.Invalid { message } => message }
 }
 
 test "dev: options have one meaning each" {
@@ -230,8 +230,8 @@ test "dev: options have one meaning each" {
     assert dev_words(["-h"]) == " - false true" && dev_words(["--", "--seed", "-"]) == "--seed+- - false false"
     assert dev_words(["moth", "--seed"]) == "--seed needs a value" && dev_words(["--paused=1"]) == "--paused takes no value"
     assert dev_words(["--speed", "7"]) == "dev has no --speed option. See ./rend dev --help"
-    let given = dev_given("dev", ["--seed", "4294967296"], ["--seed"], [])?
-    assert (dev_number(given, "--seed", 0xffffffff) catch { Invalid { message } => { assert message == "--seed needs a whole number up to 4294967295."; .Some(1) } }) == (.Some(1))
+    let given = kiln.base.given("dev", ["--seed", "4294967296"], ["--seed"], [])?
+    assert (dev_number(given, "--seed", 0xffffffff) catch { kiln.base.Invalid { message } => { assert message == "--seed needs a whole number up to 4294967295."; .Some(1) } }) == (.Some(1))
     assert dev_number(given, "--port", 65535)?.is_none()
 }
 
@@ -242,7 +242,7 @@ test "dev: a painter and a library are part of a player, and both are watched" {
             let game = Found { name: name.clone(), home: "tests/games/$name" }
             assert !dev_page_only(root, game)?
             let project = dev_project(root, resolve_game(root, game, .None, false, true)?.project.clone())?
-            assert explain_text(field(project, part), mark).len() == 12 && explain_text(field(project, part), "revision").len() == 12
+            assert kiln.base.text(kiln.base.field(project, part), mark).len() == 12 && kiln.base.text(kiln.base.field(project, part), "revision").len() == 12
             let wanted = if name == "museum" { "/tests/games/museum/painter/src/painter.blood" } else { "/tests/games/album/pictures/flag wave_0.png" }
             assert [file.path.clone() for file in dev_watch(root, game)? if file.path.ends_with(wanted)].len() == 1
         }

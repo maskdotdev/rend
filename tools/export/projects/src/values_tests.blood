@@ -52,7 +52,7 @@ test "values: a game without them has none of their file, lines or room" {
         let all: Vec<Map<str, str>> = []
         for without in ["", "values", "clips", "values clips"] {
             let out = Map.new<str, str>()
-            let _ = stage_game(root, pond_with(game, "presentation", without_keys(field(game, "presentation"), without.split(" "))), plan, false, mut out)?
+            let _ = stage_game(root, pond_with(game, "presentation", kiln.base.without(kiln.base.field(game, "presentation"), without.split(" "))), plan, false, mut out)?
             all.push(move out)
         }
         let (own, list) = ("engine/src/values.blood", "engine/src/canvas.blood")
@@ -71,12 +71,12 @@ test "values: a game without them has none of their file, lines or room" {
 // ---- Pixels ----
 
 /// The game, with other lines in place of some of its own, and without some of its settings.
-priv fn loupe_build(root: str, from: str = "", to: str = "", without: str = "") -> Pond needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { Invalid } {
+priv fn loupe_build(root: str, from: str = "", to: str = "", without: str = "") -> Pond needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { kiln.base.Invalid } {
     let project = resolve_game(root, Found { name: "loupe", home: LOUPE.clone() }, .None, false, true)?.project.clone()
     let edits = std.json.object()
     let rules = path_read("$root/$LOUPE/src/loupe.blood")?
     if from != "" {
-        if rules.split(from).len() != 2 { fail Invalid { message: "The loupe has no '$from' any more" } }
+        if rules.split(from).len() != 2 { fail kiln.base.Invalid { message: "The loupe has no '$from' any more" } }
         rules = rules.replace(from, to)
     }
     if without.contains("values") {
@@ -84,16 +84,16 @@ priv fn loupe_build(root: str, from: str = "", to: str = "", without: str = "") 
         rules = std.text.join([line.clone() for line in rules.split("\n") if !line.contains("c.value(")], "\n")
     }
     if without.contains("clips") { rules = std.text.join([line.clone() for line in rules.split("\n") if !line.contains("clip(")], "\n") }
-    edits.push("$LOUPE/src/loupe.blood", string_value(rules))
+    edits.push("$LOUPE/src/loupe.blood", kiln.base.string_value(rules))
     project = pond_with(project, "edits", edits.finish())
-    if without != "" { project = pond_with(project, "presentation", without_keys(field(project, "presentation"), without.split(" "))) }
+    if without != "" { project = pond_with(project, "presentation", kiln.base.without(kiln.base.field(project, "presentation"), without.split(" "))) }
     let dir = player_checked(root, project, "web", "press")?
     let bytes = player_bytes("$dir/game.wasm")?
     Pond { root: root.clone(), project: html_sized(project, dir)?, bytes, module: wasm_read(bytes)? }
 }
 
 /// What the patient bot sees after this many ticks.
-priv fn loupe_list(p: Pond, ticks: u64, seed: u32 = 3) -> Vec<u8> fails { Invalid } {
+priv fn loupe_list(p: Pond, ticks: u64, seed: u32 = 3) -> Vec<u8> fails { kiln.base.Invalid } {
     let reel = p.reel([], seed)?
     for _ in 0..ticks { let keys = p.press(mut reel)?; p.tick(mut reel, keys)? }
     picture_drawn(p.module, mut reel.seat, reel.view, 256)?
@@ -256,13 +256,13 @@ test "values: the painter refuses a list that lacks them or cuts to one of them"
 }
 
 priv fn loupe_browse(root: str, mut c: Chrome)
-    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { Invalid } {
+    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { kiln.base.Invalid } {
     for without in ["", "clips"] {
         let p = loupe_build(root, "", "", without)?
         let name = if without == "" { "loupe" } else { "loupe without windows" }
         let (tape, length) = p.played(0, [])?
         let options = std.json.object()
-        options.push("tape", string_value(html_base64(tape)))
+        options.push("tape", kiln.base.string_value(kiln.base.base64(tape)))
         let tab = chrome_visit(mut c, "file://${html_build(root, p.project, options.finish())?}?test", [480, 320], true)?
         let at = 0u64
         for i in 0..4u64 {
@@ -273,7 +273,7 @@ priv fn loupe_browse(root: str, mut c: Chrome)
             let painted = p.paint([list.clone(), loupe_with(list, 0, loupe_values(list)[0] + 64)], pond_view([480, 320]))?
             pond_agrees("$name, moment $i", painted[0], shown, 480)?
             // Four pixels to the right is another picture.
-            if pond_apart(painted[1], shown, 480).same { fail Invalid { message: "The limits missed another place" } }
+            if pond_apart(painted[1], shown, 480).same { fail kiln.base.Invalid { message: "The limits missed another place" } }
         }
 
         // On an even sheet nothing moves by itself. Then the card has nothing to do, and one number is enough to wake it.
@@ -283,7 +283,7 @@ priv fn loupe_browse(root: str, mut c: Chrome)
         let rest = chrome_words(mut c, still, "rendTest.packets()")?
         let _ = c.ask(still, "advance(20)")?
         let idle = c.ask(still, "sent")?.as_u64() ?? 99
-        if idle != 0 { fail Invalid { message: "A picture that rests was drawn $idle times" } }
+        if idle != 0 { fail kiln.base.Invalid { message: "A picture that rests was drawn $idle times" } }
         chrome_hold(mut c, still, "ArrowRight")?
         let _ = c.ask(still, "advance(4)")?
         let (list, sent) = (chrome_words(mut c, still, "rendTest.packets()")?, c.ask(still, "sent")?.as_u64() ?? 0)
@@ -291,8 +291,8 @@ priv fn loupe_browse(root: str, mut c: Chrome)
         for which in 0..8u64 { same = loupe_with(same, which, loupe_values(rest)[which]) }
         // The clock of the scene is one more word, which a picture without a moving shader ignores.
         std.bytes.store_u32_le_slice(mut same, 4, module_word(rest, 0, 1).to_u32())
-        if same != rest || loupe_values(list) == loupe_values(rest) { fail Invalid { message: "More than the numbers has changed" } }
-        if sent == 0 { fail Invalid { message: "New numbers drew nothing" } }
+        if same != rest || loupe_values(list) == loupe_values(rest) { fail kiln.base.Invalid { message: "More than the numbers has changed" } }
+        if sent == 0 { fail kiln.base.Invalid { message: "New numbers drew nothing" } }
         pond_agrees("$name after new numbers", p.paint([list.clone()], pond_view([480, 320]))?[0], chrome_look(mut c, still)?, 480)?
         chrome_lose(mut c, still)?
         let _ = c.ask(still, "advance(1)")?
@@ -314,7 +314,7 @@ test "values: a page draws them like the painter, rests with them and wakes for 
 }
 
 /// Moments for the renderers that draw a list from a file, with a glass half outside the stage as the last one.
-priv fn loupe_lists(p: Pond) -> Vec<Vec<u8>> fails { Invalid } {
+priv fn loupe_lists(p: Pond) -> Vec<Vec<u8>> fails { kiln.base.Invalid } {
     let last = loupe_list(p, 200)?
     [loupe_list(p, 60)?, last.clone(), loupe_with(last, 0, loupe_pair(-20, -13))]
 }

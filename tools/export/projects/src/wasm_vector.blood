@@ -7,7 +7,7 @@ priv const WASM_ONES: u64 = 0xffff_ffff_ffff_ffff
 @derive(Copy) priv struct WasmWide { low: u64, high: u64 }
 
 /// Adds the op for the vector instruction whose number follows in the code.
-priv fn wasm_vector(code: [u8], mut at: u64, mut w: WasmWork) fails { Invalid } {
+priv fn wasm_vector(code: [u8], mut at: u64, mut w: WasmWork) fails { kiln.base.Invalid } {
     let n = wasm_u32(code, mut at)?.to_u32()
     let op = 0x200 + n
     if n <= 10 || n == 92 || n == 93 {

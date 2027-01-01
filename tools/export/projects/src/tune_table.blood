@@ -7,8 +7,8 @@ priv struct TuneTable {
     bytes: Vec<u8>, slots: Vec<(u64, u64)>, dir: str,
 }
 
-priv fn tune_table(exe: str, knobs: [TuneKnob], dir: str) -> TuneTable needs { std.sys.Fs } fails { Invalid } {
-    let bytes = std.sys.Fs.read(exe) ?? fail Invalid { message: "Cannot read $exe" }
+priv fn tune_table(exe: str, knobs: [TuneKnob], dir: str) -> TuneTable needs { std.sys.Fs } fails { kiln.base.Invalid } {
+    let bytes = std.sys.Fs.read(exe) ?? fail kiln.base.Invalid { message: "Cannot read $exe" }
     let slots: Vec<(u64, u64)> = []
     let seen = Vec.filled(knobs.len(), false)
     let at = 0u64
@@ -26,12 +26,12 @@ priv fn tune_table(exe: str, knobs: [TuneKnob], dir: str) -> TuneTable needs { s
     }
     let unused: Vec<str> = []
     for i in 0..knobs.len() { if !seen[i] { unused.push(knobs[i].name.clone()) } }
-    if !unused.is_empty() { fail Invalid { message: "No rule reads ${std.text.join(unused, " or ")}, so changing it moves nobody's results" } }
+    if !unused.is_empty() { fail kiln.base.Invalid { message: "No rule reads ${std.text.join(unused, " or ")}, so changing it moves nobody's results" } }
     build_make(dir)?
     TuneTable { bytes, slots, dir: dir.clone() }
 }
 
-priv fn tune_setting(mut table: TuneTable, values: [i64]) -> str needs { std.sys.Fs, std.sys.Process } fails { Invalid } {
+priv fn tune_setting(mut table: TuneTable, values: [i64]) -> str needs { std.sys.Fs, std.sys.Process } fails { kiln.base.Invalid } {
     let parts = ["$v" for v in values]
     let file = "${table.dir}/${std.text.join(parts, "_")}"
     if path_exists(file) { return file }
@@ -44,10 +44,10 @@ priv fn tune_setting(mut table: TuneTable, values: [i64]) -> str needs { std.sys
         let f = std.sys.AtomicFile.create(file, 0o700)?
         try { f.write_all(table.bytes)? } catch { e => { f.abort(); fail e } }
         f.commit()?
-    } catch { std.sys.IoError { kind, .. } => fail path_failure(kind, "write", file) }
+    } catch { std.sys.IoError { kind, .. } => fail kiln.base.path_failure(kind, "write", file) }
     if std.os.target() is .MacOs {
         let signed = build_run("/usr/bin/codesign", ["--force", "--sign", "-", file.clone()], table.dir)?
-        if signed.status != 0 { fail Invalid { message: "Cannot sign the search worker. ${signed.err.trim()}" } }
+        if signed.status != 0 { fail kiln.base.Invalid { message: "Cannot sign the search worker. ${signed.err.trim()}" } }
     }
     file
 }

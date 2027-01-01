@@ -155,17 +155,17 @@ priv fn tune_search_describe(s: TuneSearch, values: [i64]) -> str {
 
 /// Plays seeds under some values.
 priv fn tune_search_play(mut s: TuneSearch, values: [i64], policy: str, from: u64, count: u64) -> Assessment
-    needs { std.sys.Fs, std.sys.Process, std.sys.Env } fails { Invalid } {
+    needs { std.sys.Fs, std.sys.Process, std.sys.Env } fails { kiln.base.Invalid } {
     s.runs += count
     let exe = tune_setting(mut s.table, values)?
     let played = assess_runs(exe, s.project, policy, from, count, TUNE_SEARCH_TICKS, .None)?
-    if played.stopped == "" && played.rows.len() != count { fail Invalid { message: "Incomplete batch." } }
+    if played.stopped == "" && played.rows.len() != count { fail kiln.base.Invalid { message: "Incomplete batch." } }
     played
 }
 
 /// Lets a setting play up to this number of seeds, each of them once. One that stops the game keeps what it had.
 priv fn tune_search_extend(mut s: TuneSearch, at: u64, count: u64)
-    needs { std.sys.Fs, std.sys.Process, std.sys.Env } fails { Invalid } {
+    needs { std.sys.Fs, std.sys.Process, std.sys.Env } fails { kiln.base.Invalid } {
     let had = s.spots[at].runs
     if s.spots[at].broken != "" || had >= count { return }
     let values = s.spots[at].values.clone()
@@ -189,7 +189,7 @@ priv fn tune_search_extend(mut s: TuneSearch, at: u64, count: u64)
 
 /// Plays the fresh seeds. A trap there rules a setting out like a missed goal.
 priv fn tune_search_verify(mut s: TuneSearch, at: u64, from: u64, count: u64)
-    needs { std.sys.Fs, std.sys.Process, std.sys.Env } fails { Invalid } {
+    needs { std.sys.Fs, std.sys.Process, std.sys.Env } fails { kiln.base.Invalid } {
     if s.spots[at].checked { return }
     s.spots[at].checked = true
     let values = s.spots[at].values.clone()
@@ -206,7 +206,7 @@ priv fn tune_search_verify(mut s: TuneSearch, at: u64, from: u64, count: u64)
 }
 
 priv fn tune_search_run(mut s: TuneSearch, seconds: u64)
-    needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock, std.sys.Stdio } fails { Invalid } {
+    needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock, std.sys.Stdio } fails { kiln.base.Invalid } {
     let end = std.sys.Clock.now() + seconds * 1000000000
     let first = tune_search_first(mut s)
     for at in first { tune_search_extend(mut s, at, TUNE_SEARCH_FEW)? }
@@ -320,7 +320,7 @@ priv fn tune_search_alike(s: TuneSearch, one: u64, two: u64) -> bool {
 /// Whether two batches of the same seeds agree in these facts.
 priv fn tune_search_same(a: [std.json.Value], b: [std.json.Value], facts: [str]) -> bool {
     if a.len() != b.len() { return false }
-    for i in 0..a.len() { for fact in facts { if field(a[i], fact) != field(b[i], fact) { return false } } }
+    for i in 0..a.len() { for fact in facts { if kiln.base.field(a[i], fact) != kiln.base.field(b[i], fact) { return false } } }
     true
 }
 

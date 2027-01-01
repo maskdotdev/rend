@@ -12,7 +12,7 @@ priv fn host_has(args: [str], name: str) -> bool {
     false
 }
 
-priv fn dev_options(args: [str]) -> std.json.Value fails { projects.Invalid } {
+priv fn dev_options(args: [str]) -> std.json.Value fails { kiln.base.Invalid } {
     let duo = host_has(args, "--duo")
     let stop = host_has(args, "--stop")
     let targets = "native,web"
@@ -48,14 +48,14 @@ priv fn dev_options(args: [str]) -> std.json.Value fails { projects.Invalid } {
         ("explicit", host_bool(explicit)), ("paused", host_bool(host_has(args, "--paused")))])
 }
 
-priv fn host_api(session: std.json.Value, op: str, target: str) -> std.json.Value needs { HostIo } fails { projects.Invalid } {
+priv fn host_api(session: std.json.Value, op: str, target: str) -> std.json.Value needs { HostIo } fails { kiln.base.Invalid } {
     let req = obj([("op", string_value(op)), ("target", string_value(target))])
     let answer = request_api(session, req, 90000)?
     if !flag(answer, "ok") { fail invalid(txt(answer, "error")) }
     answer
 }
 
-priv fn dev(root: str, args: [str]) -> std.json.Value needs { HostIo } fails { projects.Invalid } {
+priv fn dev(root: str, args: [str]) -> std.json.Value needs { HostIo } fails { kiln.base.Invalid } {
     let opts = dev_options(args)?
     let dir = "$root/.rend/preview"
     let s = session_at(dir)?
@@ -85,7 +85,7 @@ priv fn dev(root: str, args: [str]) -> std.json.Value needs { HostIo } fails { p
     reply
 }
 
-priv fn live(root: str, req: std.json.Value, duo: bool) -> std.json.Value needs { HostIo } fails { projects.Invalid } {
+priv fn live(root: str, req: std.json.Value, duo: bool) -> std.json.Value needs { HostIo } fails { kiln.base.Invalid } {
     let op = txt(req, "op")
     let file = txt(req, "file")
     if op == "replay" || op == "retry" {
@@ -100,7 +100,7 @@ priv fn live(root: str, req: std.json.Value, duo: bool) -> std.json.Value needs 
     request_api(session, req, control_timeout(req))?
 }
 
-priv fn host_command(args: [str]) -> u8 needs { HostIo } fails { projects.Invalid } {
+priv fn host_command(args: [str]) -> u8 needs { HostIo } fails { kiln.base.Invalid } {
     if args.len() < 3 || (args[2] != "live" && args[2] != "dev") { fail invalid(DEV_HELP) }
     let rest = args[3..]
     let start = args[2] == "dev"
@@ -131,7 +131,7 @@ pub fn main() -> u8 {
             let opts = std.json.Value.parse(args[2]) ?? return 2
             let ready = "${args[1]}/.rend/preview/started-${args[3]}"
             try { host_daemon(args[1], opts, ready)?; 0u8 } catch {
-                projects.Invalid { message } => {
+                kiln.base.Invalid { message } => {
                     std.sys.Stdio.eprintln(message)
                     host_write(ready, host_error(message)) ?? ()
                     1u8
@@ -139,7 +139,7 @@ pub fn main() -> u8 {
             }
         } else {
             try { host_command(args)? } catch {
-                projects.Invalid { message } => {
+                kiln.base.Invalid { message } => {
                     if host_has(args, "--json") { host_print(host_error(message).encode()) }
                     std.sys.Stdio.eprintln(message)
                     1u8

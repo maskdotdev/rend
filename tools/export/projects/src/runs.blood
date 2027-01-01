@@ -14,7 +14,7 @@ GAME is a name from ./rend games or the path of a game's folder anywhere, such a
 
 priv struct RunsArgs { words: Vec<str>, last: Option<str>, json: bool, help: bool }
 
-priv fn runs_args(args: [str]) -> RunsArgs fails { Invalid } {
+priv fn runs_args(args: [str]) -> RunsArgs fails { kiln.base.Invalid } {
     let words: Vec<str> = []
     let last: Option<str> = .None
     let json = false
@@ -32,13 +32,13 @@ priv fn runs_args(args: [str]) -> RunsArgs fails { Invalid } {
         let option = arg[..end].clone()
         let inline = end < arg.len()
         if option == "--json" {
-            if inline { fail Invalid { message: "--json takes no value" } }
+            if inline { fail kiln.base.Invalid { message: "--json takes no value" } }
             json = true
             continue
         }
-        if option != "--last" { fail Invalid { message: "runs has no $option option. See ./rend runs --help" } }
+        if option != "--last" { fail kiln.base.Invalid { message: "runs has no $option option. See ./rend runs --help" } }
         if inline { last = .Some(arg[end + 1..].clone()); continue }
-        if i == args.len() { fail Invalid { message: "--last needs a value" } }
+        if i == args.len() { fail kiln.base.Invalid { message: "--last needs a value" } }
         last = .Some(args[i].clone())
         i += 1
     }
@@ -46,12 +46,12 @@ priv fn runs_args(args: [str]) -> RunsArgs fails { Invalid } {
 }
 
 priv fn runs_command(root: str, cwd: str, args: [str]) -> str
-    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio, std.tasks.Tasks } fails { Invalid } {
+    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio, std.tasks.Tasks } fails { kiln.base.Invalid } {
     let asked = runs_args(args)?
     if asked.help { return RUNS_USAGE }
     let home = runs_home(root)
     if asked.words.is_empty() {
-        if asked.last.is_some() { fail Invalid { message: "--last needs a game" } }
+        if asked.last.is_some() { fail kiln.base.Invalid { message: "--last needs a game" } }
         let games: Vec<std.json.Value> = []
         for name in discover(root)? {
             let found = find_game(root, root, name)?
@@ -60,7 +60,7 @@ priv fn runs_command(root: str, cwd: str, args: [str]) -> str
         let totals = runs_overview(games, home)?
         return if asked.json { runs_totals_json(totals) } else { runs_describe_all(totals) }
     }
-    if asked.words.len() != 1 { fail Invalid { message: "Check the arguments with ./rend runs ${explain_shell(asked.words[0])} --help" } }
+    if asked.words.len() != 1 { fail kiln.base.Invalid { message: "Check the arguments with ./rend runs ${kiln.base.shell_word(asked.words[0])} --help" } }
     let last = play_whole(asked.last ?? "20", "last", 1, 10000)?
     let found = find_game(root, cwd, asked.words[0])?
     let project = resolve_game(root, found, renderer_for(root, found), false, true)?.project
@@ -69,14 +69,14 @@ priv fn runs_command(root: str, cwd: str, args: [str]) -> str
     // Without runs there is nothing that today's rules could differ from.
     if !notes.is_empty() { current = runs_last(player_checked(root, project, "web", "press")?) }
     let report = runs_read(root, project, called(root, found)?, current, notes, last)?
-    if asked.json { runs_json(report, typed_flag(project, "recordedReplies")) } else { runs_describe(report) }
+    if asked.json { runs_json(report, kiln.base.flag(project, "recordedReplies")) } else { runs_describe(report) }
 }
 
 /// How much was played of each game, newest first, without replaying anything.
-priv fn runs_overview(games: [std.json.Value], home: str) -> Vec<RunsTotal> needs { std.sys.Fs } fails { Invalid } {
+priv fn runs_overview(games: [std.json.Value], home: str) -> Vec<RunsTotal> needs { std.sys.Fs } fails { kiln.base.Invalid } {
     let totals: Vec<RunsTotal> = []
     for project in games {
-        let name = explain_text(project, "name")
+        let name = kiln.base.text(project, "name")
         let notes = runs_notes(project, "$home/$name")?
         if !notes.is_empty() { totals.push(runs_total(name, notes)) }
     }
@@ -89,7 +89,7 @@ priv struct RunsBuild { key: str, bytes: Vec<u8>, m: WasmModule, names: Vec<str>
 
 /// Replays the last runs under the rules that made them.
 priv fn runs_read(root: str, project: std.json.Value, asked: str, current: str, notes: [RunNote], last: u64) -> RunsReport
-    needs { std.sys.Fs, std.tasks.Tasks } fails { Invalid } {
+    needs { std.sys.Fs, std.tasks.Tasks } fails { kiln.base.Invalid } {
     let from = notes.len().saturating_sub(last)
     let builds: Vec<RunsBuild> = []
     let jobs: Vec<(u64, u64)> = []
@@ -108,11 +108,11 @@ priv fn runs_read(root: str, project: std.json.Value, asked: str, current: str, 
     for i in 0..jobs.len() {
         let note = notes[jobs[i].0].clone()
         rows.push(RunsRow {
-            file: path_relative(root, note.file), played: played[i].clone(), names: builds[jobs[i].1].names.clone(),
+            file: kiln.base.path_relative(root, note.file), played: played[i].clone(), names: builds[jobs[i].1].names.clone(),
             current: note.rules == current, gap: runs_gap(notes, jobs[i].0), note,
         })
     }
-    RunsReport { game: explain_text(project, "name"), asked: asked.clone(), typed: typed_flag(project, "typed"), kept: notes.len(), rows }
+    RunsReport { game: kiln.base.text(project, "name"), asked: asked.clone(), typed: kiln.base.flag(project, "typed"), kept: notes.len(), rows }
 }
 
 /// Opens the build that a run was played with. Earlier rules may have measured other things. The note has their names,
@@ -123,13 +123,13 @@ priv fn runs_build(root: str, project: std.json.Value, note: RunNote, key: str) 
         let m = wasm_read(bytes)?
         let names = if runs_measures(m, bytes, project, note.metrics)? { note.metrics.clone() } else { [] }
         RunsBuild { key: key.clone(), bytes, m, names, gone: "" }
-    } catch { Invalid { message } => RunsBuild { key: key.clone(), bytes: [], m: WasmModule {}, names: [], gone: message } }
+    } catch { kiln.base.Invalid { message } => RunsBuild { key: key.clone(), bytes: [], m: WasmModule {}, names: [], gone: message } }
 }
 
 priv fn runs_replay(project: std.json.Value, note: RunNote, build: RunsBuild) -> RunsPlayed needs { std.sys.Fs } {
     if build.gone != "" { return RunsPlayed { unread: build.gone.clone() } }
-    try { runs_rounds(build.m, build.bytes, project, build.names, tape_open(tape_format(project), player_bytes(note.file)?)?)? }
-        catch { Invalid { message } => RunsPlayed { unread: message } }
+    try { runs_rounds(build.m, build.bytes, project, build.names, kiln.base.tape_open(tape_format(project), player_bytes(note.file)?)?)? }
+        catch { kiln.base.Invalid { message } => RunsPlayed { unread: message } }
 }
 
 // ---- Earlier builds ----

@@ -14,7 +14,7 @@ fn Host.status(h: Host) -> std.json.Value {
         ("error", if h.error == "" { .Null } else { string_value(h.error) })])
 }
 
-fn Host.inspect(mut h: Host, key: str) -> std.json.Value needs { HostIo } fails { projects.Invalid } {
+fn Host.inspect(mut h: Host, key: str) -> std.json.Value needs { HostIo } fails { kiln.base.Invalid } {
     let report = h.ask(obj([("op", string_value("inspect")), ("key", string_value(key))]))?
     let i = h.index(key)?
     let frame = h.seats[i].latest.clone()
@@ -43,7 +43,7 @@ fn Host.inspect(mut h: Host, key: str) -> std.json.Value needs { HostIo } fails 
     out.finish()
 }
 
-fn Host.perform(mut h: Host, key: str, op: str, call: std.json.Value) -> std.json.Value needs { HostIo } fails { projects.Invalid } {
+fn Host.perform(mut h: Host, key: str, op: str, call: std.json.Value) -> std.json.Value needs { HostIo } fails { kiln.base.Invalid } {
     let frame = h.present(key, "call", call)?
     if op == "tap" { return h.present(key, "call", put(put(call, "op", number(2)), "expected", number(0xffffffff)))? }
     if op != "verify" { return frame }
@@ -53,7 +53,7 @@ fn Host.perform(mut h: Host, key: str, op: str, call: std.json.Value) -> std.jso
     put(after, "proof", verify_frame(h.objects, h.manifest, frame, step, after)?)
 }
 
-fn Host.drive(mut h: Host, req: std.json.Value) -> std.json.Value needs { HostIo } fails { projects.Invalid } {
+fn Host.drive(mut h: Host, req: std.json.Value) -> std.json.Value needs { HostIo } fails { kiln.base.Invalid } {
     let op = txt(req, "op")
     match op {
         "status" => return h.status(),
@@ -99,7 +99,7 @@ fn Host.drive(mut h: Host, req: std.json.Value) -> std.json.Value needs { HostIo
                 paused = paused && flag(frame, "paused")
                 answers.push(frame.clone())
             },
-            .Err(projects.Invalid { message }) => errors.push("$name — $message"),
+            .Err(kiln.base.Invalid { message }) => errors.push("$name — $message"),
         }
     }
     h.flush_resets()?

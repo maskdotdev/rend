@@ -4,16 +4,16 @@ namespace projects
 
 pub struct Cartridge { priv game: CartGame, priv cart: Cart }
 
-pub fn cartridge_open(move bytes: Vec<u8>) -> Cartridge fails { Invalid } {
+pub fn cartridge_open(move bytes: Vec<u8>) -> Cartridge fails { kiln.base.Invalid } {
     let game = cart_game(move bytes, false)?
-    if game.step.is_none() { fail Invalid { message: "the game must export rend_step" } }
+    if game.step.is_none() { fail kiln.base.Invalid { message: "the game must export rend_step" } }
     let cart = cart_start(game, 1000000)?
     Cartridge { game, cart }
 }
 
 /// The header and the same hash over used words as the web and desktop players.
 /// A headless step has no picture and returns zero in place of the hash.
-pub fn Cartridge.play(mut player: Cartridge, input: [u32; 40], stepping: bool) -> ([u32; 40], u32) fails { Invalid } {
+pub fn Cartridge.play(mut player: Cartridge, input: [u32; 40], stepping: bool) -> ([u32; 40], u32) fails { kiln.base.Invalid } {
     cart_call(player.game, mut player.cart, input, stepping)?
     let header = [0u32; 40]
     for i in 0..CART_DRAWS { header[i] = player.cart.out[i] }

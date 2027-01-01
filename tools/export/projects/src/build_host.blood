@@ -3,27 +3,27 @@ namespace projects
 // The system calls of a worker build that nothing else in this package makes.
 
 /// Moves a file or folder in one step. Returns false if there is nothing at `from`.
-priv fn build_rename(from: str, to: str) -> bool needs { std.sys.Fs } fails { Invalid } {
+priv fn build_rename(from: str, to: str) -> bool needs { std.sys.Fs } fails { kiln.base.Invalid } {
     try {
         std.sys.Fs.rename(from, to)?
         true
     } catch {
-        std.sys.IoError { kind, .. } => if kind == .NotFound { false } else { fail path_failure(kind, "rename", from) }
+        std.sys.IoError { kind, .. } => if kind == .NotFound { false } else { fail kiln.base.path_failure(kind, "rename", from) }
     }
 }
 
 /// Names the compiler by its path, dev, ino, size, mtime and ctime, exactly as compilerStamp in
 /// tools/lib/tools.mjs does. Both times are whole nanoseconds. A link is followed.
-priv fn build_stamp(path: str) -> str needs { std.sys.Fs } fails { Invalid } {
+priv fn build_stamp(path: str) -> str needs { std.sys.Fs } fails { kiln.base.Invalid } {
     let found = try { std.sys.Fs.stat_follow_os(std.path.OsPath.from_bytes(path))? } catch {
-        std.sys.IoError { kind, .. } => fail path_failure(kind, "stat", path)
+        std.sys.IoError { kind, .. } => fail kiln.base.path_failure(kind, "stat", path)
     }
     "${path}\0${found.dev}\0${found.inode}\0${found.len}\0${found.modified.ns}\0${found.changed.ns}"
 }
 
 /// Runs the compiler in a private stage and keeps its cache there, so that both go together. On its own Blood keeps one
 /// cache for each folder in the user's home, and nothing there notices that a stage is gone.
-priv fn build_blood(compiler: str, args: [str], cwd: str, env: Option<Vec<str>> = .None) -> BuildRun needs { std.sys.Process } fails { Invalid } {
+priv fn build_blood(compiler: str, args: [str], cwd: str, env: Option<Vec<str>> = .None) -> BuildRun needs { std.sys.Process } fails { kiln.base.Invalid } {
     build_run(compiler, build_cached(args), cwd, env)?
 }
 
@@ -36,13 +36,13 @@ priv fn build_cached(args: [str]) -> Vec<str> {
 
 /// Runs a program without input and collects both outputs. `env` replaces this environment. Only a failed start is
 /// Invalid.
-priv fn build_run(exe: str, args: Vec<str>, cwd: str, env: Option<Vec<str>> = .None) -> BuildRun needs { std.sys.Process } fails { Invalid } {
+priv fn build_run(exe: str, args: Vec<str>, cwd: str, env: Option<Vec<str>> = .None) -> BuildRun needs { std.sys.Process } fails { kiln.base.Invalid } {
     let command = std.sys.command(exe)
     for arg in args { std.sys.arg(mut command, arg) }
     std.sys.in_dir(mut command, cwd)
     command.env = env.clone()
     let output = try { std.sys.Process.run_status(command)? } catch {
-        std.sys.IoError { kind, .. } => fail path_failure(kind, "spawn", exe)
+        std.sys.IoError { kind, .. } => fail kiln.base.path_failure(kind, "spawn", exe)
     }
     let out = output.stdout.clone()
     let err = output.stderr.clone()
@@ -57,11 +57,11 @@ priv struct BuildRun { status: i64, killed: bool, out: str, err: str }
 
 pub struct PictureHost { child: std.sys.IoChild, title: str, got: std.bytes.Bytes = std.bytes.Bytes.with_capacity(65536), cursor: u64 = 0 }
 
-priv fn picture_host(root: str, exe: str, args: [str], title: str) -> PictureHost needs { std.sys.Process } fails { Invalid } {
+priv fn picture_host(root: str, exe: str, args: [str], title: str) -> PictureHost needs { std.sys.Process } fails { kiln.base.Invalid } {
     let cmd = std.sys.command(exe)
     for arg in args { std.sys.arg(mut cmd, arg) }
     std.sys.in_dir(mut cmd, root)
-    let child = std.sys.spawn_io(cmd, std.sys.SpawnOptions.piped()) ?? fail Invalid { message: "Cannot start $title" }
+    let child = std.sys.spawn_io(cmd, std.sys.SpawnOptions.piped()) ?? fail kiln.base.Invalid { message: "Cannot start $title" }
     PictureHost { child: move child, title: title.clone() }
 }
 
@@ -73,17 +73,17 @@ priv fn picture_reason(mut h: PictureHost) -> str needs { std.sys.Process } {
     std.text.from_utf8_lossy(said.view_of()).trim().clone()
 }
 
-pub fn PictureHost.wrong(mut h: PictureHost) -> Invalid needs { std.sys.Process } {
+pub fn PictureHost.wrong(mut h: PictureHost) -> kiln.base.Invalid needs { std.sys.Process } {
     let why = picture_reason(mut h)
-    Invalid { message: if why == "" { "${h.title} stopped without a reason" } else { why } }
+    kiln.base.Invalid { message: if why == "" { "${h.title} stopped without a reason" } else { why } }
 }
 
-pub fn PictureHost.say(mut h: PictureHost, bytes: [u8]) needs { std.sys.Process } fails { Invalid } {
+pub fn PictureHost.say(mut h: PictureHost, bytes: [u8]) needs { std.sys.Process } fails { kiln.base.Invalid } {
     if try { h.child.write_all(bytes)? } is .Err(_) { fail h.wrong() }
 }
 
 /// The next `n` bytes, borrowed until more are taken.
-pub fn PictureHost.take(mut h: PictureHost, n: u64) -> [u8] needs { std.sys.Process } fails { Invalid } {
+pub fn PictureHost.take(mut h: PictureHost, n: u64) -> [u8] needs { std.sys.Process } fails { kiln.base.Invalid } {
     if h.got.len() - h.cursor < n {
         let rest = std.bytes.Bytes.with_capacity(std.num.max(65536, n))
         rest.push_bytes(h.got.view_of()[h.cursor..])

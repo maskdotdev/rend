@@ -17,7 +17,7 @@ priv const SIEGE_POINTS: u64 = 756
 
 /// Answers with where the page is, or opens it.
 priv fn siege_shown(root: str, page: str, name: str, save: str, bytes: [u8])
-    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { Invalid } {
+    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { kiln.base.Invalid } {
     if save == "" {
         let file = siege_kept(root, SIEGE_SIZES[1], page, std.text.from_utf8_lossy(bytes))?
         let _ = app_run(if player_mac() { "open" } else { "xdg-open" }, [file], root)?
@@ -27,18 +27,18 @@ priv fn siege_shown(root: str, page: str, name: str, save: str, bytes: [u8])
     siege_filed(name)?
 }
 
-priv fn siege_filed(name: str) needs { std.sys.Stdio } fails { Invalid } {
+priv fn siege_filed(name: str) needs { std.sys.Stdio } fails { kiln.base.Invalid } {
     let out = std.json.object()
     out.push("ok", .Bool { value: true })
-    out.push("file", string_value(name))
+    out.push("file", kiln.base.string_value(name))
     rift_report(out.finish())?
 }
 
 /// ./rend siege drill plays one spell from the end of an unfinished battle.
 priv fn siege_drill(root: str, cwd: str, args: [str])
-    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { Invalid, SiegeStop } {
+    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { kiln.base.Invalid, SiegeStop } {
     let given = siege_words("drill", args, ["--save"], ["--gate"], 99)?
-    if given.words.len() > 1 { fail Invalid { message: "Usage: ./rend siege drill [FILE] [--gate] [--save PAGE]" } }
+    if given.words.len() > 1 { fail kiln.base.Invalid { message: "Usage: ./rend siege drill [FILE] [--gate] [--save PAGE]" } }
     let name = given.values.lookup("--save") ?? ""
     let save = rift_free(cwd, name)?
     // Our own example ends with the gate about to fall.
@@ -46,7 +46,7 @@ priv fn siege_drill(root: str, cwd: str, args: [str])
     let size = SIEGE_SIZES[1]
     let tape = siege_tape(root, cwd, size, if example { "$root/$SIEGE_CASES/last-stand.json" } else { given.words[0].clone() }, true)?
     let parts = siege_parts(root, size, "drill")?
-    parts.insert("tape", html_base64(tape))
+    parts.insert("tape", kiln.base.base64(tape))
     parts.insert("gate", "${example || given.values.contains("--gate")}")
     let file = "$SIEGE_WEB/drill.html"
     siege_shown(root, "Emberfall Drill.html", name, save, std.bytes.of_str(siege_fill(file, path_read("$root/$file")?, parts)?))?
@@ -56,25 +56,25 @@ priv fn siege_drill(root: str, cwd: str, args: [str])
 
 /// The tour, free play, the drill and the replays share one program and one field.
 priv fn siege_showcase(root: str, cwd: str, args: [str])
-    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { Invalid, SiegeStop } {
+    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { kiln.base.Invalid, SiegeStop } {
     let given = siege_words("showcase", args, ["--save", "--site"], [], 0)?
     let name = given.values.lookup("--save") ?? ""
     let lower = std.text.ascii_lower_str(name)
     if given.values.contains("--save") && !lower.ends_with(".html") && !lower.ends_with(".zip") {
-        fail Invalid { message: "Use --save FILE.html or --save FILE.zip" }
+        fail kiln.base.Invalid { message: "Use --save FILE.html or --save FILE.zip" }
     }
     let site = given.values.lookup("--site") ?? ""
-    if given.values.contains("--site") && (site == "" || given.values.contains("--save")) { fail Invalid { message: "Choose --site DIR or --save FILE" } }
+    if given.values.contains("--site") && (site == "" || given.values.contains("--save")) { fail kiln.base.Invalid { message: "Choose --site DIR or --save FILE" } }
     let save = rift_free(cwd, name)?
     let folder = rift_free(cwd, site)?
 
     let size = SIEGE_SIZES[1]
     let parts = Map.new<str, str>()
     parts.insert("drill", siege_layout(path_read("$root/$SIEGE_WEB/drill.html")?)?)
-    parts.insert("tape", html_base64(siege_tape(root, cwd, size, "$root/$SIEGE_CASES/last-stand.json", true)?))
+    parts.insert("tape", kiln.base.base64(siege_tape(root, cwd, size, "$root/$SIEGE_CASES/last-stand.json", true)?))
     let replays = std.json.object()
     for (key, file) in [("commander", "commander"), ("rescue", "rescue"), ("flawless", "legions")] {
-        replays.push(key, string_value(html_base64(siege_tape(root, cwd, size, "$root/$SIEGE_CASES/$file.json", false)?)))
+        replays.push(key, kiln.base.string_value(kiln.base.base64(siege_tape(root, cwd, size, "$root/$SIEGE_CASES/$file.json", false)?)))
     }
     parts.insert("replays", replays.finish().encode())
     for (key, script) in [("host", "siege"), ("challenge", "drill"), ("recorder", "siege-case"), ("controls", "legions")] {
@@ -88,20 +88,20 @@ priv fn siege_showcase(root: str, cwd: str, args: [str])
     parts.insert("network", "")
     parts.insert("load", "undefined")
     let page = siege_showcase_page(root, parts)?
-    if page.len() >= SIEGE_PAGE_MOST { fail Invalid { message: "The offline showcase exceeds 1.5 MiB" } }
+    if page.len() >= SIEGE_PAGE_MOST { fail kiln.base.Invalid { message: "The offline showcase exceeds 1.5 MiB" } }
     let bytes = if lower.ends_with(".zip") { siege_zip(root, page)? } else { std.bytes.of_str(page) }
     siege_shown(root, "Emberfall.html", name, save, bytes)?
 }
 
-priv fn siege_showcase_page(root: str, parts: Map<str, str>) -> str needs { std.sys.Fs } fails { Invalid } {
+priv fn siege_showcase_page(root: str, parts: Map<str, str>) -> str needs { std.sys.Fs } fails { kiln.base.Invalid } {
     let file = "$SIEGE_WEB/legions.html"
     siege_fill(file, path_read("$root/$file")?, parts)?
 }
 
 /// The styles and the elements of the drill, which the showcase puts on a stage of its own.
-priv fn siege_layout(page: str) -> str fails { Invalid } {
-    let from = page.find("<style>") ?? fail Invalid { message: "Could not find the drill layout" }
-    let end = page[from..].find("</main>") ?? fail Invalid { message: "Could not find the drill layout" }
+priv fn siege_layout(page: str) -> str fails { kiln.base.Invalid } {
+    let from = page.find("<style>") ?? fail kiln.base.Invalid { message: "Could not find the drill layout" }
+    let end = page[from..].find("</main>") ?? fail kiln.base.Invalid { message: "Could not find the drill layout" }
     page[from..from + end + 7].clone()
 }
 
@@ -109,8 +109,8 @@ priv fn siege_layout(page: str) -> str fails { Invalid } {
 priv fn siege_data(name: str, base64: str) -> str { "<script type=\"application/octet-stream\" id=\"$name\">$base64</script>" }
 
 /// The unpacked artwork. Its file has the number of words in front.
-priv fn siege_field(packed: [u8]) -> Vec<u8> fails { Invalid } {
-    let bad = Invalid { message: "Invalid field length" }
+priv fn siege_field(packed: [u8]) -> Vec<u8> fails { kiln.base.Invalid } {
+    let bad = kiln.base.Invalid { message: "Invalid field length" }
     if packed.len() < 4 { fail bad }
     let field: Vec<u8> = []
     let _ = std.compress.deflate.inflate_zlib_into(packed[4..], std.compress.deflate.Options { max_out: SIEGE_FIELD_MOST }, mut field) ?? fail bad
@@ -121,18 +121,18 @@ priv fn siege_field(packed: [u8]) -> Vec<u8> fails { Invalid } {
 /// What the page expects of the file it loads: its name, the length of the program in bytes and of the artwork in words, and
 /// the whole checksum of each. The page refuses anything else.
 priv fn siege_wanted(asset: str, program: [u8], field: [u8]) -> str {
-    "[\"$asset\",${program.len()},${field.len() / 4},\"${export_sha(program)}\",\"${export_sha(field)}\"]"
+    "[\"$asset\",${program.len()},${field.len() / 4},\"${kiln.base.sha256_hex(program)}\",\"${kiln.base.sha256_hex(field)}\"]"
 }
 
 /// A static website. The program and the artwork travel in one file without base64, so HTTP compresses them once. The program
 /// is in front and can start to compile before the artwork has arrived.
 priv fn siege_site(root: str, size: SiegeSize, mut parts: Map<str, str>, name: str, folder: str)
-    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { Invalid } {
+    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { kiln.base.Invalid } {
     let program = player_bytes(siege_module(root)?)?
     let field = siege_field(player_bytes(siege_art(root, size, "field.rpk")?)?)?
     let body = program.clone()
     body.append_cloned(field)
-    let asset = "legions-${build_hex(std.crypto.sha256(body))}.bin"
+    let asset = "legions-${kiln.base.short_hex(std.crypto.sha256(body))}.bin"
     parts.insert("codeBytes", "${program.len()}")
     parts.insert("assets", "")
     parts.insert("network", siege_script(root, "legions-stream")?)
@@ -142,7 +142,7 @@ priv fn siege_site(root: str, size: SiegeSize, mut parts: Map<str, str>, name: s
     let small = siege_squeezed(root, "brotli", page)?
     let packed = siege_squeezed(root, "brotli", body)?
     let over = small.len() + packed.len()
-    if over >= SIEGE_SITE_MOST { fail Invalid { message: "Legions needs $over bytes over HTTP with Brotli, budget 1 MB" } }
+    if over >= SIEGE_SITE_MOST { fail kiln.base.Invalid { message: "Legions needs $over bytes over HTTP with Brotli, budget 1 MB" } }
     let draft = rift_draft(folder)?
     defer { build_clear(draft) ?? () }
     let raw = page.len() + body.len()
@@ -150,11 +150,11 @@ priv fn siege_site(root: str, size: SiegeSize, mut parts: Map<str, str>, name: s
     for (file, bytes) in [("index.html", page), (asset.clone(), body), ("index.html.br", small), ("$asset.br", packed)] {
         packet_publish("$draft/site/$file", bytes)?
     }
-    if !build_rename("$draft/site", folder)? { fail Invalid { message: "Cannot write $folder" } }
+    if !build_rename("$draft/site", folder)? { fail kiln.base.Invalid { message: "Cannot write $folder" } }
     let out = std.json.object()
     out.push("ok", .Bool { value: true })
-    out.push("file", string_value(path_join(name, "index.html")))
-    out.push("asset", string_value(asset))
+    out.push("file", kiln.base.string_value(kiln.base.path_join(name, "index.html")))
+    out.push("asset", kiln.base.string_value(asset))
     out.push("raw_bytes", std.json.Value.from_u64(raw))
     out.push("brotli_bytes", std.json.Value.from_u64(over))
     rift_report(out.finish())?
@@ -164,7 +164,7 @@ priv fn siege_site(root: str, size: SiegeSize, mut parts: Map<str, str>, name: s
 
 /// Packs bytes as well as we can, as "brotli", "zlib" or "deflate". The program checks its own work before it answers.
 priv fn siege_squeezed(root: str, kind: str, bytes: [u8]) -> Vec<u8>
-    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { Invalid } {
+    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { kiln.base.Invalid } {
     let exe = kernel_built(root, Kernel { home: "squeeze", title: "The packer", files: kernel_packages(root, ["tools/squeeze"])?,
         entry: "squeeze.main", target: "program", args: [], output: "squeeze" })?
     build_make("$root/.rend/siege")?
@@ -177,25 +177,25 @@ priv fn siege_squeezed(root: str, kind: str, bytes: [u8]) -> Vec<u8>
 
 /// One page in a ZIP archive that always has the same bytes. Its two large streams are packed again first.
 priv fn siege_zip(root: str, page: str) -> Vec<u8>
-    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { Invalid } {
+    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { kiln.base.Invalid } {
     // The player and the showcase have other names for the same elements.
     let player = page.contains("<script type=\"application/octet-stream\" id=\"battle\">")
     let first = siege_repack(root, page, if player { "battle" } else { "program" }, 0, SIEGE_PROGRAM_MOST)?
     let html = std.bytes.of_str(siege_repack(root, first, if player { "field" } else { "art" }, 4, SIEGE_FIELD_MOST)?)
     let packed = siege_squeezed(root, "deflate", html)?
     let zip = siege_archive("Emberfall.html", html, packed)
-    if zip.len() >= SIEGE_ZIP_MOST { fail Invalid { message: "ZIP is ${zip.len()} bytes and must be under $SIEGE_ZIP_MOST" } }
+    if zip.len() >= SIEGE_ZIP_MOST { fail kiln.base.Invalid { message: "ZIP is ${zip.len()} bytes and must be under $SIEGE_ZIP_MOST" } }
     zip
 }
 
 /// Packs the stream in the script `name` again and keeps the smaller one. The first `head` bytes are not packed.
 priv fn siege_repack(root: str, page: str, name: str, head: u64, most: u64) -> str
-    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { Invalid } {
-    let bad = Invalid { message: "The page has no $name to pack" }
+    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { kiln.base.Invalid } {
+    let bad = kiln.base.Invalid { message: "The page has no $name to pack" }
     let parts = page.split("<script type=\"application/octet-stream\" id=\"$name\">")
     if parts.len() != 2 { fail bad }
     let end = parts[1].find("</script>") ?? fail bad
-    let old = html_unbase64(parts[1][..end]) ?? fail bad
+    let old = kiln.base.unbase64(parts[1][..end]) ?? fail bad
     if old.len() < head { fail bad }
     let raw: Vec<u8> = []
     let _ = std.compress.deflate.inflate_zlib_into(old[head..], std.compress.deflate.Options { max_out: most }, mut raw) ?? fail bad
@@ -203,7 +203,7 @@ priv fn siege_repack(root: str, page: str, name: str, head: u64, most: u64) -> s
     if packed.len() >= old.len() - head { return page.clone() }
     let made = old[..head].to_vec()
     made.append_cloned(packed)
-    "${parts[0]}${siege_data(name, html_base64(made))}${parts[1][end + 9..]}"
+    "${parts[0]}${siege_data(name, kiln.base.base64(made))}${parts[1][end + 9..]}"
 }
 
 /// A ZIP with one file, dated 1980 and readable by everyone. `packed` is the deflated file.
@@ -245,10 +245,10 @@ priv fn siege_half(mut out: std.bytes.Bytes, value: u32) {
 
 /// ./rend siege tactics DEST packs the table that examples/siege/tactics.py measured into a page. It comes on the input.
 priv fn siege_tactics(root: str, cwd: str, args: [str])
-    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { Invalid } {
-    if args.len() != 1 { fail Invalid { message: "Usage: ./rend siege tactics PAGE < TABLE" } }
+    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { kiln.base.Invalid } {
+    if args.len() != 1 { fail kiln.base.Invalid { message: "Usage: ./rend siege tactics PAGE < TABLE" } }
     let save = rift_free(cwd, args[0])?
-    let given = player_settings() catch { Invalid { .. } => fail Invalid { message: "The placement table is not JSON" } }
+    let given = player_settings() catch { kiln.base.Invalid { .. } => fail kiln.base.Invalid { message: "The placement table is not JSON" } }
     let table = siege_table(given)?
     let parts = siege_parts(root, SIEGE_SIZES[2], "tactics")?
     parts.insert("table", table.encode().replace("<", "\\u003c"))
@@ -257,34 +257,34 @@ priv fn siege_tactics(root: str, cwd: str, args: [str])
 }
 
 /// The checkpoint and the measured choices. Nothing else of the table belongs in the page.
-priv fn siege_table(data: std.json.Value) -> std.json.Value fails { Invalid } {
-    let all = explain_text(data, "spell") == "all"
+priv fn siege_table(data: std.json.Value) -> std.json.Value fails { kiln.base.Invalid } {
+    let all = kiln.base.text(data, "spell") == "all"
     let fields: Vec<std.json.Value> = if all { player_items(data, "fields") } else { [data.clone()] }
     if stage_number(data, "fighters", 0) != 100000 || fields.len() != (if all { 3u64 } else { 1 }) {
-        fail Invalid { message: "Expected a complete Grand Siege placement table" }
+        fail kiln.base.Invalid { message: "Expected a complete Grand Siege placement table" }
     }
     let kept = std.buf.new<std.json.Value>()
     for i in 0..fields.len() {
-        let spell = explain_text(fields[i], "spell")
-        let rows = field(fields[i], "rows")
-        if rows.len() != SIEGE_POINTS || !core_among(SIEGE_SPELLS, spell) || all && spell != SIEGE_SPELLS[i] { fail Invalid { message: "Invalid spell table" } }
+        let spell = kiln.base.text(fields[i], "spell")
+        let rows = kiln.base.field(fields[i], "rows")
+        if rows.len() != SIEGE_POINTS || !kiln.base.among(SIEGE_SPELLS, spell) || all && spell != SIEGE_SPELLS[i] { fail kiln.base.Invalid { message: "Invalid spell table" } }
         for at in 0..SIEGE_POINTS {
             let row = rows.at(at) ?? .Null
             let good = row.len() == 7
             for k in 0..row.len() { if (row.at(k) ?? .Null).as_i64().is_none() { good = false } }
             if !good || (row.at(0) ?? .Null).as_u64() != .Some(196 + 32 * (at % SIEGE_COLUMNS)) || (row.at(1) ?? .Null).as_u64() != .Some(160 + 32 * (at / SIEGE_COLUMNS)) {
-                fail Invalid { message: "Invalid commander grid" }
+                fail kiln.base.Invalid { message: "Invalid commander grid" }
             }
         }
         let one = std.json.object()
-        for name in ["spell", "rows", "best"] { if has(fields[i], name) { one.push(name, field(fields[i], name)) } }
+        for name in ["spell", "rows", "best"] { if kiln.base.has(fields[i], name) { one.push(name, kiln.base.field(fields[i], name)) } }
         kept.push(one.finish())
     }
     let out = std.json.object()
-    for name in ["at", "seed", "ticks", "start", "waiting"] { if has(data, name) { out.push(name, field(data, name)) } }
+    for name in ["at", "seed", "ticks", "start", "waiting"] { if kiln.base.has(data, name) { out.push(name, kiln.base.field(data, name)) } }
     if all {
-        out.push("spell", string_value("all"))
+        out.push("spell", kiln.base.string_value("all"))
         out.push("fields", .List { items: kept })
-    } else { let only = kept.get(0); for name in core_keys(only) { out.push(name, field(only, name)) } }
+    } else { let only = kept.get(0); for name in kiln.base.keys(only) { out.push(name, kiln.base.field(only, name)) } }
     out.finish()
 }

@@ -19,7 +19,7 @@ priv fn single_try(files: Map<str, str>, project: str) -> str needs { std.sys.Fs
         single_files(mut made, std.sys.Fs.resolve(".")?, std.json.Value.parse(project)?)?
         "generated"
     } catch {
-        Invalid { message } => message,
+        kiln.base.Invalid { message } => message,
         std.json.Bad { .. } => "bad json",
         std.sys.IoError { .. } => "io error",
     }
@@ -45,7 +45,7 @@ test "single run fills tokens once and keeps attributes" {
     values.insert("A", "@B@")
     values.insert("B", "two")
     assert stage_fill("@repr(C) @derive(Copy) x[@A@, @B@]@A@@B@ a@b", values)? == "@repr(C) @derive(Copy) x[@B@, two]@B@two a@b"
-    let told = try { stage_fill("x @MORE@", values)? } catch { Invalid { message } => message }
+    let told = try { stage_fill("x @MORE@", values)? } catch { kiln.base.Invalid { message } => message }
     assert told == "The worker has no value for @MORE@"
 }
 

@@ -37,13 +37,13 @@ fn cloak(src: projects.Texture) -> projects.Texture {
     out
 }
 
-priv fn prepare(root: str, out: str) needs { std.sys.Fs } fails { projects.Invalid, std.sys.IoError } {
+priv fn prepare(root: str, out: str) needs { std.sys.Fs } fails { kiln.base.Invalid, std.sys.IoError } {
     let sheet = brush.sheet(1024, 576)
     let inputs: Vec<str> = []
     for p in pieces() {
         let path = "$root/examples/riftfall/assets/${p.file}"
         let image = brush.load(path)?
-        if image.width != p.w || image.height != p.h { fail projects.Invalid { message: "Expected ${p.w}×${p.h} in $path and found ${image.width}×${image.height}" } }
+        if image.width != p.w || image.height != p.h { fail kiln.base.Invalid { message: "Expected ${p.w}×${p.h} in $path and found ${image.width}×${image.height}" } }
         brush.draw(mut sheet, image, p.x, p.y)
         if p.file == "knight.webp" { brush.draw(mut sheet, cloak(image), 400, 0) }
         inputs.push(path)
@@ -59,7 +59,7 @@ priv fn prepare(root: str, out: str) needs { std.sys.Fs } fails { projects.Inval
 priv fn run(args: [str]) -> u8 needs { std.sys.Fs, std.sys.Stdio } {
     if args.len() != 4 { std.sys.Stdio.eprintln("Expected ROOT OUTPUT RENDERER FROM"); return 1 }
     try { prepare(args[0], args[1])?; 0 } catch {
-        projects.Invalid { message } => { std.sys.Stdio.eprintln(message); 1 },
+        kiln.base.Invalid { message } => { std.sys.Stdio.eprintln(message); 1 },
         std.sys.IoError { kind, path } => { std.sys.Stdio.eprintln("$path: ${kind.message()}"); 2 },
     }
 }

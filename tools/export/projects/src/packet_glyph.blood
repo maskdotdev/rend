@@ -14,7 +14,7 @@ priv fn glyph_span(mut mask: Vec<u8>, begin: u64, end: u64) {
         x += 1
     }
 }
-priv fn glyph_bits(shape: TTShape, width: u64, height: u64) -> Vec<u8> fails { Invalid } {
+priv fn glyph_bits(shape: TTShape, width: u64, height: u64) -> Vec<u8> fails { kiln.base.Invalid } {
     let grid = TTRows { rows:[] }
     for _ in 0..height { grid.rows.push([]) }
     tt_outline(mut grid,shape)?
@@ -36,7 +36,7 @@ priv fn glyph_bits(shape: TTShape, width: u64, height: u64) -> Vec<u8> fails { I
     mask
 }
 
-priv fn glyph_record(mut shape: TTShape, em: u64, units: u64, square: bool, mut out: std.bytes.Bytes) fails { Invalid } {
+priv fn glyph_record(mut shape: TTShape, em: u64, units: u64, square: bool, mut out: std.bytes.Bytes) fails { kiln.base.Invalid } {
     let size = em.to_f64()
     let scale = size/units.to_f64()
     let fine = if square { 8u64 } else { 16u64 }
@@ -90,9 +90,9 @@ priv fn glyph_record(mut shape: TTShape, em: u64, units: u64, square: bool, mut 
     distance_rows(bits,w,h,fine,mut out)
 }
 
-priv fn wf_section(src: [u8], mut at: u64) -> [u8] fails { Invalid } {
+priv fn wf_section(src: [u8], mut at: u64) -> [u8] fails { kiln.base.Invalid } {
     if at+4 > src.len() { fail wf_bad() }
-    let size = packet_u32(src,at)
+    let size = kiln.base.u32_at(src,at)
     at += size+4
     if at > src.len() { fail wf_bad() }
     src[at-size..at]
@@ -100,10 +100,10 @@ priv fn wf_section(src: [u8], mut at: u64) -> [u8] fails { Invalid } {
 
 // Groups are independent WOFF2 subsets. A single call can paint a page
 // spanning many files without launching a process for each file or glyph.
-pub fn glyph_batch(src: [u8]) -> Vec<u8> fails { Invalid } {
+pub fn glyph_batch(src: [u8]) -> Vec<u8> fails { kiln.base.Invalid } {
     if src.len() < 12 { fail wf_bad() }
-    let mode = packet_u32(src,0)
-    let em = packet_u32(src,4)
+    let mode = kiln.base.u32_at(src,0)
+    let em = kiln.base.u32_at(src,4)
     if mode > 3 || em < 4 || em > 128 { fail wf_bad() }
     let out = std.bytes.Bytes.new()
     let at = 8u64
@@ -112,7 +112,7 @@ pub fn glyph_batch(src: [u8]) -> Vec<u8> fails { Invalid } {
     let columns = 0u64
     let remaining = 0u64
     if mode == 1 {
-        columns = packet_u32(src,8)
+        columns = kiln.base.u32_at(src,8)
         if em < 16 || em > 96 || columns == 0 || columns*(em+12) > 2048 { fail wf_bad() }
         remaining = columns*columns
         at += 4
@@ -121,8 +121,8 @@ pub fn glyph_batch(src: [u8]) -> Vec<u8> fails { Invalid } {
     let h = 0u64
     if mode == 2 {
         if src.len() < 20 { fail wf_bad() }
-        w = packet_u32(src,8)
-        h = packet_u32(src,12)
+        w = kiln.base.u32_at(src,8)
+        h = kiln.base.u32_at(src,12)
         if w < 4 || h < 4 || w > 256 || h > 256 || w*9 <= h { fail wf_bad() }
         at += 8
     }
@@ -133,12 +133,12 @@ pub fn glyph_batch(src: [u8]) -> Vec<u8> fails { Invalid } {
 
 // Append one subset at a time so a sparse page does not retain all the
 // decompressed font files while encoding the picture.
-pub fn glyph_masks(src: [u8], em: u64, mut out: std.bytes.Bytes) fails { Invalid } {
+pub fn glyph_masks(src: [u8], em: u64, mut out: std.bytes.Bytes) fails { kiln.base.Invalid } {
     if em < 16 || em > 96 { fail wf_bad() }
     glyph_groups(src,1,em,0,0,1024,mut out)?
 }
 
-priv fn glyph_groups(src: [u8], mode: u64, em: u64, w: u64, h: u64, limit: u64, mut out: std.bytes.Bytes) fails { Invalid } {
+priv fn glyph_groups(src: [u8], mode: u64, em: u64, w: u64, h: u64, limit: u64, mut out: std.bytes.Bytes) fails { kiln.base.Invalid } {
     let remaining = limit
     let at = 0u64
     while at < src.len() {
@@ -163,7 +163,7 @@ priv fn glyph_groups(src: [u8], mode: u64, em: u64, w: u64, h: u64, limit: u64, 
         let outlines = wf_transform(raw,count)?
         let ids: Vec<u64> = []
         for i in 0..n {
-            let code = packet_u32(codes,4*i)
+            let code = kiln.base.u32_at(codes,4*i)
             if code == 127 && mode == 0 { ids.push(0); continue }
             let id = tt_id(map,code)?
             if id >= count || id == 0 { fail wf_bad() }
@@ -198,7 +198,7 @@ priv fn glyph_groups(src: [u8], mode: u64, em: u64, w: u64, h: u64, limit: u64, 
 
 // The outline itself: how many lines go round it, the last point of each and all points. A point has twice its x, plus
 // one if the line goes through it, and its y.
-priv fn glyph_lines(shape: TTShape, mut out: std.bytes.Bytes) fails { Invalid } {
+priv fn glyph_lines(shape: TTShape, mut out: std.bytes.Bytes) fails { kiln.base.Invalid } {
     glyph_word(shape.ends.len().to_i64(),mut out)?
     for end in shape.ends.view_of() { glyph_word(end.to_i64(),mut out)? }
     for p in shape.points.view_of() {
@@ -206,14 +206,14 @@ priv fn glyph_lines(shape: TTShape, mut out: std.bytes.Bytes) fails { Invalid } 
         glyph_word(p.y.round().to_i64(),mut out)?
     }
 }
-priv fn glyph_word(v: i64, mut out: std.bytes.Bytes) fails { Invalid } {
+priv fn glyph_word(v: i64, mut out: std.bytes.Bytes) fails { kiln.base.Invalid } {
     if v < -32768 || v > 32767 { fail wf_bad() }
     out.push_byte((v&255).to_u8())
     out.push_byte(((v>>8)&255).to_u8())
 }
 
 // The missing-letter mark is a 0.5 em rectangle with a 0.07 em border.
-priv fn glyph_missing(cap: f64, em: u64, mut out: std.bytes.Bytes) fails { Invalid } {
+priv fn glyph_missing(cap: f64, em: u64, mut out: std.bytes.Bytes) fails { kiln.base.Invalid } {
     let shape = TTShape { points:[], ends:[4,8] }
     for (x,y) in [(50.0f64,0.0f64),(550.0,0.0),(550.0,cap),(50.0,cap),
                   (120.0,70.0),(120.0,cap-70.0),(480.0,cap-70.0),(480.0,70.0)] {
@@ -224,7 +224,7 @@ priv fn glyph_missing(cap: f64, em: u64, mut out: std.bytes.Bytes) fails { Inval
 
 // A CJK page is an alpha-only lossless image. Quantize distances at the
 // existing five-level interval and compare the two native WebP predictors.
-pub fn glyph_page(src: [u8], cell: u64, columns: u64) -> Vec<u8> fails { Invalid } {
+pub fn glyph_page(src: [u8], cell: u64, columns: u64) -> Vec<u8> fails { kiln.base.Invalid } {
     if cell < 28 || cell > 108 || columns == 0 || columns > 2048/cell { fail wf_bad() }
     let n = src.len()/(cell*cell)
     if n > columns*columns { fail wf_bad() }

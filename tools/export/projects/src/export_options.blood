@@ -42,7 +42,7 @@ priv fn export_arches(target: str) -> Vec<str> {
     if target == "web" || target == "online" { return ["wasm32"] }
     if target == "macos" || target == "linux" { return ["arm64", "x64"] }
     if target == "windows" { return ["x64", "arm64"] }
-    if core_among(["android", "ios-simulator", "ios"], target) { ["arm64"] } else { [] }
+    if kiln.base.among(["android", "ios-simulator", "ios"], target) { ["arm64"] } else { [] }
 }
 
 /// The folder of one package. SDL is the usual player, so only another one adds its name.
@@ -58,7 +58,7 @@ priv fn export_named(title: str, target: str) -> str {
     "$title${if target == "android" { ".apk" } else { ".zip" }}"
 }
 
-priv fn export_parse(args: [str]) -> ExportArgs fails { Invalid } {
+priv fn export_parse(args: [str]) -> ExportArgs fails { kiln.base.Invalid } {
     let words: Vec<str> = []
     let given = Map.new<str, str>()
     let i = 0u64
@@ -75,19 +75,19 @@ priv fn export_parse(args: [str]) -> ExportArgs fails { Invalid } {
         let option = arg[..end].clone()
         let name = if option.starts_with("--") { option[2..].clone() } else { "" }
         let inline = end < arg.len()
-        if core_among(EXPORT_SWITCHES, name) {
-            if inline { fail Invalid { message: "$option takes no value" } }
+        if kiln.base.among(EXPORT_SWITCHES, name) {
+            if inline { fail kiln.base.Invalid { message: "$option takes no value" } }
             if name == "help" { return ExportArgs { words, given, help: true } }
             given.insert(name, "")
             continue
         }
-        if !core_among(EXPORT_VALUES, name) { fail Invalid { message: "Unknown option '$option'. Run ./rend help export." } }
+        if !kiln.base.among(EXPORT_VALUES, name) { fail kiln.base.Invalid { message: "Unknown option '$option'. Run ./rend help export." } }
         if inline { given.insert(name, arg[end + 1..].clone()); continue }
-        if i == args.len() { fail Invalid { message: "$option needs a value" } }
+        if i == args.len() { fail kiln.base.Invalid { message: "$option needs a value" } }
         let value = args[i].clone()
         i += 1
         if value.len() > 1 && value.starts_with("-") {
-            fail Invalid { message: "$option needs a value before $value. If that is the value, write $option=$value" }
+            fail kiln.base.Invalid { message: "$option needs a value before $value. If that is the value, write $option=$value" }
         }
         given.insert(name, value)
     }
@@ -103,37 +103,37 @@ priv fn export_named_game(args: [str]) -> str {
         let arg = args[i].clone()
         i += 1
         if !arg.starts_with("-") { words.push(arg) }
-        else if arg.starts_with("--") && core_among(EXPORT_VALUES, arg[2..]) { i += 1 }
+        else if arg.starts_with("--") && kiln.base.among(EXPORT_VALUES, arg[2..]) { i += 1 }
     }
     let at = if words.len() > 0 && words[0] == "check" { 1u64 } else { 0 }
     if at < words.len() { words[at].clone() } else { "" }
 }
 
 /// Reads the arguments after `export`, or answers with none for its help.
-priv fn export_options(root: str, cwd: str, args: [str], host: ExportHost) -> Option<ExportOptions> fails { Invalid } {
+priv fn export_options(root: str, cwd: str, args: [str], host: ExportHost) -> Option<ExportOptions> fails { kiln.base.Invalid } {
     let asked = export_parse(args)?
     if asked.help { return .None }
     let given = asked.given
     let check = asked.words.len() > 0 && asked.words[0] == "check"
     let words = asked.words[(if check { 1u64 } else { 0 })..]
-    if !check && given.contains("runs") { fail Invalid { message: "--runs is only available with export check" } }
+    if !check && given.contains("runs") { fail kiln.base.Invalid { message: "--runs is only available with export check" } }
     if check {
         for flag in ["target", "targets", "arch", "player", "interpret", "pace"] {
             if given.contains(flag) {
-                fail Invalid { message: "Remove --$flag. export check reads every target and player in the game’s version folder" }
+                fail kiln.base.Invalid { message: "Remove --$flag. export check reads every target and player in the game’s version folder" }
             }
         }
     }
-    let runs = export_whole(given.lookup("runs") ?? "1", 999999) ?? fail Invalid { message: "--runs must be an integer from 1 to 999999" }
-    if words.len() != 1 { fail Invalid { message: "Choose one game. Try ./rend export foxfire" } }
-    if given.contains("target") && given.contains("targets") { fail Invalid { message: "Use --target or --targets once" } }
+    let runs = export_whole(given.lookup("runs") ?? "1", 999999) ?? fail kiln.base.Invalid { message: "--runs must be an integer from 1 to 999999" }
+    if words.len() != 1 { fail kiln.base.Invalid { message: "Choose one game. Try ./rend export foxfire" } }
+    if given.contains("target") && given.contains("targets") { fail kiln.base.Invalid { message: "Use --target or --targets once" } }
     let arch = given.lookup("arch") ?? ""
-    if given.contains("arch") && !core_among(["arm64", "x64"], arch) { fail Invalid { message: "--arch accepts arm64 or x64" } }
-    let version = export_whole(given.lookup("version") ?? "1", 99999999) ?? fail Invalid { message: "--version must be an integer from 1 to 99999999" }
+    if given.contains("arch") && !kiln.base.among(["arm64", "x64"], arch) { fail kiln.base.Invalid { message: "--arch accepts arm64 or x64" } }
+    let version = export_whole(given.lookup("version") ?? "1", 99999999) ?? fail kiln.base.Invalid { message: "--version must be an integer from 1 to 99999999" }
     let targets: Vec<ExportTarget> = []
     for name in (given.lookup("targets") ?? given.lookup("target") ?? "web").split(",") {
         let target = export_target(name.trim(), arch, host)?
-        if std.slice.any(targets, { other => other.key == target.key }) { fail Invalid { message: "Remove the repeated target" } }
+        if std.slice.any(targets, { other => other.key == target.key }) { fail kiln.base.Invalid { message: "Remove the repeated target" } }
         targets.push(target)
     }
     let pace = export_paced(given, targets)?
@@ -148,25 +148,25 @@ priv fn export_options(root: str, cwd: str, args: [str], host: ExportHost) -> Op
         pace,
         runs,
         version,
-        out: if pace > 0 { "$root/.rend/measure" } else if out == "" { "$root/.rend/exports" } else { path_resolve(cwd, out) },
+        out: if pace > 0 { "$root/.rend/measure" } else if out == "" { "$root/.rend/exports" } else { kiln.base.path_resolve(cwd, out) },
         json: given.contains("json"),
         verbose: given.contains("verbose"),
     })
 }
 
 /// How long to measure, or 0 without --pace. A package with a stopwatch is no release, so it stays away from them.
-priv fn export_paced(given: Map<str, str>, targets: [ExportTarget]) -> u64 fails { Invalid } {
+priv fn export_paced(given: Map<str, str>, targets: [ExportTarget]) -> u64 fails { kiln.base.Invalid } {
     if !given.contains("pace") {
-        if given.contains("seconds") { fail Invalid { message: "--seconds goes with --pace" } }
+        if given.contains("seconds") { fail kiln.base.Invalid { message: "--seconds goes with --pace" } }
         return 0
     }
     if given.contains("out") || given.contains("player") {
-        fail Invalid { message: "--pace measures the portable player and always goes to .rend/measure" }
+        fail kiln.base.Invalid { message: "--pace measures the portable player and always goes to .rend/measure" }
     }
     if std.slice.any(targets, { one => one.arch == "wasm32" }) {
-        fail Invalid { message: "A page has a stopwatch of its own. Use ./rend pace GAME --on page" }
+        fail kiln.base.Invalid { message: "A page has a stopwatch of its own. Use ./rend pace GAME --on page" }
     }
-    export_whole(given.lookup("seconds") ?? "1200", 1800) ?? fail Invalid { message: "--seconds must be an integer from 1 to 1800" }
+    export_whole(given.lookup("seconds") ?? "1200", 1800) ?? fail kiln.base.Invalid { message: "--seconds must be an integer from 1 to 1800" }
 }
 
 /// A whole number from 1, written as people write one.
@@ -175,31 +175,31 @@ priv fn export_whole(text: str, most: u64) -> Option<u64> {
     if "$number" == text && number >= 1 && number <= most { .Some(number) } else { .None }
 }
 
-priv fn export_target(name: str, requested: str, host: ExportHost) -> ExportTarget fails { Invalid } {
+priv fn export_target(name: str, requested: str, host: ExportHost) -> ExportTarget fails { kiln.base.Invalid } {
     let known = export_arches(name)
-    if known.is_empty() { fail Invalid { message: "Unknown target '$name'. Run ./rend help export." } }
+    if known.is_empty() { fail kiln.base.Invalid { message: "Unknown target '$name'. Run ./rend help export." } }
     let arch = known[0].clone()
     if arch != "wasm32" {
         if requested != "" { arch = requested.clone() }
         else if name == "macos" || name == "linux" { arch = host.arch.clone() }
     }
-    if !core_among(known, arch) { fail Invalid { message: "Cannot build $name for $arch here" } }
-    if core_among(["macos", "ios", "ios-simulator"], name) && host.system != "darwin" {
-        fail Invalid { message: "Build $name on macOS with Xcode" }
+    if !kiln.base.among(known, arch) { fail kiln.base.Invalid { message: "Cannot build $name for $arch here" } }
+    if kiln.base.among(["macos", "ios", "ios-simulator"], name) && host.system != "darwin" {
+        fail kiln.base.Invalid { message: "Build $name on macOS with Xcode" }
     }
-    if name == "linux" && host.system != "linux" { fail Invalid { message: "Build Linux exports on a Linux host" } }
+    if name == "linux" && host.system != "linux" { fail kiln.base.Invalid { message: "Build Linux exports on a Linux host" } }
     ExportTarget { name: name.clone(), arch, player: "", key: export_key(name, arch, "") }
 }
 
 /// Replaces the SDL player for macOS, or adds the Blood one beside it. Every other target is always SDL or web.
-priv fn export_players(targets: Vec<ExportTarget>, choice: str, host: ExportHost) -> Vec<ExportTarget> fails { Invalid } {
-    if core_among(["session", "portable", "cartridge"], choice) { return targets.clone() }
-    if !core_among(["sdl", "blood", "both", "light"], choice) {
-        fail Invalid { message: "--player accepts sdl, blood or both, or light for compact cartridges, cartridge, portable or session" }
+priv fn export_players(targets: Vec<ExportTarget>, choice: str, host: ExportHost) -> Vec<ExportTarget> fails { kiln.base.Invalid } {
+    if kiln.base.among(["session", "portable", "cartridge"], choice) { return targets.clone() }
+    if !kiln.base.among(["sdl", "blood", "both", "light"], choice) {
+        fail kiln.base.Invalid { message: "--player accepts sdl, blood or both, or light for compact cartridges, cartridge, portable or session" }
     }
     if choice == "sdl" {
         if !std.slice.any(targets, { one => one.arch != "wasm32" }) {
-            fail Invalid { message: "--player sdl needs a native target, such as --target macos" }
+            fail kiln.base.Invalid { message: "--player sdl needs a native target, such as --target macos" }
         }
         return targets.clone()
     }
@@ -207,12 +207,12 @@ priv fn export_players(targets: Vec<ExportTarget>, choice: str, host: ExportHost
     for one in targets {
         if one.name != "macos" { out.push(one.clone()); continue }
         if one.arch != "arm64" || host.arch != "arm64" {
-            fail Invalid { message: "--player $choice needs --arch arm64 on an Apple silicon Mac" }
+            fail kiln.base.Invalid { message: "--player $choice needs --arch arm64 on an Apple silicon Mac" }
         }
         if choice == "both" { out.push(one.clone()) }
         out.push(export_with(one, if choice == "both" { "blood" } else { choice }))
     }
-    if !std.slice.any(out, { one => one.name == "macos" }) { fail Invalid { message: "--player $choice needs the macos target" } }
+    if !std.slice.any(out, { one => one.name == "macos" }) { fail kiln.base.Invalid { message: "--player $choice needs the macos target" } }
     out
 }
 
@@ -222,20 +222,20 @@ priv fn export_with(target: ExportTarget, player: str) -> ExportTarget {
 }
 
 /// The player that a game gets on a target, from the table of `targets`. A refused target explains itself.
-priv fn export_player(rows: std.json.Value, target: ExportTarget) -> str fails { Invalid } {
+priv fn export_player(rows: std.json.Value, target: ExportTarget) -> str fails { kiln.base.Invalid } {
     for i in 0..rows.len() {
-        let row = explain_item(rows, i)
-        if explain_text(row, "target") != target.name || explain_text(row, "arch") != target.arch { continue }
-        if has(row, "refused") { fail Invalid { message: explain_text(row, "refused") } }
-        return explain_text(row, "player")
+        let row = kiln.base.item(rows, i)
+        if kiln.base.text(row, "target") != target.name || kiln.base.text(row, "arch") != target.arch { continue }
+        if kiln.base.has(row, "refused") { fail kiln.base.Invalid { message: kiln.base.text(row, "refused") } }
+        return kiln.base.text(row, "player")
     }
-    fail Invalid { message: "Unknown export target ${target.name} for ${target.arch}" }
+    fail kiln.base.Invalid { message: "Unknown export target ${target.name} for ${target.arch}" }
 }
 
 /// The targets of a session game with the player of each. Only a Mac has two, so only there the other one adds its name.
-priv fn export_accept(project: std.json.Value, options: ExportOptions, rows: std.json.Value) -> Vec<ExportTarget> fails { Invalid } {
-    if options.player != "" && !core_among(["session", "portable", "sdl"], options.player) {
-        fail Invalid { message: "--player ${options.player} needs a legacy cartridge. Use --player session for ${explain_text(project, "title")}" }
+priv fn export_accept(project: std.json.Value, options: ExportOptions, rows: std.json.Value) -> Vec<ExportTarget> fails { kiln.base.Invalid } {
+    if options.player != "" && !kiln.base.among(["session", "portable", "sdl"], options.player) {
+        fail kiln.base.Invalid { message: "--player ${options.player} needs a legacy cartridge. Use --player session for ${kiln.base.text(project, "title")}" }
     }
     let out: Vec<ExportTarget> = []
     for one in options.targets {

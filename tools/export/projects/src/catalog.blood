@@ -3,18 +3,18 @@ namespace projects
 // The order is the public export order, including both architectures of desktop targets.
 priv fn delivery(mut list: buf<std.json.Value>, game: std.json.Value, target: str, arch: str, portable: bool) {
     let row = std.json.object()
-    row.push("target", string_value(target))
-    row.push("arch", string_value(arch))
-    let native = !portable && !has(game, "pictures") && !has(field(game,"presentation"),"blocks") && target == "macos" && arch == "arm64"
-    if target == "online" && !(field(game, "typed").as_bool() ?? false) {
-        row.push("refused", string_value("The online target needs a game with a typed world. Use --target web for this one."))
+    row.push("target", kiln.base.string_value(target))
+    row.push("arch", kiln.base.string_value(arch))
+    let native = !portable && !kiln.base.has(game, "pictures") && !kiln.base.has(kiln.base.field(game,"presentation"),"blocks") && target == "macos" && arch == "arm64"
+    if target == "online" && !(kiln.base.field(game, "typed").as_bool() ?? false) {
+        row.push("refused", kiln.base.string_value("The online target needs a game with a typed world. Use --target web for this one."))
     } else if target == "web" || target == "online" {
-        row.push("player", string_value("session"))
-    } else if !native && has(field(game, "save"), "words") {
-        row.push("refused", string_value("Bounded saves need the web or native Apple silicon player."))
-    } else if !native && has(game, "typing") {
-        row.push("refused", string_value("Text fields need the web or native Apple silicon player. Use --target web or online."))
-    } else { row.push("player", string_value(if native { "session" } else { "portable" })) }
+        row.push("player", kiln.base.string_value("session"))
+    } else if !native && kiln.base.has(kiln.base.field(game, "save"), "words") {
+        row.push("refused", kiln.base.string_value("Bounded saves need the web or native Apple silicon player."))
+    } else if !native && kiln.base.has(game, "typing") {
+        row.push("refused", kiln.base.string_value("Text fields need the web or native Apple silicon player. Use --target web or online."))
+    } else { row.push("player", kiln.base.string_value(if native { "session" } else { "portable" })) }
     list.push(row.finish())
 }
 
@@ -30,10 +30,10 @@ priv fn targets(game: std.json.Value, portable: bool) -> std.json.Value {
     .List { items: rows }
 }
 
-priv fn report(root: str, found: Found, resolved: Resolved) -> std.json.Value needs { std.sys.Fs } fails { Invalid } {
+priv fn report(root: str, found: Found, resolved: Resolved) -> std.json.Value needs { std.sys.Fs } fails { kiln.base.Invalid } {
     let out = std.json.object()
-    out.push("game", string_value(called(root, found)?))
-    out.push("folder", string_value(path_resolve(root, found.home)))
+    out.push("game", kiln.base.string_value(called(root, found)?))
+    out.push("folder", kiln.base.string_value(kiln.base.path_resolve(root, found.home)))
     out.push("project", resolved.project)
     out.push("renderers", resolved.renderers)
     let size = std.json.object()
@@ -47,11 +47,11 @@ priv fn report(root: str, found: Found, resolved: Resolved) -> std.json.Value ne
 priv fn summary(game: std.json.Value) -> std.json.Value {
     let out = std.json.object()
     for k in ["name", "display", "renderer", "policies"] { add(mut out, game, k) }
-    out.push("recording", field(field(game, "tape"), "extension"))
+    out.push("recording", kiln.base.field(kiln.base.field(game, "tape"), "extension"))
     add(mut out, game, "demo")
-    out.push("saves", .Bool { value: has(game, "save") })
+    out.push("saves", .Bool { value: kiln.base.has(game, "save") })
     add(mut out, game, "recordedReplies")
-    out.push("seats", field(game, "server").get("seats") ?? .List { items: std.buf.new<std.json.Value>() })
+    out.push("seats", kiln.base.field(game, "server").get("seats") ?? .List { items: std.buf.new<std.json.Value>() })
     out.finish()
 }
 
@@ -62,23 +62,23 @@ priv fn padded(text: str, width: u64) -> str {
 }
 
 priv fn line(data: std.json.Value) -> str {
-    let name = padded(field(data, "name").as_str() ?? "", 16)
-    let renderer = padded(field(data, "renderer").as_str() ?? "", 11)
-    let extension = field(data, "recording").as_str() ?? ""
+    let name = padded(kiln.base.field(data, "name").as_str() ?? "", 16)
+    let renderer = padded(kiln.base.field(data, "renderer").as_str() ?? "", 11)
+    let extension = kiln.base.field(data, "recording").as_str() ?? ""
     let tape = padded(".${extension}", 11)
-    let players = field(data, "policies")
+    let players = kiln.base.field(data, "policies")
     let names: Vec<str> = []
     for i in 0..players.len() { names.push((players.at(i) ?? .Null).as_str() ?? "") }
     let agents = if names.len() > 0 { std.text.join(names, ", ") } else { "scripted input" }
-    let replies = if field(data, "recordedReplies").as_bool() ?? false { "  (recorded replies)" } else { "" }
-    let seats = field(data, "seats")
+    let replies = if kiln.base.field(data, "recordedReplies").as_bool() ?? false { "  (recorded replies)" } else { "" }
+    let seats = kiln.base.field(data, "seats")
     let people: Vec<str> = []
     for i in 0..seats.len() { people.push((seats.at(i) ?? .Null).as_str() ?? "") }
     let server = if people.len() > 0 { "  (server seats: ${std.text.join(people, ", ")})" } else { "" }
     "${name}${renderer}${tape}${agents}${replies}${server}"
 }
 
-priv fn catalog(root: str, full: bool, json: bool) -> str needs { std.sys.Fs } fails { Invalid } {
+priv fn catalog(root: str, full: bool, json: bool) -> str needs { std.sys.Fs } fails { kiln.base.Invalid } {
     let names = discover(root)?
     let rows: Vec<str> = []
     if !json { rows.push("Game            Renderer   Recording  Agents") }

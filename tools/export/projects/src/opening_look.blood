@@ -73,7 +73,7 @@ priv fn opening_compared(shot: Texture, first: Texture, ideal: [f64]) -> Opening
 }
 
 /// What a page shows a while after its first room has opened, as a PNG.
-priv fn opening_shot(mut c: Chrome, page: OpeningPage) -> Vec<u8> needs { std.sys.Process, std.sys.Clock } fails { Invalid } {
+priv fn opening_shot(mut c: Chrome, page: OpeningPage) -> Vec<u8> needs { std.sys.Process, std.sys.Clock } fails { kiln.base.Invalid } {
     let size: Vec<u64> = [OPENING_WIDTH, OPENING_HEIGHT]
     let tab = c.open(size, OPENING_LISTEN)?
     c.go(tab, "file://${page.file}?seed=2")?
@@ -89,7 +89,7 @@ priv fn opening_shot(mut c: Chrome, page: OpeningPage) -> Vec<u8> needs { std.sy
     c.shot(tab, size)?
 }
 
-priv fn opening_quality(cwd: str, args: [str]) needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { Invalid } {
+priv fn opening_quality(cwd: str, args: [str]) needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { kiln.base.Invalid } {
     let pages: Vec<OpeningPage> = []
     let kind = "chromium"
     let out = ""
@@ -98,7 +98,7 @@ priv fn opening_quality(cwd: str, args: [str]) needs { std.sys.Fs, std.sys.Env, 
         let next = if i + 1 < args.len() { args[i + 1].clone() } else { "" }
         match args[i] {
             "--browser" => { kind = next; i += 1 },
-            "--out" => { if next == "" { fail opening_wrong("--out needs a folder") }; out = path_resolve(cwd, next); i += 1 },
+            "--out" => { if next == "" { fail opening_wrong("--out needs a folder") }; out = kiln.base.path_resolve(cwd, next); i += 1 },
             other => { if other.starts_with("--") { fail opening_wrong("Unknown option $other") }; pages.push(opening_named(cwd, other)?) },
         }
         i += 1
@@ -121,6 +121,6 @@ priv fn opening_quality(cwd: str, args: [str]) needs { std.sys.Fs, std.sys.Env, 
             report_fixed(seen.left.0, 2), report_fixed(seen.left.1, 2)])
     } }
     let said = chrome_close(move c)
-    if done is .Err(Invalid { message }) { fail opening_wrong("$message $said".trim()) }
+    if done is .Err(kiln.base.Invalid { message }) { fail opening_wrong("$message $said".trim()) }
     opening_show("$kind. Mean absolute error of the left half against the averaged source and PSNR, then the largest and the mean difference from the first page", table)
 }

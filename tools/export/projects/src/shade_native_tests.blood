@@ -17,7 +17,7 @@ priv fn shade_compiler_env() -> Vec<str> needs { std.sys.Env } {
 
 /// Build separately so the translated program still inherits every guard of its parent test.
 priv fn shade_program(name: str, source: str, mode: str) -> BuildRun
-    needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { Invalid, std.sys.IoError } {
+    needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { kiln.base.Invalid, std.sys.IoError } {
     let temp = std.r#test.TempDir.with_prefix("rend-shader")?
     defer { temp.close() ?? () }
     let files = Map.new<str, str>()
@@ -64,7 +64,7 @@ priv fn shade_run(name: str, parts: [(str, str)], checks: str) -> str needs { st
         let ran = shade_program(name, "$made$SHADE_HARNESS$checks", "--release")?
         if ran.status == 0 && !ran.killed { "ok" } else { "${ran.status} ${ran.err}" }
     } catch {
-        Invalid { message } => message,
+        kiln.base.Invalid { message } => message,
         std.sys.IoError { .. } => "cannot write temporary shader source",
     }
 }

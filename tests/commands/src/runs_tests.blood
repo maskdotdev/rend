@@ -11,7 +11,7 @@ const TICKS: u64 = 0
 const CHANGES: u64 = 2
 
 /// A run of the counter fixture, or only its first ticks.
-fn counted_run(mut w: projects.Witness, seed: u32, policy: u32, limit: u64 = 1000000000) -> Run fails { projects.Invalid } {
+fn counted_run(mut w: projects.Witness, seed: u32, policy: u32, limit: u64 = 1000000000) -> Run fails { kiln.base.Invalid } {
     let all = played(mut w, "CNT1", seed, [], policy, true)?
     if limit >= all.keys.len() { return all }
     let (keys, last) = (all.keys[..limit].to_vec(), all.worlds[limit].clone())

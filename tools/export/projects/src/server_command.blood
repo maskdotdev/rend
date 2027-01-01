@@ -3,23 +3,23 @@
 namespace projects
 
 /// Parse the game once for dispatch and for errors reported before the host starts.
-priv fn server_arguments(args: [str]) -> (str, Vec<str>) fails { Invalid } {
+priv fn server_arguments(args: [str]) -> (str, Vec<str>) fails { kiln.base.Invalid } {
     let rest: Vec<str> = []
     let asked = ""
     let i = 0u64
     while i < args.len() {
         let arg = args[i]
         if arg == "--game" || arg.starts_with("--game=") {
-            if asked != "" { fail Invalid { message: "Name one game or its folder, either directly or with --game." } }
+            if asked != "" { fail kiln.base.Invalid { message: "Name one game or its folder, either directly or with --game." } }
             if arg == "--game" {
                 i += 1
-                if i == args.len() { fail Invalid { message: "--game needs a name or folder." } }
+                if i == args.len() { fail kiln.base.Invalid { message: "--game needs a name or folder." } }
                 asked = args[i].clone()
             } else { asked = arg[7..].clone() }
-            if asked == "" || asked.starts_with("-") { fail Invalid { message: "--game needs a name or folder." } }
+            if asked == "" || asked.starts_with("-") { fail kiln.base.Invalid { message: "--game needs a name or folder." } }
         }
         else if arg == "--server" {}
-        else if asked == "" && core_among(["--target", "--targets", "--port"], arg) && i + 1 < args.len() {
+        else if asked == "" && kiln.base.among(["--target", "--targets", "--port"], arg) && i + 1 < args.len() {
             rest.push(arg.clone())
             i += 1
             rest.push(args[i].clone())
@@ -32,40 +32,42 @@ priv fn server_arguments(args: [str]) -> (str, Vec<str>) fails { Invalid } {
 }
 
 priv fn server_command(root: str, cwd: str, operation: str, args: [str]) -> u8
-    needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Process, std.sys.Clock } fails { Invalid } {
+    needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Process, std.sys.Clock } fails { kiln.base.Invalid } {
     let (asked, rest) = server_arguments(args)?
-    if asked == "" && operation == "dev" && core_among(rest, "--stop") {
+    if asked == "" && operation == "dev" && kiln.base.among(rest, "--stop") {
         let session = "$root/.rend/preview/session.json"
         if !path_exists(session) {
-            std.sys.Stdio.write_out(if core_among(rest, "--json") { "{\"ok\":true,\"stopped\":false}\n" } else { "No development server is running.\n" }) ?? ()
+            std.sys.Stdio.write_out(if kiln.base.among(rest, "--json") { "{\"ok\":true,\"stopped\":false}\n" } else { "No development server is running.\n" }) ?? ()
             return 0
         }
-        asked = explain_text(parse_settings(path_read(session)?)?, "game")
+        asked = kiln.base.text(kiln.base.parse_settings(path_read(session)?)?, "game")
         // Older sessions left the name out. A single installed host can
         // verify the running game's identity before it accepts the stop.
         if asked == "" {
             for candidate in discover(root)? {
                 if !art_plain(root, "examples/$candidate/host/package.blood") { continue }
-                if asked != "" { fail Invalid { message: "Name the running game with ./rend dev GAME --server --stop." } }
+                if asked != "" { fail kiln.base.Invalid { message: "Name the running game with ./rend dev GAME --server --stop." } }
                 asked = candidate.clone()
             }
         }
     }
-    if asked == "" { fail Invalid { message: "Name the game with ./rend $operation GAME --server." } }
+    if asked == "" { fail kiln.base.Invalid { message: "Name the game with ./rend $operation GAME --server." } }
     let game = find_game(root, cwd, asked)?
     let project = resolve_game(root, game, renderer_for(root, game), false, true)?.project
-    let server = field(project, "server")
+    let server = kiln.base.field(project, "server")
     if !server.is_object() {
-        fail Invalid { message: "${explain_text(project, "title")} has no development server.\nTry ./rend dev ${called(root, game)?}" }
+        fail kiln.base.Invalid { message: "${kiln.base.text(project, "title")} has no development server.\nTry ./rend dev ${called(root, game)?}" }
     }
-    if core_among(rest, "--duo") && field(server, "seats").len() != 2 { fail Invalid { message: "--duo needs a two-seat server" } }
+    if kiln.base.among(rest, "--duo") && kiln.base.field(server, "seats").len() != 2 { fail kiln.base.Invalid { message: "--duo needs a two-seat server" } }
     let home = "${game.home}/host"
     if path_outside(home) || home.starts_with("/") || !art_plain(root, "$home/package.blood") {
-        fail Invalid { message: "A development server must belong to this checkout, without links." }
+        fail kiln.base.Invalid { message: "A development server must belong to this checkout, without links." }
     }
-    let package = path_first_name(path_read("$root/$home/package.blood")?) ?? fail Invalid { message: "$home/package.blood needs a name" }
-    if !path_valid_name(package) { fail Invalid { message: "Invalid development host name in $home/package.blood" } }
-    let files = kernel_packages(root, ["tools/export/projects", home.clone()])?
+    let package = path_first_name(path_read("$root/$home/package.blood")?) ?? fail kiln.base.Invalid { message: "$home/package.blood needs a name" }
+    if !path_valid_name(package) { fail kiln.base.Invalid { message: "Invalid development host name in $home/package.blood" } }
+    let packages = code_homes(root)?
+    packages.push(home.clone())
+    let files = kernel_packages(root, packages)?
     let exe = kernel_built(root, Kernel { home: "${game.name}/host", title: "${game.name} development host", files,
         entry: "$package.main", target: "program", args: [], output: "preview" })?
     let cmd = std.sys.command(exe)
@@ -76,9 +78,9 @@ priv fn server_command(root: str, cwd: str, operation: str, args: [str]) -> u8
         std.sys.IoChild.close(std.sys.spawn_io(cmd, std.sys.SpawnOptions {
             stdin: .Inherit, stdout: .Inherit, stderr: .Inherit, own_group: false, reset_sigpipe: true
         })?)?.status
-    } catch { std.sys.IoError { kind, .. } => fail path_failure(kind, "spawn", exe) }
+    } catch { std.sys.IoError { kind, .. } => fail kiln.base.path_failure(kind, "spawn", exe) }
     match done {
         .Code { code } if code <= 2 => code,
-        _ => fail Invalid { message: "The development host stopped in the middle of the command." },
+        _ => fail kiln.base.Invalid { message: "The development host stopped in the middle of the command." },
     }
 }

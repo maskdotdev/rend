@@ -101,26 +101,26 @@ priv fn siege_command(root: str, cwd: str, args: [str])
     let command = if bare { "" } else { ask.words[0].clone() }
     let given = ask.words[if bare { 0u64 } else { 1 }..]
     // A command that only answers says in JSON why it did not.
-    let answers = core_among(SIEGE_HEADLESS, command) || command == "batch" || command == "convert" ||
-        core_among(["demo", "watch", "drill", "showcase"], command) && siege_has(given, "--save") ||
+    let answers = kiln.base.among(SIEGE_HEADLESS, command) || command == "batch" || command == "convert" ||
+        kiln.base.among(["demo", "watch", "drill", "showcase"], command) && siege_has(given, "--save") ||
         command == "showcase" && siege_has(given, "--site")
     try { return siege(root, cwd, ask, command, given)? } catch {
         SiegeStop { message: why, status: code } => { message = why; status = code },
-        Invalid { message: why } => { message = why },
+        kiln.base.Invalid { message: why } => { message = why },
     }
     if !answers { std.sys.Stdio.eprintln("rend siege: $message"); return status }
     let said = std.json.object()
     said.push("ok", .Bool { value: false })
-    said.push("mode", string_value(command))
-    said.push("message", string_value(message))
+    said.push("mode", kiln.base.string_value(command))
+    said.push("message", kiln.base.string_value(message))
     std.sys.Stdio.write_out("${said.finish().encode()}\n") ?? ()
     status
 }
 
 priv fn siege(root: str, cwd: str, ask: SiegeAsk, command: str, args: [str])
-    -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { Invalid, SiegeStop } {
-    if core_among(["--help", "help", "-h"], command) || core_among(args, "--help") { rift_print(SIEGE_USAGE)?; return 0 }
-    if core_among(SIEGE_HEADLESS, command) || command == "batch" && siege_has(args, "--save") {
+    -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { kiln.base.Invalid, SiegeStop } {
+    if kiln.base.among(["--help", "help", "-h"], command) || kiln.base.among(args, "--help") { rift_print(SIEGE_USAGE)?; return 0 }
+    if kiln.base.among(SIEGE_HEADLESS, command) || command == "batch" && siege_has(args, "--save") {
         return siege_hand(root, cwd, SIEGE_SIZES[ask.size], command, args)?
     }
     match command {
@@ -132,7 +132,7 @@ priv fn siege(root: str, cwd: str, ask: SiegeAsk, command: str, args: [str])
         "build" => siege_build(root, ask, args)?,
         "tactics" => siege_tactics(root, cwd, args)?,
         "drill" | "showcase" => {
-            if ask.size == 2 { fail Invalid { message: "The drill and showcase recordings use --legion. Use --grand demo for 100,000 fighters." } }
+            if ask.size == 2 { fail kiln.base.Invalid { message: "The drill and showcase recordings use --legion. Use --grand demo for 100,000 fighters." } }
             if command == "drill" { siege_drill(root, cwd, args)? } else { siege_showcase(root, cwd, args)? }
         },
         _ => siege_play(root, cwd, ask, command, args)?,
@@ -141,23 +141,23 @@ priv fn siege(root: str, cwd: str, ask: SiegeAsk, command: str, args: [str])
 }
 
 /// Options and files of a command that takes no more than `most` files.
-priv fn siege_words(command: str, args: [str], takes: [str], flags: [str], most: u64) -> DevGiven fails { Invalid } {
-    let given = dev_given("siege $command", args, takes, flags)?
-    if given.words.len() > most && most == 0 { fail Invalid { message: "siege $command takes no '${given.words[0]}'. See ./rend siege --help" } }
+priv fn siege_words(command: str, args: [str], takes: [str], flags: [str], most: u64) -> kiln.base.Given fails { kiln.base.Invalid } {
+    let given = kiln.base.given("siege $command", args, takes, flags)?
+    if given.words.len() > most && most == 0 { fail kiln.base.Invalid { message: "siege $command takes no '${given.words[0]}'. See ./rend siege --help" } }
     given
 }
 
 // ---- The worker ----
 
 /// Plays any size without a window, on every core.
-priv fn siege_worker(root: str) -> str needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { Invalid } {
+priv fn siege_worker(root: str) -> str needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { kiln.base.Invalid } {
     kernel_built(root, Kernel { home: "siege/worker", title: "The siege worker", files: kernel_packages(root, ["engine", "examples/siege", SIEGE_WORKER])?,
         entry: "warden.main", target: "program", args: [], output: "warden" })?
 }
 
 /// Lets the worker answer the player directly.
 priv fn siege_hand(root: str, cwd: str, size: SiegeSize, command: str, args: [str]) -> u8
-    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { Invalid } {
+    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { kiln.base.Invalid } {
     let exe = siege_worker(root)?
     let program = std.sys.command(exe)
     std.sys.arg(mut program, "${size.fighters}")
@@ -166,21 +166,21 @@ priv fn siege_hand(root: str, cwd: str, size: SiegeSize, command: str, args: [st
     std.sys.in_dir(mut program, cwd)
     let done = try {
         std.sys.IoChild.close(std.sys.spawn_io(program, std.sys.SpawnOptions { stdin: .Inherit, stdout: .Inherit, stderr: .Inherit, own_group: false, reset_sigpipe: true })?)?.status
-    } catch { std.sys.IoError { kind, .. } => fail path_failure(kind, "spawn", exe) }
+    } catch { std.sys.IoError { kind, .. } => fail kiln.base.path_failure(kind, "spawn", exe) }
     match done {
         .Code { code } if code <= 2 => code,
-        _ => fail Invalid { message: "The siege stopped in the middle of its work. See above for the line." },
+        _ => fail kiln.base.Invalid { message: "The siege stopped in the middle of its work. See above for the line." },
     }
 }
 
 /// What the worker says to a command of ours.
 priv fn siege_told(root: str, cwd: str, size: SiegeSize, args: [str]) -> std.json.Value
-    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { Invalid, SiegeStop } {
+    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { kiln.base.Invalid, SiegeStop } {
     let words: Vec<str> = ["${size.fighters}"]
     for arg in args { words.push(arg.clone()) }
     let done = build_run(siege_worker(root)?, words, cwd)?
-    let told = std.json.Value.parse(done.out) ?? fail Invalid { message: "The siege worker stopped without a result. ${done.err.trim()}".trim().clone() }
-    if done.status != 0 { fail SiegeStop { message: explain_text(told, "message"), status: if done.status == 1 { 1 } else { 2 } } }
+    let told = std.json.Value.parse(done.out) ?? fail kiln.base.Invalid { message: "The siege worker stopped without a result. ${done.err.trim()}".trim().clone() }
+    if done.status != 0 { fail SiegeStop { message: kiln.base.text(told, "message"), status: if done.status == 1 { 1 } else { 2 } } }
     told
 }
 
@@ -193,10 +193,10 @@ priv fn siege_bytes(words: std.json.Value) -> Vec<u8> {
 
 /// A verified case as the recording that the larger players read. A `drill` has to end before its battle does.
 priv fn siege_tape(root: str, cwd: str, size: SiegeSize, file: str, drill: bool) -> Vec<u8>
-    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { Invalid, SiegeStop } {
+    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { kiln.base.Invalid, SiegeStop } {
     let args: Vec<str> = ["tape", file.clone()]
     if drill { args.push("--drill") }
-    siege_bytes(field(siege_told(root, cwd, size, args)?, "words"))
+    siege_bytes(kiln.base.field(siege_told(root, cwd, size, args)?, "words"))
 }
 
 // ---- The original battle ----
@@ -204,18 +204,18 @@ priv fn siege_tape(root: str, cwd: str, size: SiegeSize, file: str, drill: bool)
 /// Turns a case of the original battle into a recording of Emberfall. The game's own recorder plays the orders again, and has
 /// to end where the case did. Gives the recording and what the worker said about the case.
 priv fn siege_import(root: str, cwd: str, file: str) -> (Vec<u8>, std.json.Value)
-    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { Invalid, SiegeStop } {
+    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { kiln.base.Invalid, SiegeStop } {
     let told = siege_told(root, cwd, SIEGE_SIZES[0], ["script", file.clone()])?
     let exe = build_worker(root, launch_game(root, "emberfall")?, rift_compiler()?, true)?
     build_make("$root/.rend/siege")?
     let dir = rift_draft("$root/.rend/siege/recording")?
     defer { build_clear(dir) ?? () }
-    packet_publish("$dir/script", siege_bytes(field(told, "words")))?
-    let run = run_recording(root, exe, [field(told, "seed").encode(), "0", "1", "$dir/script", "$dir/new"])?
-    let ended = field(run, "metrics")
-    let same = explain_text(told, "digest") == "${siege_hex(ended, "digestHigh")}${siege_hex(ended, "digestLow")}" &&
-        explain_text(told, "verdict") == SIEGE_VERDICTS[std.num.min(stage_number(ended, "phase", 0), 2u64)]
-    for name in ["tick", "gate", "kills", "losses"] { same = same && field(told, name) == field(ended, name) }
+    packet_publish("$dir/script", siege_bytes(kiln.base.field(told, "words")))?
+    let run = run_recording(root, exe, [kiln.base.field(told, "seed").encode(), "0", "1", "$dir/script", "$dir/new"])?
+    let ended = kiln.base.field(run, "metrics")
+    let same = kiln.base.text(told, "digest") == "${siege_hex(ended, "digestHigh")}${siege_hex(ended, "digestLow")}" &&
+        kiln.base.text(told, "verdict") == SIEGE_VERDICTS[std.num.min(stage_number(ended, "phase", 0), 2u64)]
+    for name in ["tick", "gate", "kills", "losses"] { same = same && kiln.base.field(told, name) == kiln.base.field(ended, name) }
     if !same { fail SiegeStop { message: "$file played differently in Emberfall", status: 1 } }
     (player_bytes("$dir/new")?, told)
 }
@@ -223,27 +223,27 @@ priv fn siege_import(root: str, cwd: str, file: str) -> (Vec<u8>, std.json.Value
 priv fn siege_hex(metrics: std.json.Value, name: str) -> str { std.text.fmt_hex_u64(stage_number(metrics, name, 0), 8) }
 
 priv fn siege_convert(root: str, cwd: str, size: u64, args: [str])
-    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { Invalid, SiegeStop } {
+    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { kiln.base.Invalid, SiegeStop } {
     let given = siege_words("convert", args, ["--save"], [], 99)?
-    if size != 0 { fail Invalid { message: "convert reads the original 1,000-fighter cases. Leave out --legion and --grand." } }
+    if size != 0 { fail kiln.base.Invalid { message: "convert reads the original 1,000-fighter cases. Leave out --legion and --grand." } }
     let name = given.values.lookup("--save") ?? ""
     if given.words.len() != 1 || !std.text.ascii_lower_str(name).ends_with(".emb") {
-        fail Invalid { message: "Usage: ./rend siege convert FILE --save OUT.emb" }
+        fail kiln.base.Invalid { message: "Usage: ./rend siege convert FILE --save OUT.emb" }
     }
     let save = rift_free(cwd, name)?
     let (tape, told) = siege_import(root, cwd, given.words[0])?
     siege_save(save, tape)?
     let out = std.json.object()
     out.push("ok", .Bool { value: true })
-    out.push("mode", string_value("convert"))
-    out.push("file", string_value(given.words[0]))
-    for name in ["seed", "ticks", "casts", "verdict", "tick", "gate", "kills", "losses", "digest"] { out.push(name, field(told, name)) }
-    out.push("saved", string_value(name))
+    out.push("mode", kiln.base.string_value("convert"))
+    out.push("file", kiln.base.string_value(given.words[0]))
+    for name in ["seed", "ticks", "casts", "verdict", "tick", "gate", "kills", "losses", "digest"] { out.push(name, kiln.base.field(told, name)) }
+    out.push("saved", kiln.base.string_value(name))
     rift_report(out.finish())?
 }
 
 /// Writes a new file, whole or not at all.
-priv fn siege_save(save: str, bytes: [u8]) needs { std.sys.Fs, std.sys.Process, std.sys.Clock } fails { Invalid } {
+priv fn siege_save(save: str, bytes: [u8]) needs { std.sys.Fs, std.sys.Process, std.sys.Clock } fails { kiln.base.Invalid } {
     let dir = rift_draft(save)?
     defer { build_clear(dir) ?? () }
     packet_publish("$dir/new", bytes)?
@@ -252,29 +252,29 @@ priv fn siege_save(save: str, bytes: [u8]) needs { std.sys.Fs, std.sys.Process, 
 
 /// Opens Emberfall, or saves a page that plays a case.
 priv fn siege_original(root: str, cwd: str, target: str, seed: u64, file: str, name: str)
-    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { Invalid, SiegeStop } {
+    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { kiln.base.Invalid, SiegeStop } {
     let game = launch_game(root, "emberfall")?
     if file == "" { return rift_start(root, game, target, Launch { seed: .Some(seed) })? }
     let save = rift_free(cwd, name)?
     let (tape, _) = siege_import(root, cwd, file)?
     if save != "" {
         let options = std.json.object()
-        options.push("tape", string_value(html_base64(tape)))
+        options.push("tape", kiln.base.string_value(kiln.base.base64(tape)))
         rift_page(root, game, options.finish(), save)?
         return siege_saved(name, player_size(save))?
     }
     // The Mac player reads its recording from a file. Its name is its content, so that open players can share it.
     let folder = "$root/.rend/pixels/emberfall/recordings"
     build_make(folder)?
-    let kept = "$folder/${build_hex(std.crypto.sha256(tape))}.emb"
+    let kept = "$folder/${kiln.base.short_hex(std.crypto.sha256(tape))}.emb"
     packet_publish(kept, tape)?
     rift_start(root, game, target, Launch { file: kept, tape })?
 }
 
-priv fn siege_saved(name: str, bytes: u64) needs { std.sys.Stdio } fails { Invalid } {
+priv fn siege_saved(name: str, bytes: u64) needs { std.sys.Stdio } fails { kiln.base.Invalid } {
     let out = std.json.object()
     out.push("ok", .Bool { value: true })
-    out.push("file", string_value(name))
+    out.push("file", kiln.base.string_value(name))
     out.push("bytes", std.json.Value.from_u64(bytes))
     rift_report(out.finish())?
 }
@@ -282,16 +282,16 @@ priv fn siege_saved(name: str, bytes: u64) needs { std.sys.Stdio } fails { Inval
 // ---- Players ----
 
 /// What opens when nobody chose a player.
-priv fn siege_usual(root: str, ask: SiegeAsk) -> str needs { std.sys.Process } fails { Invalid } {
+priv fn siege_usual(root: str, ask: SiegeAsk) -> str needs { std.sys.Process } fails { kiln.base.Invalid } {
     if if ask.chosen { player_mac() } else { launch_usual(root)? == "macos" } { "both" } else { "web" }
 }
 
 /// Opens or saves the game, its tour or a recording.
 priv fn siege_play(root: str, cwd: str, ask: SiegeAsk, command: str, args: [str])
-    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { Invalid, SiegeStop } {
+    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { kiln.base.Invalid, SiegeStop } {
     let demo = command == "demo"
     let watch = command == "watch"
-    if !core_among(["", "native", "web", "both", "demo", "watch"], command) { fail Invalid { message: "See ./rend help siege" } }
+    if !kiln.base.among(["", "native", "web", "both", "demo", "watch"], command) { fail kiln.base.Invalid { message: "See ./rend help siege" } }
     let takes: Vec<str> = if watch { ["--target", "--save"] } else if demo { ["--seed", "--target", "--save"] } else { ["--seed"] }
     let given = siege_words(if command == "" { "both" } else { command.clone() }, args, takes, [], if watch { 99 } else { 0 })?
     let name = given.values.lookup("--save") ?? ""
@@ -300,19 +300,19 @@ priv fn siege_play(root: str, cwd: str, ask: SiegeAsk, command: str, args: [str]
     let target = given.values.lookup("--target") ?? if saving { "web" } else if demo { if player_mac() { "native" } else { "web" } }
         else if watch || command == "" { siege_usual(root, ask)? } else { command.clone() }
     if watch {
-        if given.words.len() != 1 || !core_among(["both", "native", "web"], target) {
-            fail Invalid { message: "Usage: ./rend siege watch FILE [--target both|native|web] [--save REPLAY.html]" }
+        if given.words.len() != 1 || !kiln.base.among(["both", "native", "web"], target) {
+            fail kiln.base.Invalid { message: "Usage: ./rend siege watch FILE [--target both|native|web] [--save REPLAY.html]" }
         }
-        if saving && (target != "web" || !lower.ends_with(".html")) { fail Invalid { message: "Use --save REPLAY.html for a web recording" } }
+        if saving && (target != "web" || !lower.ends_with(".html")) { fail kiln.base.Invalid { message: "Use --save REPLAY.html for a web recording" } }
     } else {
         if saving && (target != "web" || !lower.ends_with(".html") && !lower.ends_with(".zip")) {
-            fail Invalid { message: "Use --save FILE.html or FILE.zip for a web demo" }
+            fail kiln.base.Invalid { message: "Use --save FILE.html or FILE.zip for a web demo" }
         }
-        if !core_among(["native", "web", "both"], target) || demo && target == "both" { fail Invalid { message: "See ./rend help siege" } }
+        if !kiln.base.among(["native", "web", "both"], target) || demo && target == "both" { fail kiln.base.Invalid { message: "See ./rend help siege" } }
     }
     let seed: Option<u64> = .None
     if given.values.lookup("--seed") is .Some(text) {
-        seed = .Some(export_whole(text, PLAY_SEEDS) ?? fail Invalid { message: "--seed must be an integer in 0..4294967295" })
+        seed = .Some(export_whole(text, PLAY_SEEDS) ?? fail kiln.base.Invalid { message: "--seed must be an integer in 0..4294967295" })
     }
     // The tour belongs to the larger battles.
     let at = if demo && ask.size == 0 { 1u64 } else { ask.size }
@@ -332,15 +332,15 @@ priv fn siege_play(root: str, cwd: str, ask: SiegeAsk, command: str, args: [str]
 
 /// ./rend siege build prints where the files are.
 priv fn siege_build(root: str, ask: SiegeAsk, args: [str])
-    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { Invalid } {
+    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { kiln.base.Invalid } {
     let given = siege_words("build", args, ["--target"], [], 0)?
     let target = given.values.lookup("--target") ?? siege_usual(root, ask)?
     let size = SIEGE_SIZES[ask.size]
     if target == "batch" { return rift_report(siege_batch(root, size)?)? }
     // The app of the frame tests is a player that writes down what it shows.
     let proof = target == "proof" && ask.size != 0
-    if !proof && !core_among(["web", "native", "both", "agent", "module"], target) {
-        fail Invalid { message: "Choose web, native, both, agent, module or batch" }
+    if !proof && !kiln.base.among(["web", "native", "both", "agent", "module"], target) {
+        fail kiln.base.Invalid { message: "Choose web, native, both, agent, module or batch" }
     }
     let out = std.json.object()
     out.push("ok", .Bool { value: true })
@@ -349,14 +349,14 @@ priv fn siege_build(root: str, ask: SiegeAsk, args: [str])
     if ask.size == 0 && (web || native) {
         let game = launch_game(root, "emberfall")?
         let plain = std.json.object().finish()
-        if native { out.push("native", string_value(path_resolve(root, app_build(root, game, plain)?))) }
-        if web { out.push("web", string_value(path_resolve(root, html_build(root, game, plain)?))) }
+        if native { out.push("native", kiln.base.string_value(kiln.base.path_resolve(root, app_build(root, game, plain)?))) }
+        if web { out.push("web", kiln.base.string_value(kiln.base.path_resolve(root, html_build(root, game, plain)?))) }
         return rift_report(out.finish())?
     }
-    if native || proof { out.push("native", string_value(siege_app(root, size, proof)?)) }
-    if core_among(["agent", "both"], target) { out.push("agent", string_value(siege_worker(root)?)) }
-    if web { out.push("web", string_value(siege_kept(root, size, "${size.title}.html", siege_page(root, size, SiegeShow {})?)?)) }
+    if native || proof { out.push("native", kiln.base.string_value(siege_app(root, size, proof)?)) }
+    if kiln.base.among(["agent", "both"], target) { out.push("agent", kiln.base.string_value(siege_worker(root)?)) }
+    if web { out.push("web", kiln.base.string_value(siege_kept(root, size, "${size.title}.html", siege_page(root, size, SiegeShow {})?)?)) }
     // The program of the page, which needs no artwork.
-    if web || target == "module" { out.push("wasm", string_value(siege_module(root)?)) }
+    if web || target == "module" { out.push("wasm", kiln.base.string_value(siege_module(root)?)) }
     rift_report(out.finish())?
 }

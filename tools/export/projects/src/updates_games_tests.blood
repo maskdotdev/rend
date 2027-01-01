@@ -65,23 +65,23 @@ priv fn real_game(name: str) -> RealGame {
 /// A copy of the checkout for one game, and where its updates go.
 priv struct Rehearsal { temp: std.r#test.TempDir, tree: str, game: RealGame, target: str, dir: str, installed: str, contract: std.json.Value }
 
-priv fn real_new(name: str, target: str) -> Rehearsal needs { std.sys.Fs, std.sys.Env, std.sys.Process } fails { Invalid } {
+priv fn real_new(name: str, target: str) -> Rehearsal needs { std.sys.Fs, std.sys.Env, std.sys.Process } fails { kiln.base.Invalid } {
     let from = std.sys.Env.var("REND_UPDATES_TREE") ?? ""
-    if from == "" { fail Invalid { message: "Run ./tools/check-updates. It prepares the copy of the checkout that this test needs" } }
-    let temp = std.r#test.TempDir.with_prefix("rend-updates") ?? fail Invalid { message: "no folder for the test" }
+    if from == "" { fail kiln.base.Invalid { message: "Run ./tools/check-updates. It prepares the copy of the checkout that this test needs" } }
+    let temp = std.r#test.TempDir.with_prefix("rend-updates") ?? fail kiln.base.Invalid { message: "no folder for the test" }
     let it = Rehearsal { temp: move temp, tree: "", game: real_game(name), target: target.clone(), dir: "", installed: "", contract: .Null }
     errdefer real_end(move it)
-    it.tree = "${std.sys.Fs.resolve(it.temp.path()) ?? fail Invalid { message: "no folder for the test" }}/tree"
+    it.tree = "${std.sys.Fs.resolve(it.temp.path()) ?? fail kiln.base.Invalid { message: "no folder for the test" }}/tree"
     // On a Mac the copy shares its blocks with the original until one of them changes.
     let copies: Vec<str> = if player_mac() { ["-Rc", from, it.tree.clone()] } else { ["-R", "--reflink=auto", from, it.tree.clone()] }
     let copied = build_run("/bin/cp", copies, "/")?
-    if copied.status != 0 { fail Invalid { message: copied.err } }
+    if copied.status != 0 { fail kiln.base.Invalid { message: copied.err } }
     it.dir = "${it.tree}/.rend/updates/$name"
     it.installed = "${it.dir}/installed/$target"
     // Nothing may meet the installed game of the same name, such as its preferences.
     let file = "${real_folder(it)}/export.json"
-    let project = std.json.Value.parse(path_read(file)?) ?? fail Invalid { message: "$file is no JSON" }
-    let id = explain_text(project, "id")
+    let project = std.json.Value.parse(path_read(file)?) ?? fail kiln.base.Invalid { message: "$file is no JSON" }
+    let id = kiln.base.text(project, "id")
     let _ = real_edit(it, RealEdit { file: "export.json", from: "\"id\": \"$id\"", to: "\"id\": \"$id.scratch\"" })?
     it
 }
@@ -94,27 +94,27 @@ priv fn real_end(move it: Rehearsal) needs { std.sys.Fs } {
 }
 
 /// Changes one place and returns the text from before.
-priv fn real_edit(it: Rehearsal, change: RealEdit) -> str needs { std.sys.Fs } fails { Invalid } {
+priv fn real_edit(it: Rehearsal, change: RealEdit) -> str needs { std.sys.Fs } fails { kiln.base.Invalid } {
     let path = "${real_folder(it)}/${change.file}"
     let text = path_read(path)?
-    if text.split(change.from).len() != 2 { fail Invalid { message: "${change.file} no longer has one ${change.from}" } }
+    if text.split(change.from).len() != 2 { fail kiln.base.Invalid { message: "${change.file} no longer has one ${change.from}" } }
     build_write(path, text.replace(change.from, change.to))?
     text
 }
 
 /// Runs the public command. A refused release ends with 1 and still says why.
-priv fn real_rend(it: Rehearsal, args: Vec<str>) -> (std.json.Value, i64) needs { std.sys.Process } fails { Invalid } {
+priv fn real_rend(it: Rehearsal, args: Vec<str>) -> (std.json.Value, i64) needs { std.sys.Process } fails { kiln.base.Invalid } {
     let words: Vec<str> = ["ota", "game", args[0].clone(), real_folder(it)]
     for arg in args[1..] { words.push(arg.clone()) }
     words.push("--json")
     let tries: u32 = 0
     loop {
         let done = build_run("${it.tree}/rend", words, it.tree)?
-        let said = std.json.Value.parse(done.out.trim()) ?? fail Invalid { message: "${args[0]}: ${done.out}${done.err}" }
-        if explain_text(said, "ok") == "true" { return (said, done.status) }
-        let why = explain_text(said, "error")
+        let said = std.json.Value.parse(done.out.trim()) ?? fail kiln.base.Invalid { message: "${args[0]}: ${done.out}${done.err}" }
+        if kiln.base.text(said, "ok") == "true" { return (said, done.status) }
+        let why = kiln.base.text(said, "error")
         tries += 1
-        if tries == REAL_TRIES || !real_hidden(why) { fail Invalid { message: "${args[0]}: $why" } }
+        if tries == REAL_TRIES || !real_hidden(why) { fail kiln.base.Invalid { message: "${args[0]}: $why" } }
     }
 }
 
@@ -124,53 +124,53 @@ priv fn real_hidden(why: str) -> bool { why == "the window was never visible" ||
 
 /// One line such as `0 updated 2/2 219`: the status, the outcome, the release that runs, the newest one seen and the save.
 priv fn real_word(said: std.json.Value, status: i64) -> str {
-    "$status ${explain_text(said, "outcome")} ${explain_text(said, "sequence")}/${explain_text(said, "highWater")} ${lab_number(save_read(field(said, "save")) ?? .None)}"
+    "$status ${kiln.base.text(said, "outcome")} ${kiln.base.text(said, "sequence")}/${kiln.base.text(said, "highWater")} ${lab_number(save_read(kiln.base.field(said, "save")) ?? .None)}"
 }
 
 /// Everything that is installed, as one hash. Equal files make an equal game.
-priv fn real_files(path: str) -> str needs { std.sys.Fs } fails { Invalid } {
+priv fn real_files(path: str) -> str needs { std.sys.Fs } fails { kiln.base.Invalid } {
     let words: Vec<str> = []
     for file in release_files(path)? { words.push("${file.path} ${file.sha256} ${file.executable}") }
-    export_sha(std.bytes.of_str(std.text.join(words, "\n")))
+    kiln.base.sha256_hex(std.bytes.of_str(std.text.join(words, "\n")))
 }
 
 /// Signs what the copy holds as release `sequence`.
-priv fn real_sign(it: Rehearsal, sequence: u64) needs { std.sys.Process } fails { Invalid } {
+priv fn real_sign(it: Rehearsal, sequence: u64) needs { std.sys.Process } fails { kiln.base.Invalid } {
     let (said, _) = real_rend(it, ["sign", "--targets", it.target.clone()])?
-    if explain_text(said, "sequence") != "$sequence" { fail Invalid { message: "signed ${said.encode()}, expected $sequence" } }
+    if kiln.base.text(said, "sequence") != "$sequence" { fail kiln.base.Invalid { message: "signed ${said.encode()}, expected $sequence" } }
 }
 
 /// Takes the offer, which has to work, and returns the hash of what is installed now.
-priv fn real_works(it: Rehearsal, expected: str) -> str needs { std.sys.Fs, std.sys.Process } fails { Invalid } {
+priv fn real_works(it: Rehearsal, expected: str) -> str needs { std.sys.Fs, std.sys.Process } fails { kiln.base.Invalid } {
     let (said, status) = real_rend(it, ["activate", "--target", it.target.clone()])?
-    let path = explain_text(said, "path")
-    if real_word(said, status) != expected || !release_hash(explain_text(said, "presented")) || !path.starts_with("${it.installed}/releases/") {
-        fail Invalid { message: "${said.encode()}, expected $expected" }
+    let path = kiln.base.text(said, "path")
+    if real_word(said, status) != expected || !release_hash(kiln.base.text(said, "presented")) || !path.starts_with("${it.installed}/releases/") {
+        fail kiln.base.Invalid { message: "${said.encode()}, expected $expected" }
     }
     real_files(path)?
 }
 
 /// Signs a broken build, sees it refused twice and starts the game that was there before. Returns the hash of that one.
 priv fn real_breaks(it: Rehearsal, change: RealEdit, sequence: u64) -> str
-    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock } fails { Invalid, Unshown } {
+    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock } fails { kiln.base.Invalid, Unshown } {
     let before = real_edit(it, change)?
     real_sign(it, sequence)?
     build_write("${real_folder(it)}/${change.file}", before)?
     let (said, status) = real_rend(it, ["activate", "--target", it.target.clone()])?
-    let reason = explain_text(said, "reason")
+    let reason = kiln.base.text(said, "reason")
     let known = false
     for word in change.why { if reason.contains(word) { known = true } }
     let expected = "1 rolled-back 3/$sequence ${lab_number(it.game.save)}"
-    if real_word(said, status) != expected || !known { fail Invalid { message: "${said.encode()}, expected $expected" } }
+    if real_word(said, status) != expected || !known { fail kiln.base.Invalid { message: "${said.encode()}, expected $expected" } }
     let (again, second) = real_rend(it, ["activate", "--target", it.target.clone()])?
-    if real_word(again, second) != "1 blocked 3/$sequence ${lab_number(it.game.save)}" { fail Invalid { message: again.encode() } }
+    if real_word(again, second) != "1 blocked 3/$sequence ${lab_number(it.game.save)}" { fail kiln.base.Invalid { message: again.encode() } }
 
     let installed = real_open(it)?
     defer installation_close(move installed)
     let ask = UpdatesAsk { target: it.target.clone() }
     let browser = if it.target == "web" { page_browser("chromium", false)? } else { "" }
     let started = installation_start(mut installed) { one => real_trial(ask, browser, one) }?
-    if lab_word(started) != "started 3/$sequence ${lab_number(it.game.save)}" { fail Invalid { message: "${lab_word(started)} ${started.reason}" } }
+    if lab_word(started) != "started 3/$sequence ${lab_number(it.game.save)}" { fail kiln.base.Invalid { message: "${lab_word(started)} ${started.reason}" } }
     real_files(started.path)?
 }
 
@@ -183,12 +183,12 @@ priv fn real_trial(ask: UpdatesAsk, browser: str, one: TrialAsk) -> Tried needs 
     client_trial(ask, browser, one)
 }
 
-priv fn real_open(it: Rehearsal) -> Installation needs { std.sys.Fs } fails { Invalid } {
+priv fn real_open(it: Rehearsal) -> Installation needs { std.sys.Fs } fails { kiln.base.Invalid } {
     installation_open(it.installed, publisher_key("${it.dir}/publisher")?, it.game.name, it.target, it.contract)?
 }
 
 /// Six releases of one game. Returns the copy for whatever else a test wants to try.
-priv fn real_play(name: str, target: str) -> Rehearsal needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock } fails { Invalid, Unshown } {
+priv fn real_play(name: str, target: str) -> Rehearsal needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock } fails { kiln.base.Invalid, Unshown } {
     let it = real_new(name, target)?
     errdefer real_end(move it)
     let save = lab_number(it.game.save)
@@ -206,52 +206,52 @@ priv fn real_play(name: str, target: str) -> Rehearsal needs { std.sys.Fs, std.s
     let _ = real_edit(it, it.game.art)?
     real_sign(it, 3)?
     let third = real_works(it, "0 updated 3/3 $save")?
-    if first == second || second == third { fail Invalid { message: "an edit did not reach the build" } }
+    if first == second || second == third { fail kiln.base.Invalid { message: "an edit did not reach the build" } }
     if real_breaks(it, it.game.badCode, 4)? != third || real_breaks(it, it.game.badArt, 5)? != third {
-        fail Invalid { message: "a broken release changed the installed game" }
+        fail kiln.base.Invalid { message: "a broken release changed the installed game" }
     }
     let (back, _) = real_rend(it, ["rollback", "1"])?
-    if explain_text(back, "sequence") != "6" || explain_text(back, "action") != "withdraw" { fail Invalid { message: back.encode() } }
-    if real_works(it, "0 withdrawn 6/6 $save")? != first { fail Invalid { message: "the rollback did not bring release 1 back" } }
+    if kiln.base.text(back, "sequence") != "6" || kiln.base.text(back, "action") != "withdraw" { fail kiln.base.Invalid { message: back.encode() } }
+    if real_works(it, "0 withdrawn 6/6 $save")? != first { fail kiln.base.Invalid { message: "the rollback did not bring release 1 back" } }
     let (status, _) = real_rend(it, ["status", "--target", target.clone()])?
-    if real_word(field(status, "installed"), 0) != "0  6/6 $save" { fail Invalid { message: status.encode() } }
+    if real_word(kiln.base.field(status, "installed"), 0) != "0  6/6 $save" { fail kiln.base.Invalid { message: status.encode() } }
     it
 }
 
 /// Whether the program of an app can report its own start, which only an updater build may.
-priv fn real_reports(app: str) -> bool needs { std.sys.Fs } fails { Invalid } {
+priv fn real_reports(app: str) -> bool needs { std.sys.Fs } fails { kiln.base.Invalid } {
     let programs = path_list("$app/Contents/MacOS")?
-    if programs.len() != 1 { fail Invalid { message: "$app has ${programs.len()} programs" } }
+    if programs.len() != 1 { fail kiln.base.Invalid { message: "$app has ${programs.len()} programs" } }
     let bytes = player_bytes("$app/Contents/MacOS/${programs[0].name}")?
     std.bytes.find(bytes, 0, bytes.len(), std.bytes.of_str("REND_TRIAL")) < bytes.len()
 }
 
-priv fn real_web(name: str) needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock } fails { Invalid, Unshown } {
+priv fn real_web(name: str) needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock } fails { kiln.base.Invalid, Unshown } {
     real_end(move real_play(name, "web")?)
 }
 
 /// What went wrong with a game, or nothing.
 priv fn real_said(name: str, target: str) -> str needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock } {
     try { if target == "web" { real_web(name)? } else { real_mac(name)? }; "" } catch {
-        Invalid { message } => message
+        kiln.base.Invalid { message } => message
         Unshown { message } => "not shown: $message"
     }
 }
 
-priv fn real_mac(name: str) needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock } fails { Invalid, Unshown } {
+priv fn real_mac(name: str) needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock } fails { kiln.base.Invalid, Unshown } {
     let it = real_play(name, "macos")?
     defer real_end(move it)
     // The app that players get from ./rend export cannot do any of this.
     let made = build_run("${it.tree}/rend", ["export", real_folder(it), "--target", "macos", "--version", "1", "--out", "${it.tree}/made", "--json"], it.tree)?
-    if made.status != 0 { fail Invalid { message: made.err } }
-    let artifact = explain_text(player_items(std.json.Value.parse(made.out) ?? .Null, "exports")[0], "artifact")
+    if made.status != 0 { fail kiln.base.Invalid { message: made.err } }
+    let artifact = kiln.base.text(player_items(std.json.Value.parse(made.out) ?? .Null, "exports")[0], "artifact")
     let opened = build_run("/usr/bin/ditto", ["-x", "-k", artifact, "${it.tree}/opened"], it.tree)?
-    if opened.status != 0 { fail Invalid { message: opened.err } }
+    if opened.status != 0 { fail kiln.base.Invalid { message: opened.err } }
     let title = path_list("${it.tree}/opened")?[0].name.clone()
     let (status, _) = real_rend(it, ["status", "--target", "macos"])?
-    let release = explain_text(field(status, "installed"), "revision")
+    let release = kiln.base.text(kiln.base.field(status, "installed"), "revision")
     let told = "${real_reports("${it.tree}/opened/$title")?} ${real_reports("${it.installed}/releases/$release/$title")?}"
-    if told != "false true" { fail Invalid { message: "$title reports its start: $told" } }
+    if told != "false true" { fail kiln.base.Invalid { message: "$title reports its start: $told" } }
 }
 
 @tag("browser")
@@ -290,12 +290,12 @@ exec cat -u <&3 >"$0.in"
         assert !(path_read("$program.in") ?? "").is_empty()
         assert (path_read("${it.installed}/state.json") ?? "").contains("\"trial\"")
         // A second updater has to wait its turn.
-        assert (try { let _ = real_rend(it, ["activate"])?; "it ran" } catch { Invalid { message } => message }).contains("is already open")
+        assert (try { let _ = real_rend(it, ["activate"])?; "it ran" } catch { kiln.base.Invalid { message } => message }).contains("is already open")
         std.sys.Process.kill(child.pid().to_u64(), 9)?
         let _ = child.wait_within(10 * SERVE_SECOND)?
 
         let (status, _) = real_rend(it, ["status"])?
-        assert real_word(field(status, "installed"), 0) == "0  6/7 $save"
+        assert real_word(kiln.base.field(status, "installed"), 0) == "0  6/7 $save"
         let (again, code) = real_rend(it, ["activate"])?
         assert real_word(again, code) == "1 blocked 6/7 $save"
         real_sign(it, 8)?
@@ -323,7 +323,7 @@ test "real updates: painted pieces in a browser" { provide { std.sys.Host } { as
 test "real updates: painted pieces on a Mac" { provide { std.sys.Host } { assert real_said("museum", "macos") == "" } }
 
 /// A release with other rules and another picture under the same name, and the way back.
-priv fn real_album(target: str) needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock } fails { Invalid, Unshown } {
+priv fn real_album(target: str) needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock } fails { kiln.base.Invalid, Unshown } {
     let it = real_new("album", target)?
     defer real_end(move it)
     let _ = real_rend(it, ["create"])?
@@ -333,14 +333,14 @@ priv fn real_album(target: str) needs { std.sys.Fs, std.sys.Env, std.sys.Process
     let covers = "${real_folder(it)}/pictures/covers"
     let _ = app_run("/bin/cp", ["$covers/book-1.png", "$covers/book-0.png"], "/")?
     real_sign(it, 2)?
-    if real_works(it, "0 updated 2/2 -")? == first { fail Invalid { message: "an edit did not reach the build" } }
+    if real_works(it, "0 updated 2/2 -")? == first { fail kiln.base.Invalid { message: "an edit did not reach the build" } }
     let _ = real_rend(it, ["rollback", "1"])?
-    if real_works(it, "0 withdrawn 3/3 -")? != first { fail Invalid { message: "the rollback did not bring release 1 back" } }
+    if real_works(it, "0 withdrawn 3/3 -")? != first { fail kiln.base.Invalid { message: "the rollback did not bring release 1 back" } }
 }
 
 /// A game whose server nobody reaches is still a good release. Its painter gets empty tiles in a trial, so a broken one shows.
 /// Its addresses begin at the page unless `host` gives them a server.
-priv fn real_mosaic(target: str, host: str) needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock } fails { Invalid, Unshown } {
+priv fn real_mosaic(target: str, host: str) needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock } fails { kiln.base.Invalid, Unshown } {
     let it = real_new("mosaic", target)?
     defer real_end(move it)
     if host != "" { for name in ["day", "night"] { let _ = real_edit(it, RealEdit { file: "export.json", from: "\"stones/$name/", to: "\"$host/$name/" })? } }
@@ -355,12 +355,12 @@ priv fn real_mosaic(target: str, host: str) needs { std.sys.Fs, std.sys.Env, std
         defer installation_close(move installed)
         let browser = page_browser("webkit", false)?
         let started = installation_start(mut installed) { one => real_trial(UpdatesAsk { target: target.clone(), browser: "webkit" }, browser, one) }?
-        if lab_word(started) != "started 1/1 -" { fail Invalid { message: "webkit: ${lab_word(started)} ${started.reason}" } }
+        if lab_word(started) != "started 1/1 -" { fail kiln.base.Invalid { message: "webkit: ${lab_word(started)} ${started.reason}" } }
     }
     let _ = real_edit(it, it.game.badArt)?
     real_sign(it, 2)?
     let (said, status) = real_rend(it, activate)?
-    if real_word(said, status) != "1 rolled-back 1/2 -" || !explain_text(said, "reason").contains("ainter") { fail Invalid { message: said.encode() } }
+    if real_word(said, status) != "1 rolled-back 1/2 -" || !kiln.base.text(said, "reason").contains("ainter") { fail kiln.base.Invalid { message: said.encode() } }
 }
 
 priv fn real_short(name: str, target: str) -> str needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock } {
@@ -372,7 +372,7 @@ priv fn real_short(name: str, target: str) -> str needs { std.sys.Fs, std.sys.En
         }
         ""
     } catch {
-        Invalid { message } => message
+        kiln.base.Invalid { message } => message
         Unshown { message } => "not shown: $message"
     }
 }
@@ -400,7 +400,7 @@ test "real updates: tiles beside the page in a browser" { provide { std.sys.Host
 test "real updates: tiles that never come on a Mac" { provide { std.sys.Host } { assert real_short("mosaic", "macos") == "" } }
 
 /// A release whose program for the pictures of its library takes none of them.
-priv fn real_unopened() needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock } fails { Invalid, Unshown } {
+priv fn real_unopened() needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock } fails { kiln.base.Invalid, Unshown } {
     let it = real_new("album", "macos")?
     defer real_end(move it)
     let _ = real_rend(it, ["create"])?
@@ -408,11 +408,11 @@ priv fn real_unopened() needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sy
     let _ = real_works(it, "0 installed 1/1 -")?
     let path = "${it.tree}/platform/stream/src/opener.blood"
     let text = path_read(path)?
-    if text.split("!= 0x32495052 {").len() != 2 { fail Invalid { message: "opener.blood looks for the beginning of a file elsewhere" } }
+    if text.split("!= 0x32495052 {").len() != 2 { fail kiln.base.Invalid { message: "opener.blood looks for the beginning of a file elsewhere" } }
     build_write(path, text.replace("!= 0x32495052 {", "== 0x32495052 {"))?
     real_sign(it, 2)?
     let (said, status) = real_rend(it, ["activate", "--target", "macos"])?
-    if real_word(said, status) != "1 rolled-back 1/2 -" || !explain_text(said, "reason").contains("picture of the library is damaged") { fail Invalid { message: said.encode() } }
+    if real_word(said, status) != "1 rolled-back 1/2 -" || !kiln.base.text(said, "reason").contains("picture of the library is damaged") { fail kiln.base.Invalid { message: said.encode() } }
 }
 
 @tag("app")
@@ -420,6 +420,6 @@ priv fn real_unopened() needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sy
 @timeout(ms: 600000)
 test "real updates: pictures that do not open on a Mac" {
     provide { std.sys.Host } {
-        assert (try { real_unopened()?; "" } catch { Invalid { message } => message, Unshown { message } => "not shown: $message" }) == ""
+        assert (try { real_unopened()?; "" } catch { kiln.base.Invalid { message } => message, Unshown { message } => "not shown: $message" }) == ""
     }
 }

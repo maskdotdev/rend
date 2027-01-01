@@ -7,7 +7,7 @@ test "opening: refresh only the picture still on the same live surface, once" {
     provide { std.sys.Host } {
         let root = std.sys.Fs.resolve(".")?
         let walk = resolve_game(root, Found { name: "walk", home: "tests/games/walk" }, .None, false, true)?.project
-        let pictures = pond_with(field(walk, "pictures"), "residencyMiB", std.json.Value.from_u64(4))
+        let pictures = pond_with(kiln.base.field(walk, "pictures"), "residencyMiB", std.json.Value.from_u64(4))
         for key in ["blocks", "bake", "mipFirst"] { pictures = pond_with(pictures, key, .Bool { value: true }) }
         let dir = player_checked(root, pond_with(walk, "pictures", pictures), "web", "")?
         let bytes = player_bytes("$dir/game.wasm")?
@@ -37,7 +37,7 @@ test "opening: refresh only the picture still on the same live surface, once" {
 priv const OPENING_SAMPLE: str = r#"{"contextStart":31,"contextCall":16,"title":73,"path":"clear","drawCall":0,"link":74,"attached":75,"input":75.5,"inputLate":0.5,"width":1024,"format":33779,"storage":9,"preview":11,"titleGpu":87,"contextGpu":56,"afterDraw":14,"linkGap":22,"linkWait":0,"sprite":24,"spriteGpu":29,"navigationToSprite":104.5,"requestToSprite":29.5,"bothDrawn":30,"pairGpu":35,"lod0":46,"detailDrawn":46.5,"detailGpu":51,"requestToPair":35.5,"navigationToPair":110.5,"altered":false,"own":false}"#
 
 test "opening: a sample counts only when the page did what it should" {
-    assert explain_text(opening_checked(OPENING_SAMPLE), "failed") == ""
+    assert kiln.base.text(opening_checked(OPENING_SAMPLE), "failed") == ""
     for (from, to, why) in [
         ("\"altered\":false", "\"altered\":true", "Unexpected test mode or preserved canvas"),
         ("\"attached\":75", "\"attached\":72", "Invalid opening order"),
@@ -52,14 +52,14 @@ test "opening: a sample counts only when the page did what it should" {
         ("\"preview\":11", "\"preview\":47", "Missing preview or refinement"),
     ] {
         assert OPENING_SAMPLE.contains(from)
-        assert explain_text(opening_checked(OPENING_SAMPLE.replace(from, to)), "failed") == why
+        assert kiln.base.text(opening_checked(OPENING_SAMPLE.replace(from, to)), "failed") == why
     }
     // Another engine measures itself.
-    assert explain_text(opening_checked("{\"own\":true}"), "failed") == ""
-    assert explain_text(opening_checked("{\"failed\":\"It stopped\"}"), "failed") == "It stopped"
+    assert kiln.base.text(opening_checked("{\"own\":true}"), "failed") == ""
+    assert kiln.base.text(opening_checked("{\"failed\":\"It stopped\"}"), "failed") == "It stopped"
 }
 
-priv fn opening_refused(args: [str]) -> str { match try { opening_options("/games", args)? } { .Ok(_) => "", .Err(Invalid { message }) => message.clone() } }
+priv fn opening_refused(args: [str]) -> str { match try { opening_options("/games", args)? } { .Ok(_) => "", .Err(kiln.base.Invalid { message }) => message.clone() } }
 
 test "opening: options are understood or refused" {
     let o = opening_options("/games", ["old=a.html", "--from", "file,8", "new=/b.html", "--rounds", "3", "--reload", "--delay", "100"])?

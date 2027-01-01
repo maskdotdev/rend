@@ -16,7 +16,7 @@ priv fn scripted_for(game: str, source: str) -> str needs { std.sys.Fs } fails {
             words.push("$word")
         }
         std.text.join(words, " ")
-    } catch { Invalid { message } => message }
+    } catch { kiln.base.Invalid { message } => message }
 }
 
 priv fn scripted(source: str) -> str needs { std.sys.Fs } fails { std.json.Bad, std.sys.IoError } {
@@ -82,7 +82,7 @@ test "refuse malformed steps" {
 test "input steps validate the whole JSON document before reporting a bad move" {
     provide { std.sys.MemFs } {
         for source in ["", "  ", "[{},\n  {]", "[{}]\n  []", "[{\"keys\":0}] trailing", "[{\"keys\":0},]"] {
-            let expected = try { let _ = parse_settings(source)?; "" } catch { Invalid { message } => message }
+            let expected = try { let _ = kiln.base.parse_settings(source)?; "" } catch { kiln.base.Invalid { message } => message }
             assert expected.contains("line ") && scripted(source)? == expected
         }
         assert scripted(" \n[{\"keys\":0}, {\"keys\":0, \"keys\":1, \"ticks\":2.0}]\t")? == "1 0 0 0 0 2 1 0 0 0"
@@ -149,7 +149,7 @@ test "refuse fingers, wheels and text outside their limits" {
 
 priv fn script_size(file: str) -> str needs { std.sys.Fs } fails { std.json.Bad } {
     let project = std.json.Value.parse(SCRIPT_PLAIN)?
-    try { "${play_script(project, file)?.len()}" } catch { Invalid { message } => message }
+    try { "${play_script(project, file)?.len()}" } catch { kiln.base.Invalid { message } => message }
 }
 
 test "read only a file of at most 2 MiB" {

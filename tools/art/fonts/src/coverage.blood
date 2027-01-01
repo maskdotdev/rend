@@ -18,7 +18,7 @@ priv fn square(c: u64) -> bool {
     (c >= 0x2a700 && c <= 0x2ee5d) || (c >= 0x2f800 && c <= 0x2fa1f) ||
     (c >= 0x30000 && c <= 0x33479)
 }
-priv fn select_map(mut s: Selection, part: u64, map: [u8]) fails { projects.Invalid } {
+priv fn select_map(mut s: Selection, part: u64, map: [u8]) fails { kiln.base.Invalid } {
     let wide = projects.tt_u16(map,0)? == 12
     let count = if wide { projects.tt_u32(map,12)? } else { projects.tt_u16(map,6)?/2 }
     let previous = 0u64
@@ -37,7 +37,7 @@ priv fn select_map(mut s: Selection, part: u64, map: [u8]) fails { projects.Inva
     }
 }
 
-priv fn parts(folder: str, weight: u64) -> Vec<u64> needs { std.sys.Fs } fails { projects.Invalid } {
+priv fn parts(folder: str, weight: u64) -> Vec<u64> needs { std.sys.Fs } fails { kiln.base.Invalid } {
     let entries = try { std.sys.Fs.list(std.sys.Fs.resolve(folder)?)? } catch {
         _ => fail bad("Install the fonts for square letters with npm --prefix tools/art/noto ci")
     }
@@ -53,7 +53,7 @@ priv fn parts(folder: str, weight: u64) -> Vec<u64> needs { std.sys.Fs } fails {
     numbers
 }
 
-priv fn select(root: str, obj: std.json.Value, family: str, weight: u64) -> Vec<Cell> needs { std.sys.Fs } fails { projects.Invalid } {
+priv fn select(root: str, obj: std.json.Value, family: str, weight: u64) -> Vec<Cell> needs { std.sys.Fs } fails { kiln.base.Invalid } {
     let set = text(obj,"set","")?
     let letters = text(obj,"letters","")?
     if set == "hangul" && family != "noto-sans-kr" { fail bad("Choose language \"kr\" for the Hangul set.") }

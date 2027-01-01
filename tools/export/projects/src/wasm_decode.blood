@@ -63,7 +63,7 @@ priv struct WasmWork {
 }
 
 /// Decodes one function, whose body lies between `from` and `to`.
-priv fn wasm_decode(bytes: [u8], from: u64, to: u64, index: u64, mut m: WasmModule) fails { Invalid } {
+priv fn wasm_decode(bytes: [u8], from: u64, to: u64, index: u64, mut m: WasmModule) fails { kiln.base.Invalid } {
     let code = bytes[0..to]
     let at = from
     let w = WasmWork { before: m.ops.len(), memories: m.memories, known: Map.new<u64, u32>() }
@@ -103,7 +103,7 @@ priv fn wasm_decode(bytes: [u8], from: u64, to: u64, index: u64, mut m: WasmModu
 }
 
 /// Collects the constants of a function first, because the slots behind them depend on their number.
-priv fn wasm_constants(code: [u8], from: u64, mut w: WasmWork) fails { Invalid } {
+priv fn wasm_constants(code: [u8], from: u64, mut w: WasmWork) fails { kiln.base.Invalid } {
     let at = from
     wasm_constant(mut w, 0)
     while at < code.len() {
@@ -140,7 +140,7 @@ priv fn wasm_pair(w: WasmWork, low: u64, high: u64) -> Option<u32> {
 }
 
 /// Passes over what follows an instruction in the code.
-priv fn wasm_skip(code: [u8], mut at: u64, op: u32) fails { Invalid } {
+priv fn wasm_skip(code: [u8], mut at: u64, op: u32) fails { kiln.base.Invalid } {
     if op == 0x02 || op == 0x03 || op == 0x04 { let _ = wasm_block_type(code, mut at)?; return }
     if op == 0x0c || op == 0x0d || op == 0x10 || op >= 0x20 && op <= 0x24 { let _ = wasm_u32(code, mut at)?; return }
     if op == 0x0e { for _ in 0..wasm_count(code, mut at)? + 1 { let _ = wasm_u32(code, mut at)? }; return }
@@ -172,15 +172,15 @@ priv fn wasm_skip(code: [u8], mut at: u64, op: u32) fails { Invalid } {
     if !plain { fail wasm_unknown("$op") }
 }
 
-priv fn wasm_unknown(name: str) -> Invalid { wasm_wrong("it uses the instruction $name") }
+priv fn wasm_unknown(name: str) -> kiln.base.Invalid { wasm_wrong("it uses the instruction $name") }
 
-priv fn wasm_block_type(code: [u8], mut at: u64) -> u8 fails { Invalid } {
+priv fn wasm_block_type(code: [u8], mut at: u64) -> u8 fails { kiln.base.Invalid } {
     let kind = wasm_byte(code, mut at)?
     if kind == 0x40 { WASM_NOTHING } else { wasm_type(kind)? }
 }
 
 /// The offset of a load or store. The alignment before it is only a hint, at most the size of what is moved.
-priv fn wasm_offset(w: WasmWork, code: [u8], mut at: u64, size: u64) -> u32 fails { Invalid } {
+priv fn wasm_offset(w: WasmWork, code: [u8], mut at: u64, size: u64) -> u32 fails { kiln.base.Invalid } {
     if w.memories == 0 { fail wasm_wrong("it uses a memory that it does not have") }
     if wasm_u32(code, mut at)? > size { fail wasm_wrong("it reads or writes memory in an unknown way") }
     wasm_u32(code, mut at)?.to_u32()
@@ -227,7 +227,7 @@ priv fn wasm_make_more(mut w: WasmWork, kind: u8, op: u32, b: u32, c: u32, more:
 }
 
 /// Takes whatever is on the stack.
-priv fn wasm_any(mut w: WasmWork) -> WasmEntry fails { Invalid } {
+priv fn wasm_any(mut w: WasmWork) -> WasmEntry fails { kiln.base.Invalid } {
     let block = w.blocks[w.blocks.len() - 1]
     if w.stack.len() <= block.height {
         if !block.dead { fail wasm_wrong("an instruction finds no value") }
@@ -239,7 +239,7 @@ priv fn wasm_any(mut w: WasmWork) -> WasmEntry fails { Invalid } {
 }
 
 /// Takes a value of the given type from the stack.
-priv fn wasm_pop(mut w: WasmWork, kind: u8) -> WasmEntry fails { Invalid } {
+priv fn wasm_pop(mut w: WasmWork, kind: u8) -> WasmEntry fails { kiln.base.Invalid } {
     let one = wasm_any(mut w)?
     if one.kind == WASM_ANY { one.kind = kind }
     if one.kind != kind { fail wasm_wrong("an instruction finds a value of another type") }
@@ -336,13 +336,13 @@ priv fn wasm_land(mut w: WasmWork, jumps: [u64]) {
 }
 
 /// Which block a jump over `depth` others leaves or begins again.
-priv fn wasm_target(w: WasmWork, depth: u64) -> u64 fails { Invalid } {
+priv fn wasm_target(w: WasmWork, depth: u64) -> u64 fails { kiln.base.Invalid } {
     if depth >= w.blocks.len() { fail wasm_wrong("it jumps out of a function") }
     w.blocks.len() - 1 - depth
 }
 
 /// The value that a jump takes along, which stays on the stack.
-priv fn wasm_carried(mut w: WasmWork, target: u64) -> Option<WasmEntry> fails { Invalid } {
+priv fn wasm_carried(mut w: WasmWork, target: u64) -> Option<WasmEntry> fails { kiln.base.Invalid } {
     let wanted = w.blocks[target].gives
     if !wasm_takes(w, target) { return .None }
     let one = wasm_pop(mut w, wanted)?
@@ -357,7 +357,7 @@ priv fn wasm_send(mut w: WasmWork, jump: u64, target: u64) {
 }
 
 /// Leaves for a block, with its result in place.
-priv fn wasm_go(mut w: WasmWork, target: u64) fails { Invalid } {
+priv fn wasm_go(mut w: WasmWork, target: u64) fails { kiln.base.Invalid } {
     if wasm_carried(mut w, target)? is .Some(one) { let home = w.blocks[target].home; wasm_move(mut w, one.kind, home, one.slot) }
     wasm_emit(mut w, 0x0c, 0, 0, 0)
     let jump = w.ops.len() - 1
@@ -372,7 +372,7 @@ priv fn wasm_die(mut w: WasmWork) {
 }
 
 /// Checks that a block ends with exactly its result, and takes that from the stack.
-priv fn wasm_result(mut w: WasmWork) -> Option<WasmEntry> fails { Invalid } {
+priv fn wasm_result(mut w: WasmWork) -> Option<WasmEntry> fails { kiln.base.Invalid } {
     let last = w.blocks.len() - 1
     let gives = w.blocks[last].gives
     let one: Option<WasmEntry> = if gives == WASM_NOTHING { .None } else { .Some(wasm_pop(mut w, gives)?) }
@@ -380,7 +380,7 @@ priv fn wasm_result(mut w: WasmWork) -> Option<WasmEntry> fails { Invalid } {
     one
 }
 
-priv fn wasm_end(mut w: WasmWork) fails { Invalid } {
+priv fn wasm_end(mut w: WasmWork) fails { kiln.base.Invalid } {
     let last = w.blocks.len() - 1
     let gives = w.blocks[last].gives
     let home = w.blocks[last].home
@@ -398,7 +398,7 @@ priv fn wasm_end(mut w: WasmWork) fails { Invalid } {
     else if gives != WASM_NOTHING { wasm_note(mut w, gives, slot) }
 }
 
-priv fn wasm_else(mut w: WasmWork) fails { Invalid } {
+priv fn wasm_else(mut w: WasmWork) fails { kiln.base.Invalid } {
     let last = w.blocks.len() - 1
     let .Some(jump) = w.blocks[last].other else { fail wasm_wrong("it has an else without a condition") }
     let one = wasm_result(mut w)?
@@ -414,7 +414,7 @@ priv fn wasm_else(mut w: WasmWork) fails { Invalid } {
     wasm_land(mut w, jumps)
 }
 
-priv fn wasm_step(code: [u8], mut at: u64, op: u32, m: WasmModule, mut w: WasmWork) fails { Invalid } {
+priv fn wasm_step(code: [u8], mut at: u64, op: u32, m: WasmModule, mut w: WasmWork) fails { kiln.base.Invalid } {
     match op {
         0x00 => { wasm_emit(mut w, 0, 0, 0, 0); wasm_die(mut w) }
         0x01 => {}
@@ -528,23 +528,23 @@ priv fn wasm_step(code: [u8], mut at: u64, op: u32, m: WasmModule, mut w: WasmWo
 }
 
 /// The byte that names the only memory.
-priv fn wasm_zero(w: WasmWork, code: [u8], mut at: u64) fails { Invalid } {
+priv fn wasm_zero(w: WasmWork, code: [u8], mut at: u64) fails { kiln.base.Invalid } {
     if wasm_byte(code, mut at)? != 0 || w.memories == 0 { fail wasm_wrong("it uses a memory that it does not have") }
 }
 
-priv fn wasm_local(code: [u8], mut at: u64, w: WasmWork) -> u64 fails { Invalid } {
+priv fn wasm_local(code: [u8], mut at: u64, w: WasmWork) -> u64 fails { kiln.base.Invalid } {
     let index = wasm_u32(code, mut at)?
     if index >= w.kinds.len() { fail wasm_wrong("it uses an unknown local") }
     index
 }
 
-priv fn wasm_global(code: [u8], mut at: u64, m: WasmModule) -> u64 fails { Invalid } {
+priv fn wasm_global(code: [u8], mut at: u64, m: WasmModule) -> u64 fails { kiln.base.Invalid } {
     let index = wasm_u32(code, mut at)?
     if index >= m.globals.len() { fail wasm_wrong("it uses an unknown global") }
     index
 }
 
-priv fn wasm_note_constant(mut w: WasmWork, kind: u8, value: u64) fails { Invalid } {
+priv fn wasm_note_constant(mut w: WasmWork, kind: u8, value: u64) fails { kiln.base.Invalid } {
     let .Some(place) = w.known.lookup(value) else { fail wasm_wrong("a constant is missing") }
     let slot = w.constants + place
     wasm_note(mut w, kind, slot)
@@ -558,7 +558,7 @@ priv fn wasm_same(m: WasmModule, index: u64) -> u32 {
 
 /// Puts the arguments of a call next to each other, where the frame of the called function begins. Its result comes
 /// back to the same place.
-priv fn wasm_arguments(mut w: WasmWork, op: u32, a: u32, b: u32, kind: WasmKind) fails { Invalid } {
+priv fn wasm_arguments(mut w: WasmWork, op: u32, a: u32, b: u32, kind: WasmKind) fails { kiln.base.Invalid } {
     let count = kind.takes.len()
     let given: Vec<WasmEntry> = []
     for i in 0..count { given.push(wasm_pop(mut w, kind.takes[count - 1 - i])?) }
@@ -571,7 +571,7 @@ priv fn wasm_arguments(mut w: WasmWork, op: u32, a: u32, b: u32, kind: WasmKind)
 priv fn wasm_takes(w: WasmWork, target: u64) -> bool { !w.blocks[target].loops && w.blocks[target].gives != WASM_NOTHING }
 
 /// A jump through a list. The ops behind it are plain jumps, of which one runs.
-priv fn wasm_choice(code: [u8], mut at: u64, mut w: WasmWork) fails { Invalid } {
+priv fn wasm_choice(code: [u8], mut at: u64, mut w: WasmWork) fails { kiln.base.Invalid } {
     let count = wasm_count(code, mut at)?
     let targets: Vec<u64> = []
     for _ in 0..=count { targets.push(wasm_target(w, wasm_u32(code, mut at)?)?) }
@@ -595,7 +595,7 @@ priv fn wasm_choice(code: [u8], mut at: u64, mut w: WasmWork) fails { Invalid } 
 }
 
 /// Loads and stores. Those that move the same bytes in the same way share an op.
-priv fn wasm_reach(code: [u8], mut at: u64, op: u32, mut w: WasmWork) fails { Invalid } {
+priv fn wasm_reach(code: [u8], mut at: u64, op: u32, mut w: WasmWork) fails { kiln.base.Invalid } {
     let size: u64 = match op {
         0x2c | 0x2d | 0x30 | 0x31 | 0x3a | 0x3c => 0, 0x2e | 0x2f | 0x32 | 0x33 | 0x3b | 0x3d => 1,
         0x29 | 0x2b | 0x37 | 0x39 => 3, _ => 2,
@@ -648,7 +648,7 @@ priv fn wasm_shape(op: u32) -> (u8, bool, u8) {
     (from, false, to)
 }
 
-priv fn wasm_plain(op: u32, mut w: WasmWork) fails { Invalid } {
+priv fn wasm_plain(op: u32, mut w: WasmWork) fails { kiln.base.Invalid } {
     if op < 0x45 || op > 0xc4 { fail wasm_unknown("$op") }
     let (takes, twice, gives) = wasm_shape(op)
     let second = wasm_pop(mut w, takes)?

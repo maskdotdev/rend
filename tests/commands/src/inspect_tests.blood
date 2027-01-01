@@ -37,7 +37,7 @@ fn holds(which: u64, worlds: [Vec<u32>], i: u64) -> bool {
 const CONDITIONS: [str; 3] = ["lights[2].y > 100 and x < 160", "passed changed", "x > lights[0].x or lights[0].y < 0"]
 
 /// A loss that takes a while.
-fn loss(m: Moth) -> Run needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { projects.Invalid, Broken } {
+fn loss(m: Moth) -> Run needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { kiln.base.Invalid, Broken } {
     let w = projects.witness(m.root, m.home)?
     for seed in 0..50u32 {
         let run = played(mut w, "MOT1", seed, [], 0, true)?
@@ -319,7 +319,7 @@ test "inspect: an edit shows where it first changes an earlier recording" {
 /// What went wrong first, in a game whose key `key` moves the world at once. Every fault is planted here, and the other player
 /// says where it shows. `words` is a world without names.
 fn planted(root: str, dir: str, game: str, magic: str, seed: u32, policy: u32, key: u32, name: str, words_only: bool)
-    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { Broken, projects.Invalid } {
+    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { Broken, kiln.base.Invalid } {
     let w = projects.witness(root, game)?
     let run = played(mut w, magic, seed, [], policy, true)?
     let (intact, altered, length) = ("$dir/intact", "$dir/altered", run.keys.len())
@@ -599,7 +599,7 @@ test "inspect: two runs of Foxfire answer through the public command" {
 }
 
 /// The moments `from..to` of a recording where one other key would still win with this policy.
-fn wins(player: projects.Witness, seed: u32, keys: [u32], policy: u32, mask: u32, from: u64, to: u64) -> Vec<str> fails { projects.Invalid } {
+fn wins(player: projects.Witness, seed: u32, keys: [u32], policy: u32, mask: u32, from: u64, to: u64) -> Vec<str> fails { kiln.base.Invalid } {
     let w = player.clone()
     let found: Vec<str> = []
     w.open(seed, 0)?

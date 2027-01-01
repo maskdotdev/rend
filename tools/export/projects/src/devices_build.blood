@@ -26,12 +26,12 @@ priv struct DeviceJob {
 }
 
 /// Runs a program that has to succeed and returns what it wrote. Otherwise its own words say why.
-priv fn device_do(program: str, args: Vec<str>, cwd: str, env: Option<Vec<str>> = .None) -> str needs { std.sys.Process } fails { Invalid } {
+priv fn device_do(program: str, args: Vec<str>, cwd: str, env: Option<Vec<str>> = .None) -> str needs { std.sys.Process } fails { kiln.base.Invalid } {
     let done = build_run(program, args, cwd, env)?
     if !done.killed && done.status == 0 { return done.out }
     let why = done.err.trim()
     if why == "" { why = done.out.trim() }
-    fail Invalid { message: if why == "" { "$program ${std.text.join(args, " ")} failed" } else { why.clone() } }
+    fail kiln.base.Invalid { message: if why == "" { "$program ${std.text.join(args, " ")} failed" } else { why.clone() } }
 }
 
 /// This environment with some values of its own.
@@ -50,9 +50,9 @@ priv fn device_env(changes: [(str, str)]) -> Vec<(str, str)> needs { std.sys.Env
 priv fn device_header(project: std.json.Value, art: [u32]) -> str {
     let stage = course_stage(project)
     let lines: Vec<str> = ["#pragma once"]
-    for (name, value) in [("WORLD", "${stage.world}"), ("SPAN", "${stage.span}"), ("HISTORY", "${stage.history}"), ("WIDTH", "${typed_whole(project, "width")}"),
-        ("HEIGHT", "${typed_whole(project, "height")}"), ("FRAME", "${stage.frame}"), ("ART", device_flag(!art.is_empty())), ("BACKDROP", device_flag(stage.wall > 0)),
-        ("PACKETS", device_flag(draw_truthy(field(project, "presentation")))), ("LIST", "${stage.list}"), ("INBOX", "${stage.inbox}"), ("BATCH", "${stage.batch}")] {
+    for (name, value) in [("WORLD", "${stage.world}"), ("SPAN", "${stage.span}"), ("HISTORY", "${stage.history}"), ("WIDTH", "${kiln.base.whole(project, "width")}"),
+        ("HEIGHT", "${kiln.base.whole(project, "height")}"), ("FRAME", "${stage.frame}"), ("ART", device_flag(!art.is_empty())), ("BACKDROP", device_flag(stage.wall > 0)),
+        ("PACKETS", device_flag(kiln.base.truthy(kiln.base.field(project, "presentation")))), ("LIST", "${stage.list}"), ("INBOX", "${stage.inbox}"), ("BATCH", "${stage.batch}")] {
         lines.push("#define COURSE_$name $value")
     }
     "${std.text.join(lines, "\n")}\n"
@@ -62,10 +62,10 @@ priv fn device_flag(yes: bool) -> str { if yes { "1" } else { "0" } }
 
 /// Makes the course of a game, or takes it from recordings.
 priv fn device_prepare(root: str, game: std.json.Value, called: str, ticks: u64, recordings: [str], draw: [u32]) -> DeviceJob
-    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { Invalid } {
-    if draw_truthy(field(game, "messages")) && recordings.is_empty() { fail Invalid { message: "This game hears messages, and only a recording has some. Add --recording FILE." } }
-    let name = explain_text(game, "name")
-    let title = explain_text(game, "title")
+    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { kiln.base.Invalid } {
+    if kiln.base.truthy(kiln.base.field(game, "messages")) && recordings.is_empty() { fail kiln.base.Invalid { message: "This game hears messages, and only a recording has some. Add --recording FILE." } }
+    let name = kiln.base.text(game, "name")
+    let title = kiln.base.text(game, "title")
     // Before anything is built, so that an edit from here on shows in the end.
     let content = content_digest(root, game)?
     let folder = player_checked(root, game, "web", "")?
@@ -74,14 +74,14 @@ priv fn device_prepare(root: str, game: std.json.Value, called: str, ticks: u64,
     let made = if recordings.is_empty() { course_make(project, player_bytes("${player_checked(root, game, "web", "press")?}/game.wasm")?, ticks)? } else { CourseMade {} }
     for file in recordings { course_record(mut made, project, file, player_bytes(file)?)? }
     made = course_drawing(made, draw)
-    let plan = course_plan(made, typed_whole(project, "words").to_u32())?
+    let plan = course_plan(made, kiln.base.whole(project, "words").to_u32())?
     let words = course_words(plan)
     let header = device_header(project, art)
     let bytes = course_bytes(words)
     let painted = course_bytes(art)
     let sources: Vec<str> = ["$root/$file" for file in DEVICE_SOURCES]
     let dir = kept_folder("$root/.rend/pixels/$name/devices", title, || {
-        let rows: Vec<str> = [header.clone(), build_hex(std.crypto.sha256(bytes)), build_hex(std.crypto.sha256(painted)), kept_contents(sources)? ?? ""]
+        let rows: Vec<str> = [header.clone(), kiln.base.short_hex(std.crypto.sha256(bytes)), kiln.base.short_hex(std.crypto.sha256(painted)), kept_contents(sources)? ?? ""]
         rows.push(package_code(root, "projects")?)
         kept_hash(rows)[..24].clone()
     }, { stage =>
@@ -94,7 +94,7 @@ priv fn device_prepare(root: str, game: std.json.Value, called: str, ticks: u64,
 
 /// A program and what it reads, in a folder for this compiler and the files in `inputs`.
 priv fn device_compile(job: DeviceJob, name: str, compiler: [str], inputs: [str], args: [str], copies: [str]) -> str
-    needs { std.sys.Fs, std.sys.Process, std.sys.Clock } fails { Invalid } {
+    needs { std.sys.Fs, std.sys.Process, std.sys.Clock } fails { kiln.base.Invalid } {
     let front: Vec<str> = [arg.clone() for arg in compiler[1..]]
     let asks = front.clone()
     asks.push("--version")
@@ -119,7 +119,7 @@ priv fn device_compile(job: DeviceJob, name: str, compiler: [str], inputs: [str]
 
 /// Compiles the course against machine code of the game.
 priv fn device_link(job: DeviceJob, target: str, compiler: [str], extra: [str]) -> str
-    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { Invalid } {
+    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { kiln.base.Invalid } {
     let folder = player_checked(job.root, job.game, target, "")?
     let file = "$folder/${player_output(target)}"
     let args: Vec<str> = ["-I", folder.clone(), "${job.root}/platform/portable/native.c", file.clone()]
@@ -131,7 +131,7 @@ priv fn device_link(job: DeviceJob, target: str, compiler: [str], extra: [str]) 
 
 /// The course for the interpreter that phones have, and the module that it plays.
 priv fn device_interpreter(job: DeviceJob) -> (str, str)
-    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { Invalid } {
+    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { kiln.base.Invalid } {
     let told = std.text.split(device_do("sh", ["-c", DEVICE_RUNTIME.clone()], job.root)?.trim(), "\n")
     let library = told[told.len() - 1].clone()
     let module = "${player_checked(job.root, job.game, "portable", "")?}/game.wasm"
@@ -140,7 +140,7 @@ priv fn device_interpreter(job: DeviceJob) -> (str, str)
     (device_compile(job, "interpreter", device_compiler(job.root)?, [library], args, [])?, module)
 }
 
-priv fn device_compiler(root: str) -> Vec<str> needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock } fails { Invalid } {
+priv fn device_compiler(root: str) -> Vec<str> needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock } fails { kiln.base.Invalid } {
     if player_mac() { return ["xcrun", "clang"] }
     [player_linker(root, false, player_tools(root, "native")?)?[0].clone()]
 }
@@ -149,8 +149,8 @@ priv fn device_system() -> Vec<str> { if player_mac() { [] } else { ["-lpthread"
 
 priv fn path_name(path: str) -> str { path[(path.rfind("/") ?? return path.clone()) + 1..].clone() }
 
-priv fn device_copy(from: str, to: str) needs { std.sys.Fs } fails { Invalid } {
-    let _ = std.sys.Fs.copy_file(from, to) ?? fail Invalid { message: "Cannot copy '$from' to '$to'" }
+priv fn device_copy(from: str, to: str) needs { std.sys.Fs } fails { kiln.base.Invalid } {
+    let _ = std.sys.Fs.copy_file(from, to) ?? fail kiln.base.Invalid { message: "Cannot copy '$from' to '$to'" }
 }
 
 /// The highest version in a folder whose names start with `prefix`, without it. Other names are left out.
@@ -166,11 +166,11 @@ priv fn device_named(name: str) -> Option<str> needs { std.sys.Env } {
 }
 
 /// The folder of the NDK's compilers.
-priv fn device_ndk_tools() -> str needs { std.sys.Fs, std.sys.Env } fails { Invalid } {
+priv fn device_ndk_tools() -> str needs { std.sys.Fs, std.sys.Env } fails { kiln.base.Invalid } {
     let ndk = native_ndk()?
     let home = "$ndk/toolchains/llvm/prebuilt"
     for entry in std.sys.Fs.list(home) ?? [] { if path_is_dir("$home/${entry.name}/bin") { return "$home/${entry.name}/bin" } }
-    fail Invalid { message: "$ndk has no compilers" }
+    fail kiln.base.Invalid { message: "$ndk has no compilers" }
 }
 
-priv fn device_android_compiler() -> Vec<str> needs { std.sys.Fs, std.sys.Env } fails { Invalid } { ["${device_ndk_tools()?}/aarch64-linux-android28-clang"] }
+priv fn device_android_compiler() -> Vec<str> needs { std.sys.Fs, std.sys.Env } fails { kiln.base.Invalid } { ["${device_ndk_tools()?}/aarch64-linux-android28-clang"] }

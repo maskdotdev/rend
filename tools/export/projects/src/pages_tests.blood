@@ -18,7 +18,7 @@ priv fn pages_disk(red: u32) -> Texture {
 }
 
 /// A packed block of artwork with these pages, as packet_pack puts it together.
-priv fn pages_packed(pages: [Vec<u8>]) -> Vec<u8> fails { Invalid } {
+priv fn pages_packed(pages: [Vec<u8>]) -> Vec<u8> fails { kiln.base.Invalid } {
     let out = std.bytes.Bytes.new()
     let parts: Vec<Vec<u8>> = [std.bytes.of_str("game"), std.bytes.of_str("vertex  "), std.bytes.of_str("fragment"), packet_atlas(pages)?, std.bytes.of_str("wall")]
     for part in parts { out.push_bytes(part) }
@@ -28,13 +28,13 @@ priv fn pages_packed(pages: [Vec<u8>]) -> Vec<u8> fails { Invalid } {
 }
 
 priv fn pages_said(bytes: [u8]) -> str {
-    try { let _ = mask_page(bytes)?; "" } catch { Invalid { message } => message }
+    try { let _ = mask_page(bytes)?; "" } catch { kiln.base.Invalid { message } => message }
 }
 
 /// The bytes that a stream from the library's own inflater holds. Our writers share no code with it.
-priv fn pages_opened(packed: [u8]) -> Vec<u8> fails { Invalid } {
+priv fn pages_opened(packed: [u8]) -> Vec<u8> fails { kiln.base.Invalid } {
     let stream = export_inflate(packed, 1 << 24)?
-    if stream.used != packed.len() { fail Invalid { message: "${packed.len() - stream.used} bytes too many" } }
+    if stream.used != packed.len() { fail kiln.base.Invalid { message: "${packed.len() - stream.used} bytes too many" } }
     stream.bytes
 }
 
@@ -44,7 +44,7 @@ test "pages: a download gets smaller ones that show the same" {
         let one = png_file(pages_disk(250))?
         let two = png_file(pages_disk(40))?
         let small = page_smaller(one)?
-        assert small.len() < one.len() && packet_has(small, 8, "WEBP")
+        assert small.len() < one.len() && kiln.base.has_text(small, 8, "WEBP")
         // One that no pipe takes at once. Browsers refuse a file that says another length than it has.
         let seed = 1u32
         let rough = Texture { width: 256, height: 256, pixels: [] }
@@ -57,8 +57,8 @@ test "pages: a download gets smaller ones that show the same" {
             rough.pixels.push(color)
         }
         let large = page_smaller(png_file(rough)?)?
-        let stream = packet_u32(large, 16)
-        assert large.len() > 100000 && packet_has(large, 0, "RIFF") && packet_u32(large, 4) == large.len() - 8
+        let stream = kiln.base.u32_at(large, 16)
+        assert large.len() > 100000 && kiln.base.has_text(large, 0, "RIFF") && kiln.base.u32_at(large, 4) == large.len() - 8
         assert large.len() == 20 + stream + stream % 2
         for list in [[one.clone()].to_vec(), [one.clone(), two.clone()].to_vec()] {
             let heavy = pages_packed(list)?
@@ -66,7 +66,7 @@ test "pages: a download gets smaller ones that show the same" {
             assert light.len() < heavy.len()
             let before = packet_prefix(heavy)?
             let after = packet_prefix(light)?
-            assert packet_u32(light, 0) == after.len()
+            assert kiln.base.u32_at(light, 0) == after.len()
             assert before != after && export_alike(before, after, true) && export_alike(after, before, true)
             let place = pages_atlas(after)?
             assert pages_list(after[place.from..place.to])?.len() == list.len()
@@ -99,7 +99,7 @@ test "pages: streamed letters carry their alpha and nothing else" {
     assert mask_page(png_file(pages_disk(40))?)? == mask
     assert mask_page(page_smaller(png)?)? == mask
     let raw = pages_opened(mask)?
-    assert packet_has(raw, 0, "R8D1") && packet_u32(raw, 4) == 64 + (40 << 16) && raw.len() == 8 + 64 * 40
+    assert kiln.base.has_text(raw, 0, "R8D1") && kiln.base.u32_at(raw, 4) == 64 + (40 << 16) && raw.len() == 8 + 64 * 40
     for i in 0..64 * 40u64 {
         if i >= 64 { raw[8 + i] = raw[8 + i].wrapping_add(raw[8 + i - 64]) }
         assert raw[8 + i].to_u32() == picture.pixels[i] >> 24
@@ -124,7 +124,7 @@ priv fn pages_slope() -> Texture {
 priv struct PagesKernel { module: WasmModule, machine: WasmMachine }
 
 priv fn pages_kernel(root: str, kernel: Kernel) -> PagesKernel
-    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { Invalid } {
+    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { kiln.base.Invalid } {
     let bytes = player_bytes(kernel_built(root, kernel)?)?
     let module = wasm_read(bytes)?
     let machine = wasm_open(module, bytes)?
@@ -132,14 +132,14 @@ priv fn pages_kernel(root: str, kernel: Kernel) -> PagesKernel
     PagesKernel { module, machine }
 }
 
-priv fn PagesKernel.call(mut k: PagesKernel, name: str, given: [u64]) -> u64 fails { Invalid } { wasm_call(k.module, mut k.machine, name, given)? }
-priv fn PagesKernel.room(mut k: PagesKernel, size: u64) -> u64 fails { Invalid } { k.call("blood_alloc", [size, 16])? & 0xffff_ffff }
+priv fn PagesKernel.call(mut k: PagesKernel, name: str, given: [u64]) -> u64 fails { kiln.base.Invalid } { wasm_call(k.module, mut k.machine, name, given)? }
+priv fn PagesKernel.room(mut k: PagesKernel, size: u64) -> u64 fails { kiln.base.Invalid } { k.call("blood_alloc", [size, 16])? & 0xffff_ffff }
 
 /// One record of a stream: its length, its checksum and what it holds. Gives back what it unpacks to.
-priv fn pages_record(stream: [u8], mut at: u64) -> Vec<u8> fails { Invalid } {
-    let size = packet_u32(stream, at)
+priv fn pages_record(stream: [u8], mut at: u64) -> Vec<u8> fails { kiln.base.Invalid } {
+    let size = kiln.base.u32_at(stream, at)
     let packed = stream[at + 8..at + 8 + size]
-    if std.hash.crc32(packed).to_u64() != packet_u32(stream, at + 4) { fail Invalid { message: "wrong checksum at $at" } }
+    if std.hash.crc32(packed).to_u64() != kiln.base.u32_at(stream, at + 4) { fail kiln.base.Invalid { message: "wrong checksum at $at" } }
     at += 8 + size
     pages_opened(packed)?
 }
@@ -159,9 +159,9 @@ test "pages: blocks for a graphics card are those of the worker, once for each o
         for format in [1u64, 3] {
             let atlas = bake_gpu(png, format.to_u32(), 0, false)?
             let stream = bake_gpu(png, format.to_u32(), 1, false)?
-            assert packet_has(atlas, 0, "RGT1") && atlas.len() == 28 + PAGES_SIZE
-            assert packet_u32(atlas, 20) == std.hash.crc32(png).to_u64()
-            assert packet_u32(atlas, atlas.len() - 4) == std.hash.crc32(atlas[..atlas.len() - 4]).to_u64()
+            assert kiln.base.has_text(atlas, 0, "RGT1") && atlas.len() == 28 + PAGES_SIZE
+            assert kiln.base.u32_at(atlas, 20) == std.hash.crc32(png).to_u64()
+            assert kiln.base.u32_at(atlas, atlas.len() - 4) == std.hash.crc32(atlas[..atlas.len() - 4]).to_u64()
             assert bake_gpu(png, format.to_u32(), 2, false)?.len() == 28 + PAGES_WIDE * PAGES_HIGH
 
             for i in 0..picture.pixels.len() { std.bytes.store_u32_le_slice(mut strip.machine.memory, at + 4 * i, picture.pixels[i]) }
@@ -170,7 +170,7 @@ test "pages: blocks for a graphics card are those of the worker, once for each o
             assert strip.call("blocks", [at, PAGES_SIZE, PAGES_WIDE, PAGES_HIGH, 0, format])? == PAGES_SIZE
             assert atlas[24..24 + PAGES_SIZE] == strip.machine.memory[at..at + PAGES_SIZE]
 
-            assert packet_has(stream, 0, "RPI2") && packet_u32(stream, 12) == 16 + format
+            assert kiln.base.has_text(stream, 0, "RPI2") && kiln.base.u32_at(stream, 12) == 16 + format
             let cursor = 16u64
             let from = 0u64
             let off = 0u64
@@ -181,7 +181,7 @@ test "pages: blocks for a graphics card are those of the worker, once for each o
                 let y = 0u64
                 while y < height {
                     let rows = std.num.min(step, height - y)
-                    let size = packet_u32(stream, cursor)
+                    let size = kiln.base.u32_at(stream, cursor)
                     reader.machine.memory.copy_from_slice(input, stream, cursor + 8, size)
                     let blocks = pages_record(stream, mut cursor)?
                     assert blocks.view_of() == atlas[24 + from..24 + from + rows * width]
@@ -217,14 +217,14 @@ test "pages: a stream that starts with its small levels has each block once" {
     for format in [1u32, 3] {
         let atlas = bake_gpu(png, format, 0, false)?
         let made = bake_gpu(png, format, 1, true)?
-        assert packet_has(made, 0, "RMP1") && packet_u32(made, 12) == format.to_u64()
-        let cut = 24 + packet_u32(made, 16)
-        assert packet_u32(made, 20) == std.hash.crc32(made[cut..]).to_u64()
+        assert kiln.base.has_text(made, 0, "RMP1") && kiln.base.u32_at(made, 12) == format.to_u64()
+        let cut = 24 + kiln.base.u32_at(made, 16)
+        assert kiln.base.u32_at(made, 20) == std.hash.crc32(made[cut..]).to_u64()
         let at = 24u64
         let end = atlas.len() - 4
         for level in [3u64, 2, 1, 0] {
             if level == 2 {
-                assert at == cut && packet_has(made, at, "RPI2") && packet_u32(made, at + 12) == 32 + format.to_u64()
+                assert at == cut && kiln.base.has_text(made, at, "RPI2") && kiln.base.u32_at(made, at + 12) == 32 + format.to_u64()
                 at += 16
             }
             let start = end - (PAGES_WIDE * PAGES_HIGH >> 2 * level)
@@ -239,7 +239,7 @@ test "pages: a stream that starts with its small levels has each block once" {
         }
         assert end == 24 && at == made.len()
         let compact = bake_gpu(png, format, 3, true)?
-        assert compact[24 + packet_u32(compact, 16)..] == if plain.len() <= made.len() - cut { plain.view_of() } else { made[cut..] }
+        assert compact[24 + kiln.base.u32_at(compact, 16)..] == if plain.len() <= made.len() - cut { plain.view_of() } else { made[cut..] }
     }
 }
 
@@ -270,7 +270,7 @@ test "pages: blocks are a choice only where the sides allow them and they make a
             }
         }
         // Each side wins once, or the comparison says nothing.
-        assert packet_u32(bake_gpu(noise, 1, 3, false)?, 12) == 17
+        assert kiln.base.u32_at(bake_gpu(noise, 1, 3, false)?, 12) == 17
         assert bake_gpu(solid, 1, 4, false)? == solid
     }
 }

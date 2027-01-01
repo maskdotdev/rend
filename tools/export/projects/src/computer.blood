@@ -39,16 +39,16 @@ priv fn computer_here() -> std.json.Value needs { std.sys.Fs, std.sys.Env, std.s
 
 priv fn computer_value(platform: str, cores: u64, processor: str, model: str, os: str, physical: bool, source: str, mode: str) -> std.json.Value {
     let out = std.json.object()
-    out.push("platform", string_value(platform))
+    out.push("platform", kiln.base.string_value(platform))
     out.push("local", .Bool { value: true })
     out.push("cores", std.json.Value.from_u64(cores))
-    out.push("processor", string_value(processor))
-    out.push("model", string_value(model))
-    out.push("os", string_value(os))
+    out.push("processor", kiln.base.string_value(processor))
+    out.push("model", kiln.base.string_value(model))
+    out.push("os", kiln.base.string_value(os))
     out.push("physical", .Bool { value: physical })
     let power = std.json.object()
-    power.push("source", string_value(source))
-    power.push("mode", string_value(mode))
+    power.push("source", kiln.base.string_value(source))
+    power.push("mode", kiln.base.string_value(mode))
     out.push("power", (move power).finish())
     (move out).finish()
 }
@@ -57,7 +57,7 @@ priv fn computer_mac() -> std.json.Value needs { std.sys.Process } {
     let settings = computer_told("pmset", ["-g"])
     let low = computer_after(settings, "lowpowermode", "")
     let mode = match (if low == "" { computer_after(settings, "powermode", "") } else { low }) { "0" => "automatic", "1" => "low", "2" => "high", _ => "" }
-    computer_value("darwin", build_number(computer_told("sysctl", ["-n", "hw.logicalcpu"])), computer_told("sysctl", ["-n", "machdep.cpu.brand_string"]),
+    computer_value("darwin", kiln.base.loose_number(computer_told("sysctl", ["-n", "hw.logicalcpu"])), computer_told("sysctl", ["-n", "machdep.cpu.brand_string"]),
         computer_told("sysctl", ["-n", "hw.model"]), "macOS ${computer_told("sw_vers", ["-productVersion"])} (${computer_told("sw_vers", ["-buildVersion"])})",
         computer_told("sysctl", ["-n", "kern.hv_vmm_present"]) == "0", computer_between(computer_told("pmset", ["-g", "batt"]), "'", "'"), mode)
 }
@@ -69,14 +69,14 @@ priv fn computer_linux() -> std.json.Value needs { std.sys.Fs, std.sys.Process }
     let mains = false
     let powered = false
     let supplies = "/sys/class/power_supply"
-    let names = try { path_list(supplies)? } catch { Invalid { .. } => [] }
+    let names = try { path_list(supplies)? } catch { kiln.base.Invalid { .. } => [] }
     for entry in names {
         if computer_line("$supplies/${entry.name}/type") != "Mains" { continue }
         mains = true
         if computer_line("$supplies/${entry.name}/online") == "1" { powered = true }
     }
     let os = computer_after(computer_line("/etc/os-release"), "PRETTY_NAME", "=")
-    computer_value("linux", build_number(computer_told("nproc", [])), computer_after(computer_line("/proc/cpuinfo"), "model name", ":"),
+    computer_value("linux", kiln.base.loose_number(computer_told("nproc", [])), computer_after(computer_line("/proc/cpuinfo"), "model name", ":"),
         computer_line("/sys/class/dmi/id/product_name"), if os.starts_with("\"") { computer_between(os, "\"", "\"") } else { os },
         // It fails when it says "none".
         computer_told("sh", ["-c", "systemd-detect-virt || true"]) == "none",
@@ -86,17 +86,17 @@ priv fn computer_linux() -> std.json.Value needs { std.sys.Fs, std.sys.Process }
 /// The commit that was built and whether the files differ from it.
 priv fn computer_revision(root: str) -> std.json.Value needs { std.sys.Process } {
     let out = std.json.object()
-    out.push("commit", string_value(computer_told("git", ["-C", root.clone(), "rev-parse", "HEAD"])))
+    out.push("commit", kiln.base.string_value(computer_told("git", ["-C", root.clone(), "rev-parse", "HEAD"])))
     out.push("edited", .Bool { value: computer_told("git", ["-C", root.clone(), "status", "--porcelain", "--untracked-files=no"]) != "" })
     (move out).finish()
 }
 
 /// Keeps one receipt where ./rend proof looks for it and returns its path without the ending. The name holds the time
 /// and never a device. `beside` is a recording that belongs to it.
-priv fn computer_keep(root: str, game: str, at: str, receipt: std.json.Value, beside: [u8]) -> str needs { std.sys.Fs } fails { Invalid } {
+priv fn computer_keep(root: str, game: str, at: str, receipt: std.json.Value, beside: [u8]) -> str needs { std.sys.Fs } fails { kiln.base.Invalid } {
     let text = "${receipt.encode()}\n"
     let folder = ".rend/proof/$game"
-    let name = "${at.replace(":", "-").replace(".", "-")}-${export_sha(std.bytes.of_str(text))[..8]}"
+    let name = "${at.replace(":", "-").replace(".", "-")}-${kiln.base.sha256_hex(std.bytes.of_str(text))[..8]}"
     build_make("$root/$folder")?
     if beside.len() > 0 { packet_publish("$root/$folder/$name.tape", beside)? }
     packet_publish("$root/$folder/$name.json", std.bytes.of_str(text))?

@@ -26,15 +26,15 @@ test "ota: an archived offer must be signed and match the recorded head" {
             let ask = ota_asked(["report", "--json"])?
             let file = "$folder/public/head.json"
             build_write(file, head)?
-            assert (try { ota_archive(made.dir, ask)?; "" } catch { Invalid { message } => message }).contains("history/3.json")
+            assert (try { ota_archive(made.dir, ask)?; "" } catch { kiln.base.Invalid { message } => message }).contains("history/3.json")
             build_write("$folder/history/3.json", head)?
             assert ota_archive(made.dir, ask)?
             let value = std.json.Value.parse(std.sys.Stdio.CaptureControl.stdout_text() ?? "")?
-            assert field(value, "offered").encode() == text
+            assert kiln.base.field(value, "offered").encode() == text
             let wrong = release_forged(text)
             build_write(file, wrong)?
             build_write("$folder/history/3.json", wrong)?
-            assert (try { ota_archive(made.dir, ask)?; "" } catch { Invalid { message } => message }).contains("signature")
+            assert (try { ota_archive(made.dir, ask)?; "" } catch { kiln.base.Invalid { message } => message }).contains("signature")
             assert !path_exists("$folder/feed")
         }
     }

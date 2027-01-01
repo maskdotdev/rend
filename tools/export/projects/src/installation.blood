@@ -55,8 +55,8 @@ priv struct Outcome {
 }
 
 /// Opens one installation and locks it.
-priv fn installation_open(dir: str, key: [u8], name: str, target: str, contract: std.json.Value) -> Installation needs { std.sys.Fs } fails { Invalid } {
-    if !core_among(RELEASE_TARGETS, target) { fail Invalid { message: "unknown target $target" } }
+priv fn installation_open(dir: str, key: [u8], name: str, target: str, contract: std.json.Value) -> Installation needs { std.sys.Fs } fails { kiln.base.Invalid } {
+    if !kiln.base.among(RELEASE_TARGETS, target) { fail kiln.base.Invalid { message: "unknown target $target" } }
     let it = Installation { store: store_open(dir)?, dir: dir.clone(), key: key.to_vec(), name: name.clone(), target: target.clone(), contract: contract.clone() }
     errdefer installation_close(move it)
     store_make("$dir/releases")?
@@ -90,7 +90,7 @@ priv fn installation_told(it: Installation, outcome: str) -> Outcome {
 
 /// Tries the newest release of the feed in `dir` and switches to it when its client confirmed itself.
 priv fn installation_activate(mut it: Installation, dir: str, trial: TrialAsk -> Tried from { trial }) -> Outcome
-    needs { std.sys.Fs, std.sys.Process, std.sys.Clock } fails { Invalid, Unshown } {
+    needs { std.sys.Fs, std.sys.Process, std.sys.Clock } fails { kiln.base.Invalid, Unshown } {
     let head = feed_head(dir)?
     let old = it.state.clone()
     let next = release_open(head, it.key)?
@@ -118,9 +118,9 @@ priv fn installation_activate(mut it: Installation, dir: str, trial: TrialAsk ->
             if before is .Some(state) { installation_persist(mut it, record_with(state, next, "seen"))? }
             fail Unshown { message }
         }
-        Invalid { message } => {
+        kiln.base.Invalid { message } => {
             // Nothing was installed, so nothing is remembered.
-            let state = before ?? fail Invalid { message }
+            let state = before ?? fail kiln.base.Invalid { message }
             installation_persist(mut it, record_with(state, next, "failed"))?
             let failed = installation_told(it, "rolled-back")
             failed.reason = message
@@ -138,13 +138,13 @@ priv fn installation_activate(mut it: Installation, dir: str, trial: TrialAsk ->
 
 /// Runs the installed game, or the one before it. No feed is needed.
 priv fn installation_start(mut it: Installation, trial: TrialAsk -> Tried from { trial }) -> Outcome
-    needs { std.sys.Fs, std.sys.Process } fails { Invalid, Unshown } {
-    let state = it.state.clone() ?? fail Invalid { message: "${it.name} is not installed yet" }
+    needs { std.sys.Fs, std.sys.Process } fails { kiln.base.Invalid, Unshown } {
+    let state = it.state.clone() ?? fail kiln.base.Invalid { message: "${it.name} is not installed yet" }
     let problems: Vec<str> = []
     for build in record_builds(state) {
         let receipt = try { installation_present(it, Installed { build: build.clone(), save: state.active.save }, trial)? } catch {
             Unshown { message } => fail Unshown { message }
-            Invalid { message } => { problems.push("release ${build.sequence} did not start: $message"); continue }
+            kiln.base.Invalid { message } => { problems.push("release ${build.sequence} did not start: $message"); continue }
         }
         let recovered = !problems.is_empty()
         if recovered {
@@ -157,49 +157,49 @@ priv fn installation_start(mut it: Installation, trial: TrialAsk -> Tried from {
         done.reason = std.text.join(problems, "; ")
         return done
     }
-    fail Invalid { message: std.text.join(problems, "; ") }
+    fail kiln.base.Invalid { message: std.text.join(problems, "; ") }
 }
 
 /// Keeps the player's latest profile, read from the running client.
-priv fn installation_save(mut it: Installation, save: Option<u64>) needs { std.sys.Fs } fails { Invalid } {
-    let state = it.state.clone() ?? fail Invalid { message: "${it.name} is not installed yet" }
+priv fn installation_save(mut it: Installation, save: Option<u64>) needs { std.sys.Fs } fails { kiln.base.Invalid } {
+    let state = it.state.clone() ?? fail kiln.base.Invalid { message: "${it.name} is not installed yet" }
     save_checked(save)?
     if save == state.active.save && !it.dirty { return }
     state.active.save = save
     installation_persist(mut it, state)?
 }
 
-priv fn save_checked(save: Option<u64>) fails { Invalid } {
-    if save is .Some(word) { if word > SAVE_MOST { fail Invalid { message: "the save must be one unsigned word" } } }
+priv fn save_checked(save: Option<u64>) fails { kiln.base.Invalid } {
+    if save is .Some(word) { if word > SAVE_MOST { fail kiln.base.Invalid { message: "the save must be one unsigned word" } } }
 }
 
 /// Runs a client from the installed copy, which must still be intact afterwards.
 priv fn installation_present(it: Installation, one: Installed, trial: TrialAsk -> Tried from { trial }) -> TrialReceipt
-    needs { std.sys.Fs, std.sys.Process } fails { Invalid, Unshown } {
+    needs { std.sys.Fs, std.sys.Process } fails { kiln.base.Invalid, Unshown } {
     let path = installation_verify(it, one.build)?
     let ask = TrialAsk { path: path.clone(), sequence: one.build.sequence, revision: one.build.revision.clone(), contract: one.build.contract.clone(), save: one.save }
     let receipt = match trial(ask) {
         .Ran { receipt } => receipt
-        .Broke { message } => fail Invalid { message }
+        .Broke { message } => fail kiln.base.Invalid { message }
         .Unseen { message } => fail Unshown { message }
     }
-    if receipt.path != path { fail Invalid { message: "the receipt is not from the installed client" } }
-    if !release_hash(receipt.presented) { fail Invalid { message: "the client did not confirm a presented frame" } }
-    if one.save.is_some() && receipt.save != one.save { fail Invalid { message: "the client changed the save it was given" } }
+    if receipt.path != path { fail kiln.base.Invalid { message: "the receipt is not from the installed client" } }
+    if !release_hash(receipt.presented) { fail kiln.base.Invalid { message: "the client did not confirm a presented frame" } }
+    if one.save.is_some() && receipt.save != one.save { fail kiln.base.Invalid { message: "the client changed the save it was given" } }
     let _ = installation_verify(it, one.build)?
     receipt
 }
 
-priv fn installation_fits(it: Installation, next: Release) fails { Invalid } {
-    if next.title != it.name { fail Invalid { message: "the release is for ${next.title}, this is ${it.name}" } }
+priv fn installation_fits(it: Installation, next: Release) fails { kiln.base.Invalid } {
+    if next.title != it.name { fail kiln.base.Invalid { message: "the release is for ${next.title}, this is ${it.name}" } }
     let expected = if it.state is .Some(state) { state.active.build.contract.clone() } else { it.contract.clone() }
-    let changed = [name.clone() for name in RELEASE_CONTRACT if field(next.contract, name).encode() != field(expected, name).encode()]
-    if !changed.is_empty() { fail Invalid { message: "the release changes ${std.text.join(changed, ", ")}, which needs a new installation" } }
-    if installation_files(it, next).is_empty() { fail Invalid { message: "the release has no ${it.target} build" } }
+    let changed = [name.clone() for name in RELEASE_CONTRACT if kiln.base.field(next.contract, name).encode() != kiln.base.field(expected, name).encode()]
+    if !changed.is_empty() { fail kiln.base.Invalid { message: "the release changes ${std.text.join(changed, ", ")}, which needs a new installation" } }
+    if installation_files(it, next).is_empty() { fail kiln.base.Invalid { message: "the release has no ${it.target} build" } }
 }
 
-priv fn installation_fresh(next: Release) needs { std.sys.Clock } fails { Invalid } {
-    if publisher_now() >= next.expires { fail Invalid { message: "update ${next.sequence} has expired" } }
+priv fn installation_fresh(next: Release) needs { std.sys.Clock } fails { kiln.base.Invalid } {
+    if publisher_now() >= next.expires { fail kiln.base.Invalid { message: "update ${next.sequence} has expired" } }
 }
 
 /// The files of a release for the target of this installation.
@@ -211,16 +211,16 @@ priv fn installation_files(it: Installation, build: Release) -> Vec<ReleaseFile>
 priv fn installation_folder(it: Installation, build: Release) -> str { "${it.dir}/releases/${build.revision}" }
 
 /// What to run, once the page or the app holds exactly the signed files.
-priv fn installation_verify(it: Installation, build: Release) -> str needs { std.sys.Fs, std.sys.Process } fails { Invalid } {
+priv fn installation_verify(it: Installation, build: Release) -> str needs { std.sys.Fs, std.sys.Process } fails { kiln.base.Invalid } {
     let files = installation_files(it, build)
     let path = "${installation_folder(it, build)}/${release_entry(files)}"
-    if release_listed(release_files(path)?).encode() != release_listed(files).encode() { fail Invalid { message: "release ${build.sequence} is damaged on disk" } }
-    if it.target == "macos" { release_app(path, explain_text(build.contract, "id"))? }
+    if release_listed(release_files(path)?).encode() != release_listed(files).encode() { fail kiln.base.Invalid { message: "release ${build.sequence} is damaged on disk" } }
+    if it.target == "macos" { release_app(path, kiln.base.text(build.contract, "id"))? }
     path
 }
 
 /// Puts the files of a release into its folder, all of them or none.
-priv fn installation_stage(it: Installation, build: Release, dir: str) needs { std.sys.Fs, std.sys.Process } fails { Invalid } {
+priv fn installation_stage(it: Installation, build: Release, dir: str) needs { std.sys.Fs, std.sys.Process } fails { kiln.base.Invalid } {
     if try { installation_verify(it, build)? } is .Ok(_) { return }
     let folder = installation_folder(it, build)
     build_clear(folder)?
@@ -232,30 +232,30 @@ priv fn installation_stage(it: Installation, build: Release, dir: str) needs { s
         installation_make(draft, "", mut folders)?
         for file in installation_files(it, build) {
             let bytes = installation_bytes(it, file, dir)?
-            installation_make(draft, path_folder(file.path), mut folders)?
+            installation_make(draft, kiln.base.path_folder(file.path), mut folders)?
             store_write("$draft/${file.path}", bytes, if file.executable { INSTALLED_PROGRAM } else { INSTALLED_FILE })?
         }
         for one in folders { store_sync(one)? }
-        try { std.sys.Fs.rename(draft, folder)? } catch { std.sys.IoError { kind, .. } => fail path_failure(kind, "rename", draft) }
+        try { std.sys.Fs.rename(draft, folder)? } catch { std.sys.IoError { kind, .. } => fail kiln.base.path_failure(kind, "rename", draft) }
     }
     store_sync("${it.dir}/releases")?
     let _ = installation_verify(it, build)?
 }
 
 /// Makes a folder of a draft and those above it, and adds the new ones to `folders`.
-priv fn installation_make(draft: str, inside: str, mut folders: Vec<str>) needs { std.sys.Fs } fails { Invalid } {
+priv fn installation_make(draft: str, inside: str, mut folders: Vec<str>) needs { std.sys.Fs } fails { kiln.base.Invalid } {
     let at = draft.clone()
     for part in "/$inside".split("/") {
         if part != "" { at = "$at/$part" }
         if folders.contains(at) { continue }
-        try { std.sys.Fs.create_dir_mode(at, STORE_FOLDER)? } catch { std.sys.IoError { kind, .. } => fail path_failure(kind, "mkdir", at) }
+        try { std.sys.Fs.create_dir_mode(at, STORE_FOLDER)? } catch { std.sys.IoError { kind, .. } => fail kiln.base.path_failure(kind, "mkdir", at) }
         folders.push(at.clone())
     }
 }
 
 /// Copies a file that this installation already holds or fetches it. A copy has to pass the same check as a download, so one that
 /// was damaged on the disk is fetched again.
-priv fn installation_bytes(it: Installation, file: ReleaseFile, dir: str) -> Vec<u8> needs { std.sys.Fs } fails { Invalid } {
+priv fn installation_bytes(it: Installation, file: ReleaseFile, dir: str) -> Vec<u8> needs { std.sys.Fs } fails { kiln.base.Invalid } {
     if it.state is .Some(state) {
         for build in record_builds(state) {
             for held in installation_files(it, build) {
@@ -270,7 +270,7 @@ priv fn installation_bytes(it: Installation, file: ReleaseFile, dir: str) -> Vec
 }
 
 /// Keeps what the record can return to, and whatever an old client still runs from until the next update.
-priv fn installation_tidy(it: Installation) needs { std.sys.Fs } fails { Invalid } {
+priv fn installation_tidy(it: Installation) needs { std.sys.Fs } fails { kiln.base.Invalid } {
     let keep = if it.state is .Some(state) { [build.revision.clone() for build in record_builds(state)] } else { [] }
     for entry in path_list("${it.dir}/releases")? { if !keep.contains(entry.name) { build_clear("${it.dir}/releases/${entry.name}")? } }
 }
@@ -278,7 +278,7 @@ priv fn installation_tidy(it: Installation) needs { std.sys.Fs } fails { Invalid
 // The record
 
 /// Memory moves first. A write that failed may still have reached the disk, and the next one must not lower the highest sequence.
-priv fn installation_persist(mut it: Installation, next: InstalledRecord) needs { std.sys.Fs } fails { Invalid } {
+priv fn installation_persist(mut it: Installation, next: InstalledRecord) needs { std.sys.Fs } fails { kiln.base.Invalid } {
     it.state = .Some(next.clone())
     it.dirty = true
     store_commit(it.store, record_encode(next))?
@@ -286,12 +286,12 @@ priv fn installation_persist(mut it: Installation, next: InstalledRecord) needs 
 }
 
 /// The same for a step that must not happen without its record. When writing fails, the old one stands again.
-priv fn installation_record(mut it: Installation, next: InstalledRecord, old: Option<InstalledRecord>) needs { std.sys.Fs } fails { Invalid } {
+priv fn installation_record(mut it: Installation, next: InstalledRecord, old: Option<InstalledRecord>) needs { std.sys.Fs } fails { kiln.base.Invalid } {
     try { installation_persist(mut it, next)? } catch {
-        Invalid { message } => {
+        kiln.base.Invalid { message } => {
             it.state = old.clone()
             if old is .Some(before) { let _ = installation_persist(mut it, before) ?? () }
-            fail Invalid { message }
+            fail kiln.base.Invalid { message }
         }
     }
 }
@@ -304,9 +304,9 @@ priv fn record_with(state: InstalledRecord, next: Release, status: str) -> Insta
 }
 
 /// Refuses an older release, or a second one under a sequence that this installation has seen.
-priv fn record_follows(next: Release, highest: Highest) fails { Invalid } {
-    if next.sequence < highest.sequence { fail Invalid { message: "update ${next.sequence} is older than ${highest.sequence}, which this device has seen" } }
-    if next.sequence == highest.sequence && next.digest != highest.digest { fail Invalid { message: "this device has seen a different update ${next.sequence}" } }
+priv fn record_follows(next: Release, highest: Highest) fails { kiln.base.Invalid } {
+    if next.sequence < highest.sequence { fail kiln.base.Invalid { message: "update ${next.sequence} is older than ${highest.sequence}, which this device has seen" } }
+    if next.sequence == highest.sequence && next.digest != highest.digest { fail kiln.base.Invalid { message: "this device has seen a different update ${next.sequence}" } }
 }
 
 /// The installed release and the one before it, which can start in its place.
@@ -319,8 +319,8 @@ priv fn record_builds(state: InstalledRecord) -> Vec<Release> {
 priv fn record_encode(state: InstalledRecord) -> std.json.Value {
     let highest = std.json.object()
     highest.push("sequence", std.json.Value.from_u64(state.highest.sequence))
-    highest.push("digest", string_value(state.highest.digest))
-    highest.push("status", string_value(state.highest.status))
+    highest.push("digest", kiln.base.string_value(state.highest.digest))
+    highest.push("status", kiln.base.string_value(state.highest.status))
     let out = std.json.object()
     out.push("format", std.json.Value.from_u64(1))
     out.push("highest", (move highest).finish())
@@ -331,7 +331,7 @@ priv fn record_encode(state: InstalledRecord) -> std.json.Value {
 
 priv fn record_entry(one: Installed) -> std.json.Value {
     let out = std.json.object()
-    out.push("head", string_value(one.build.head))
+    out.push("head", kiln.base.string_value(one.build.head))
     out.push("save", save_value(one.save))
     (move out).finish()
 }
@@ -340,48 +340,48 @@ priv fn save_value(save: Option<u64>) -> std.json.Value { if save is .Some(word)
 
 /// Checks every head in a stored record. A damaged record is an error and never a fresh start, because that would forget the
 /// highest sequence and lose the save.
-priv fn record_open(stored: std.json.Value, key: [u8], name: str) -> InstalledRecord fails { Invalid } {
+priv fn record_open(stored: std.json.Value, key: [u8], name: str) -> InstalledRecord fails { kiln.base.Invalid } {
     try {
         record_members("the record", stored, ["format", "highest", "active", "previous"])?
-        if field(stored, "format").encode() != RECORD_FORMAT { fail Invalid { message: "the format must be $RECORD_FORMAT" } }
-        let said = field(stored, "highest")
+        if kiln.base.field(stored, "format").encode() != RECORD_FORMAT { fail kiln.base.Invalid { message: "the format must be $RECORD_FORMAT" } }
+        let said = kiln.base.field(stored, "highest")
         record_members("highest", said, ["sequence", "digest", "status"])?
-        let sequence = release_positive("", field(said, "sequence")) ?? fail Invalid { message: "the highest sequence is invalid" }
-        let digest = field(said, "digest").as_str() ?? ""
-        if !release_hash(digest) { fail Invalid { message: "the highest digest is invalid" } }
-        let status = field(said, "status").as_str() ?? ""
-        if !core_among(["seen", "trial", "failed"], status) { fail Invalid { message: "the highest status is unknown" } }
+        let sequence = release_positive("", kiln.base.field(said, "sequence")) ?? fail kiln.base.Invalid { message: "the highest sequence is invalid" }
+        let digest = kiln.base.field(said, "digest").as_str() ?? ""
+        if !release_hash(digest) { fail kiln.base.Invalid { message: "the highest digest is invalid" } }
+        let status = kiln.base.field(said, "status").as_str() ?? ""
+        if !kiln.base.among(["seen", "trial", "failed"], status) { fail kiln.base.Invalid { message: "the highest status is unknown" } }
         let highest = Highest { sequence, digest: digest.clone(), status: status.clone() }
-        let active = record_installed(field(stored, "active"), highest, key, name)?
-        let earlier = field(stored, "previous")
+        let active = record_installed(kiln.base.field(stored, "active"), highest, key, name)?
+        let earlier = kiln.base.field(stored, "previous")
         let previous: Option<Installed> = if earlier.is_null() { .None } else { .Some(record_installed(earlier, highest, key, name)?) }
         InstalledRecord { highest, active, previous }
-    } catch { Invalid { message } => fail Invalid { message: "cannot trust the installed game's record: $message" } }
+    } catch { kiln.base.Invalid { message } => fail kiln.base.Invalid { message: "cannot trust the installed game's record: $message" } }
 }
 
-priv fn record_installed(entry: std.json.Value, highest: Highest, key: [u8], name: str) -> Installed fails { Invalid } {
+priv fn record_installed(entry: std.json.Value, highest: Highest, key: [u8], name: str) -> Installed fails { kiln.base.Invalid } {
     record_members("an installed game", entry, ["head", "save"])?
-    let head = field(entry, "head").as_str() ?? fail Invalid { message: "an installed game has no head" }
+    let head = kiln.base.field(entry, "head").as_str() ?? fail kiln.base.Invalid { message: "an installed game has no head" }
     let build = release_open(std.bytes.of_str(head), key)?
-    if build.title != name { fail Invalid { message: "it is for ${build.title} on $RELEASE_CHANNEL, this shell is $name on $RELEASE_CHANNEL" } }
-    if build.sequence > highest.sequence { fail Invalid { message: "game ${build.sequence} is installed, but the highest sequence is ${highest.sequence}" } }
-    if build.sequence == highest.sequence && build.digest != highest.digest { fail Invalid { message: "the highest digest does not match installed game ${build.sequence}" } }
-    Installed { build, save: save_read(field(entry, "save"))? }
+    if build.title != name { fail kiln.base.Invalid { message: "it is for ${build.title} on $RELEASE_CHANNEL, this shell is $name on $RELEASE_CHANNEL" } }
+    if build.sequence > highest.sequence { fail kiln.base.Invalid { message: "game ${build.sequence} is installed, but the highest sequence is ${highest.sequence}" } }
+    if build.sequence == highest.sequence && build.digest != highest.digest { fail kiln.base.Invalid { message: "the highest digest does not match installed game ${build.sequence}" } }
+    Installed { build, save: save_read(kiln.base.field(entry, "save"))? }
 }
 
 /// A save is one unsigned word, or null before the first.
-priv fn save_read(value: std.json.Value) -> Option<u64> fails { Invalid } {
+priv fn save_read(value: std.json.Value) -> Option<u64> fails { kiln.base.Invalid } {
     if value.is_null() { return .None }
     let word = if value is .Number { .. } { release_number(value.encode()) } else { .None }
-    if word.is_none() { fail Invalid { message: "the save must be one unsigned word" } }
+    if word.is_none() { fail kiln.base.Invalid { message: "the save must be one unsigned word" } }
     save_checked(word)?
     word
 }
 
-priv fn record_members(what: str, value: std.json.Value, names: [str]) fails { Invalid } {
-    if value is .Object { .. } {} else { fail Invalid { message: "$what is not an object" } }
-    let keys = core_keys(value)
+priv fn record_members(what: str, value: std.json.Value, names: [str]) fails { kiln.base.Invalid } {
+    if value is .Object { .. } {} else { fail kiln.base.Invalid { message: "$what is not an object" } }
+    let keys = kiln.base.keys(value)
     let whole = keys.len() == names.len()
     for name in names { if !keys.contains(name) { whole = false } }
-    if !whole { fail Invalid { message: "$what must have exactly ${std.text.join(names.to_vec(), ", ")}" } }
+    if !whole { fail kiln.base.Invalid { message: "$what must have exactly ${std.text.join(names.to_vec(), ", ")}" } }
 }

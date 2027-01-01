@@ -1,10 +1,10 @@
 // Reads and writes values: JSON as JavaScript reads it, numbers, and text for a person or a shell. Nothing here reads a file.
-namespace projects
+namespace kiln.base
 
-priv fn typed_whole(value: std.json.Value, key: str) -> u64 { field(value, key).as_u64() ?? 0 }
-priv fn typed_flag(value: std.json.Value, key: str) -> bool { field(value, key).as_bool() ?? false }
+pub fn whole(value: std.json.Value, key: str) -> u64 { field(value, key).as_u64() ?? 0 }
+pub fn flag(value: std.json.Value, key: str) -> bool { field(value, key).as_bool() ?? false }
 
-priv fn draw_truthy(value: std.json.Value) -> bool {
+pub fn truthy(value: std.json.Value) -> bool {
     match value {
         .Null => false,
         .Bool { value: yes } => yes,
@@ -14,26 +14,26 @@ priv fn draw_truthy(value: std.json.Value) -> bool {
     }
 }
 
-priv fn media_list(move items: Vec<std.json.Value>) -> std.json.Value { .List { items: (move items).items } }
+pub fn list_value(move items: Vec<std.json.Value>) -> std.json.Value { .List { items: (move items).items } }
 
-priv fn stage_strings(list: std.json.Value) -> Vec<str> {
+pub fn strings(list: std.json.Value) -> Vec<str> {
     let out: Vec<str> = []
     if list is .List { items } { for item in items.view_of() { out.push(item.as_str() ?? "") } }
     out
 }
 
-priv fn explain_text(value: std.json.Value, key: str) -> str {
+pub fn text(value: std.json.Value, key: str) -> str {
     let found = field(value, key)
-    if found.is_null() { "" } else { explain_show(found) }
+    if found.is_null() { "" } else { show(found) }
 }
 
-priv fn explain_item(list: std.json.Value, i: u64) -> std.json.Value { list.at(i) ?? .Null }
+pub fn item(list: std.json.Value, i: u64) -> std.json.Value { list.at(i) ?? .Null }
 
 /// A value as JavaScript writes it into text.
-priv fn explain_show(value: std.json.Value) -> str {
+pub fn show(value: std.json.Value) -> str {
     match value {
         .Str { value: text } => text.clone(),
-        .Number { .. } => explain_decimal(core_number(value).encode()),
+        .Number { .. } => explain_decimal(canonical_number(value).encode()),
         _ => value.encode(),
     }
 }
@@ -82,7 +82,7 @@ priv fn explain_decimal(text: str) -> str {
 }
 
 /// A file as a shell takes it.
-priv fn explain_shell(file: str) -> str {
+pub fn shell_word(file: str) -> str {
     let plain = !file.is_empty()
     for i in 0..file.len() {
         let c = file.byte(i)
@@ -92,7 +92,7 @@ priv fn explain_shell(file: str) -> str {
     if plain { file.clone() } else { "'${file.replace("'", "'\\''")}'" }
 }
 
-priv fn media_number(number: f64) -> std.json.Value {
+pub fn number_value(number: f64) -> std.json.Value {
     if number.trunc() == number && number.abs() <= MEDIA_EXACT { std.json.Value.from_i64(number.to_i64()) }
     else { std.json.Value.from_f64(number) }
 }
@@ -100,7 +100,7 @@ priv fn media_number(number: f64) -> std.json.Value {
 priv const MEDIA_EXACT: f64 = 9007199254740992.0
 
 /// A whole number with white space around it, or 0 for anything else.
-priv fn build_number(text: str) -> u64 {
+pub fn loose_number(text: str) -> u64 {
     let value = 0u64
     let ended = false
     let bytes: [u8] = text
@@ -115,20 +115,20 @@ priv fn build_number(text: str) -> u64 {
     value
 }
 
-priv fn dev_whole(text: str) -> Option<u64> { if script_digits(text) { .Some(std.num.parse_u64(text) ?? return .None) } else { .None } }
+pub fn parsed_digits(text: str) -> Option<u64> { if digits(text) { .Some(std.num.parse_u64(text) ?? return .None) } else { .None } }
 
-priv fn script_digits(text: str) -> bool {
+pub fn digits(text: str) -> bool {
     for i in 0..text.len() { if text.byte(i) < '0' || text.byte(i) > '9' { return false } }
     !text.is_empty()
 }
 
-priv fn without_keys(obj: std.json.Value, keys: [str]) -> std.json.Value {
+pub fn without(obj: std.json.Value, names: [str]) -> std.json.Value {
     let b = std.json.object()
-    for name in core_keys(obj) { if !core_among(keys, name) { b.push(name, field(obj, name)) } }
+    for name in keys(obj) { if !among(names, name) { b.push(name, field(obj, name)) } }
     b.finish()
 }
 
-priv fn assess_with(obj: std.json.Value, key: str, value: std.json.Value) -> std.json.Value {
+pub fn with_field(obj: std.json.Value, key: str, value: std.json.Value) -> std.json.Value {
     let out = std.json.object()
     if obj is .Object { keys, values } {
         for i in 0..keys.len() {
@@ -138,3 +138,14 @@ priv fn assess_with(obj: std.json.Value, key: str, value: std.json.Value) -> std
     out.push(key, value)
     out.finish()
 }
+
+pub fn has_text(bytes: [u8], at: u64, text: str) -> bool {
+    let wanted: [u8] = text
+    bytes[at..at + wanted.len()] == wanted
+}
+
+pub fn u32_at(bytes: [u8], at: u64) -> u64 {
+    bytes[at].to_u64() | bytes[at + 1].to_u64() << 8 | bytes[at + 2].to_u64() << 16 | bytes[at + 3].to_u64() << 24
+}
+
+pub fn invalid(message: str) -> Invalid { Invalid { message: message.clone() } }

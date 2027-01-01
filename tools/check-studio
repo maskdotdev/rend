@@ -24,6 +24,7 @@ mkdir -p "$src/tools/export" "$src/.rend/studio" "$dir/bin" "$dir/another folder
 cp rend "$src/"
 cp -R engine studio "$src/"
 cp -R tools/export/projects "$src/tools/export/"
+cp -R tools/kiln "$src/tools/"
 printf '%s\n' 'Workspace { members: ["engine", "engine/motion"] }' > "$src/workspace.blood"
 # Earlier downloads save the network. Studio checks each against its hash before use.
 [ ! -d .rend/studio/deps ] || cp -R .rend/studio/deps "$src/.rend/studio/"

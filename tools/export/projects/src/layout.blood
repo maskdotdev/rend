@@ -8,27 +8,27 @@ namespace projects
 priv struct LayoutField { lens: Lens, counts: Vec<u64>, steps: Vec<u64> }
 
 /// Refuses what needs a recording.
-priv fn layout_options(given: Map<str, str>, files: [str]) fails { Invalid } {
-    if files.len() == 0 { fail Invalid { message: "Name a game, such as ./rend inspect ../moth --layout" } }
-    if files.len() > 1 { fail Invalid { message: "--layout describes the world of every run. Leave out ${files[1]}" } }
+priv fn layout_options(given: Map<str, str>, files: [str]) fails { kiln.base.Invalid } {
+    if files.len() == 0 { fail kiln.base.Invalid { message: "Name a game, such as ./rend inspect ../moth --layout" } }
+    if files.len() > 1 { fail kiln.base.Invalid { message: "--layout describes the world of every run. Leave out ${files[1]}" } }
     for key in given.keys_view() {
-        if !core_among(["layout", "compact", "fields", "rules", "patch", "json"], key) { fail Invalid { message: "--$key needs a recording. Leave it out with --layout" } }
+        if !kiln.base.among(["layout", "compact", "fields", "rules", "patch", "json"], key) { fail kiln.base.Invalid { message: "--$key needs a recording. Leave it out with --layout" } }
     }
 }
 
 priv fn layout_report(root: str, q: Query, compiler: str) -> str
-    needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock } fails { Invalid } {
-    if !typed_flag(q.project, "typed") { fail Invalid { message: "${q.game} keeps its world in numbered words without names, so it has no layout" } }
+    needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock } fails { kiln.base.Invalid } {
+    if !kiln.base.flag(q.project, "typed") { fail kiln.base.Invalid { message: "${q.game} keeps its world in numbered words without names, so it has no layout" } }
     let exe = recording_build(root, q.project, compiler, q.given.lookup("rules"))?
     layout_text(q.project, path_read("${recorded_dir(exe)}/game.h")?, recorded_facts(exe)?, q.given.lookup("fields"), q.given.contains("compact"))?
 }
 
 /// The report for a header that the compiler wrote and the facts that its build knows. A world can have a hundred thousand
 /// numbers, so their lines go straight into the text. Names and types are plain words of the rules and need no escapes.
-priv fn layout_text(project: std.json.Value, header: str, facts: std.json.Value, asked: Option<str>, compact: bool) -> str fails { Invalid } {
-    let name = explain_text(project, "name")
+priv fn layout_text(project: std.json.Value, header: str, facts: std.json.Value, asked: Option<str>, compact: bool) -> str fails { kiln.base.Invalid } {
+    let name = kiln.base.text(project, "name")
     let (types, size) = typed_shape(project, header)?
-    let out = "{\"game\":${string_value(name).encode()},\"words\":${size / 4},\"layout\":\"${player_layout(name, types)}\",\"fields\":["
+    let out = "{\"game\":${kiln.base.string_value(name).encode()},\"words\":${size / 4},\"layout\":\"${player_layout(name, types)}\",\"fields\":["
     let first = true
     if compact {
         let all = layout_compact(types, "${name}_World", facts)?
@@ -61,14 +61,14 @@ priv fn layout_row(mut out: str, mut first: bool, f: Lens, counts: [u64], steps:
 }
 
 /// Each array once.
-priv fn layout_compact(types: Map<str, TypedLayout>, world: str, facts: std.json.Value) -> Vec<LayoutField> fails { Invalid } {
+priv fn layout_compact(types: Map<str, TypedLayout>, world: str, facts: std.json.Value) -> Vec<LayoutField> fails { kiln.base.Invalid } {
     let out: Vec<LayoutField> = []
     layout_add(types, facts, world, 0, "", [], [], mut out)?
     out
 }
 
 priv fn layout_add(types: Map<str, TypedLayout>, facts: std.json.Value, kind: str, at: u64, path: str, counts: [u64], steps: [u64],
-    mut out: Vec<LayoutField>) fails { Invalid } {
+    mut out: Vec<LayoutField>) fails { kiln.base.Invalid } {
     if types.get_view(kind) is .Some(layout) {
         if !layout.fields.is_empty() && !(kind == "rend_Server" && facts.len() > 0) {
             for one in layout.fields {
@@ -102,7 +102,7 @@ priv fn layout_add(types: Map<str, TypedLayout>, facts: std.json.Value, kind: st
             one.steps.push(4)
         } else if f.path.ends_with("[0]") {
             let own = f.path[..f.path.len() - 3].clone()
-            one.counts.push(typed_whole(more, own) + 1)
+            one.counts.push(kiln.base.whole(more, own) + 1)
             one.steps.push(4)
             one.lens.path = "$own[*]"
         }

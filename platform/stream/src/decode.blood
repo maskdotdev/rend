@@ -47,7 +47,7 @@ priv fn vp_row(data: [u8], mut state: [u8], mut out: [u32], w: u64, h: u64, row:
         let n = std.bytes.load_u32_le(state,0).to_u64()
         if n > 4096 || split > data.len() { fail vp_bad() }
         let prefix = VPBits { bytes:state[4..4+n].to_vec() }
-        header = vp_header(mut prefix)?
+        header = vp_header(mut prefix) ?? fail vp_bad()
         let b = resume(data,start,data[start+24..split])?
         let tokens = resume(data,start+10,data[split..])?
         let left = VPContext {}
@@ -58,7 +58,7 @@ priv fn vp_row(data: [u8], mut state: [u8], mut out: [u32], w: u64, h: u64, row:
                 for i in 0..4 { above.modes[i] = state[k+i].to_u64() }
                 for i in 0..9 { above.nz[i] = state[k+4+i].to_u64() }
             }
-            filters.push(vp_block(mut b,mut tokens,header,mut above,mut left,mut planes,x,my,blocks)?)
+            filters.push(vp_block(mut b,mut tokens,header,mut above,mut left,mut planes,x,my,blocks) ?? fail vp_bad())
             for i in 0..4 { state[k+i] = above.modes[i].to_u8() }
             for i in 0..9 { state[k+4+i] = above.nz[i].to_u8() }
         }

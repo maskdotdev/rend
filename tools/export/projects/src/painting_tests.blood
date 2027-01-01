@@ -139,7 +139,7 @@ test "a painting of every depth and order of rows shows its samples" {
 }
 
 priv fn painting_answer(bytes: [u8]) -> str {
-    try { let (image, _) = painting_open(bytes, "Painting")?; "${image.width}x${image.height}" } catch { Invalid { message } => message }
+    try { let (image, _) = painting_open(bytes, "Painting")?; "${image.width}x${image.height}" } catch { kiln.base.Invalid { message } => message }
 }
 
 test "a painting that can't be read says why" {
@@ -211,10 +211,10 @@ test "a plate keeps the words of its painting and wrong options write nothing" {
             (["sky.png", "b.mrl", "--tint"], "plate has no --tint option. See ./rend plate --help"),
         ]
         for (args, why) in refused {
-            let said = try { plate_command("/work", args)? } catch { Invalid { message } => message }
+            let said = try { plate_command("/work", args)? } catch { kiln.base.Invalid { message } => message }
             assert said == why
         }
-        let lost = try { plate_command("/work", ["no.png", "b.mrl"])? } catch { Invalid { message } => message }
+        let lost = try { plate_command("/work", ["no.png", "b.mrl"])? } catch { kiln.base.Invalid { message } => message }
         assert lost.contains("/work/no.png")
         assert !path_exists("/work/b.mrl")
         assert plate_command("/work", ["--help"])? == PLATE_USAGE
@@ -236,12 +236,12 @@ test "mural words keep their coefficients, zero runs and edges" {
         for i in 0..w * h { src.push_bytes([(i * 13 % 256).to_u8(), (i % 83 * 3).to_u8(), (i * i % 256).to_u8(), 127u8]) }
         assert painting_digest(mural_encode(src.view_of())?) == digest
     }
-    let refused = try { let _ = mural_encode(Vec.filled<u8>(44, 0u8))?; "" } catch { Invalid { message } => message }
+    let refused = try { let _ = mural_encode(Vec.filled<u8>(44, 0u8))?; "" } catch { kiln.base.Invalid { message } => message }
     assert refused == "Invalid mural dimensions"
 }
 
 priv fn painting_icon(bytes: [u8]) -> str {
-    try { let _ = icon_rgb(bytes)?; "" } catch { Invalid { message } => message }
+    try { let _ = icon_rgb(bytes)?; "" } catch { kiln.base.Invalid { message } => message }
 }
 
 test "an icon keeps its colors over the backing and a game without one gets the letter" {

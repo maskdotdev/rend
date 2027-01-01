@@ -10,23 +10,23 @@ priv const APP_TEST: str = r#"{"name":"moth","title":"Moth","display":"Moth & \"
 priv fn app_changed(changes: str) -> std.json.Value {
     let project = html_json(APP_TEST)
     let given = html_json(changes)
-    for name in core_keys(given) { project = assess_with(project, name, field(given, name)) }
+    for name in kiln.base.keys(given) { project = kiln.base.with_field(project, name, kiln.base.field(given, name)) }
     project
 }
 
 priv fn app_told(changes: str, options: str) -> str {
-    try { "version ${app_asked(app_changed(changes), html_json(options), true)?.version}" } catch { Invalid { message } => message.clone() }
+    try { "version ${app_asked(app_changed(changes), html_json(options), true)?.version}" } catch { kiln.base.Invalid { message } => message.clone() }
 }
 
 test "the C code gets the names, sizes and keys of a project" {
-    let text = try { app_header(app_changed("{}"))? } catch { Invalid { message } => message.clone() }
+    let text = try { app_header(app_changed("{}"))? } catch { kiln.base.Invalid { message } => message.clone() }
     for line in [
         "#pragma once\n#define REND_NAME \"moth\"\n", "REND_DISPLAY \"Moth & \\\"Lamp\\\" \\\\\"\n", "REND_FRAME_WORDS 57600\n", "REND_FRAME_SPAN 57600\n",
         "REND_WORDS 40\n", "REND_WORLD_SPAN 40\n", "REND_ART 1\n", "REND_DEMO 1\n", "REND_PAD 0\n", "REND_CUES 0\n",
         "REND_KEYS {[49] = 1u, [0] = 4u}\n", "REND_TAPE_VERSION 2\n", "REND_TAPE_EXTENSION \"rmt\"\n", "REND_SAVE \"moth.save\"\n", "REND_DOWN 9u\n",
     ] { assert text.contains(line) }
     assert !text.contains("REND_GAME_ID")
-    let kept = try { app_header(app_changed(r#"{"typed":true,"frameWords":9,"bindings":{},"save":{"words":4,"schema":2},"audio":{"count":3,"table":5,"rate":8000}}"#))? } catch { Invalid { message } => message.clone() }
+    let kept = try { app_header(app_changed(r#"{"typed":true,"frameWords":9,"bindings":{},"save":{"words":4,"schema":2},"audio":{"count":3,"table":5,"rate":8000}}"#))? } catch { kiln.base.Invalid { message } => message.clone() }
     for line in ["REND_FRAME_WORDS 9\n#define REND_FRAME_SPAN 9\n", "REND_WORLD_SPAN 1\n", "REND_KEYS {0}\n", "REND_SAVE \"\"\n",
         "REND_GAME_ID \"dev.rend.moth\"\n", "REND_SAVE_SCHEMA 2u\n", "REND_CUES 3\n", "REND_CUE_RATE 8000\n"] { assert kept.contains(line) }
 }
@@ -42,17 +42,17 @@ test "the C code gets the recording format" {
 }
 
 test "only a game with messages has their part of the player" {
-    let plain = try { app_header(app_changed("{}"))? } catch { Invalid { message } => message.clone() }
-    let mail = try { app_header(app_changed(r#"{"messages":{"queue":2}}"#))? } catch { Invalid { message } => message.clone() }
-    let asks = try { app_header(app_changed(r#"{"messages":{"queue":2,"continuous":true,"server":{"part":40,"asks":9,"all":7,"facts":[{"rows":3,"wide":2},{"rows":0,"wide":1}]}}}"#))? } catch { Invalid { message } => message.clone() }
+    let plain = try { app_header(app_changed("{}"))? } catch { kiln.base.Invalid { message } => message.clone() }
+    let mail = try { app_header(app_changed(r#"{"messages":{"queue":2}}"#))? } catch { kiln.base.Invalid { message } => message.clone() }
+    let asks = try { app_header(app_changed(r#"{"messages":{"queue":2,"continuous":true,"server":{"part":40,"asks":9,"all":7,"facts":[{"rows":3,"wide":2},{"rows":0,"wide":1}]}}}"#))? } catch { kiln.base.Invalid { message } => message.clone() }
     assert !plain.contains("CONTINUOUS") && !plain.contains("SERVER")
     assert mail == "$plain#define REND_CONTINUOUS 0\n"
     assert asks == "$plain#define REND_CONTINUOUS 1\n#define REND_SERVER 40\n#define REND_ASKS 9\n#define REND_FACTS 2\n#define REND_FACT_WORDS 7\n#define REND_ROWS {3, 0}\n#define REND_WIDE {2, 1}\n"
 }
 
 test "only the Mac app and a page write recordings in pieces" {
-    let plain = try { app_header(app_changed("{}"))? } catch { Invalid { message } => message.clone() }
-    let reels = try { app_header(app_changed(r#"{"tape":{"pieces":60}}"#))? } catch { Invalid { message } => message.clone() }
+    let plain = try { app_header(app_changed("{}"))? } catch { kiln.base.Invalid { message } => message.clone() }
+    let reels = try { app_header(app_changed(r#"{"tape":{"pieces":60}}"#))? } catch { kiln.base.Invalid { message } => message.clone() }
     assert !plain.contains("REELS") && reels.contains("#define REND_REELS 60\n")
     let (without, with) = (std.json.Value.parse("{\"tape\":{}}")?, std.json.Value.parse("{\"tape\":{\"pieces\":60}}")?)
     assert app_reels(without) == without
@@ -64,16 +64,16 @@ test "only the Mac app and a page write recordings in pieces" {
 }
 
 test "only a game with typed text has text fields in its player" {
-    let plain = try { app_header(app_changed("{}"))? } catch { Invalid { message } => message.clone() }
-    let typing = try { app_header(app_changed(r#"{"typing":{"kind":3,"fields":2,"bytes":19,"words":8},"messages":{"queue":0}}"#))? } catch { Invalid { message } => message.clone() }
+    let plain = try { app_header(app_changed("{}"))? } catch { kiln.base.Invalid { message } => message.clone() }
+    let typing = try { app_header(app_changed(r#"{"typing":{"kind":3,"fields":2,"bytes":19,"words":8},"messages":{"queue":0}}"#))? } catch { kiln.base.Invalid { message } => message.clone() }
     assert !plain.contains("TYPING")
     assert typing == "$plain#define REND_TYPING 3\n#define REND_TYPING_FIELDS 2\n#define REND_TYPING_BYTES 19\n"
 }
 
 test "only a game that asks for them has fingers, a wheel or a stage that follows the window" {
-    let plain = try { app_header(app_changed("{}"))? } catch { Invalid { message } => message.clone() }
-    let stage = try { app_header(app_changed(r#"{"screen":{"kind":1,"words":6,"min":[300,200],"max":[1920,1440],"pixel":2},"fingers":3}"#))? } catch { Invalid { message } => message.clone() }
-    let wheel = try { app_header(app_changed(r#"{"wheel":true}"#))? } catch { Invalid { message } => message.clone() }
+    let plain = try { app_header(app_changed("{}"))? } catch { kiln.base.Invalid { message } => message.clone() }
+    let stage = try { app_header(app_changed(r#"{"screen":{"kind":1,"words":6,"min":[300,200],"max":[1920,1440],"pixel":2},"fingers":3}"#))? } catch { kiln.base.Invalid { message } => message.clone() }
+    let wheel = try { app_header(app_changed(r#"{"wheel":true}"#))? } catch { kiln.base.Invalid { message } => message.clone() }
     assert !plain.contains("HANDS")
     assert stage == "$plain#define REND_HANDS {320, 180, 300, 200, 1920, 1440, 2, 3}\n"
     assert wheel == "$plain#define REND_HANDS {320, 180, 0, 0, 0, 0, 1, 0}\n"
@@ -101,7 +101,7 @@ test "a Mac app that cannot exist is refused" {
         (r#"{"library":{}}"#, "{}", "version 1"),
     ]
     for one in cases { assert app_told(one.0, one.1) == one.2 }
-    let elsewhere = try { "version ${app_asked(app_changed("{}"), html_json("{}"), false)?.version}" } catch { Invalid { message } => message.clone() }
+    let elsewhere = try { "version ${app_asked(app_changed("{}"), html_json("{}"), false)?.version}" } catch { kiln.base.Invalid { message } => message.clone() }
     assert elsewhere == "Moth for Mac requires macOS 15 on Apple silicon. Build the web player here."
 }
 
@@ -124,15 +124,15 @@ test "each kind of app gets its own flags and name" {
     let bare = std.text.join(app_flags("/r", app_changed(r#"{"presentation":null}"#), AppAsk { updates: true, ..plain.clone() }, "/i", "/g", "", "", "/x", library), " ")
     assert !flags.contains("REND_DETAIL")
     let choice = app_flags("/r", app_changed(r#"{"presentation":{"quads":64,"detail":true}}"#), plain, "/i", "/g", "", "", "/x", library)
-    assert core_among(choice, "-DREND_DETAIL") && !core_among(choice, "-DREND_CLIPS")
+    assert kiln.base.among(choice, "-DREND_DETAIL") && !kiln.base.among(choice, "-DREND_CLIPS")
     // A game with a choice of detail gets its compiled shaders as well.
-    assert core_among(choice, "__rend_quads")
+    assert kiln.base.among(choice, "__rend_quads")
     // Only a game with painted pieces has a second library with the painter of them.
     assert !flags.contains("REND_PIECES") && !flags.contains("painter")
     let drawn = std.text.join(app_flags("/r", app_changed(r#"{"presentation":{"quads":64},"pieces":{"blocks":true}}"#), plain, "/i", "/g", "/p", "", "/x", library), " ")
     for part in [" -DREND_PIECES -I /p ", "/pixel_pieces.m ", "/native/painters.c /p/painter.a ", " -DREND_PIECES_BLOCKS "] { assert drawn.contains(part) }
     assert !drawn.contains("REND_PIECES_COVERS")
-    assert core_among(app_flags("/r", app_changed(r#"{"presentation":{"quads":64},"pieces":{"covers":true}}"#), plain, "/i", "/g", "/p", "", "/x", library), "-DREND_PIECES_COVERS")
+    assert kiln.base.among(app_flags("/r", app_changed(r#"{"presentation":{"quads":64},"pieces":{"covers":true}}"#), plain, "/i", "/g", "/p", "", "/x", library), "-DREND_PIECES_COVERS")
     // And only one with a library has the opener of its pictures.
     assert !drawn.contains("REND_LIBRARY") && !drawn.contains("opener")
     let named = std.text.join(app_flags("/r", app_changed(r#"{"presentation":{"quads":64},"library":{"blocks":true}}"#), plain, "/i", "/g", "", "/o", "/x", library), " ")
@@ -148,14 +148,14 @@ test "only the app of a game in a room has a way to it, and the sentence for the
         let template = path_read("$root/$APP_MAC/pixels.plist")?
         let meets = app_changed(r#"{"room":{"home":"games/moth/room","name":"moths"}}"#)
         let flags = app_flags("/r", meets, plain, "/i", "/g", "", "", "/x", [])
-        for part in ["-DREND_ROOM", "Network", "Security"] { assert core_among(flags, part) && !core_among(app_flags("/r", app_changed("{}"), plain, "/i", "/g", "", "", "/x", []), part) }
+        for part in ["-DREND_ROOM", "Network", "Security"] { assert kiln.base.among(flags, part) && !kiln.base.among(app_flags("/r", app_changed("{}"), plain, "/i", "/g", "", "", "/x", []), part) }
         let with = app_plist(template, meets, plain, false)?
         let none = app_plist(template, app_changed("{}"), plain, false)?
         let sentence = "\n    <key>NSLocalNetworkUsageDescription</key><string>Moth &#38; &#34;Lamp&#34; \\ plays with others in a room, and that can be on a computer in this network.</string>"
         assert with.replace(sentence, "") == none && with.contains(sentence)
         // Whatever else the system could ask people for has a key with one of these words.
         for text in [with.replace(sentence, ""), none.clone()] { for word in ["UsageDescription", "NSAppTransportSecurity", "NSBonjourServices"] { assert !text.contains(word) } }
-        assert none == template.replace("@ROOM@", "").replace("@ICON@", "").replace("@TITLE@", explain_text(meets, "title")).replace("@ID@", explain_text(meets, "id")).replace("@VERSION@", "3").replace("@DISPLAY@", "Moth &#38; &#34;Lamp&#34; \\")
+        assert none == template.replace("@ROOM@", "").replace("@ICON@", "").replace("@TITLE@", kiln.base.text(meets, "title")).replace("@ID@", kiln.base.text(meets, "id")).replace("@VERSION@", "3").replace("@DISPLAY@", "Moth &#38; &#34;Lamp&#34; \\")
     }
 }
 
@@ -185,7 +185,7 @@ test "a broken shader is reported from its first error on" {
     assert app_first_error(" killed \n") == "killed"
 }
 
-priv fn app_iconed(bytes: Vec<u8>) -> str { try { "${app_icon("a.icns", bytes.clone())?.len()} bytes" } catch { Invalid { message } => message.clone() } }
+priv fn app_iconed(bytes: Vec<u8>) -> str { try { "${app_icon("a.icns", bytes.clone())?.len()} bytes" } catch { kiln.base.Invalid { message } => message.clone() } }
 
 test "an app takes only a whole icon" {
     let name = std.bytes.of_str("icns")

@@ -4,7 +4,7 @@ namespace projects
 /// The folder of a finished build in `parent`. Without one, `write` fills a private folder and one rename publishes
 /// it. `name` is asked again after that, so an edit during the build cannot end up under the hash of the old files.
 priv fn kept_folder(parent: str, title: str, name: || -> str from { name } fails E, write: |str| -> () from { write } fails E) -> str
-    needs { std.sys.Fs, std.sys.Process, std.sys.Clock } fails { Invalid, E } {
+    needs { std.sys.Fs, std.sys.Process, std.sys.Clock } fails { kiln.base.Invalid, E } {
     let key = name()?
     let to = "$parent/$key"
     if path_exists(to) { return to }
@@ -13,24 +13,24 @@ priv fn kept_folder(parent: str, title: str, name: || -> str from { name } fails
     // The caller hears why a build failed, not that its folder is still there.
     defer { let _ = try build_clear(dir) }
     write(dir)?
-    if name()? != key { fail Invalid { message: "$title changed during the build. Run it again." } }
+    if name()? != key { fail kiln.base.Invalid { message: "$title changed during the build. Run it again." } }
     kept_publish(dir, to)?
     to
 }
 
 /// One rename publishes a finished folder. Another process building the same can win, and its files are as good.
-priv fn kept_publish(dir: str, to: str) needs { std.sys.Fs } fails { Invalid } {
+priv fn kept_publish(dir: str, to: str) needs { std.sys.Fs } fails { kiln.base.Invalid } {
     let moved = try { build_rename(dir, to)? } catch {
-        Invalid { message } => if path_exists(to) { true } else { fail Invalid { message } }
+        kiln.base.Invalid { message } => if path_exists(to) { true } else { fail kiln.base.Invalid { message } }
     }
-    if !moved { fail Invalid { message: "The finished build disappeared from '$dir'" } }
+    if !moved { fail kiln.base.Invalid { message: "The finished build disappeared from '$dir'" } }
 }
 
 /// A hash of texts that cannot be mistaken for another list of them.
 priv fn kept_hash(rows: [str]) -> str {
     let hash = std.crypto.Sha256.new()
     for row in rows { hash.update("${row.len()}\0"); hash.update(row) }
-    build_hex(hash.finish())
+    kiln.base.short_hex(hash.finish())
 }
 
 /// A package of this program: a hash of its manifest and sources, and the names in its manifest.
@@ -39,7 +39,7 @@ priv struct CodePackage { name: str, hash: str, uses: Vec<str> }
 /// Names the code of a package of this program and of every package that it uses. A build that depends on how they work
 /// has to hash this. It describes the program that runs: one that is older than the checkout keeps what it makes apart
 /// from what the next one will make.
-priv fn package_code(root: str, name: str) -> str needs { std.sys.Fs, std.sys.Process } fails { Invalid } {
+priv fn package_code(root: str, name: str) -> str needs { std.sys.Fs, std.sys.Process } fails { kiln.base.Invalid } {
     let exe = std.sys.Process.self_path() ?? ""
     let list = "${std.path.parent(exe) ?? "."}/packages"
     // Only the launcher writes that list. A test, or a check that uses this code, was compiled from the checkout just now.
@@ -56,14 +56,27 @@ priv fn code_parsed(text: str) -> Vec<CodePackage> {
     out
 }
 
-/// The same from the checkout. hash_sources in the launcher writes the lines that are hashed here.
-priv fn code_read(root: str) -> Vec<CodePackage> needs { std.sys.Fs } fails { Invalid } {
+/// The folders of the packages that this program is built from, as project_homes in the launcher finds them.
+priv fn code_homes(root: str) -> Vec<str> needs { std.sys.Fs } fails { kiln.base.Invalid } {
     let homes: Vec<str> = ["tools/export/projects"]
     if path_exists("$root/tools/kiln") { for entry in path_list("$root/tools/kiln")? { homes.push("tools/kiln/${entry.name}") } }
     homes.sort()
+    homes.retain({ home => path_exists("$root/$home/package.blood") })
+    homes
+}
+
+/// Puts a package of this program, such as kiln.base, beside a game or into a program of our own, and returns its folder.
+priv fn code_beside(root: str, name: str, mut files: Map<str, str>) -> str needs { std.sys.Fs } fails { kiln.base.Invalid } {
+    let home = name.replace("kiln.", "tools/kiln/")
+    files.insert("$home/package.blood", path_read("$root/$home/package.blood")?)
+    for path in path_sources(root, home, home, false)? { files.insert(path.clone(), path_read("$root/$path")?) }
+    home
+}
+
+/// The same from the checkout. hash_sources in the launcher writes the lines that are hashed here.
+priv fn code_read(root: str) -> Vec<CodePackage> needs { std.sys.Fs } fails { kiln.base.Invalid } {
     let out: Vec<CodePackage> = []
-    for home in homes {
-        if !path_exists("$root/$home/package.blood") { continue }
+    for home in code_homes(root)? {
         let names: Vec<str> = []
         for entry in path_list("$root/$home/src")? {
             if entry.name.ends_with(".blood") && !entry.name.ends_with("_tests.blood") { names.push("src/${entry.name}") }
@@ -73,14 +86,14 @@ priv fn code_read(root: str) -> Vec<CodePackage> needs { std.sys.Fs } fails { In
         files.append_move(names)
         if path_exists("$root/$home/entry.blood.in") { files.push("entry.blood.in") }
         let lines = ""
-        for file in files { lines.push("${export_sha(player_bytes("$root/$home/$file")?)}  $home/$file\n") }
+        for file in files { lines.push("${kiln.base.sha256_hex(player_bytes("$root/$home/$file")?)}  $home/$file\n") }
         let named: Vec<str> = [part.split("\"")[0].clone() for part in path_read("$root/$home/package.blood")?.split("name: \"")[1..]]
-        out.push(CodePackage { name: named[0].clone(), hash: export_sha(std.bytes.of_str(lines)), uses: named[1..].to_vec() })
+        out.push(CodePackage { name: named[0].clone(), hash: kiln.base.sha256_hex(std.bytes.of_str(lines)), uses: named[1..].to_vec() })
     }
     out
 }
 
-priv fn code_hash(packages: [CodePackage], name: str) -> str fails { Invalid } {
+priv fn code_hash(packages: [CodePackage], name: str) -> str fails { kiln.base.Invalid } {
     let wanted: Vec<str> = [name.clone()]
     let rows: Vec<str> = []
     let at = 0u64
@@ -95,24 +108,24 @@ priv fn code_hash(packages: [CodePackage], name: str) -> str fails { Invalid } {
             for used in one.uses { if !wanted.contains(used) { wanted.push(used.clone()) } }
         }
         // A manifest also names packages of Blood, which the compiler's version decides.
-        if !known && asked == name { fail Invalid { message: "This program has no package called '$name'" } }
+        if !known && asked == name { fail kiln.base.Invalid { message: "This program has no package called '$name'" } }
     }
     rows.sort()
     kept_hash(rows)
 }
 
 /// One hash for the names and contents of these files, or none when one of them is gone.
-priv fn kept_contents(files: [str]) -> Option<str> needs { std.sys.Fs } fails { Invalid } {
+priv fn kept_contents(files: [str]) -> Option<str> needs { std.sys.Fs } fails { kiln.base.Invalid } {
     let hash = std.crypto.Sha256.new()
     for file in files {
         let bytes = try { std.sys.Fs.read(file)? } catch {
             std.sys.IoError { kind, .. } => {
                 if kind == .NotFound { return .None }
-                fail path_failure(kind, "open", file)
+                fail kiln.base.path_failure(kind, "open", file)
             }
         }
         hash.update("$file\0${bytes.len()}\0")
         hash.update(bytes)
     }
-    .Some(build_hex(hash.finish()))
+    .Some(kiln.base.short_hex(hash.finish()))
 }

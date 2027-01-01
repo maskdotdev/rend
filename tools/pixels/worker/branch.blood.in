@@ -24,7 +24,7 @@ fn moment_sum(run: @PREFIX@RendRun) -> u32 {
 }
 
 /// Goes back to the run before input `at`. A branch must never start in a moment that the recording did not have.
-fn Moment.restore(m: Moment, mut run: @PREFIX@RendRun, t: Recording, at: u32)@NEEDS@ fails { Refused } {
+fn Moment.restore(m: Moment, mut run: @PREFIX@RendRun, t: kiln.base.Recording, at: u32)@NEEDS@ fails { Refused } {
     let _ = std.slice.copy_from(mut run.world, m.world)
     let _ = std.slice.copy_from(mut run.notes, m.notes)
     let _ = std.slice.copy_from(mut run.output, m.output)
@@ -40,7 +40,7 @@ fn moment_part(part: str, found: [u32], wanted: [u32]) -> str {
 }
 
 /// Plays the inputs before `at` again and names the first word that a damaged snapshot has wrong.
-fn moment_fault(run: @PREFIX@RendRun, t: Recording, at: u32) -> Refused@NEEDS@ {
+fn moment_fault(run: @PREFIX@RendRun, t: kiln.base.Recording, at: u32) -> Refused@NEEDS@ {
     let message = "The snapshot before input ${at} is damaged"
     let again = @PREFIX@RendRun.new()
     let played = try {
@@ -57,7 +57,7 @@ fn moment_fault(run: @PREFIX@RendRun, t: Recording, at: u32) -> Refused@NEEDS@ {
 }
 
 /// Plays the whole recording and requires its final world. Without `at` the moment stays empty.
-fn verify(mut run: @PREFIX@RendRun, t: Recording, at: Option<u32>, hold: bool) -> Moment@NEEDS@ fails { Refused } {
+fn verify(mut run: @PREFIX@RendRun, t: kiln.base.Recording, at: Option<u32>, hold: bool) -> Moment@NEEDS@ fails { Refused } {
     let moment = Moment {}
     let stop = at ?? t.length
     let joint: u64 = 0
@@ -113,15 +113,15 @@ fn verify_each(files: [str]) -> u8 needs { std.sys.Fs, std.sys.Stdio@SERVICE@ } 
 fn members(object: str) -> str { object[1..object.len() - 1].clone() }
 
 /// Words of messages that a branch of this recording may have.
-fn tape_most(t: Recording) -> u64 { if t.reel.number == 0 { TAIL } else { TAPE_LONGEST } }
+fn tape_most(t: kiln.base.Recording) -> u64 { if t.reel.number == 0 { TAIL } else { kiln.base.TAPE_LONGEST } }
 
 /// Which part of the run a recording in pieces has, for a report.
-fn pieces_json(reel: TapeReel) -> str {
+fn pieces_json(reel: kiln.base.TapeReel) -> str {
     if reel.number == 0 { "" } else { ",\"pieces\":{\"from\":${reel.number},\"to\":${reel.number + reel.count - 1},\"before\":${reel.before}}" }
 }
 
 /// Copies the inputs before `until`. The first one already holds the opening stage.
-fn copy_prefix(mut tape: Tape, t: Recording, until: u32) fails { Refused } {
+fn copy_prefix(mut tape: Tape, t: kiln.base.Recording, until: u32) fails { Refused } {
     if !tape.keep && t.mail.is_empty() { tape.length = until; return }
     for tick in 0..until {
         let press = t.input(tick)
@@ -130,7 +130,7 @@ fn copy_prefix(mut tape: Tape, t: Recording, until: u32) fails { Refused } {
 }
 
 /// A branch of a recording in pieces is one too, because its beginning may be in the middle of a run.
-fn write_tape(tape: Tape, t: Recording, hash: u32, save: str) needs { std.sys.Fs@SERVICE@ } fails { Refused } {
+fn write_tape(tape: Tape, t: kiln.base.Recording, hash: u32, save: str) needs { std.sys.Fs@SERVICE@ } fails { Refused } {
     let bytes = tape.encode(t.seed, t.profile, hash)
     if t.reel.number != 0 { bytes = reel_write(bytes, t.reel)? }
     try { std.sys.Fs.write(save, bytes)? } catch {
@@ -146,7 +146,7 @@ fn parting(at: u32, later: u32, answered: bool, message: str) -> str {
 }
 
 /// Replaces the input at `at`. Then the recorded inputs or a policy finish the run.
-fn fork(mut run: @PREFIX@RendRun, t: Recording, start: Moment, at: u32, press: Press, policy: Option<u32>,
+fn fork(mut run: @PREFIX@RendRun, t: kiln.base.Recording, start: Moment, at: u32, press: kiln.base.Press, policy: Option<u32>,
         limit: u32, save: str) -> str needs { std.sys.Fs@SERVICE@ } fails { Refused } {
     let tape = Tape { keep: save != "-", magic: t.magic, most: tape_most(t) }
     copy_prefix(mut tape, t, at)?
@@ -190,7 +190,7 @@ fn join(mut out: Vec<u32>, recorded: [u32], own: [u32]) {
     for word in own { out.push(word) }
 }
 
-fn Try.play(mut g: Try, mut run: @PREFIX@RendRun, t: Recording, at: u32, keys: u32, x: u32, y: u32, own: [u32])@NEEDS@ fails { Refused } {
+fn Try.play(mut g: Try, mut run: @PREFIX@RendRun, t: kiln.base.Recording, at: u32, keys: u32, x: u32, y: u32, own: [u32])@NEEDS@ fails { Refused } {
     let now = at + g.ticks
     if now >= TICKS { fail Refused { message: "This try reached the one-hour recording limit" } }
     // What a server sent with the first input arrives again. Later files come from this try, before its own messages.
@@ -218,7 +218,7 @@ fn Try.play(mut g: Try, mut run: @PREFIX@RendRun, t: Recording, at: u32, keys: u
 }
 
 /// The steps of a script, then a policy if there is one. The try stops when the run is over.
-fn attempt(mut g: Try, mut run: @PREFIX@RendRun, t: Recording, start: Moment, at: u32, words: [u32],
+fn attempt(mut g: Try, mut run: @PREFIX@RendRun, t: kiln.base.Recording, start: Moment, at: u32, words: [u32],
            policy: Option<u32>) -> str@NEEDS@ fails { Refused } {
     start.restore(mut run, t, at)?
     g.ticks = 0
@@ -254,7 +254,7 @@ fn chosen(text: str, name: str, min: u32, max: u32) -> Option<u32> fails { Refus
 
 /// Arguments: replay, fork or practice, then at, limit, policy, keys, x, y and save, each of which may be "-", then the
 /// files with the steps to practice. Nothing is saved before the whole recording was verified.
-fn branch(t: Recording, args: [str]) -> str needs { std.sys.Fs@SERVICE@ } fails { Refused } {
+fn branch(t: kiln.base.Recording, args: [str]) -> str needs { std.sys.Fs@SERVICE@ } fails { Refused } {
     if args.len() < 8 { fail Refused { message: "A branch needs its mode, moment, limit, policy, input and file." } }
     let forks = args[0] == "fork"
     let practices = args[0] == "practice"

@@ -162,7 +162,7 @@ priv fn checked(b: Bench) needs { std.sys.Process } fails { Wrong } {
 /// The program of a page, which carries the sounds and the controls.
 priv fn program(file: str) -> str needs { std.sys.Fs } fails { Wrong } {
     let page = read(file)?
-    try { projects.page_host(page)? } catch { projects.Invalid { message } => fail Wrong { message: "$file: $message" } }
+    try { projects.page_host(page)? } catch { kiln.base.Invalid { message } => fail Wrong { message: "$file: $message" } }
 }
 
 priv fn download(b: Bench, folder: str) -> StarterPage needs { std.sys.Fs, std.sys.Process } fails { Wrong } {

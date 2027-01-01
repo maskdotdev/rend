@@ -35,7 +35,7 @@ priv fn History.start(mut h: History, frame: CaseFrame, revision: str, boundary:
     h = History { generation: h.generation + 1, revision: revision.clone(), initial: frame, boundary: boundary.clone() }
 }
 
-priv fn history_calls(call: std.json.Value, inputs: std.json.Value, paused: bool) -> Vec<[u32; 6]> fails { projects.Invalid } {
+priv fn history_calls(call: std.json.Value, inputs: std.json.Value, paused: bool) -> Vec<[u32; 6]> fails { kiln.base.Invalid } {
     if call.is_null() { return case_calls(inputs, "inputs")? }
     let words = [0u32; 6]
     for i in 0..6u64 {
@@ -48,14 +48,14 @@ priv fn history_calls(call: std.json.Value, inputs: std.json.Value, paused: bool
 
 fn History.accept(mut h: History, frame: std.json.Value, call: std.json.Value, inputs: std.json.Value) {
     let after = case_frame(frame, "frame") catch {
-        projects.Invalid { .. } => { h = History { generation: h.generation + 1 }; return }
+        kiln.base.Invalid { .. } => { h = History { generation: h.generation + 1 }; return }
     }
     let revision = txt(frame, "revision")
     if h.boundary == "" { return h.start(after, revision, "join") }
     if h.revision != revision { return h.start(after, revision, "reload") }
     let before = if h.steps.is_empty() { h.initial } else { h.steps[h.steps.len() - 1].after }
     let calls = history_calls(call, inputs, before.paused) catch {
-        projects.Invalid { .. } => return h.start(after, revision, "unknown input")
+        kiln.base.Invalid { .. } => return h.start(after, revision, "unknown input")
     }
     // Polling clients may see a stationary game hundreds of times.
     if !h.steps.is_empty() && !call.is_null() && calls[0][1] == 0 && calls[0][0] == 0 &&
@@ -82,7 +82,7 @@ fn History.accept(mut h: History, frame: std.json.Value, call: std.json.Value, i
     }
 }
 
-priv fn history_reset(steps: [CaseStep], serial: u64, name: str) -> u64 fails { projects.Invalid } {
+priv fn history_reset(steps: [CaseStep], serial: u64, name: str) -> u64 fails { kiln.base.Invalid } {
     for i in 0..steps.len() {
         let state = steps[i].after.header
         if state[21].to_u64() == serial && state[8] == 5 {
@@ -93,7 +93,7 @@ priv fn history_reset(steps: [CaseStep], serial: u64, name: str) -> u64 fails { 
 }
 
 fn History.save(mut h: History, frame: std.json.Value, manifest: std.json.Value, dir: str, report: std.json.Value,
-    bag: std.json.Value, from_reset: std.json.Value) -> std.json.Value needs { std.sys.Fs, std.sys.Random } fails { projects.Invalid } {
+    bag: std.json.Value, from_reset: std.json.Value) -> std.json.Value needs { std.sys.Fs, std.sys.Random } fails { kiln.base.Invalid } {
     if h.steps.is_empty() || h.revision != txt(frame, "revision") || h.revision != txt(manifest, "revision") ||
         !same_checkpoint(case_checkpoint(h.steps[h.steps.len() - 1].after), frame) {
         fail invalid("Game changed while saving the case. Pause and save again.")

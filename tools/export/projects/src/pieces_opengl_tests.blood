@@ -19,7 +19,7 @@ rend_in_turn .rend/quads/pieces.lock make \"$1\" \"$2\""
 
 /// Fills `dir` with what ./rend export would compile, and puts the program there.
 priv fn pieces_gl_made(root: str, dir: str, project: std.json.Value, interpret: bool, opener: str = "")
-    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { Invalid } {
+    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { kiln.base.Invalid } {
     let here = export_here()
     let system = if here.system == "darwin" { "macos" } else { here.system }
     let target = export_with(ExportTarget { name: system, arch: here.arch, player: "", key: "" }, "portable")
@@ -30,7 +30,7 @@ priv fn pieces_gl_made(root: str, dir: str, project: std.json.Value, interpret: 
     let bundle = "$dir/bundle"
     build_make(dir)?
     let made = portable_bundle(job, target, .None, bundle)?
-    if (made.code == "") != interpret { fail Invalid { message: "The player has the wrong half of the game" } }
+    if (made.code == "") != interpret { fail kiln.base.Invalid { message: "The player has the wrong half of the game" } }
     if opener != "" {
         let settings = path_read("$bundle/session.cmake")?
         let own = settings.split("set(REND_OPENER \"")[1].split("\"")[0].clone()

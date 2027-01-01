@@ -22,11 +22,11 @@ priv fn pace_distribution(mut values: Vec<f64>) -> std.json.Value {
     for value in values { sum += value }
     pace_sort(mut values)
     let out = std.json.object()
-    out.push("mean", media_number(sum / values.len().to_f64()))
-    out.push("p50", media_number(pace_rank(values, 0.5)))
-    out.push("p95", media_number(pace_rank(values, 0.95)))
-    out.push("p99", media_number(pace_rank(values, 0.99)))
-    out.push("most", media_number(values[values.len() - 1]))
+    out.push("mean", kiln.base.number_value(sum / values.len().to_f64()))
+    out.push("p50", kiln.base.number_value(pace_rank(values, 0.5)))
+    out.push("p95", kiln.base.number_value(pace_rank(values, 0.95)))
+    out.push("p99", kiln.base.number_value(pace_rank(values, 0.99)))
+    out.push("most", kiln.base.number_value(values[values.len() - 1]))
     out.finish()
 }
 
@@ -38,7 +38,7 @@ priv fn pace_missed(gaps: [f64], every: f64) -> std.json.Value {
         let beats = (gap / every + 0.5).floor()
         if beats > 1.0 { missed += beats - 1.0 }
     }
-    media_number(missed)
+    kiln.base.number_value(missed)
 }
 
 priv fn pace_targets(mut out: std.json.ObjectBuilder, gaps: [f64], refresh: f64) {
@@ -78,10 +78,10 @@ priv fn pace_rhythms(gaps: [f64]) -> std.json.Value {
         if seconds[i] <= 0.0 { continue }
         let one = std.json.object()
         one.push("hz", std.json.Value.from_u64(PACE_HZ[i]))
-        one.push("seconds", media_number(seconds[i]))
+        one.push("seconds", kiln.base.number_value(seconds[i]))
         out.push(one.finish())
     }
-    media_list(out)
+    kiln.base.list_value(out)
 }
 
 /// A dropped picture extends the gap between its neighbors. A pending callback breaks the series, since the picture
@@ -112,7 +112,7 @@ priv fn pace_presented(mut out: std.json.ObjectBuilder, receipts: std.json.Value
     shown.push("dropped", std.json.Value.from_u64(dropped))
     shown.push("pending", std.json.Value.from_u64(pending))
     shown.push("intervals", std.json.Value.from_u64(gaps.len()))
-    shown.push("longest", if gaps.is_empty() { .Null } else { media_number(longest) })
+    shown.push("longest", if gaps.is_empty() { .Null } else { kiln.base.number_value(longest) })
     pace_targets(mut shown, gaps, refresh)
     if !from_refresh.is_empty() && from_refresh.len() == latency.len() {
         shown.push("fromRefresh", pace_distribution(mut from_refresh))
@@ -124,8 +124,8 @@ priv fn pace_presented(mut out: std.json.ObjectBuilder, receipts: std.json.Value
         // Nobody pressed a button. A press would wait up to one tick before the picture that shows its result.
         let response = std.json.object()
         response.push("estimate", .Bool { value: true })
-        response.push("mean", media_number(1000.0 / 120.0 + report_number(delay, "mean")))
-        response.push("p95", media_number(1000.0 / 60.0 + report_number(delay, "p95")))
+        response.push("mean", kiln.base.number_value(1000.0 / 120.0 + report_number(delay, "mean")))
+        response.push("p95", kiln.base.number_value(1000.0 / 60.0 + report_number(delay, "p95")))
         out.push("response", response.finish())
     }
 }
@@ -153,12 +153,12 @@ priv fn pace_usage(samples: std.json.Value, start: f64, end: f64) -> std.json.Va
     let last = samples.at(to) ?? .Null
     let time = pace_cell(last, 0) - pace_cell(first, 0)
     let out = std.json.object()
-    out.push("processorPercent", if time > 0.0 { media_number(100.0 * (pace_cell(last, 1) - pace_cell(first, 1)) / time) } else { .Null })
-    out.push("memory", media_number(memory))
+    out.push("processorPercent", if time > 0.0 { kiln.base.number_value(100.0 * (pace_cell(last, 1) - pace_cell(first, 1)) / time) } else { .Null })
+    out.push("memory", kiln.base.number_value(memory))
     out.push("milliwatts", if time > 0.0 && !(last.at(3) ?? .Null).is_null() {
-        media_number(1000.0 * (pace_cell(last, 3) - pace_cell(first, 3)) / time)
+        kiln.base.number_value(1000.0 * (pace_cell(last, 3) - pace_cell(first, 3)) / time)
     } else { .Null })
-    out.push("thermal", if !(last.at(4) ?? .Null).is_null() && thermal < 4.0 { string_value(PACE_THERMAL[thermal.to_u64()]) } else { .Null })
+    out.push("thermal", if !(last.at(4) ?? .Null).is_null() && thermal < 4.0 { kiln.base.string_value(PACE_THERMAL[thermal.to_u64()]) } else { .Null })
     out.finish()
 }
 
@@ -222,9 +222,9 @@ priv fn pace_summary(found: std.json.Value) -> std.json.Value {
     let beat = pace_rank(gaps, 0.5)
     let out = std.json.object()
     out.push("pictures", std.json.Value.from_u64(rows.len()))
-    out.push("seconds", media_number(all / 1000.0))
-    out.push("rate", if all > 0.0 { media_number(rows.len().to_f64() * 1000.0 / all) } else { .Null })
-    out.push("display", if beat > 0.0 { media_number(1000.0 / beat) } else { .Null })
+    out.push("seconds", kiln.base.number_value(all / 1000.0))
+    out.push("rate", if all > 0.0 { kiln.base.number_value(rows.len().to_f64() * 1000.0 / all) } else { .Null })
+    out.push("display", if beat > 0.0 { kiln.base.number_value(1000.0 / beat) } else { .Null })
     out.push("rhythms", rhythms)
     out.push("late", pace_missed(gaps, beat))
     pace_targets(mut out, gaps, refresh)
@@ -232,21 +232,21 @@ priv fn pace_summary(found: std.json.Value) -> std.json.Value {
     if found.get_view("receipts") is .Some(receipts) && receipts.is_array() { pace_presented(mut out, receipts, refresh) }
     if found.get_view("samples") is .Some(samples) && samples.len() > 1 { out.push("resources", pace_resources(samples)) }
     if found.get_view("stock") is .Some(stock) { out.push("streamed", pace_stream(stock, rows)) }
-    out.push("typical", media_number(beat))
-    out.push("p95", media_number(pace_rank(gaps, 0.95)))
+    out.push("typical", kiln.base.number_value(beat))
+    out.push("p95", kiln.base.number_value(pace_rank(gaps, 0.95)))
     out.push("over100", std.json.Value.from_u64(over))
     if width >= 11 {
         let stalls = std.json.object()
         stalls.push("list", pace_distribution(mut list))
         stalls.push("drawable", pace_distribution(mut drawable))
-        stalls.push("longest", media_number(stall))
-        stalls.push("listMisses", media_number(sums[0]))
-        stalls.push("drawableMisses", media_number(sums[1]))
-        stalls.push("unusedLists", media_number(sums[2]))
-        if width >= 12 { stalls.push("resumed", media_number(sums[3])) }
+        stalls.push("longest", kiln.base.number_value(stall))
+        stalls.push("listMisses", kiln.base.number_value(sums[0]))
+        stalls.push("drawableMisses", kiln.base.number_value(sums[1]))
+        stalls.push("unusedLists", kiln.base.number_value(sums[2]))
+        if width >= 12 { stalls.push("resumed", kiln.base.number_value(sums[3])) }
         out.push("stalls", stalls.finish())
     }
-    out.push("longest", media_number(gaps[gaps.len() - 1]))
+    out.push("longest", kiln.base.number_value(gaps[gaps.len() - 1]))
     out.push("work", pace_distribution(mut work))
     out.push("tick", pace_distribution(mut tick))
     out.push("draw", pace_distribution(mut draw))
@@ -254,8 +254,8 @@ priv fn pace_summary(found: std.json.Value) -> std.json.Value {
     out.push("card", pace_distribution(mut card))
     out.push("waiting", pace_distribution(mut waiting))
     let quads = std.json.object()
-    quads.push("least", media_number(least))
-    quads.push("most", media_number(most))
+    quads.push("least", kiln.base.number_value(least))
+    quads.push("most", kiln.base.number_value(most))
     out.push("quads", quads.finish())
     out.finish()
 }

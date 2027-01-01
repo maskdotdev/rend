@@ -44,8 +44,8 @@ priv fn runs_moth() -> std.json.Value {
 }
 
 priv fn runs_example() -> str {
-    let file = tape_file(0x3148544d, 0, [[1, 2, 3, 40]], [])
-    RUNS_SENT.replace("@", html_base64(tape_bytes(file)))
+    let file = kiln.fixtures.tape_file(0x3148544d, 0, [[1, 2, 3, 40]], [])
+    RUNS_SENT.replace("@", kiln.base.base64(kiln.base.word_bytes(file)))
 }
 
 /// What the check says about a run in which `old` became `new`: why it refuses, or nothing.
@@ -56,7 +56,7 @@ priv fn runs_judged(old: str, new: str) -> str {
         let _ = runs_check(runs_moth(), std.json.Value.parse(sent.replace(old, new))?)?
         ""
     } catch {
-        Invalid { message } => message,
+        kiln.base.Invalid { message } => message,
         std.json.Bad { .. } => "bad json"
     }
 }
@@ -80,7 +80,7 @@ test "only a run that a page can have sent is kept" {
 test "a note says when, where and under which rules" {
     let project = runs_moth()
     let (note, bytes) = runs_check(project, std.json.Value.parse(runs_example())?)?
-    assert bytes == tape_bytes(tape_file(0x3148544d, 0, [[1, 2, 3, 40]], []))
+    assert bytes == kiln.base.word_bytes(kiln.fixtures.tape_file(0x3148544d, 0, [[1, 2, 3, 40]], []))
     // A mark behind the end stands at the end.
     let text = runs_encode(project, note)
     assert text == r#"{

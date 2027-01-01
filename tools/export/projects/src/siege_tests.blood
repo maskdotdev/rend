@@ -22,7 +22,7 @@ test "siege: an option may have its value in the same word" {
 }
 
 priv fn siege_filling(text: str, values: Map<str, str>) -> str {
-    try { siege_fill("a.html", text, values)? } catch { Invalid { message } => message }
+    try { siege_fill("a.html", text, values)? } catch { kiln.base.Invalid { message } => message }
 }
 
 test "siege: a page gets every value once and refuses a name that nobody knows" {
@@ -105,7 +105,7 @@ priv fn siege_measured(spell: str, points: u64) -> str {
 
 priv fn siege_tabled(text: str) -> str {
     try { siege_table(std.json.Value.parse("{\"fighters\":100000,\"at\":600,\"seed\":1,\"jobs\":8,$text}")?)?.encode() } catch {
-        Invalid { message } => message,
+        kiln.base.Invalid { message } => message,
         std.json.Bad { .. } => "not JSON",
     }
 }

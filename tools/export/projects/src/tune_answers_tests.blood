@@ -7,9 +7,9 @@ test "a typical run is the loss of middle length" {
     }
     // 10, 20, 20 and 30. The later of two runs of one length comes second.
     let .Some(lost) = tune_answer_typical(rows) else { assert false; return }
-    assert field(lost, "seed").as_u64() == .Some(4)
+    assert kiln.base.field(lost, "seed").as_u64() == .Some(4)
     let .Some(won) = tune_answer_typical([rows[0].clone(), rows[5].clone()]) else { assert false; return }
-    assert field(won, "seed").as_u64() == .Some(1) || field(won, "seed").as_u64() == .Some(5)
+    assert kiln.base.field(won, "seed").as_u64() == .Some(1) || kiln.base.field(won, "seed").as_u64() == .Some(5)
     assert tune_answer_typical([]).is_none()
 }
 
@@ -34,7 +34,7 @@ test "a table that the compiler left out names its knob" {
         let tint = tune_search_knob(0, 1000, 1, 100)
         tint.name = "TINT"
         let error = try { tune_table("/w/trials", [easy.clone(), tint], "/w/new")? }
-        let .Err(Invalid { message }) = error else { assert false; return }
+        let .Err(kiln.base.Invalid { message }) = error else { assert false; return }
         assert message.contains("No rule reads TINT")
         assert tune_table("/w/trials", [easy], "/w/new")?.slots.len() == 1
     }
@@ -48,8 +48,8 @@ test "commands name the game, the patch and the earlier rules" {
     }
     let commands = tune_answer_commands(task, ".rend/tune/coin/ab/1.patch", .Null)
     let game = assess_called(project)
-    assert !has(commands, "watch")
-    assert field(commands, "play").as_str() == .Some("./rend run $game --patch .rend/tune/coin/ab/1.patch")
-    assert field(commands, "compare").as_str() == .Some("./rend playtest $game --policy steady --trials 1000 --against 012345 --patch .rend/tune/coin/ab/1.patch")
-    assert field(commands, "apply").as_str() == .Some("git -C $game apply -p1 /repo/.rend/tune/coin/ab/1.patch")
+    assert !kiln.base.has(commands, "watch")
+    assert kiln.base.field(commands, "play").as_str() == .Some("./rend run $game --patch .rend/tune/coin/ab/1.patch")
+    assert kiln.base.field(commands, "compare").as_str() == .Some("./rend playtest $game --policy steady --trials 1000 --against 012345 --patch .rend/tune/coin/ab/1.patch")
+    assert kiln.base.field(commands, "apply").as_str() == .Some("git -C $game apply -p1 /repo/.rend/tune/coin/ab/1.patch")
 }

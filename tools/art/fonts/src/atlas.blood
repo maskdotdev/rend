@@ -29,7 +29,7 @@ priv fn matches(image: projects.Texture, p: Patch) -> bool {
     true
 }
 
-priv fn atlas(path: str, p: Patch, grow: bool) -> Option<Vec<u8>> needs { std.sys.Fs } fails { projects.Invalid } {
+priv fn atlas(path: str, p: Patch, grow: bool) -> Option<Vec<u8>> needs { std.sys.Fs } fails { kiln.base.Invalid } {
     let w = (p.x+p.w+7)/8*8
     let h = (p.y+p.h+7)/8*8
     let old = if exists(path) {

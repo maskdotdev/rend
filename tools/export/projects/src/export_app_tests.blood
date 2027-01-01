@@ -4,7 +4,7 @@ namespace projects
 
 priv const ZIP_SAMPLE: str = "UEsDBAoAAAAAAAAAIVAAAAAAAAAAAAAAAAAKAAAAR3LDvG4uYXBwL1BLAwQKAAAAAAAAACFQAAAAAAAAAAAAAAAAEwAAAEdyw7xuLmFwcC9Db250ZW50cy9QSwMEFAACAAgAAAAhUCm9mB8GAAAAPAAAABcAAABHcsO8bi5hcHAvQ29udGVudHMvbG9uZ0tMJB8AAFBLAwQKAAIAAAAAACFQrCqT2AIAAAACAAAADQAAAEdyw7xuLmFwcC9ydW5oaVBLAQIeAwoAAAAAAAAAIVAAAAAAAAAAAAAAAAAKAAAAAAAAAAAAEADtQQAAAABHcsO8bi5hcHAvUEsBAh4DCgAAAAAAAAAhUAAAAAAAAAAAAAAAABMAAAAAAAAAAAAQAO1BKAAAAEdyw7xuLmFwcC9Db250ZW50cy9QSwECHgMUAAIACAAAACFQKb2YHwYAAAA8AAAAFwAAAAAAAAABAAAApIFZAAAAR3LDvG4uYXBwL0NvbnRlbnRzL2xvbmdQSwECHgMKAAIAAAAAACFQrCqT2AIAAAACAAAADQAAAAAAAAABAAAA7YGUAAAAR3LDvG4uYXBwL3J1blBLBQYAAAAABAAEAPkAAADBAAAAAAA="
 
-priv fn zip_sample() -> Vec<u8> { html_unbase64(ZIP_SAMPLE) ?? [] }
+priv fn zip_sample() -> Vec<u8> { kiln.base.unbase64(ZIP_SAMPLE) ?? [] }
 
 /// What becomes of the sample when these bytes change: the reason to refuse it, or "". `changes` is a list of places, each with its new byte.
 priv fn zip_changed(changes: [(u64, u8)]) -> str {
@@ -17,7 +17,7 @@ priv fn zip_said(data: [u8]) -> str {
     try {
         for entry in zip_open(data)? { let _ = zip_take(data, entry)? }
         ""
-    } catch { Invalid { message } => message }
+    } catch { kiln.base.Invalid { message } => message }
 }
 
 test "zip: names, modes and bytes" {
@@ -93,7 +93,7 @@ priv fn app_said(project: str, plist: str) -> str {
     try {
         export_app_named(html_json(project), 3, html_json(plist))?
         ""
-    } catch { Invalid { message } => message }
+    } catch { kiln.base.Invalid { message } => message }
 }
 
 test "a Mac app names its game and its processor" {

@@ -111,7 +111,7 @@ priv fn inside_told(files: [InsideMade], target: str, project: str) -> str {
     let one = ExportTarget { name, arch, player: "portable", key: target.clone() }
     let compiled = target == "windows-x64" || target == "android-arm64"
     let zip = inside_zip(files)
-    try { let _ = inside_read(html_json(project), one, zip, zip_open(zip)?, "", compiled, false)?; "" } catch { Invalid { message } => message }
+    try { let _ = inside_read(html_json(project), one, zip, zip_open(zip)?, "", compiled, false)?; "" } catch { kiln.base.Invalid { message } => message }
 }
 
 priv const INSIDE_TARGETS: [str; 9] = ["macos-arm64", "macos-x64", "linux-arm64", "linux-x64", "windows-arm64", "windows-x64", "android-arm64", "ios-arm64", "ios-simulator-arm64"]
@@ -125,13 +125,13 @@ test "inside: a package of every device names its files and sizes" {
     let zip = inside_zip(inside_good("android-arm64"))
     let one = ExportTarget { name: "android", arch: "arm64", player: "portable", key: "android-arm64" }
     let opened = inside_read(html_json(INSIDE_GAME), one, zip, zip_open(zip)?, "abc", true, false)?
-    assert core_keys(opened.sizes) == ["sha256", "downloadBytes", "installedBytes", "compressedBytes", "shellBytes", "contentBytes", "expandedBytes", "files"]
+    assert kiln.base.keys(opened.sizes) == ["sha256", "downloadBytes", "installedBytes", "compressedBytes", "shellBytes", "contentBytes", "expandedBytes", "files"]
     let art = portable_block([])
-    assert typed_whole(opened.sizes, "contentBytes") == 4 + art.len()
-    assert typed_whole(opened.sizes, "shellBytes") == zip.len() - 4 - art.len()
-    assert typed_whole(opened.sizes, "installedBytes") == zip.len()
-    assert typed_whole(opened.sizes, "expandedBytes") == 5 + art.len() + 1 + 8 + 3 * 64
-    assert export_same(field(opened.sizes, "files"), export_files([export_file("game.wasm", [0, 97, 115, 109]), export_file("game.bin", art)]))
+    assert kiln.base.whole(opened.sizes, "contentBytes") == 4 + art.len()
+    assert kiln.base.whole(opened.sizes, "shellBytes") == zip.len() - 4 - art.len()
+    assert kiln.base.whole(opened.sizes, "installedBytes") == zip.len()
+    assert kiln.base.whole(opened.sizes, "expandedBytes") == 5 + art.len() + 1 + 8 + 3 * 64
+    assert export_same(kiln.base.field(opened.sizes, "files"), export_files([export_file("game.wasm", [0, 97, 115, 109]), export_file("game.bin", art)]))
     assert opened.module == [0, 97, 115, 109]
 }
 
@@ -205,7 +205,7 @@ test "inside: a player with a library has each of its pictures undamaged" {
         let bad = good.clone()
         bad[at] ^= 1
         // The numbers may be any others in the same order.
-        if core_among(["4", "16"], "${at & ~3}") { continue }
+        if kiln.base.among(["4", "16"], "${at & ~3}") { continue }
         assert inside_kept(bad) != ""
     }
     for size in [1u64, 20, 47, good.len() - 1] { assert inside_kept(good[0..size].to_vec()) != "" }
@@ -236,7 +236,7 @@ priv fn inside_wider(zip: [u8], at: u64, more: [u8]) -> Vec<u8> {
     out.push_bytes(zip[0..at])
     out.push_bytes(more)
     out.push_bytes(zip[at..zip.len() - 6])
-    out.push_u32_le((packet_u32(zip, zip.len() - 6) + more.len()).to_u32())
+    out.push_u32_le((kiln.base.u32_at(zip, zip.len() - 6) + more.len()).to_u32())
     out.push_bytes([0, 0])
     (move out).into_vec()
 }
@@ -249,7 +249,7 @@ priv fn inside_spent(zip: [u8]) -> str {
         for part in parts { sum += part.bytes }
         if sum != zip.len() { return "$sum of ${zip.len()} bytes" }
         std.text.join(["${part.name} ${part.bytes}" for part in parts], ", ")
-    } catch { Invalid { message } => message }
+    } catch { kiln.base.Invalid { message } => message }
 }
 
 test "inside: every byte of a package belongs to one part" {
@@ -262,7 +262,7 @@ test "inside: every byte of a package belongs to one part" {
     let name = "lib/arm64-v8a/libmain.so"
     let zip = inside_zip([inside_made(name, [1, 2, 3])])
     let rest = 22 + 30 + 46 + 2 * name.len()
-    let from = packet_u32(zip, zip.len() - 6)
+    let from = kiln.base.u32_at(zip, zip.len() - 6)
     assert inside_spent(zip) == "ZIP directory $rest, player 3"
     assert inside_spent(inside_wider(zip, from, std.bytes.of_str("12345678APK Sig Block 42"))) == "ZIP directory $rest, player 3, signatures 24"
     assert inside_spent(inside_wider(zip, from, std.bytes.of_str("12345678APK Sig Block 43"))) == "ZIP directory $rest, player 3, alignment 24"
@@ -273,7 +273,7 @@ test "inside: every byte of a package belongs to one part" {
 
     // Two names for the same bytes would count them twice.
     let twice = inside_zip([inside_made("a", [1]), inside_made("a", [1])])
-    twice[packet_u32(twice, twice.len() - 6) + 47 + 42] = 0
+    twice[kiln.base.u32_at(twice, twice.len() - 6) + 47 + 42] = 0
     assert inside_spent(twice) == "the files in the ZIP overlap"
 }
 
@@ -293,7 +293,7 @@ test "inside: a file belongs to the part that measure.py names" {
 /// The size of the player among these parts, or why it is refused.
 priv fn inside_weighed(rows: [(str, u64)]) -> str {
     let parts: Vec<InsidePart> = [InsidePart { name: row.0.clone(), bytes: row.1 } for row in rows]
-    try { "${inside_budget(parts)?}" } catch { Invalid { message } => message }
+    try { "${inside_budget(parts)?}" } catch { kiln.base.Invalid { message } => message }
 }
 
 test "inside: a player over its limit is refused with its largest parts, whatever the game weighs" {
@@ -315,7 +315,7 @@ test "inside: a player over its limit is refused with its largest parts, whateve
 /// What is said about a package on the disk, or "" when nothing is wrong with it.
 priv fn inside_sent(name: str, arch: str, artifact: str, compiled: bool, outgoing: bool) -> str needs { std.sys.Fs } {
     let one = ExportTarget { name: name.clone(), arch: arch.clone(), player: "portable", key: "$name-$arch" }
-    try { let _ = export_inside(html_json(INSIDE_GAME), one, artifact, "", compiled, false, outgoing)?; "" } catch { Invalid { message } => message }
+    try { let _ = export_inside(html_json(INSIDE_GAME), one, artifact, "", compiled, false, outgoing)?; "" } catch { kiln.base.Invalid { message } => message }
 }
 
 test "inside: only an Android package on its way out has to keep to the limit" {
@@ -559,7 +559,7 @@ priv fn inside_early(codec: u64) -> Vec<u8> {
     (move out).into_vec()
 }
 
-priv fn inside_seen(data: [u8]) -> str { try { "${inside_picture("p1.rpi", 1, data)?.channels} channels" } catch { Invalid { message } => message } }
+priv fn inside_seen(data: [u8]) -> str { try { "${inside_picture("p1.rpi", 1, data)?.channels} channels" } catch { kiln.base.Invalid { message } => message } }
 
 test "inside: no damage of a picture goes unseen" {
     for codec in [4u64, 17, 19] { assert inside_seen(inside_drawn(codec)) == "4 channels" }

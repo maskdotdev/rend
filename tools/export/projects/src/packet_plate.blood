@@ -59,14 +59,14 @@ priv const PLATE_ZIGZAG: [u64; 64] = [
 ]
 
 /// Repacks an uncompressed mural v1 stream, little-endian words, without changing any coefficient.
-pub fn packet_plate(source: [u8], width: u64, height: u64) -> Vec<u8> fails { Invalid } {
+pub fn packet_plate(source: [u8], width: u64, height: u64) -> Vec<u8> fails { kiln.base.Invalid } {
     if width < 1 || width > PLATE_SIDE || height < 1 || height > PLATE_SIDE {
-        fail packet_invalid("plate: size must be 1..${PLATE_SIDE}, got ${width}x${height}")
+        fail kiln.base.invalid("plate: size must be 1..${PLATE_SIDE}, got ${width}x${height}")
     }
-    if source.len() < PLATE_HEADER || source.len() % 4 != 0 { fail packet_invalid("plate: bad source length") }
+    if source.len() < PLATE_HEADER || source.len() % 4 != 0 { fail kiln.base.invalid("plate: bad source length") }
     for i in 0..PLATE_HEADER / 4 {
-        let step = packet_u32(source, i * 4)
-        if step < 1 || step > 255 { fail packet_invalid("plate: bad quantization step ${step}") }
+        let step = kiln.base.u32_at(source, i * 4)
+        if step < 1 || step > 255 { fail kiln.base.invalid("plate: bad quantization step ${step}") }
     }
 
     let writer = art_writer(58)
@@ -94,9 +94,9 @@ pub fn packet_plate(source: [u8], width: u64, height: u64) -> Vec<u8> fails { In
     }
 
     // Only the zero padding of the last word may remain.
-    if source.len() - pos >= 4 { fail packet_invalid("plate: trailing data") }
+    if source.len() - pos >= 4 { fail kiln.base.invalid("plate: trailing data") }
     while pos < source.len() {
-        if source[pos] != 0 { fail packet_invalid("plate: nonzero padding") }
+        if source[pos] != 0 { fail kiln.base.invalid("plate: nonzero padding") }
         pos += 1
     }
 
@@ -107,13 +107,13 @@ pub fn packet_plate(source: [u8], width: u64, height: u64) -> Vec<u8> fails { In
     std.bytes.Bytes.into_vec(move out)
 }
 
-priv fn plate_token(source: [u8], pos: u64) -> u64 fails { Invalid } {
-    if pos >= source.len() { fail packet_invalid("plate: truncated block") }
+priv fn plate_token(source: [u8], pos: u64) -> u64 fails { kiln.base.Invalid } {
+    if pos >= source.len() { fail kiln.base.invalid("plate: truncated block") }
     source[pos].to_u64()
 }
 
 /// Reads one v1 block into levels, in scan order, and returns the new position.
-priv fn plate_read(source: [u8], start: u64, mut levels: [i64]) -> u64 fails { Invalid } {
+priv fn plate_read(source: [u8], start: u64, mut levels: [i64]) -> u64 fails { kiln.base.Invalid } {
     for i in 0..64u64 { levels[i] = 0 }
     let k = 0u64
     let token = plate_token(source, start)?
@@ -122,13 +122,13 @@ priv fn plate_read(source: [u8], start: u64, mut levels: [i64]) -> u64 fails { I
         if token > 192 && token < 255 {
             // A long run of zeros without a value behind it.
             k += token - 187
-            if k >= 64 { fail packet_invalid("plate: block overrun") }
+            if k >= 64 { fail kiln.base.invalid("plate: block overrun") }
         } else {
             let value = 0i64
             if token == 255 {
-                if pos + 2 > source.len() { fail packet_invalid("plate: truncated literal") }
+                if pos + 2 > source.len() { fail kiln.base.invalid("plate: truncated literal") }
                 value = (source[pos].to_i64() | source[pos + 1].to_i64() << 8) - 1024
-                if value > PLATE_LEVEL { fail packet_invalid("plate: level ${value} out of range") }
+                if value > PLATE_LEVEL { fail kiln.base.invalid("plate: level ${value} out of range") }
                 pos += 2
             } else {
                 let code = token - 1
@@ -136,7 +136,7 @@ priv fn plate_read(source: [u8], start: u64, mut levels: [i64]) -> u64 fails { I
                 if code % 2 == 1 { value = 0 - value }
                 k += code / 32
             }
-            if k >= 64 { fail packet_invalid("plate: block overrun") }
+            if k >= 64 { fail kiln.base.invalid("plate: block overrun") }
             levels[k] = value
             k += 1
         }
@@ -164,7 +164,7 @@ priv fn plate_predict(left: i64, above: i64, corner: i64) -> i64 {
 
 /// Writes a small value as one symbol: 0, 1, -1, 2, -2 and so on. A larger one is an escape, the category of its
 /// excess, then offset and sign as raw bits.
-priv fn plate_signed(mut writer: ArtWriter, table: u64, tail: u64, value: i64) fails { Invalid } {
+priv fn plate_signed(mut writer: ArtWriter, table: u64, tail: u64, value: i64) fails { kiln.base.Invalid } {
     let magnitude = plate_size(value)
     if magnitude <= PLATE_SMALL {
         let symbol = if value > 0 { magnitude * 2 - 1 } else { magnitude * 2 }
@@ -174,7 +174,7 @@ priv fn plate_signed(mut writer: ArtWriter, table: u64, tail: u64, value: i64) f
     let excess = magnitude - PLATE_SMALL
     let category = 0u64
     while (excess >> category) != 0 { category += 1 }
-    if category > PLATE_CATEGORIES { fail packet_invalid("plate: value ${value} out of range") }
+    if category > PLATE_CATEGORIES { fail kiln.base.invalid("plate: value ${value} out of range") }
     let sign: u64 = if value < 0 { 1 } else { 0 }
     let raw = (excess - (1u64 << (category - 1))) * 2 + sign
     art_put(mut writer, table, PLATE_ESCAPE)
@@ -182,7 +182,7 @@ priv fn plate_signed(mut writer: ArtWriter, table: u64, tail: u64, value: i64) f
     art_bits(mut writer, raw, category)
 }
 
-priv fn plate_block(mut writer: ArtWriter, levels: [i64], mut dcs: [i64], mut marks: [u64], column: u64, lane: u64) fails { Invalid } {
+priv fn plate_block(mut writer: ArtWriter, levels: [i64], mut dcs: [i64], mut marks: [u64], column: u64, lane: u64) fails { kiln.base.Invalid } {
     let chroma = lane / 2
     let dc = levels[0]
     let above = dcs[column]

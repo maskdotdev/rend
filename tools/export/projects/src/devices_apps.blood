@@ -16,22 +16,22 @@ priv fn device_scheme(name: str) -> str { "rend-course-${name.replace("_", "-")}
 
 /// An app knows the last digests, so it can say how it went without a computer.
 priv fn device_app_flags(job: DeviceJob) -> Vec<str> {
-    ["-DREND_COURSE_APP", "-DCOURSE_LAST=${string_value(course_mark(job.expected.marks[job.expected.marks.len() - 1])).encode()}"]
+    ["-DREND_COURSE_APP", "-DCOURSE_LAST=${kiln.base.string_value(course_mark(job.expected.marks[job.expected.marks.len() - 1])).encode()}"]
 }
 
 /// The folder of an iPhone app.
 priv fn device_iphone(job: DeviceJob, simulator: bool, signing: Option<DeviceSigning>) -> str
-    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { Invalid } {
+    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { kiln.base.Invalid } {
     let extra = device_app_flags(job)
     for flag in ["-target", "arm64-apple-ios17.4${if simulator { "-simulator" } else { "" }}", "-fobjc-arc", "${job.root}/$DEVICE_HOME/ios/main.m", "-framework", "UIKit"] { extra.push(flag.clone()) }
     let dir = device_link(job, if simulator { "ios-simulator-arm64" } else { "ios-arm64" }, ["xcrun", "--sdk", if simulator { "iphonesimulator" } else { "iphoneos" }, "clang"], extra)?
-    let key = if signing is .Some(by) { "-${kept_hash([by.identity.clone(), build_hex(std.crypto.sha256(player_bytes(by.profile)?))])[..16]}" } else { "" }
+    let key = if signing is .Some(by) { "-${kept_hash([by.identity.clone(), kiln.base.short_hex(std.crypto.sha256(player_bytes(by.profile)?))])[..16]}" } else { "" }
     kept_folder(job.dir, job.title, || "${path_name(dir)}$key.app", { app => device_pack_iphone(job, dir, app, simulator, signing)? })?
 }
 
 /// Fills the folder of an iPhone app from the folder of its program.
 priv fn device_pack_iphone(job: DeviceJob, dir: str, app: str, simulator: bool, signing: Option<DeviceSigning>)
-    needs { std.sys.Fs, std.sys.Process } fails { Invalid } {
+    needs { std.sys.Fs, std.sys.Process } fails { kiln.base.Invalid } {
     for entry in path_list(dir)? { device_copy("$dir/${entry.name}", "$app/${entry.name}")? }
     let plist = "$app/Info.plist"
     device_copy("${job.root}/$DEVICE_HOME/ios/Info.plist", plist)?
@@ -59,11 +59,11 @@ priv fn device_pack_iphone(job: DeviceJob, dir: str, app: str, simulator: bool, 
 /// The Android SDK that has the NDK, or the one the environment names.
 priv struct DeviceAndroid { jar: str, tools: str, java: str, env: Vec<str> }
 
-priv fn device_android_tools() -> DeviceAndroid needs { std.sys.Fs, std.sys.Env } fails { Invalid } {
+priv fn device_android_tools() -> DeviceAndroid needs { std.sys.Fs, std.sys.Env } fails { kiln.base.Invalid } {
     let home = std.sys.Env.var("HOME") ?? ""
-    let wrong = Invalid { message: "No Android SDK with platform 35 and build-tools 35 or newer found. Set ANDROID_HOME." }
+    let wrong = kiln.base.Invalid { message: "No Android SDK with platform 35 and build-tools 35 or newer found. Set ANDROID_HOME." }
     let sdk = ""
-    for folder in [device_named("ANDROID_HOME") ?? "", device_named("ANDROID_SDK_ROOT") ?? "", "$home/Library/Android/sdk", "$home/Android/Sdk", path_normal("${native_ndk()?}/../..")] {
+    for folder in [device_named("ANDROID_HOME") ?? "", device_named("ANDROID_SDK_ROOT") ?? "", "$home/Library/Android/sdk", "$home/Android/Sdk", kiln.base.path_normal("${native_ndk()?}/../..")] {
         if sdk == "" && folder != "" && path_exists("$folder/platforms") { sdk = folder.clone() }
     }
     if sdk == "" { fail wrong }
@@ -72,13 +72,13 @@ priv fn device_android_tools() -> DeviceAndroid needs { std.sys.Fs, std.sys.Env 
     // Older tools cannot align libraries for 16 KB pages.
     if native_newest(["35", platform.clone()]) != platform || native_newest(["35", tools.clone()]) != tools { fail wrong }
     let java = device_named("JAVA_HOME") ?? "/Applications/Android Studio.app/Contents/jbr/Contents/Home"
-    if !path_exists("$java/bin/javac") { fail Invalid { message: "No JDK in $java. Set JAVA_HOME." } }
+    if !path_exists("$java/bin/javac") { fail kiln.base.Invalid { message: "No JDK in $java. Set JAVA_HOME." } }
     let env: Vec<str> = ["$name=$value" for (name, value) in device_env([("JAVA_HOME", java.clone()), ("PATH", "$java/bin:${std.sys.Env.var("PATH") ?? ""}")])]
     DeviceAndroid { jar: "$sdk/platforms/android-$platform/android.jar", tools: "$sdk/build-tools/$tools", java: "$java/bin", env }
 }
 
 /// The local test key of tools/export/android, made here when no export has made it yet.
-priv fn device_test_key(root: str, java: str) -> str needs { std.sys.Fs, std.sys.Process, std.sys.Clock } fails { Invalid } {
+priv fn device_test_key(root: str, java: str) -> str needs { std.sys.Fs, std.sys.Process, std.sys.Clock } fails { kiln.base.Invalid } {
     let keys = "$root/.rend/export/keys"
     let key = "$keys/android.keystore"
     if path_exists(key) { return key }
@@ -92,14 +92,14 @@ priv fn device_test_key(root: str, java: str) -> str needs { std.sys.Fs, std.sys
     let _ = device_do("chmod", ["600", "$stage/key"], root)?
     // Linking never overwrites. When two builds race, both go on with the first key.
     try { std.sys.Fs.link_os(std.path.OsPath.from_bytes("$stage/key"), std.path.OsPath.from_bytes(key))? } catch {
-        std.sys.IoError { kind, .. } => if kind != .Exists { fail path_failure(kind, "link", key) }
+        std.sys.IoError { kind, .. } => if kind != .Exists { fail kiln.base.path_failure(kind, "link", key) }
     }
     key
 }
 
 /// The path of an Android package.
 priv fn device_android(job: DeviceJob) -> str
-    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { Invalid } {
+    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { kiln.base.Invalid } {
     let extra = device_app_flags(job)
     for flag in ["-shared", "-fPIC", "-Wl,-soname,libcourse.so", "${job.root}/$DEVICE_HOME/android/course.c"] { extra.push(flag.clone()) }
     let dir = device_link(job, "android-arm64", device_android_compiler()?, extra)?
@@ -120,7 +120,7 @@ priv fn device_resource(text: str) -> str {
 }
 
 /// Leaves course.apk in the folder `stage`, from the folder of its two libraries.
-priv fn device_pack_android(job: DeviceJob, dir: str, stage: str) needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock } fails { Invalid } {
+priv fn device_pack_android(job: DeviceJob, dir: str, stage: str) needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock } fails { kiln.base.Invalid } {
     let by = device_android_tools()?
     let (root, tools, env) = (job.root.clone(), by.tools.clone(), by.env.clone())
     let from = "$root/$DEVICE_HOME/android"
@@ -135,7 +135,7 @@ priv fn device_pack_android(job: DeviceJob, dir: str, stage: str) needs { std.sy
             loads += 1
             if !line.trim().ends_with("0x4000") && !line.trim().ends_with("0x10000") { loads = 0; break }
         }
-        if loads == 0 { fail Invalid { message: "$to is not aligned for 16 KB pages. Use NDK 27 or newer." } }
+        if loads == 0 { fail kiln.base.Invalid { message: "$to is not aligned for 16 KB pages. Use NDK 27 or newer." } }
         let _ = device_do("$ndk/llvm-strip", ["--strip-unneeded", "-o", "$libraries/$to", "$dir/$file"], root)?
     }
     for file in ["course.bin", "art.bin"] { device_copy("$dir/$file", "$work/assets/$file")? }

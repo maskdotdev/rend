@@ -10,31 +10,31 @@ priv const HTML_BUNDLER: str = "tools/bundle"
 
 /// The path of the finished page. `options` are those of `web` in tools/pixels/build.mjs, with a recording as base64.
 priv fn html_build(root: str, given: std.json.Value, options: std.json.Value) -> str
-    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { Invalid } {
+    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { kiln.base.Invalid } {
     let ask = html_asked(given, options)?
-    let started = if ask.practice { assess_with(given, "typedPractice", .Bool { value: true }) } else { given.clone() }
+    let started = if ask.practice { kiln.base.with_field(given, "typedPractice", .Bool { value: true }) } else { given.clone() }
     let folder = player_checked(root, started, "web", "")?
     let module = "$folder/game.wasm"
     let art = art_build(root, if ask.preview { packet_numbered(given) } else { given.clone() })?
     let plan = html_plan(root, html_sized(given, folder)?, ask)?
     let pages = pages_open(root)?
     let project = plan.project.clone()
-    let pictures = field(project, "pictures")
+    let pictures = kiln.base.field(project, "pictures")
     let strips = if (!plan.pictures || plan.fonts) && !plan.library { "" } else {
-        let library = draw_truthy(field(field(project, "library"), "blocks"))
-        kernel_built(root, kernel_strips(root, draw_truthy(field(pictures, "blocks")), draw_truthy(field(pictures, "bake")), plan.adaptive, library)?)?
+        let library = kiln.base.truthy(kiln.base.field(kiln.base.field(project, "library"), "blocks"))
+        kernel_built(root, kernel_strips(root, kiln.base.truthy(kiln.base.field(pictures, "blocks")), kiln.base.truthy(kiln.base.field(pictures, "bake")), plan.adaptive, library)?)?
     }
     let painter = if plan.pieces { kernel_built(root, kernel_pieces(root, given)?)? } else { "" }
     let imports = html_imports(plan)
     let files: Vec<str> = [HTML_HOST.clone(), HTML_PAGE.clone(), HTML_TAPE.clone(), HTML_UNPACK.clone(), HTML_OPEN.clone(), html_boot(plan.adaptive), "rend"]
-    for one in imports { for file in art_modules(root, one.file)? { if !core_among(files, file) { files.push(file.clone()) } } }
+    for one in imports { for file in art_modules(root, one.file)? { if !kiln.base.among(files, file) { files.push(file.clone()) } } }
     files.append_move(html_styles(plan))
     files.append_move(html_recordings(project))
-    if plan.pictures { files.append_move(stage_strings(field(pictures, "files"))) }
-    files.append_move(stage_strings(field(field(project, "pieces"), "files")))
+    if plan.pictures { files.append_move(kiln.base.strings(kiln.base.field(pictures, "files"))) }
+    files.append_move(kiln.base.strings(kiln.base.field(kiln.base.field(project, "pieces"), "files")))
     for one in library_pictures(root, project)? { files.push(one.file.clone()) }
-    for track in player_items(field(project, "music"), "tracks") {
-        let file = explain_text(track, "file")
+    for track in player_items(kiln.base.field(project, "music"), "tracks") {
+        let file = kiln.base.text(track, "file")
         music_file(root, file)?
         files.push(file)
     }
@@ -43,8 +43,8 @@ priv fn html_build(root: str, given: std.json.Value, options: std.json.Value) ->
     for file in [module.clone(), art.clone(), strips.clone(), painter.clone()] { if file != "" { inputs.push(file.clone()) } }
 
     let settings = kept_hash([project.encode(), html_question(plan.ask), package_code(root, "projects")?, pages.code.clone()])
-    let title = explain_text(project, "title")
-    let dir = kept_folder("$root/.rend/pixels/${explain_text(project, "name")}/page", title,
+    let title = kiln.base.text(project, "title")
+    let dir = kept_folder("$root/.rend/pixels/${kiln.base.text(project, "name")}/page", title,
         || kept_hash([settings.clone(), kept_contents(inputs)? ?? ""]),
         { dir => build_write("$dir/$title.html", html_page(root, dir, plan, imports, pages, module, art, strips, painter)?)? })?
     "$dir/$title.html"
@@ -52,28 +52,28 @@ priv fn html_build(root: str, given: std.json.Value, options: std.json.Value) ->
 
 /// The same words for the same page, however a caller writes its options.
 priv fn html_question(ask: HtmlAsk) -> str {
-    let tape = if ask.tape is .Some(bytes) { html_base64(bytes) } else { "none" }
+    let tape = if ask.tape is .Some(bytes) { kiln.base.base64(bytes) } else { "none" }
     "${ask.demo} ${ask.rematch} ${ask.at} ${ask.preview} ${ask.playtest} ${ask.pace} ${ask.online} $tape"
 }
 
 /// The project with the size of its world, which only the compiler knows for a typed one, and the layout and fields that
 /// player_world.blood found.
-priv fn html_sized(project: std.json.Value, folder: str) -> std.json.Value needs { std.sys.Fs } fails { Invalid } {
-    if !draw_truthy(field(project, "typed")) || draw_truthy(field(project, "layout")) { return project.clone() }
+priv fn html_sized(project: std.json.Value, folder: str) -> std.json.Value needs { std.sys.Fs } fails { kiln.base.Invalid } {
+    if !kiln.base.truthy(kiln.base.field(project, "typed")) || kiln.base.truthy(kiln.base.field(project, "layout")) { return project.clone() }
     let file = "$folder/world.json"
-    let world = std.json.Value.parse(path_read(file)?) ?? fail Invalid { message: "Cannot read $file. Delete its folder." }
+    let world = std.json.Value.parse(path_read(file)?) ?? fail kiln.base.Invalid { message: "Cannot read $file. Delete its folder." }
     let out = std.json.object()
-    for name in core_keys(project) { out.push(name, field(if has(world, name) { world } else { project }, name)) }
-    for name in core_keys(world) { if !has(project, name) { out.push(name, field(world, name)) } }
+    for name in kiln.base.keys(project) { out.push(name, kiln.base.field(if kiln.base.has(world, name) { world } else { project }, name)) }
+    for name in kiln.base.keys(world) { if !kiln.base.has(project, name) { out.push(name, kiln.base.field(world, name)) } }
     (move out).finish()
 }
 
 /// Puts a file next to a page under a name that changes with its contents. A page that stays open across an edit can
 /// still ask for its old ones.
-priv fn html_beside(folder: str, bytes: [u8], extension: str) -> str needs { std.sys.Fs } fails { Invalid } {
+priv fn html_beside(folder: str, bytes: [u8], extension: str) -> str needs { std.sys.Fs } fails { kiln.base.Invalid } {
     let hash = std.crypto.Sha256.new()
     hash.update(bytes)
-    let path = "files/${build_hex(hash.finish())}$extension"
+    let path = "files/${kiln.base.short_hex(hash.finish())}$extension"
     if !path_exists("$folder/$path") {
         build_make("$folder/files")?
         packet_publish("$folder/$path", bytes)?
@@ -83,14 +83,14 @@ priv fn html_beside(folder: str, bytes: [u8], extension: str) -> str needs { std
 
 /// The program of a page in one short file, ready for a script element. The bundler runs by itself because it is a tool
 /// of its own. The large binary parts of a page never go through it.
-priv fn html_bundle(root: str, dir: str, source: str, flags: [(str, bool)]) -> str needs { std.sys.Fs, std.sys.Process } fails { Invalid } {
+priv fn html_bundle(root: str, dir: str, source: str, flags: [(str, bool)]) -> str needs { std.sys.Fs, std.sys.Process } fails { kiln.base.Invalid } {
     let entry = "$dir/host.mjs"
     let result = "$dir/host.min.mjs"
     build_write(entry, source)?
     let args: Vec<str> = ["bundle", entry.clone(), "--out", result.clone()]
     for flag in flags { args.push("--define"); args.push("import.meta.${flag.0}=${flag.1}") }
     let done = build_run("$root/rend", args, root)?
-    if done.killed || done.status != 0 { fail Invalid { message: "${done.out}${done.err}".trim().clone() } }
+    if done.killed || done.status != 0 { fail kiln.base.Invalid { message: "${done.out}${done.err}".trim().clone() } }
     let script = path_read(result)?
     build_clear(entry)?
     build_clear(result)?
@@ -99,17 +99,17 @@ priv fn html_bundle(root: str, dir: str, source: str, flags: [(str, bool)]) -> s
 
 /// The command behind `web` in tools/pixels/build.mjs. It reads the project and the options and answers the path.
 priv fn html_command(root: str) -> str
-    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { Invalid } {
+    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { kiln.base.Invalid } {
     let asked = player_settings()?
-    html_build(root, field(asked, "project"), field(asked, "options"))?
+    html_build(root, kiln.base.field(asked, "project"), kiln.base.field(asked, "options"))?
 }
 
 /// The files that a running page of a game asks for, as it converts them.
-priv fn html_picture_paths(root: str, project: std.json.Value) -> std.json.Value needs { std.sys.Process, std.sys.Fs } fails { Invalid } {
-    let dir = "$root/.rend/pixels/${explain_text(project, "name")}"
+priv fn html_picture_paths(root: str, project: std.json.Value) -> std.json.Value needs { std.sys.Process, std.sys.Fs } fails { kiln.base.Invalid } {
+    let dir = "$root/.rend/pixels/${kiln.base.text(project, "name")}"
     let paths: Vec<std.json.Value> = []
     for one in html_picture_list(root, project, pages_open(root)?, false)? {
-        paths.push(string_value(html_beside(dir, one.bytes, one.extension)?))
+        paths.push(kiln.base.string_value(html_beside(dir, one.bytes, one.extension)?))
     }
-    media_list(move paths)
+    kiln.base.list_value(move paths)
 }

@@ -43,7 +43,7 @@ priv fn seen_digest(source: str) -> str {
 priv fn refused(result: Option<str>, words: str) -> bool { result is .Some(message) && message.contains(words) }
 
 priv fn latin_refusal(root: str, options: str) -> Option<str> needs { std.sys.Fs } {
-    try { let _ = latin(root, font_options(options))?; .None } catch { projects.Invalid { message } => .Some(message) }
+    try { let _ = latin(root, font_options(options))?; .None } catch { kiln.base.Invalid { message } => .Some(message) }
 }
 
 @tag("fontsource")
@@ -134,7 +134,7 @@ test "latin letters that cannot work are refused" {
         assert refused(latin_refusal(root, "{\"x\":16,\"y\":8,\"w\":512,\"h\":100}"), "The letters need")
         assert refused(latin_refusal(root, "{\"x\":16,\"y\":8,\"w\":512,\"h\":512,\"weight\":450}"), "no fira-sans of weight 450")
         let low = try { let _ = letters(root, font_options("{\"x\":0,\"y\":4000,\"w\":20,\"h\":27,\"columns\":18}"))?; "" } catch {
-            projects.Invalid { message } => message
+            kiln.base.Invalid { message } => message
         }
         assert low.contains("do not fit in the atlas")
     }
@@ -167,7 +167,7 @@ test "outlined capitals keep their widths and stay inside their cells" {
     }
 }
 
-priv fn stamped(path: str, patch: Patch, grow: bool) -> bool needs { std.sys.Fs } fails { projects.Invalid, std.sys.IoError } {
+priv fn stamped(path: str, patch: Patch, grow: bool) -> bool needs { std.sys.Fs } fails { kiln.base.Invalid, std.sys.IoError } {
     let png = atlas(path, patch, grow)? ?? return false
     std.sys.Fs.write(path, png)?
     true
@@ -212,7 +212,7 @@ test "a stamp changes only its own part of an atlas and a repeat changes nothing
         }
         let saved = std.sys.Fs.read("/atlas.png")?
         let why = try { let _ = stamped("/atlas.png", stamp_plain(40, 7, 20, 9), false)?; "" } catch {
-            projects.Invalid { message } => message, std.sys.IoError { .. } => "unreadable"
+            kiln.base.Invalid { message } => message, std.sys.IoError { .. } => "unreadable"
         }
         assert why.contains("do not fit")
         assert std.sys.Fs.read("/atlas.png")? == saved
@@ -241,7 +241,7 @@ priv fn drawn(face: Face, codes: [u64], mode: u32, setting: Option<u32>) -> Opti
     batch.push_u32_le(48)
     if setting is .Some(v) { batch.push_u32_le(v) }
     group(mut batch, face, codes, mode == 0)
-    try { .Some(projects.glyph_batch(batch.view_of())?) } catch { projects.Invalid { .. } => .None }
+    try { .Some(projects.glyph_batch(batch.view_of())?) } catch { kiln.base.Invalid { .. } => .None }
 }
 
 @tag("fontsource")

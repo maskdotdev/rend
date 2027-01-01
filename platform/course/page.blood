@@ -2,8 +2,6 @@
 // everything between the two goes through the one function that play.js brings.
 namespace coursepage
 
-pub struct Invalid { pub message: str }
-
 extern service Page {
     /// `which` below 4 calls a function of the game. The others are the constants below. `at` is an address or a number.
     fn ask(which: u32, at: u32, given: [u32], mut out: [u32]) -> u32 = "course_call"
@@ -56,10 +54,10 @@ pub fn course_run(given: [u32], mut out: [u32]) -> u32 {
 }
 
 priv fn page_said(given: [u32]) -> str needs { Page } {
-    try { page_play(given)? } catch { Invalid { message } => "{\"error\":${std.json.Value.Str { value: message }.encode()}}" }
+    try { page_play(given)? } catch { kiln.base.Invalid { message } => "{\"error\":${std.json.Value.Str { value: message }.encode()}}" }
 }
 
-priv fn page_play(given: [u32]) -> str needs { Page } fails { Invalid } {
+priv fn page_play(given: [u32]) -> str needs { Page } fails { kiln.base.Invalid } {
     if given.len() < 9 || given.len() - 9 < given[8].to_u64() { fail course_wrong("the course ends early") }
     let stage = CourseStage { world: given[0], span: given[1], history: given[2], wall: given[3], frame: given[4], list: given[5], inbox: given[6], batch: given[7] }
     let rest = 9 + given[8].to_u64()

@@ -13,7 +13,7 @@ struct HuntSeat {
     name: str, key: str, frame: std.json.Value, history: History, receipt: u64, serial: u64, pickup: std.json.Value, error: str, lane: u64
 }
 
-priv fn hunt_pair(h: Host) -> Vec<str> fails { projects.Invalid } {
+priv fn hunt_pair(h: Host) -> Vec<str> fails { kiln.base.Invalid } {
     let keys: Vec<str> = []
     for i in 0..HUNT_PLAYERS.len() {
         let name = HUNT_PLAYERS[i]
@@ -40,7 +40,7 @@ priv fn hunt_fault(s: Seat, f: std.json.Value, revision: str) -> str {
     ""
 }
 
-priv fn hunt_capture(h: Host, keys: [str], frames: [std.json.Value]) -> Hunt fails { projects.Invalid } {
+priv fn hunt_capture(h: Host, keys: [str], frames: [std.json.Value]) -> Hunt fails { kiln.base.Invalid } {
     let saved = Hunt { build: h.manifest.clone() }
     for i in 0..keys.len() {
         let name = HUNT_PLAYERS[i]
@@ -70,7 +70,7 @@ priv fn hunt_same_frame(a: std.json.Value, b: std.json.Value) -> bool {
 
 /// A queued fact can arrive while the fixture makes its image or the clients draw.
 /// Refuse the switch before installing any counters if either seat changed.
-priv fn hunt_still(h: Host, before: Hunt, frames: [std.json.Value]) fails { projects.Invalid } {
+priv fn hunt_still(h: Host, before: Hunt, frames: [std.json.Value]) fails { kiln.base.Invalid } {
     for i in 0..before.seats.len() {
         let old = before.seats[i]
         let name = old.name
@@ -84,7 +84,7 @@ priv fn hunt_still(h: Host, before: Hunt, frames: [std.json.Value]) fails { proj
     }
 }
 
-priv fn hunt_request(mut h: Host, action: str, views: std.json.Value) -> std.json.Value needs { HostIo } fails { projects.Invalid } {
+priv fn hunt_request(mut h: Host, action: str, views: std.json.Value) -> std.json.Value needs { HostIo } fails { kiln.base.Invalid } {
     let ask = obj([("op", string_value("world")), ("action", string_value(action))])
     if !views.is_null() { ask = put(ask, "views", views) }
     hunt_worlds(h.ask(ask)?)?
@@ -98,7 +98,7 @@ priv fn hunt_hold(mut h: Host, keys: [str], held: bool, skip_closed: bool) -> (V
             let frame = h.present(keys[i], "hold", obj([("held", std.json.Value.Bool { value: held })]))?
             frames.push(frame)
         } catch {
-            projects.Invalid { message } => {
+            kiln.base.Invalid { message } => {
                 if !skip_closed || (try h.index(keys[i])) is .Ok(_) { errors.push("${HUNT_PLAYERS[i]}: $message") }
             }
         }
@@ -106,7 +106,7 @@ priv fn hunt_hold(mut h: Host, keys: [str], held: bool, skip_closed: bool) -> (V
     (frames, std.text.join(errors, " "))
 }
 
-priv fn hunt_held(mut h: Host, op: str, keys: [str]) -> std.json.Value needs { HostIo } fails { projects.Invalid } {
+priv fn hunt_held(mut h: Host, op: str, keys: [str]) -> std.json.Value needs { HostIo } fails { kiln.base.Invalid } {
     let (frames, errors) = hunt_hold(mut h, keys, true, false)
     if errors != "" { fail invalid(errors) }
     let before = hunt_capture(h, keys, frames)?
@@ -123,7 +123,7 @@ priv fn hunt_held(mut h: Host, op: str, keys: [str]) -> std.json.Value needs { H
     hunt_result(h, worlds, frames, frames, Hunt {})
 }
 
-priv fn hunt_transact(mut h: Host, op: str) -> std.json.Value needs { HostIo } fails { projects.Invalid } {
+priv fn hunt_transact(mut h: Host, op: str) -> std.json.Value needs { HostIo } fails { kiln.base.Invalid } {
     let keys = hunt_pair(h)?
     let result = try hunt_held(mut h, op, keys)
     // Even when the hold failed, a player may have received it.
@@ -136,7 +136,7 @@ priv fn hunt_transact(mut h: Host, op: str) -> std.json.Value needs { HostIo } f
     result?
 }
 
-fn Host.worlds(mut h: Host, req: std.json.Value) -> std.json.Value needs { HostIo } fails { projects.Invalid } {
+fn Host.worlds(mut h: Host, req: std.json.Value) -> std.json.Value needs { HostIo } fails { kiln.base.Invalid } {
     let start = std.sys.Clock.now()
     let op = txt(req, "op")
     if !h.duo { fail invalid("World commands need a two-player world. Run ./rend dev fractara --duo --restart") }

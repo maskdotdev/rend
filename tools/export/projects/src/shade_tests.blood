@@ -12,7 +12,7 @@ priv fn shade_material(text: str) -> Vec<(str, str)> { [("test.frag", "$SHADE_TE
 
 /// The source, or what was wrong.
 priv fn shade_tried(parts: [(str, str)]) -> str {
-    try { shade_compile(parts)? } catch { Invalid { message } => "refused $message" }
+    try { shade_compile(parts)? } catch { kiln.base.Invalid { message } => "refused $message" }
 }
 priv fn shade_told(text: str) -> str { shade_tried(shade_material(text)) }
 /// The same for statements, the first of which is on line 5.

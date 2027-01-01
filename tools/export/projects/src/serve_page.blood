@@ -8,7 +8,7 @@ priv const SERVE_POLICY: str = "default-src 'none'; script-src 'self' 'unsafe-in
 /// that the page may talk to, such as that of its room.
 priv fn serve_policy(project: std.json.Value, reach: str = "") -> str {
     let policy = if reach == "" { SERVE_POLICY.clone() } else { SERVE_POLICY.replace("connect-src 'self' blob:", "connect-src 'self' blob: $reach") }
-    if draw_truthy(field(project, "pictures")) { "$policy; worker-src blob:" } else { policy }
+    if kiln.base.truthy(kiln.base.field(project, "pictures")) { "$policy; worker-src blob:" } else { policy }
 }
 
 pub fn serve_headers(policy: str, cache: str = "no-store") -> Vec<(str, str)> {
@@ -24,7 +24,7 @@ priv fn serve_plain(status: u64, text: str) -> ServeReply {
 
 /// A file beside the page of a game, such as files/HASH.png. The name describes its contents completely.
 priv fn serve_file(root: str, name: str, rest: str) -> Option<ServeReply> needs { std.sys.Fs } {
-    if rest.len() < 32 || !rest.starts_with("files/") || !runs_hex(rest[6..30], 24) { return .None }
+    if rest.len() < 32 || !rest.starts_with("files/") || !kiln.base.is_hex(rest[6..30], 24) { return .None }
     let kind = match rest[30..] {
         ".png" => "image/png", ".webp" => "image/webp", ".mp3" => "audio/mpeg",
         ".r8" => "application/octet-stream", ".rpi" => "application/octet-stream", ".mip" => "application/octet-stream", _ => ""

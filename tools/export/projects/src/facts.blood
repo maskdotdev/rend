@@ -8,15 +8,15 @@ priv const FACTS_ROOM: str = "engine/src/room.blood"
 priv const FACTS_NAMES: str = "engine/src/facts.blood"
 
 /// What the project asks for, with every size that follows from it. Nothing without either setting.
-priv fn facts_settings(m: std.json.Value, words: u64, config: str) -> Option<std.json.Value> fails { Invalid } {
+priv fn facts_settings(m: std.json.Value, words: u64, config: str) -> Option<std.json.Value> fails { kiln.base.Invalid } {
     let given = m.get_view("facts")
     if m.get_view("requests").is_none() && given.is_none() { return .None }
     let requests = 0u64
     if m.get_view("requests") is .Some(value) { requests = core_whole(value, "messages.requests", 1, 64, config)? }
     if given is .Some(value) { core_record(value, "messages.facts", [], config)? }
-    let named = field(m, "facts")
-    let names = core_keys(named)
-    if (given.is_some() && names.is_empty()) || names.len() > 32 { fail Invalid { message: "$config needs 1 to 32 names in messages.facts" } }
+    let named = kiln.base.field(m, "facts")
+    let names = kiln.base.keys(named)
+    if (given.is_some() && names.is_empty()) || names.len() > 32 { fail kiln.base.Invalid { message: "$config needs 1 to 32 names in messages.facts" } }
     let list = std.buf.new<std.json.Value>()
     let all = 0u64 // the words of every fact
     let most = 0u64 // the rows of the longest list
@@ -24,25 +24,25 @@ priv fn facts_settings(m: std.json.Value, words: u64, config: str) -> Option<std
     let message = 0u64
     for name in names {
         if !core_word(name, CORE_LOWER, CORE_LETTER | CORE_DIGIT, 32) {
-            fail Invalid { message: "$config has an invalid name '$name' in messages.facts. Use letters and digits, such as goods" }
+            fail kiln.base.Invalid { message: "$config has an invalid name '$name' in messages.facts. Use letters and digits, such as goods" }
         }
         let what = "messages.facts.$name"
-        let one = field(named, name)
+        let one = kiln.base.field(named, name)
         core_record(one, what, ["rows", "words"], config)?
         let rows = 0u64
         if one.get_view("rows") is .Some(value) { rows = core_whole(value, "$what.rows", 1, 65535, config)? }
-        let wide = core_whole(field(one, "words"), "$what.words", 1, 1024, config)?
+        let wide = core_whole(kiln.base.field(one, "words"), "$what.words", 1, 1024, config)?
         all += std.num.max(rows, 1) * wide
         most = std.num.max(most, rows)
         order += rows + rows % 2
         message += if rows > 0 { 3 + rows * (1 + wide) + (rows + 1) / 2 } else { 1 + wide }
         let fact = std.json.object()
-        fact.push("name", string_value(name))
+        fact.push("name", kiln.base.string_value(name))
         fact.push("rows", std.json.Value.from_u64(rows))
         fact.push("wide", std.json.Value.from_u64(wide))
         list.push(fact.finish())
     }
-    if all > 1_048_576 { fail Invalid { message: "$config needs at most 1048576 words in messages.facts, got $all" } }
+    if all > 1_048_576 { fail kiln.base.Invalid { message: "$config needs at most 1048576 words in messages.facts, got $all" } }
     let heads = if most > 0 { 1u64 } else { 0u64 }
     while heads < most { heads *= 2 }
     let count = names.len()
@@ -73,8 +73,8 @@ priv fn facts_constant(name: str) -> str {
 
 /// The two files of the engine for this project.
 priv fn facts_files(mut files: Map<str, str>, messages: std.json.Value) {
-    let server = field(messages, "server")
-    let facts = field(server, "facts")
+    let server = kiln.base.field(messages, "server")
+    let facts = kiln.base.field(server, "facts")
     let count = std.num.max(1, facts.len())
     let names = ""
     let rows: Vec<str> = []
@@ -87,7 +87,7 @@ priv fn facts_files(mut files: Map<str, str>, messages: std.json.Value) {
         let fact = facts.at(i) ?? .Null
         let lines = stage_number(fact, "rows", 0)
         let cells = stage_number(fact, "wide", 0)
-        names.push("pub const ${facts_constant(explain_text(fact, "name"))}: u32 = $i\n")
+        names.push("pub const ${facts_constant(kiln.base.text(fact, "name"))}: u32 = $i\n")
         rows.push("$lines")
         wide.push("$cells")
         start.push("$at")
@@ -131,4 +131,4 @@ priv fn facts_each(numbers: Vec<str>) -> str {
 }
 
 /// Whether the game hears messages of its own.
-priv fn check_hears(project: std.json.Value) -> bool { typed_whole(field(project, "messages"), "queue") != 0 }
+priv fn check_hears(project: std.json.Value) -> bool { kiln.base.whole(kiln.base.field(project, "messages"), "queue") != 0 }

@@ -13,7 +13,7 @@ priv struct TrialApp { child: std.sys.IoChild, dir: str, ended: Option<std.sys.E
 /// Opens the installed app and waits for its receipt. A trial ends by itself after that. With `keep` the app stays open and
 /// writes every save into the receipt.
 priv fn app_open(ask: TrialAsk, keep: bool, patience: u64 = APP_PATIENCE) -> (TrialApp, TrialReceipt)
-    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock } fails { Invalid, Unshown } {
+    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock } fails { kiln.base.Invalid, Unshown } {
     let p = app_start(ask, keep)?
     errdefer app_close(move p)
     let until = std.sys.Clock.now() + patience
@@ -23,19 +23,19 @@ priv fn app_open(ask: TrialAsk, keep: bool, patience: u64 = APP_PATIENCE) -> (Tr
             if !keep && exit is .Code { code: 0 } { break }
             let why = app_reason(p.dir, exit)
             if exit is .Code { code: APP_UNSEEN } { fail Unshown { message: why } }
-            fail Invalid { message: why }
+            fail kiln.base.Invalid { message: why }
         }
-        if std.sys.Clock.now() > until { fail Invalid { message: "the app confirmed nothing within ${patience / SERVE_SECOND} seconds" } }
+        if std.sys.Clock.now() > until { fail kiln.base.Invalid { message: "the app confirmed nothing within ${patience / SERVE_SECOND} seconds" } }
     }
     let seen = app_receipt(p)?
-    let path = explain_text(seen, "path")
+    let path = kiln.base.text(seen, "path")
     let same = path != "" && (std.sys.Fs.resolve(path) ?? "") == (std.sys.Fs.resolve(ask.path) ?? path)
-    let receipt = TrialReceipt { path: if same { ask.path.clone() } else { path }, presented: explain_text(seen, "presented"), save: save_read(field(seen, "save"))? }
+    let receipt = TrialReceipt { path: if same { ask.path.clone() } else { path }, presented: kiln.base.text(seen, "presented"), save: save_read(kiln.base.field(seen, "save"))? }
     (move p, receipt)
 }
 
 /// A trial on the Mac, in a small window that takes no focus.
-priv fn app_trial(ask: TrialAsk) -> TrialReceipt needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock } fails { Invalid, Unshown } {
+priv fn app_trial(ask: TrialAsk) -> TrialReceipt needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock } fails { kiln.base.Invalid, Unshown } {
     let (p, receipt) = app_open(ask, false)?
     app_close(move p)
     receipt
@@ -43,9 +43,9 @@ priv fn app_trial(ask: TrialAsk) -> TrialReceipt needs { std.sys.Fs, std.sys.Env
 
 priv fn app_start(ask: TrialAsk, keep: bool) -> TrialApp needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock } fails { Unshown } {
     let dir = std.path.join(std.sys.temp_dir(), "rend-trial-${std.sys.Process.pid()}-${std.sys.Clock.now()}")
-    try { std.sys.Fs.create_dir_mode(dir, STORE_FOLDER)? } catch { std.sys.IoError { kind, .. } => fail Unshown { message: path_failure(kind, "mkdir", dir).message } }
+    try { std.sys.Fs.create_dir_mode(dir, STORE_FOLDER)? } catch { std.sys.IoError { kind, .. } => fail Unshown { message: kiln.base.path_failure(kind, "mkdir", dir).message } }
     let command = std.sys.command("/bin/sh")
-    let program = "${ask.path}/Contents/MacOS/${explain_text(ask.contract, "title")}"
+    let program = "${ask.path}/Contents/MacOS/${kiln.base.text(ask.contract, "title")}"
     for arg in ["-c", APP_SHELL, "sh", "$dir/log", program.clone()] { std.sys.arg(mut command, arg) }
     let env: Vec<str> = []
     for (name, value) in std.sys.Env.vars() { if !name.is_empty() && !name.starts_with("REND_TRIAL_") { env.push("$name=$value") } }
@@ -77,10 +77,10 @@ priv fn app_ended(mut p: TrialApp, ns: u64) -> Option<std.sys.Exit> {
 priv fn app_closed(mut p: TrialApp) -> bool { app_ended(mut p, 0).is_some() }
 
 /// The last save of the app, also after it was closed.
-priv fn app_save(p: TrialApp) -> Option<u64> needs { std.sys.Fs } fails { Invalid } { save_read(field(app_receipt(p)?, "save"))? }
+priv fn app_save(p: TrialApp) -> Option<u64> needs { std.sys.Fs } fails { kiln.base.Invalid } { save_read(kiln.base.field(app_receipt(p)?, "save"))? }
 
-priv fn app_receipt(p: TrialApp) -> std.json.Value needs { std.sys.Fs } fails { Invalid } {
-    std.json.Value.parse(path_read("${p.dir}/receipt.json")?) ?? fail Invalid { message: "the app wrote no receipt" }
+priv fn app_receipt(p: TrialApp) -> std.json.Value needs { std.sys.Fs } fails { kiln.base.Invalid } {
+    std.json.Value.parse(path_read("${p.dir}/receipt.json")?) ?? fail kiln.base.Invalid { message: "the app wrote no receipt" }
 }
 
 /// Its own words, or how it ended.

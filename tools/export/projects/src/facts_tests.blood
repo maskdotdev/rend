@@ -4,7 +4,7 @@ priv fn facts_told(source: str) -> str fails { std.json.Bad } {
     let raw = std.json.Value.parse(source)?
     try {
         match facts_settings(raw, 4, "game")? { .Some(server) => server.encode(), .None => "nothing" }
-    } catch { Invalid { message } => message }
+    } catch { kiln.base.Invalid { message } => message }
 }
 
 test "facts: the sizes of what a server sends and the world asks" {
@@ -19,7 +19,7 @@ test "facts: the memory of a server is a multiple of 8 bytes" {
         for rows in [0u64, 1, 2, 5, 7] {
             for wide in [1u64, 2, 3] {
                 let given = std.json.Value.parse("{\"facts\":{\"goods\":{\"words\":$wide${if rows == 0 { "" } else { ",\"rows\":$rows" }}}}${if requests == 0 { "" } else { ",\"requests\":$requests" }}}")?
-                let .Some(server) = try { facts_settings(given, 4, "game")? } catch { Invalid { .. } => .None } else { assert false; return }
+                let .Some(server) = try { facts_settings(given, 4, "game")? } catch { kiln.base.Invalid { .. } => .None } else { assert false; return }
                 let places = stage_number(server, "places", 0)
                 assert (8u64 + std.num.max(1, stage_number(server, "asks", 0)) + std.num.max(1, stage_number(server, "all", 0)) + places / 2) % 2 == 0
                 assert places >= rows

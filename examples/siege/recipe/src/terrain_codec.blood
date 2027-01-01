@@ -104,8 +104,8 @@ priv fn terrain_frequencies(counts: [u64], mut freq: [u16], mut starts: [u64]) {
 
 // Write from the far end of the ordinary index region. The player expands the stream in place.
 // Fall back to FLD6 if even one decoded word would overwrite a still unread part of the stream.
-priv fn compact_indices(tiles: [u32]) -> Vec<u16> fails { projects.Invalid } {
-    if tiles.len() != 96 * 54 * 48 { fail projects.Invalid { message: "Unexpected terrain tile count" } }
+priv fn compact_indices(tiles: [u32]) -> Vec<u16> fails { kiln.base.Invalid } {
+    if tiles.len() != 96 * 54 * 48 { fail kiln.base.Invalid { message: "Unexpected terrain tile count" } }
     let counts = [0u64; 2048]
     let starts = [0u64; 2048]
     let symbols = terrain_scan(tiles, mut counts)

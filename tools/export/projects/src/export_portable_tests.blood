@@ -1,7 +1,7 @@
 namespace projects
 
 priv fn portable_said(changes: str, areas: [u64]) -> str {
-    try { portable_header(app_changed(changes), areas)? } catch { Invalid { message } => message }
+    try { portable_header(app_changed(changes), areas)? } catch { kiln.base.Invalid { message } => message }
 }
 
 test "portable: SDL has its own names for the keys" {
@@ -74,7 +74,7 @@ priv fn portable_block(back: [u8]) -> Vec<u8> {
 }
 
 priv fn portable_arted(project: str, move block: Vec<u8>) -> str {
-    try { "${portable_art(html_json(project), block)?.len()} bytes" } catch { Invalid { message } => message }
+    try { "${portable_art(html_json(project), block)?.len()} bytes" } catch { kiln.base.Invalid { message } => message }
 }
 
 test "portable: only backdrops that SDL cannot read change" {

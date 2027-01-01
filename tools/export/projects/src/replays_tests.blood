@@ -1,11 +1,11 @@
 namespace projects
 
 priv fn replays_told(mut all: Replays, out: str, first: u64, asked: u64, ended: bool) -> str {
-    try { "${replays_read(mut all, out, first, asked, ended)?}" } catch { Invalid { message } => message }
+    try { "${replays_read(mut all, out, first, asked, ended)?}" } catch { kiln.base.Invalid { message } => message }
 }
 
 priv fn replays_allowed(words: [str]) -> str {
-    try { replays_options(pictures_options(words))?; "verifies" } catch { Invalid { message } => message.clone() }
+    try { replays_options(pictures_options(words))?; "verifies" } catch { kiln.base.Invalid { message } => message.clone() }
 }
 
 test "replays: many recordings never open a player" {

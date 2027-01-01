@@ -6,10 +6,10 @@ priv struct Film { child: std.sys.IoChild, dir: str }
 
 /// Starts a video of pictures with even sides in red, green and blue. `rate` is the pictures a second as a fraction such as 120/4.
 priv fn film_open(rate: str, width: u64, height: u64) -> Film
-    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock } fails { Invalid } {
-    let tool = std.sys.which("ffmpeg", .BinaryOnly) ?? fail Invalid { message: "Install ffmpeg to write a video, or give --sheet a name that ends in .png" }
+    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock } fails { kiln.base.Invalid } {
+    let tool = std.sys.which("ffmpeg", .BinaryOnly) ?? fail kiln.base.Invalid { message: "Install ffmpeg to write a video, or give --sheet a name that ends in .png" }
     let dir = std.path.join(std.sys.temp_dir(), "rend-film-${std.sys.Process.pid()}-${std.sys.Clock.now()}")
-    try { std.sys.Fs.create_dir_mode(dir, 448)? } catch { std.sys.IoError { kind, .. } => fail path_failure(kind, "mkdir", dir) }
+    try { std.sys.Fs.create_dir_mode(dir, 448)? } catch { std.sys.IoError { kind, .. } => fail kiln.base.path_failure(kind, "mkdir", dir) }
     errdefer { let _ = try build_clear(dir) }
     let cmd = std.sys.command(tool)
     for arg in ["-v", "error", "-nostdin", "-f", "rawvideo", "-pix_fmt", "rgb24", "-s", "${width}x$height", "-framerate", rate.clone(), "-i", "-",
@@ -17,7 +17,7 @@ priv fn film_open(rate: str, width: u64, height: u64) -> Film
         "-vf", "scale=out_color_matrix=bt709:out_range=tv,format=yuv420p", "-colorspace", "bt709", "-color_primaries", "bt709", "-color_trc", "bt709",
         "-an", "-c:v", "libx264", "-crf", "16", "-movflags", "+faststart", "$dir/film.mp4"] { std.sys.arg(mut cmd, arg) }
     let options = std.sys.SpawnOptions { stdin: .Pipe, stdout: .Null, stderr: .Capture, own_group: false, reset_sigpipe: true }
-    let child = std.sys.spawn_io(cmd, options) ?? fail Invalid { message: "Cannot start ffmpeg" }
+    let child = std.sys.spawn_io(cmd, options) ?? fail kiln.base.Invalid { message: "Cannot start ffmpeg" }
     Film { child: move child, dir }
 }
 
@@ -25,14 +25,14 @@ priv fn film_open(rate: str, width: u64, height: u64) -> Film
 priv fn film_add(mut f: Film, sheet: Sheet) { let _ = try f.child.write_all(sheet.data) }
 
 /// Ends the video and gives its bytes.
-priv fn film_close(move f: Film) -> Vec<u8> needs { std.sys.Fs, std.sys.Process } fails { Invalid } {
+priv fn film_close(move f: Film) -> Vec<u8> needs { std.sys.Fs, std.sys.Process } fails { kiln.base.Invalid } {
     let Film { child, dir } = move f
     defer { let _ = try build_clear(dir) }
     child.close_stdin()
-    let output = child.close() ?? fail Invalid { message: "Could not write the video. Check ffmpeg with libx264. It did not end." }
+    let output = child.close() ?? fail kiln.base.Invalid { message: "Could not write the video. Check ffmpeg with libx264. It did not end." }
     let how = match output.status { .Code { code } => if code == 0 { return player_bytes("$dir/film.mp4")? } else { "$code" }, .Signal { number } => "signal $number", _ => "an error" }
     let said = output.stderr.trim()
-    fail Invalid { message: "Could not write the video. Check ffmpeg with libx264. ${if said == "" { "It ended with $how." } else { said }}" }
+    fail kiln.base.Invalid { message: "Could not write the video. Check ffmpeg with libx264. ${if said == "" { "It ended with $how." } else { said }}" }
 }
 
 /// Leaves nothing behind.

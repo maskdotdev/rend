@@ -112,15 +112,15 @@ priv fn share_built(mut s: Share, job: ShareJob, built: ShareBuilt) -> Vec<(u64,
 /// The page of a game for one visit. It may only send runs of that visit. Otherwise anyone could replace another
 /// person's run.
 priv fn share_opened(s: Share, page: SharePage) -> ServeReply needs { std.sys.Clock, std.sys.Random } {
-    let name = explain_text(page.project, "name")
+    let name = kiln.base.text(page.project, "name")
     let random = std.sys.Random.bytes(4) ?? return serve_plain(500, "The server failed.")
     let visit = runs_visit(std.sys.Clock.wall().ns / 1000000, std.enc.hex_str(random))
     let data = std.json.object()
-    data.push("game", string_value(name))
-    data.push("rules", string_value(page.rules))
-    data.push("visit", string_value(visit))
-    data.push("pass", string_value(share_pass(s.key, name, visit)))
-    data.push("flag", string_value(s.flag))
+    data.push("game", kiln.base.string_value(name))
+    data.push("rules", kiln.base.string_value(page.rules))
+    data.push("visit", kiln.base.string_value(visit))
+    data.push("pass", kiln.base.string_value(share_pass(s.key, name, visit)))
+    data.push("flag", kiln.base.string_value(s.flag))
     let body = std.bytes.Bytes.with_capacity(page.html.len() + 1024)
     body.push_bytes(page.html)
     body.push_str("<script type=\"application/json\" id=\"playtest\">${(move data).finish().encode()}</script>\n")
@@ -148,19 +148,19 @@ priv fn share_run(mut s: Share, game: u64, body: [u8]) -> ServeReply needs { std
     try {
         let project = share_project(s, game)?
         if body.len() > runs_letters(project) + SHARE_NOTES { return serve_plain(413, "Too large.") }
-        let sent = std.json.Value.parse_bytes(body) ?? fail Invalid { message: "The page sent no JSON" }
-        if !share_same(runs_word(sent, "pass"), share_pass(s.key, name, runs_word(sent, "visit"))) { fail Invalid { message: "The page was opened for another visit" } }
+        let sent = std.json.Value.parse_bytes(body) ?? fail kiln.base.Invalid { message: "The page sent no JSON" }
+        if !share_same(runs_word(sent, "pass"), share_pass(s.key, name, runs_word(sent, "visit"))) { fail kiln.base.Invalid { message: "The page was opened for another visit" } }
         if runs_keep(project, sent, "${s.home}/$name")? is .Some(note) { share_note(mut s, name, note) }
         serve_plain(200, "")
     } catch {
-        Invalid { message } => {
+        kiln.base.Invalid { message } => {
             s.said.push("$name refused a run. ${share_line(message)}")
             serve_plain(400, "Refused.")
         }
     }
 }
 
-priv fn share_project(s: Share, game: u64) -> std.json.Value needs { std.sys.Fs, std.sys.Env } fails { Invalid } {
+priv fn share_project(s: Share, game: u64) -> std.json.Value needs { std.sys.Fs, std.sys.Env } fails { kiln.base.Invalid } {
     if s.games[game].page is .Some(page) { return page.project.clone() }
     // A page that stayed open while the server started again can be first.
     let found = Found { name: s.games[game].name.clone(), home: s.games[game].home.clone() }
@@ -191,7 +191,7 @@ priv fn share_note(mut s: Share, name: str, note: RunNote) {
 
 // ---- Command ----
 
-priv fn share_args(args: [str]) -> ShareArgs fails { Invalid } {
+priv fn share_args(args: [str]) -> ShareArgs fails { kiln.base.Invalid } {
     let out = ShareArgs { words: [], host: "127.0.0.1", port: 8460, flag: SHARE_PLACES[0], help: false }
     let i = 0u64
     while i < args.len() {
@@ -205,17 +205,17 @@ priv fn share_args(args: [str]) -> ShareArgs fails { Invalid } {
         if arg == "-h" || arg == "--help" { out.help = true; return out }
         let end = arg.find("=") ?? arg.len()
         let option = arg[..end].clone()
-        if !core_among(["--host", "--port", "--flag"], option) { fail Invalid { message: "share has no $option option. See ./rend share --help" } }
+        if !kiln.base.among(["--host", "--port", "--flag"], option) { fail kiln.base.Invalid { message: "share has no $option option. See ./rend share --help" } }
         let value = ""
         if end < arg.len() { value = arg[end + 1..].clone() } else {
-            if i == args.len() { fail Invalid { message: "$option needs a value" } }
+            if i == args.len() { fail kiln.base.Invalid { message: "$option needs a value" } }
             value = args[i].clone()
             i += 1
         }
         if option == "--host" { out.host = value } else if option == "--flag" { out.flag = value }
         else { out.port = play_whole(value, "port", 0, 65535)?.to_u16() }
     }
-    if !core_among(SHARE_PLACES, out.flag) { fail Invalid { message: "--flag needs a place from top-left, top, bottom-left, bottom-right" } }
+    if !kiln.base.among(SHARE_PLACES, out.flag) { fail kiln.base.Invalid { message: "--flag needs a place from top-left, top, bottom-left, bottom-right" } }
     out
 }
 
@@ -225,32 +225,32 @@ priv fn share_addresses() -> Vec<str> needs { std.sys.Net } {
     [std.sys.SocketAddr.v4(one, 80).text().strip_suffix(":80") ?? "" for one in all if one.octets()[0] != 127]
 }
 
-priv fn share_address(asked: ShareArgs, own: Vec<str>) -> std.sys.SocketAddr fails { Invalid } {
+priv fn share_address(asked: ShareArgs, own: Vec<str>) -> std.sys.SocketAddr fails { kiln.base.Invalid } {
     let some = false // more than every address at once, such as 0.0.0.0
     for i in 0..asked.host.len() { if asked.host.byte(i) != '0' && asked.host.byte(i) != ':' && asked.host.byte(i) != '.' { some = true } }
-    let wrong = Invalid { message: "--host needs one address of this computer, such as ${if own.is_empty() { "127.0.0.1" } else { std.text.join(own, " or ") }}" }
+    let wrong = kiln.base.Invalid { message: "--host needs one address of this computer, such as ${if own.is_empty() { "127.0.0.1" } else { std.text.join(own, " or ") }}" }
     if !some { fail wrong }
     std.sys.SocketAddr.parse_ip(asked.host, asked.port) ?? fail wrong
 }
 
 /// A secret of this checkout, so that a page which stays open can still send its runs after the server started again.
-priv fn share_secret(home: str) -> str needs { std.sys.Fs, std.sys.Random } fails { Invalid } {
+priv fn share_secret(home: str) -> str needs { std.sys.Fs, std.sys.Random } fails { kiln.base.Invalid } {
     let file = "$home/secret"
     try {
         std.sys.Fs.make_dir_all(home)?
-        let fresh = std.enc.hex_str(std.sys.Random.bytes(32) ?? fail Invalid { message: "This computer gave no random numbers" })
+        let fresh = std.enc.hex_str(std.sys.Random.bytes(32) ?? fail kiln.base.Invalid { message: "This computer gave no random numbers" })
         let fd = std.sys.Fs.open_mode_os(std.path.OsPath.from_bytes(file), .CreateNew, 0x180)? // only its owner may read it
         defer std.sys.Fs.close_quiet(move fd)
         std.sys.Fs.write_all(fd, fresh)?
     } catch {
-        std.sys.IoError { kind, .. } => if kind != .Exists { fail path_failure(kind, "open", file) }
-        Invalid { message } => fail Invalid { message }
+        std.sys.IoError { kind, .. } => if kind != .Exists { fail kiln.base.path_failure(kind, "open", file) }
+        kiln.base.Invalid { message } => fail kiln.base.Invalid { message }
     }
     path_read(file)?
 }
 
 /// The games to offer, by the names that they are asked for or all that are here.
-priv fn share_games(root: str, cwd: str, asked: [str]) -> Vec<ShareGame> needs { std.sys.Fs, std.sys.Env } fails { Invalid } {
+priv fn share_games(root: str, cwd: str, asked: [str]) -> Vec<ShareGame> needs { std.sys.Fs, std.sys.Env } fails { kiln.base.Invalid } {
     let games: Vec<ShareGame> = []
     if asked.is_empty() {
         for name in discover(root)? { let found = find_game(root, root, name)?; games.push(ShareGame { name: found.name.clone(), home: found.home.clone() }) }
@@ -269,7 +269,7 @@ priv fn share_games(root: str, cwd: str, asked: [str]) -> Vec<ShareGame> needs {
 priv fn share_print(line: str) needs { std.sys.Stdio } { std.sys.Stdio.write_out("$line\n") ?? () }
 
 priv fn share_command(root: str, cwd: str, args: [str])
-    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio, std.sys.Net, std.sys.Poll, std.sys.Random, std.tasks.Tasks } fails { Invalid } {
+    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio, std.sys.Net, std.sys.Poll, std.sys.Random, std.tasks.Tasks } fails { kiln.base.Invalid } {
     let asked = share_args(args)?
     if asked.help { std.sys.Stdio.write_out(SHARE_USAGE) ?? (); return }
     let games = share_games(root, cwd, asked.words)?
@@ -277,16 +277,16 @@ priv fn share_command(root: str, cwd: str, args: [str])
     let at = share_address(asked, own)?
     let home = runs_home(root)
     let key = share_secret(home)?
-    let exe = std.sys.Process.self_path() ?? fail Invalid { message: "Cannot find this program again" }
+    let exe = std.sys.Process.self_path() ?? fail kiln.base.Invalid { message: "Cannot find this program again" }
     // Someone who hangs up must not end the server.
     std.sys.Process.ignore_sigpipe()
     let server = try { serve_open(at, SHARE_MOST)? } catch {
         std.sys.IoError { kind, .. } => {
-            if kind == (.Other { code: std.os.EADDRINUSE }) { fail Invalid { message: "Something else uses this port. Choose another with --port" } }
+            if kind == (.Other { code: std.os.EADDRINUSE }) { fail kiln.base.Invalid { message: "Something else uses this port. Choose another with --port" } }
             if kind == (.Other { code: std.os.EADDRNOTAVAIL }) {
-                fail Invalid { message: "${asked.host} is no address of this computer. It has ${if own.is_empty() { "only 127.0.0.1" } else { std.text.join(own, " and ") }}" }
+                fail kiln.base.Invalid { message: "${asked.host} is no address of this computer. It has ${if own.is_empty() { "only 127.0.0.1" } else { std.text.join(own, " and ") }}" }
             }
-            fail path_failure(kind, "listen", at.text())
+            fail kiln.base.path_failure(kind, "listen", at.text())
         }
     }
     defer serve_shut(move server)
@@ -300,15 +300,15 @@ priv fn share_command(root: str, cwd: str, args: [str])
     // One after another, so that the first page anyone opens does not wait for all of them.
     s.queue = [ShareJob { game: i } for i in 0..s.games.len()]
     try { share_serve(mut s, mut server, exe)? } catch {
-        std.sys.IoError { kind, .. } => fail path_failure(kind, "poll", s.url)
-        Invalid { message } => fail Invalid { message }
+        std.sys.IoError { kind, .. } => fail kiln.base.path_failure(kind, "poll", s.url)
+        kiln.base.Invalid { message } => fail kiln.base.Invalid { message }
     }
 }
 
 /// Serves until someone stops it. One build runs at a time, beside the server.
 priv fn share_serve(mut s: Share, mut server: Serve, exe: str)
     needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio, std.sys.Net, std.sys.Poll, std.sys.Random, std.tasks.Tasks }
-    fails { Invalid, std.sys.IoError } {
+    fails { kiln.base.Invalid, std.sys.IoError } {
     let jobs = std.sync.Channel.new<(str, str)>(1)
     let done = std.sync.Channel.new<ShareBuilt>(1)
     defer std.sync.Channel.release(move done)
@@ -344,8 +344,8 @@ priv fn share_serve(mut s: Share, mut server: Serve, exe: str)
                 if ready {
                     for line in s.said { share_print(line) }
                     s.said = []
-                    if offered.is_empty() { fail Invalid { message: "No game could be built" } }
-                    let home = path_relative(s.root, s.home)
+                    if offered.is_empty() { fail kiln.base.Invalid { message: "No game could be built" } }
+                    let home = kiln.base.path_relative(s.root, s.home)
                     share_print("Ready: ${std.text.join(offered, ", ")}. Runs go to ${if home.starts_with("..") { s.home.clone() } else { home }}")
                 }
             }

@@ -30,8 +30,8 @@ Ctrl-C to finish. status and report with --dir .rend/ota read the signed offer
 of an old two-server lab without changing it.
 "#
 
-priv fn ota_asked(args: [str]) -> UpdatesAsk fails { Invalid } {
-    let given = dev_given("ota", args, ["--dir", "--targets", "--target", "--browser", "--port", "--feed-port", "--example"], ["--json", "--no-open"])?
+priv fn ota_asked(args: [str]) -> UpdatesAsk fails { kiln.base.Invalid } {
+    let given = kiln.base.given("ota", args, ["--dir", "--targets", "--target", "--browser", "--port", "--feed-port", "--example"], ["--json", "--no-open"])?
     let name = if given.words.is_empty() { "" } else { given.words[0].clone() }
     if given.values.contains("--help") || name == "help" { return UpdatesAsk {} }
     let command = match name {
@@ -42,20 +42,20 @@ priv fn ota_asked(args: [str]) -> UpdatesAsk fails { Invalid } {
         "status" => "status"
         "report" => "status"
         "rollback" => "rollback"
-        _ => fail Invalid { message: "Choose a command from init, publish, rollback, start, stop, status, report or game" }
+        _ => fail kiln.base.Invalid { message: "Choose a command from init, publish, rollback, start, stop, status, report or game" }
     }
     for option in ["--port", "--feed-port"] {
-        if given.values.contains(option) { fail Invalid { message: "Updates now use a local folder. Omit $option and use --dir to select a feed" } }
+        if given.values.contains(option) { fail kiln.base.Invalid { message: "Updates now use a local folder. Omit $option and use --dir to select a feed" } }
     }
     if given.values.contains("--example") {
-        if name != "publish" { fail Invalid { message: "$name does not accept --example" } }
+        if name != "publish" { fail kiln.base.Invalid { message: "$name does not accept --example" } }
         if given.values.lookup("--example") != .Some("source") {
-            fail Invalid { message: "The prepared lab examples are retired. Edit Foxfire and run ./rend ota publish to sign this checkout" }
+            fail kiln.base.Invalid { message: "The prepared lab examples are retired. Edit Foxfire and run ./rend ota publish to sign this checkout" }
         }
     }
-    if given.values.contains("--no-open") && name != "start" { fail Invalid { message: "$name does not accept --no-open" } }
+    if given.values.contains("--no-open") && name != "start" { fail kiln.base.Invalid { message: "$name does not accept --no-open" } }
     if given.values.lookup("--dir") is .Some(dir) {
-        if dir == "" || dir.starts_with("-") { fail Invalid { message: "--dir needs a folder. For a name starting with a dash, use ./ before it" } }
+        if dir == "" || dir.starts_with("-") { fail kiln.base.Invalid { message: "--dir needs a folder. For a name starting with a dash, use ./ before it" } }
     }
     let words: Vec<str> = [command, "foxfire"]
     for word in given.words[1..] { words.push(word.clone()) }
@@ -69,15 +69,15 @@ priv fn ota_asked(args: [str]) -> UpdatesAsk fails { Invalid } {
 
 priv fn ota_command(root: str, cwd: str, args: [str])
     -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio, std.sys.Random, std.sys.Signals } {
-    if !args.is_empty() && core_among(["game", "pixels"], args[0]) { return updates_command(root, cwd, args[1..]) }
-    let json = core_among(args, "--json")
-    let ask = try { ota_asked(args)? } catch { Invalid { message } => {
+    if !args.is_empty() && kiln.base.among(["game", "pixels"], args[0]) { return updates_command(root, cwd, args[1..]) }
+    let json = kiln.base.among(args, "--json")
+    let ask = try { ota_asked(args)? } catch { kiln.base.Invalid { message } => {
         updates_failed(message, json)
         if !json { std.sys.Stdio.eprintln("Run ./rend ota help for usage.") }
         return 2
     } }
     if ask.command == "help" {
-        if json { updates_print(updates_object([("ok", .Bool { value: true }), ("help", string_value(OTA_HELP))]), true) }
+        if json { updates_print(updates_object([("ok", .Bool { value: true }), ("help", kiln.base.string_value(OTA_HELP))]), true) }
         else { std.sys.Stdio.write_out(OTA_HELP) ?? () }
         return 0
     }
@@ -86,22 +86,22 @@ priv fn ota_command(root: str, cwd: str, args: [str])
 
 /// An old project also has publisher/public.key and publisher/private.pem. Never sign under
 /// that key or open its installation as a new store. Only the old signed offer can be read.
-priv fn ota_archive(dir: str, ask: UpdatesAsk) -> bool needs { std.sys.Fs, std.sys.Stdio } fails { Invalid } {
+priv fn ota_archive(dir: str, ask: UpdatesAsk) -> bool needs { std.sys.Fs, std.sys.Stdio } fails { kiln.base.Invalid } {
     let publisher = "$dir/publisher"
     if !path_exists("$dir/origins.json") && !path_exists("$publisher/public") && !path_exists("$publisher/history") { return false }
-    if !core_among(["wispwake", "foxfire"], ask.game) || !core_among(["status", "report"], ask.command) {
-        fail Invalid { message: "$dir is a read-only Wispwake lab. Use ./rend ota init with a different --dir" }
+    if !kiln.base.among(["wispwake", "foxfire"], ask.game) || !kiln.base.among(["status", "report"], ask.command) {
+        fail kiln.base.Invalid { message: "$dir is a read-only Wispwake lab. Use ./rend ota init with a different --dir" }
     }
-    let head = store_read_file("$publisher/public/head.json", RELEASE_HEAD)? ?? fail Invalid { message: "The lab has no signed offer" }
-    let key = store_read_file("$publisher/public.key", 32)? ?? fail Invalid { message: "The lab has no public key" }
+    let head = store_read_file("$publisher/public/head.json", RELEASE_HEAD)? ?? fail kiln.base.Invalid { message: "The lab has no signed offer" }
+    let key = store_read_file("$publisher/public.key", 32)? ?? fail kiln.base.Invalid { message: "The lab has no public key" }
     let (_, manifest, said) = release_signed(head, key)?
-    if manifest.encode() != said || !release_plain(manifest) || field(manifest, "format").encode() != "1" ||
-        explain_text(manifest, "title") != "wispwake" || explain_text(manifest, "channel") != "internal" {
-        fail Invalid { message: "This is not a Wispwake lab offer" }
+    if manifest.encode() != said || !release_plain(manifest) || kiln.base.field(manifest, "format").encode() != "1" ||
+        kiln.base.text(manifest, "title") != "wispwake" || kiln.base.text(manifest, "channel") != "internal" {
+        fail kiln.base.Invalid { message: "This is not a Wispwake lab offer" }
     }
-    let number = release_positive("sequence", field(manifest, "sequence"))?
+    let number = release_positive("sequence", kiln.base.field(manifest, "sequence"))?
     if store_read_file("$publisher/history/$number.json", RELEASE_HEAD)? != .Some(head) {
-        fail Invalid { message: "The signed offer does not match history/$number.json" }
+        fail kiln.base.Invalid { message: "The signed offer does not match history/$number.json" }
     }
     let out = updates_said("read-only lab offer")
     out.push("offered", manifest)
@@ -111,18 +111,18 @@ priv fn ota_archive(dir: str, ask: UpdatesAsk) -> bool needs { std.sys.Fs, std.s
 
 /// Inspect a complete, atomically replaced record even while the player owns the writer lock.
 priv fn ota_status(ask: UpdatesAsk, publisher: str, installed: str, key: [u8], name: str) -> std.json.Value
-    needs { std.sys.Fs, std.sys.Clock } fails { Invalid } {
+    needs { std.sys.Fs, std.sys.Clock } fails { kiln.base.Invalid } {
     let bytes = store_read_file("$installed/$STORE_STATE", STORE_STATE_LIMIT)?
     let out = updates_said(if bytes.is_some() { "installed" } else { "not installed" })
     if bytes is .Some(data) {
-        let record = record_open(store_document(data) ?? fail Invalid { message: "The installation record is damaged" }, key, name)?
+        let record = record_open(store_document(data) ?? fail kiln.base.Invalid { message: "The installation record is damaged" }, key, name)?
         let known = Outcome { outcome: "", sequence: .Some(record.active.build.sequence), high: .Some(record.highest.sequence),
             revision: record.active.build.revision.clone(), save: record.active.save }
         out.push("installed", updates_object(updates_known(known)))
     }
     if path_exists("$publisher/feed/$STORE_STATE") {
         let release = release_open(feed_head(publisher)?, key)?
-        if release.title != name { fail Invalid { message: "This feed is for ${release.title}, expected $name" } }
+        if release.title != name { fail kiln.base.Invalid { message: "This feed is for ${release.title}, expected $name" } }
         out.push("offered", updates_object(updates_offer(release)))
         if ask.command == "report" {
             out.push("expired", .Bool { value: publisher_now() >= release.expires })
@@ -143,18 +143,18 @@ priv fn ota_status(ask: UpdatesAsk, publisher: str, installed: str, key: [u8], n
 priv const OTA_WATCH: str = "foxfire.playing"
 priv const OTA_MARK: str = "rend ota start\n"
 
-priv fn ota_watching(file: str) -> bool needs { std.sys.Fs } fails { Invalid } {
+priv fn ota_watching(file: str) -> bool needs { std.sys.Fs } fails { kiln.base.Invalid } {
     let mark = store_read_file(file, OTA_MARK.len())? ?? return false
-    if mark != std.bytes.of_str(OTA_MARK) { fail Invalid { message: "$file is not a Foxfire player marker" } }
+    if mark != std.bytes.of_str(OTA_MARK) { fail kiln.base.Invalid { message: "$file is not a Foxfire player marker" } }
     true
 }
 
-priv fn ota_stop(installed: str) -> str needs { std.sys.Fs } fails { Invalid } {
+priv fn ota_stop(installed: str) -> str needs { std.sys.Fs } fails { kiln.base.Invalid } {
     let file = "$installed/$OTA_WATCH"
     if !ota_watching(file)? { return "not running" }
     try { std.sys.Fs.remove(file)? } catch {
         std.sys.IoError { kind: .NotFound, .. } => return "not running"
-        std.sys.IoError { kind, .. } => fail path_failure(kind, "remove", file)
+        std.sys.IoError { kind, .. } => fail kiln.base.path_failure(kind, "remove", file)
     }
     "stop requested"
 }

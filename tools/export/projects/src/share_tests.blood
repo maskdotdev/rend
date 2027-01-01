@@ -82,9 +82,9 @@ test "share: everyone who waited gets the page, or the last one that built" {
         let start = "<p>a game\n<script type=\"application/json\" id=\"playtest\">"
         assert page.starts_with(start) && page.ends_with("</script>\n")
         let data = std.json.Value.parse(page[start.len()..page.len() - 10])?
-        let visit = explain_text(data, "visit")
-        assert runs_is_visit(visit) && visit.ends_with("-${std.enc.hex_str(std.rand.stream_bytes(0, 4))}") && core_keys(data) == ["game", "rules", "visit", "pass", "flag"]
-        assert explain_text(data, "pass") == share_pass("secret", "moth", visit) && explain_text(data, "flag") == "top"
+        let visit = kiln.base.text(data, "visit")
+        assert runs_is_visit(visit) && visit.ends_with("-${std.enc.hex_str(std.rand.stream_bytes(0, 4))}") && kiln.base.keys(data) == ["game", "rules", "visit", "pass", "flag"]
+        assert kiln.base.text(data, "pass") == share_pass("secret", "moth", visit) && kiln.base.text(data, "flag") == "top"
         // The same mistake is told once, and the page before it stays.
         for _ in 0..2 {
             let kept = share_built(mut s, ShareJob { game: 0, links: [6] }, ShareBuilt { wrong: "five" })
@@ -117,7 +117,7 @@ test "share: a page can only send runs of its own visit" {
         let project = runs_moth()
         let notes = runs_notes(project, "/runs/moth")?
         assert notes.len() == 1 && notes[0].file == "/runs/moth/$visit-2.moth" && notes[0].copy == 5
-        assert std.sys.Fs.read(notes[0].file)? == tape_bytes(tape_file(0x3148544d, 0, [[1, 2, 3, 40]], []))
+        assert std.sys.Fs.read(notes[0].file)? == kiln.base.word_bytes(kiln.fixtures.tape_file(0x3148544d, 0, [[1, 2, 3, 40]], []))
         // An old copy is taken and changes nothing.
         let late = ServeRequest { method: "POST", path: "/moth/run", origin: .Some(SHARE_OWN), kind: "application/json" }
         late.body.push_str("{\"pass\":\"${share_pass("secret", "moth", visit)}\",${sent.replace("\"copy\":5", "\"copy\":4").replace("Fun", "Unfair")[1..]}")
@@ -136,7 +136,7 @@ priv fn share_told(args: [str]) -> str {
         let a = share_args(args)?
         if a.help { return "help" }
         "${std.text.join(a.words, "+")} ${share_address(a, ["192.168.0.4"])?.text()} ${a.flag}"
-    } catch { Invalid { message } => message }
+    } catch { kiln.base.Invalid { message } => message }
 }
 
 test "share: the arguments name one address of this computer" {

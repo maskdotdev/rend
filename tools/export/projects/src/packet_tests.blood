@@ -10,15 +10,15 @@ struct PacketSeen { own: Vec<u8>, kind: u64, vertex: str, fragment: str, atlas: 
 
 fn packet_seen(bytes: [u8]) -> PacketSeen needs { std.test.Asserts } fails { std.compress.deflate.Error } {
     let raw = std.compress.deflate.inflate_zlib(bytes[4..bytes.len()], std.compress.deflate.Options { max_out: 16 << 20 })?
-    assert raw.len() == packet_u32(bytes, 0)
+    assert raw.len() == kiln.base.u32_at(bytes, 0)
     assert raw.len() % 4 == 0
     let foot = raw.len() - 44
-    assert packet_has(raw, foot, "RPA1")
-    let at = packet_u32(raw, foot + 4)
+    assert kiln.base.has_text(raw, foot, "RPA1")
+    let at = kiln.base.u32_at(raw, foot + 4)
     let own = raw.slice(0, at)
     let parts: Vec<Vec<u8>> = []
     for i in 0..4u64 {
-        let size = packet_u32(raw, foot + 12 + 4 * i)
+        let size = kiln.base.u32_at(raw, foot + 12 + 4 * i)
         parts.push(raw.slice(at, at + size))
         at += size
     }
@@ -28,9 +28,9 @@ fn packet_seen(bytes: [u8]) -> PacketSeen needs { std.test.Asserts } fails { std
         at += 1
     }
     let material: Vec<u64> = []
-    for i in 0..4u64 { material.push(packet_u32(raw, foot + 28 + 4 * i)) }
+    for i in 0..4u64 { material.push(kiln.base.u32_at(raw, foot + 28 + 4 * i)) }
     PacketSeen {
-        own, kind: packet_u32(raw, foot + 8), vertex: std.text.from_utf8_lossy(parts[0]), fragment: std.text.from_utf8_lossy(parts[1]),
+        own, kind: kiln.base.u32_at(raw, foot + 8), vertex: std.text.from_utf8_lossy(parts[0]), fragment: std.text.from_utf8_lossy(parts[1]),
         atlas: parts[2].clone(), lake: parts[3].clone(), material, size: raw.len(),
     }
 }
@@ -64,14 +64,14 @@ fn packet_told(root: str, project: str, prefix: [u8], prepared: str) -> str need
     try {
         let _ = packet_block(root, value, prefix, prepared)?
         "packed"
-    } catch { Invalid { message } => message }
+    } catch { kiln.base.Invalid { message } => message }
 }
 
 fn packet_game(renderer: str, presentation: str) -> str {
     "{\"home\":\"g\",\"renderer\":\"${renderer}\",\"width\":960,\"height\":540,\"presentation\":${presentation}}"
 }
 
-fn packet_packed(renderer: str, presentation: str, prepared: str) -> PacketSeen needs { std.sys.Fs, std.test.Asserts } fails { Invalid, std.json.Bad, std.compress.deflate.Error } {
+fn packet_packed(renderer: str, presentation: str, prepared: str) -> PacketSeen needs { std.sys.Fs, std.test.Asserts } fails { kiln.base.Invalid, std.json.Bad, std.compress.deflate.Error } {
     packet_seen(packet_pack("/r", std.json.Value.parse(packet_game(renderer, presentation))?, [], prepared)?)?
 }
 
@@ -180,8 +180,8 @@ test "each renderer packs its own shaders pictures and material" {
         assert sharp.fragment == "  p1;\n  p2;\nclip\nqf\n" && sharp.material == [1, 0, 0, 0]
         let a = packet_empty(16, 8)
         let b = packet_empty(8, 24)
-        assert packet_u32(sharp.atlas, 0) == 3 && packet_u32(sharp.atlas, 4) == a.len()
-        assert packet_u32(sharp.atlas, 8) == b.len() && packet_u32(sharp.atlas, 12) == a.len()
+        assert kiln.base.u32_at(sharp.atlas, 0) == 3 && kiln.base.u32_at(sharp.atlas, 4) == a.len()
+        assert kiln.base.u32_at(sharp.atlas, 8) == b.len() && kiln.base.u32_at(sharp.atlas, 12) == a.len()
         assert sharp.atlas.slice(16, 16 + a.len()) == a && sharp.atlas.slice(16 + a.len(), 16 + a.len() + b.len()) == b
         assert sharp.atlas.len() == 16 + 2 * a.len() + b.len()
 
@@ -193,12 +193,12 @@ test "each renderer packs its own shaders pictures and material" {
         assert packet_seen(packet_pack("/r", packet_numbered(two), [], "")?)?.fragment == "#define REND_MATERIAL 1\n#line 4\nqf\n\n#line 4 1\n\na\n#line 4 2\nb"
         assert packet_seen(packet_pack("/r", two, [], "")?)?.fragment == "#define REND_MATERIAL 1\n#line 4\nqf\n\n#line 4\n\na\n#line 4\nb"
         for other in [packet_game("quads", r#"{"quads":16}"#), packet_game("stage", r#"{"fragment":["a.frag"]}"#)] {
-            assert !has(packet_numbered(std.json.Value.parse(other)?), "numbered")
+            assert !kiln.base.has(packet_numbered(std.json.Value.parse(other)?), "numbered")
         }
-        assert packet_has(custom.lake, 0, "RBG1") && packet_u32(custom.lake, 4) == 2 && packet_u32(custom.lake, 8) == a.len()
-        assert packet_u32(custom.lake, 12) == 40 && custom.lake.len() == 16 + a.len() + 40
+        assert kiln.base.has_text(custom.lake, 0, "RBG1") && kiln.base.u32_at(custom.lake, 4) == 2 && kiln.base.u32_at(custom.lake, 8) == a.len()
+        assert kiln.base.u32_at(custom.lake, 12) == 40 && custom.lake.len() == 16 + a.len() + 40
         let one = packet_packed("quads", r#"{"quads":16,"background":["a.png"]}"#, "")?
-        assert packet_has(one.lake, 0, "RBG1") && one.lake.len() == 12 + a.len()
+        assert kiln.base.has_text(one.lake, 0, "RBG1") && one.lake.len() == 12 + a.len()
     }
 }
 
@@ -413,7 +413,7 @@ test "lossless browser pages preserve every channel including clear colors" {
 test "lossless decoder rejects short headers and truncated code trees" {
     let image = Texture { width: 7, height: 12, pixels: Vec.filled(84,0x5000aacdu32) }
     let page = page_encode(image,12)
-    let n = packet_u32(page,16)
+    let n = kiln.base.u32_at(page,16)
     for size in 0..n {
         let bad = web_lossless(page.view_of()[20..20+size]) ?? Texture { width: 0, height: 0, pixels: [] }
         assert bad.width == 0

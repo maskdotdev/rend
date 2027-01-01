@@ -1,7 +1,7 @@
 namespace projects
 
 /// A checkout with this tool in two packages: `low`, and `high`, which uses it.
-priv fn kept_checkout() needs { std.sys.Fs } fails { Invalid } {
+priv fn kept_checkout() needs { std.sys.Fs } fails { kiln.base.Invalid } {
     for (path, text) in [
         ("tools/export/projects/package.blood", "Package { name: \"high\", caps: [], deps: [Dep { name: \"low\" }, Dep { name: \"brotli\", source: .Blood }] }\n"),
         ("tools/export/projects/src/high.blood", "// high\n"),
@@ -15,7 +15,7 @@ priv fn kept_checkout() needs { std.sys.Fs } fails { Invalid } {
     }
 }
 
-priv fn kept_keys() -> (str, str) needs { std.sys.Fs } fails { Invalid } {
+priv fn kept_keys() -> (str, str) needs { std.sys.Fs } fails { kiln.base.Invalid } {
     let all = code_read("/rend")?
     (code_hash(all, "low")?, code_hash(all, "high")?)
 }
@@ -36,7 +36,7 @@ test "kept: an edit changes the key of its package and of those that use it, and
         build_write("/rend/tools/kiln/low/src/new.blood", "// new\n")?
         let (more, _) = kept_keys()?
         assert more != was.0
-        std.sys.Fs.remove("/rend/tools/kiln/low/src/new.blood") ?? fail Invalid { message: "Cannot remove the new file" }
+        std.sys.Fs.remove("/rend/tools/kiln/low/src/new.blood") ?? fail kiln.base.Invalid { message: "Cannot remove the new file" }
         build_write("/rend/tools/kiln/low/src/low_tests.blood", "// other tests\n")?
         assert kept_keys()? == was
     }
@@ -54,7 +54,7 @@ test "kept: a list beside the program says the same as the checkout that it was 
         }
         let parsed = code_parsed(list)
         assert code_hash(parsed, "high")? == code_hash(read, "high")? && code_hash(parsed, "low")? == code_hash(read, "low")?
-        let message = try { let _ = code_hash(parsed, "gone")?; "" } catch { Invalid { message } => message.clone() }
+        let message = try { let _ = code_hash(parsed, "gone")?; "" } catch { kiln.base.Invalid { message } => message.clone() }
         assert message == "This program has no package called 'gone'"
     }
 }

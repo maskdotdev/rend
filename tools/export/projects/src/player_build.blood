@@ -15,9 +15,9 @@ priv const PLAYER_PRESS: str = "tools/pixels/worker/src/press.blood"
 priv const PLAYER_LIMIT: u64 = 8 << 20
 
 /// The settings that a host sends. They may hold the text of edited files.
-priv fn player_settings() -> std.json.Value needs { std.sys.Stdio } fails { Invalid } {
-    let input = std.sys.Stdio.read_all_bytes(64 << 20) ?? fail Invalid { message: "Cannot read project settings" }
-    std.json.Value.parse_bytes(input.view_of()) ?? fail Invalid { message: "Invalid project JSON" }
+priv fn player_settings() -> std.json.Value needs { std.sys.Stdio } fails { kiln.base.Invalid } {
+    let input = std.sys.Stdio.read_all_bytes(64 << 20) ?? fail kiln.base.Invalid { message: "Cannot read project settings" }
+    std.json.Value.parse_bytes(input.view_of()) ?? fail kiln.base.Invalid { message: "Invalid project JSON" }
 }
 
 /// A device that Blood compiles a game to machine code for, besides the computer that runs the compiler.
@@ -46,38 +46,38 @@ priv const PLAYER_FOREIGN: [str; 2] = ["quic", "mac_room"]
 
 priv fn player_manifest(name: str, deps: [str], extra: str) -> str {
     let rows: Vec<str> = []
-    for dep in deps { rows.push("Dep { name: \"$dep\"${if core_among(PLAYER_FOREIGN, dep) { ", allow_ffi: true" } else { "" }} }") }
+    for dep in deps { rows.push("Dep { name: \"$dep\"${if kiln.base.among(PLAYER_FOREIGN, dep) { ", allow_ffi: true" } else { "" }} }") }
     "Package { name: \"$name\", caps: [], deps: [${std.text.join(rows, ", ")}]$extra }\n"
 }
 
 /// Everything that a build reads except the generated file, which needs an answer from the compiler first.
-priv fn player_files(job: PlayerJob) -> PlayerStage needs { std.sys.Fs } fails { Invalid } {
+priv fn player_files(job: PlayerJob) -> PlayerStage needs { std.sys.Fs } fails { kiln.base.Invalid } {
     if !player_module(job.target) && job.target != "native" && player_device(job.target) is .None {
-        fail Invalid { message: "Cannot compile a session for '${job.target}'" }
+        fail kiln.base.Invalid { message: "Cannot compile a session for '${job.target}'" }
     }
-    if has(job.project, "pieces") && job.target != "web" {
+    if kiln.base.has(job.project, "pieces") && job.target != "web" {
         let why = pieces_abroad(job.project, "A player for ${job.target}")
-        if why != "" { fail Invalid { message: why } }
+        if why != "" { fail kiln.base.Invalid { message: why } }
     }
     let plan = source_plan(job.root, Found { name: job.name.clone(), home: job.home.clone() }, "game")?
     let files = Map.new<str, str>()
     let members = stage_game(job.root, job.project, plan, false, mut files)?
     let names: Vec<str> = []
-    for package in player_items(plan, "packages") { names.push(explain_text(package, "name")) }
-    let main = field(plan, "packages").at(0) ?? .Null
-    if !core_among(names, "rend") { fail Invalid { message: "${explain_text(main, "home")}/package.blood needs Dep { name: \"rend\" }" } }
+    for package in player_items(plan, "packages") { names.push(kiln.base.text(package, "name")) }
+    let main = kiln.base.field(plan, "packages").at(0) ?? .Null
+    if !kiln.base.among(names, "rend") { fail kiln.base.Invalid { message: "${kiln.base.text(main, "home")}/package.blood needs Dep { name: \"rend\" }" } }
     let at = members[0].clone()
-    if files.contains("$at/src/$PLAYER_FILE") { fail Invalid { message: "$PLAYER_FILE is reserved for the generated session" } }
+    if files.contains("$at/src/$PLAYER_FILE") { fail kiln.base.Invalid { message: "$PLAYER_FILE is reserved for the generated session" } }
     let deps: Vec<str> = []
-    for dep in player_items(main, "deps") { deps.push(explain_text(dep, "name")) }
+    for dep in player_items(main, "deps") { deps.push(kiln.base.text(dep, "name")) }
     if player_streams(job) || player_adaptive(job.project) {
-        if core_among(names, "image_stream") || core_among(members, STREAM_HOME) { fail Invalid { message: "image_stream belongs to the picture loader" } }
+        if kiln.base.among(names, "image_stream") || kiln.base.among(members, STREAM_HOME) { fail kiln.base.Invalid { message: "image_stream belongs to the picture loader" } }
         player_stream_files(job, mut files)?
         deps.push("image_stream")
         members.push(STREAM_HOME.clone())
     }
     if player_pieces(job.project) || library_of(job.project) {
-        if core_among(names, "pieces") { fail Invalid { message: "The package name pieces belongs to the engine" } }
+        if kiln.base.among(names, "pieces") { fail kiln.base.Invalid { message: "The package name pieces belongs to the engine" } }
         player_pieces_files(job.root, job.project, mut files)?
         deps.push("pieces")
         members.push(PIECES_HOME.clone())
@@ -96,22 +96,22 @@ priv fn player_files(job: PlayerJob) -> PlayerStage needs { std.sys.Fs } fails {
         members.push(REELS_HOME.clone())
     }
     if player_types(job) {
-        if core_among(names, "editing") || core_among(members, TYPING_HOME) { fail Invalid { message: "editing belongs to the Mac player's text fields" } }
+        if kiln.base.among(names, "editing") || kiln.base.among(members, TYPING_HOME) { fail kiln.base.Invalid { message: "editing belongs to the Mac player's text fields" } }
         player_typing_files(job, mut files)?
         deps.push("editing")
         members.push(TYPING_HOME.clone())
     }
     if player_hands(job) {
-        if core_among(names, "hands") || core_among(members, HANDS_HOME) { fail Invalid { message: "hands belongs to the Mac player's fingers, wheel and window" } }
+        if kiln.base.among(names, "hands") || kiln.base.among(members, HANDS_HOME) { fail kiln.base.Invalid { message: "hands belongs to the Mac player's fingers, wheel and window" } }
         player_hands_files(job, mut files)?
         deps.push("hands")
         members.push(HANDS_HOME.clone())
     }
     if job.developer == "press" {
         // Only this one file. The rest of the worker needs threads and a clock.
-        if core_among(names, "trials") { fail Invalid { message: "The package name trials belongs to the worker" } }
+        if kiln.base.among(names, "trials") { fail kiln.base.Invalid { message: "The package name trials belongs to the worker" } }
         files.insert("$STAGE_WORKER/package.blood", player_manifest("trials", [], ""))
-        files.insert(PLAYER_PRESS.clone(), path_read(path_join(job.root, PLAYER_PRESS))?)
+        files.insert(PLAYER_PRESS.clone(), path_read(kiln.base.path_join(job.root, PLAYER_PRESS))?)
         deps.push("trials")
         members.push(STAGE_WORKER.clone())
     }
@@ -154,7 +154,7 @@ priv fn player_own(job: PlayerJob, stage: PlayerStage, text: str) -> str needs {
 
 /// Finds the compiler and gives it the linker of this checkout, and for a device what that needs from outside.
 priv fn player_tools(root: str, target: str) -> PlayerTools
-    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock } fails { Invalid } {
+    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock } fails { kiln.base.Invalid } {
     let env: Vec<str> = []
     let known: Vec<str> = []
     for (name, value) in std.sys.Env.vars() {
@@ -166,9 +166,9 @@ priv fn player_tools(root: str, target: str) -> PlayerTools
     }
     // As the launcher does, so that a build is the same whoever asks for it.
     let clang = "$root/.rend/llvm/bin/clang"
-    if !core_among(known, "BLOOD_CC") && path_exists(clang) { env.push("BLOOD_CC=$clang") }
+    if !kiln.base.among(known, "BLOOD_CC") && path_exists(clang) { env.push("BLOOD_CC=$clang") }
     let linker = "$root/.rend/llvm/bin/wasm-ld"
-    if !core_among(known, "BLOOD_WASM_LD") && path_exists(linker) { env.push("BLOOD_WASM_LD=$linker") }
+    if !kiln.base.among(known, "BLOOD_WASM_LD") && path_exists(linker) { env.push("BLOOD_WASM_LD=$linker") }
     // The portable player's interpreter has no vectors.
     if target == "portable" { env.push("BLOOD_CPU=-mno-simd128") }
     for (name, value) in native_env(root, target)? {
@@ -181,22 +181,22 @@ priv fn player_tools(root: str, target: str) -> PlayerTools
 }
 
 /// What a program answers.
-priv fn player_ask(program: str, args: Vec<str>, root: str, env: Vec<str>) -> str needs { std.sys.Process } fails { Invalid } {
+priv fn player_ask(program: str, args: Vec<str>, root: str, env: Vec<str>) -> str needs { std.sys.Process } fails { kiln.base.Invalid } {
     let found = build_run(program, args, root, .Some(env.clone()))?
     if found.killed || found.status != 0 {
         let reason = found.err.trim()
-        fail Invalid { message: if reason == "" { "$program ${std.text.join(args, " ")} failed" } else { reason.replace("rend: ", "") } }
+        fail kiln.base.Invalid { message: if reason == "" { "$program ${std.text.join(args, " ")} failed" } else { reason.replace("rend: ", "") } }
     }
     found.out.trim().clone()
 }
 
 /// The compiler and linker that a build would use. Names a missing linker or an old Clang before anything else happens.
-priv fn player_linker(root: str, module: bool, by: PlayerTools) -> Vec<str> needs { std.sys.Process } fails { Invalid } {
+priv fn player_linker(root: str, module: bool, by: PlayerTools) -> Vec<str> needs { std.sys.Process } fails { kiln.base.Invalid } {
     [line.clone() for line in player_ask("$root/rend", ["tools", if module { "wasm" } else { "native" }], root, by.env)?.split("\n")]
 }
 
 /// The compiler, the linker and what both read from the environment.
-priv fn player_identity(root: str, module: bool, by: PlayerTools) -> Vec<str> needs { std.sys.Fs, std.sys.Process } fails { Invalid } {
+priv fn player_identity(root: str, module: bool, by: PlayerTools) -> Vec<str> needs { std.sys.Fs, std.sys.Process } fails { kiln.base.Invalid } {
     let rows: Vec<str> = [build_stamp(by.compiler)?]
     let linker = player_linker(root, module, by)?
     let program = if module { linker[linker.len() - 1].clone() } else if player_mac() { "xcrun" } else { linker[0].clone() }
@@ -204,7 +204,7 @@ priv fn player_identity(root: str, module: bool, by: PlayerTools) -> Vec<str> ne
     let env: Vec<str> = []
     for entry in by.env {
         let name = entry.split("=")[0]
-        if name == "BLOOD" || name.starts_with("BLOOD_") || core_among(PLAYER_ENV, name) { env.push(entry.clone()) }
+        if name == "BLOOD" || name.starts_with("BLOOD_") || kiln.base.among(PLAYER_ENV, name) { env.push(entry.clone()) }
     }
     env.sort()
     rows.append_cloned(env)
@@ -212,11 +212,11 @@ priv fn player_identity(root: str, module: bool, by: PlayerTools) -> Vec<str> ne
 }
 
 /// Runs the compiler in the workspace of a build.
-priv fn player_blood(by: PlayerTools, cwd: str, args: Vec<str>) -> BuildRun needs { std.sys.Process } fails { Invalid } {
+priv fn player_blood(by: PlayerTools, cwd: str, args: Vec<str>) -> BuildRun needs { std.sys.Process } fails { kiln.base.Invalid } {
     build_blood(by.compiler, args, cwd, .Some(by.env.clone()))?
 }
 
-priv fn player_compact_web(job: PlayerJob) -> bool { job.target == "web" && typed_flag(job.project, "compactWeb") }
+priv fn player_compact_web(job: PlayerJob) -> bool { job.target == "web" && kiln.base.flag(job.project, "compactWeb") }
 
 // On a cold build the launcher needs the same compiler, even when the caller set only REND_BLOOD.
 priv fn player_launcher(by: PlayerTools) -> Vec<str> {
@@ -228,9 +228,9 @@ priv fn player_launcher(by: PlayerTools) -> Vec<str> {
 /// Blood 0.0.26 lets us choose the linker but does not admit --compress-relocations in a package.
 /// For this build alone the compiler calls this tool back with the arguments of the final link.
 priv fn player_compact(root: str, by: PlayerTools, linker: str, work: str, args: [str]) -> BuildRun
-    needs { std.sys.Fs, std.sys.Process } fails { Invalid } {
+    needs { std.sys.Fs, std.sys.Process } fails { kiln.base.Invalid } {
     let path = player_ask("$root/rend", ["projects-path"], root, player_launcher(by))?
-    let tool = std.sys.Fs.resolve(path) ?? fail Invalid { message: "Cannot find $path for the web link" }
+    let tool = std.sys.Fs.resolve(path) ?? fail kiln.base.Invalid { message: "Cannot find $path for the web link" }
     let env = [row.clone() for row in by.env if !row.starts_with("BLOOD_WASM_LD=") && !row.starts_with("REND_COMPACT_LD=")]
     env.push("BLOOD_WASM_LD=$tool")
     env.push("REND_COMPACT_LD=$linker")
@@ -241,7 +241,7 @@ priv fn player_compact(root: str, by: PlayerTools, linker: str, work: str, args:
 priv fn player_link(linker: str, args: [str]) -> u8 needs { std.sys.Process, std.sys.Env, std.sys.Stdio } {
     let command = std.sys.command(linker)
     for arg in args { std.sys.arg(mut command, arg) }
-    if !core_among(args, "--version") { std.sys.arg(mut command, "--compress-relocations") }
+    if !kiln.base.among(args, "--version") { std.sys.arg(mut command, "--compress-relocations") }
     command.stdout = .Inherit
     command.stderr = .Inherit
     let env = ["$name=$value" for (name, value) in std.sys.Env.vars() if name != "REND_COMPACT_LD" && name != "BLOOD_WASM_LD"]
@@ -260,14 +260,14 @@ priv fn player_link(linker: str, args: [str]) -> u8 needs { std.sys.Process, std
 /// byte of that world is its own. The sources are staged in `room`, which a caller who may have to stop this can
 /// remove.
 priv fn player_compile(job: PlayerJob, stage: PlayerStage, by: PlayerTools, dir: str, room: str)
-    needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { Invalid } {
+    needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { kiln.base.Invalid } {
     let work = "$room/stage-${std.sys.Process.pid()}-${std.sys.Clock.now()}"
     build_make(work)?
     let made = try { player_make(job, stage, by, dir, work)? }
     build_clear(work)?
     match made {
         .Ok(_) => (),
-        .Err(Invalid { message }) => fail Invalid { message: player_own(job, stage, message) },
+        .Err(kiln.base.Invalid { message }) => fail kiln.base.Invalid { message: player_own(job, stage, message) },
     }
 }
 
@@ -290,7 +290,7 @@ priv fn player_flags(target: str, mac: bool) -> Vec<str> {
 }
 
 priv fn player_make(job: PlayerJob, stage: PlayerStage, by: PlayerTools, dir: str, work: str)
-    needs { std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { Invalid } {
+    needs { std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { kiln.base.Invalid } {
     let module = player_module(job.target)
     let linker = player_linker(job.root, module, by)?
     build_sync(work, stage.files)?
@@ -309,10 +309,10 @@ priv fn player_make(job: PlayerJob, stage: PlayerStage, by: PlayerTools, dir: st
     } else { player_blood(by, work, args)? }
     if built.killed || built.status != 0 {
         let reason = "${built.out}${built.err}".trim()
-        fail Invalid { message: if reason == "" { "The compiler was stopped" } else { "Blood build failed\n$reason" } }
+        fail kiln.base.Invalid { message: if reason == "" { "The compiler was stopped" } else { "Blood build failed\n$reason" } }
     }
     if built.err.trim() != "" { std.sys.Stdio.eprintln(player_own(job, stage, built.err.trim())) }
-    if player_size(file) == 0 { fail Invalid { message: "The compiler wrote no ${player_output(job.target)}" } }
+    if player_size(file) == 0 { fail kiln.base.Invalid { message: "The compiler wrote no ${player_output(job.target)}" } }
     if job.typed {
         let text = path_read(header)?
         if module { player_check(job, player_bytes(file)?, text)? } else { let _ = typed_shape(job.project, text)? }
@@ -323,7 +323,7 @@ priv fn player_make(job: PlayerJob, stage: PlayerStage, by: PlayerTools, dir: st
 }
 
 /// The folder of a finished build under .rend/pixels. It is made now if anything that goes into it changed.
-priv fn player_built(job: PlayerJob) -> str needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { Invalid } {
+priv fn player_built(job: PlayerJob) -> str needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { kiln.base.Invalid } {
     let stage = player_files(job)?
     let by = player_tools(job.root, job.target)?
     let home = "${job.root}/.rend/pixels"
@@ -336,35 +336,35 @@ priv fn player_built(job: PlayerJob) -> str needs { std.sys.Fs, std.sys.Env, std
     try {
         std.sys.Fs.with_lock("$home/${job.name}/.${job.target}.lock", .Exclusive, || {
             let first = true
-            kept_folder(parent, explain_text(job.project, "title"), || {
+            kept_folder(parent, kiln.base.text(job.project, "title"), || {
                 if first { first = false; key.clone() }
                 else { player_key(job, player_files(job)?, by)? }
             }, { dir => player_compile(job, stage, by, dir, home)? })?
         })?
     } catch {
-        std.sys.IoError { kind, path } => fail path_failure(kind, "lock", path),
-        Invalid { message } => fail Invalid { message },
+        std.sys.IoError { kind, path } => fail kiln.base.path_failure(kind, "lock", path),
+        kiln.base.Invalid { message } => fail kiln.base.Invalid { message },
     }
 }
 
 /// The folder of a finished build whose module is not larger than a player accepts.
 priv fn player_checked(root: str, project: std.json.Value, target: str, developer: str) -> str
-    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { Invalid } {
+    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { kiln.base.Invalid } {
     let to = player_built(player_job(root, project, target, developer))?
-    if player_module(target) && player_size("$to/game.wasm") > PLAYER_LIMIT { fail Invalid { message: "game.wasm exceeds 8 MiB" } }
+    if player_module(target) && player_size("$to/game.wasm") > PLAYER_LIMIT { fail kiln.base.Invalid { message: "game.wasm exceeds 8 MiB" } }
     to
 }
 
 /// The web link does not change a game's artwork, native app or portable module.
 priv fn player_cache_settings(project: std.json.Value, web: bool = false) -> str {
-    if !web && has(project, "compactWeb") { return without_keys(project, ["compactWeb"]).encode() }
+    if !web && kiln.base.has(project, "compactWeb") { return kiln.base.without(project, ["compactWeb"]).encode() }
     project.encode()
 }
 
 /// Names everything that decides what a build becomes, and the code here that writes and checks it. The staged files hold
 /// what a patch made of them, so rules have the same name before and after someone applies it.
-priv fn player_key(job: PlayerJob, stage: PlayerStage, by: PlayerTools) -> str needs { std.sys.Fs, std.sys.Process } fails { Invalid } {
-    let project = without_keys(job.project, ["patch", "edits", "numbered"])
+priv fn player_key(job: PlayerJob, stage: PlayerStage, by: PlayerTools) -> str needs { std.sys.Fs, std.sys.Process } fails { kiln.base.Invalid } {
+    let project = kiln.base.without(job.project, ["patch", "edits", "numbered"])
     let rows: Vec<str> = [job.target.clone(), job.developer.clone(), player_cache_settings(project, job.target == "web")]
     rows.append_cloned(player_identity(job.root, player_module(job.target), by)?)
     rows.push(package_code(job.root, "projects")?)
@@ -374,12 +374,12 @@ priv fn player_key(job: PlayerJob, stage: PlayerStage, by: PlayerTools) -> str n
 }
 
 /// Which of the functions that this build could use the game has. Fails if it lacks one that it needs.
-priv fn player_defines(job: PlayerJob, by: PlayerTools, work: str) -> Vec<str> needs { std.sys.Process } fails { Invalid } {
+priv fn player_defines(job: PlayerJob, by: PlayerTools, work: str) -> Vec<str> needs { std.sys.Process } fails { kiln.base.Invalid } {
     let needed = player_required(job)
     let asked = needed.clone()
     if !job.typed {
-        for hook in PLAYER_OPTIONAL { if !core_among(asked, hook) { asked.push(hook.clone()) } }
-        for hook in ["spectator", "outcome"] { if !core_among(asked, hook) { asked.push(hook.clone()) } }
+        for hook in PLAYER_OPTIONAL { if !kiln.base.among(asked, hook) { asked.push(hook.clone()) } }
+        for hook in ["spectator", "outcome"] { if !kiln.base.among(asked, hook) { asked.push(hook.clone()) } }
     }
     let args: Vec<str> = ["show", "--json", "--sig"]
     for hook in asked { args.push("${job.name}.$hook") }
@@ -387,34 +387,34 @@ priv fn player_defines(job: PlayerJob, by: PlayerTools, work: str) -> Vec<str> n
     let report = std.json.Value.parse(shown.out) ?? .Null
     // A symbol that does not exist ends it with 2, which is an answer here.
     if shown.killed || (shown.status != 0 && shown.status != 2) || report is .Null {
-        let lines = stage_strings(field(report, "diagnostics"))
+        let lines = kiln.base.strings(kiln.base.field(report, "diagnostics"))
         lines.push(shown.err.trim().clone())
-        fail Invalid { message: "Blood could not read ${job.home}\n${std.text.join(lines, "\n")}".trim().clone() }
+        fail kiln.base.Invalid { message: "Blood could not read ${job.home}\n${std.text.join(lines, "\n")}".trim().clone() }
     }
     let defines: Vec<str> = []
     // One symbol comes without a list.
     let items = player_items(report, "items")
-    if !has(report, "items") { items.push(report.clone()) }
+    if !kiln.base.has(report, "items") { items.push(report.clone()) }
     for item in items {
-        let name = explain_text(item, "name")
+        let name = kiln.base.text(item, "name")
         if name.starts_with("${job.name}.") { defines.push(name[job.name.len() + 1..].clone()) }
     }
-    if !job.typed && player_asks(job.project, "demo") && !core_among(defines, "spectator") && field(job.project, "policies").len() > 0 && job.developer == "" {
+    if !job.typed && player_asks(job.project, "demo") && !kiln.base.among(defines, "spectator") && kiln.base.field(job.project, "policies").len() > 0 && job.developer == "" {
         needed.push("outcome")
     }
-    if player_quads(job.project) && core_among(defines, "prepare_quads") { defines.push("prepare") }
+    if player_quads(job.project) && kiln.base.among(defines, "prepare_quads") { defines.push("prepare") }
     let missing: Vec<str> = []
-    for hook in needed { if !core_among(defines, hook) { missing.push(hook.clone()) } }
+    for hook in needed { if !kiln.base.among(defines, hook) { missing.push(hook.clone()) } }
     if missing.len() > 0 {
         let typed = if job.typed { ". A game that keeps its world in numbered words says how many with words in export.json" } else { "" }
-        fail Invalid { message: "${job.home} must define ${std.text.join(missing, ", ")} in namespace ${job.name}$typed" }
+        fail kiln.base.Invalid { message: "${job.home} must define ${std.text.join(missing, ", ")} in namespace ${job.name}$typed" }
     }
     defines
 }
 
 /// The things in a list of the settings.
 priv fn player_items(value: std.json.Value, key: str) -> Vec<std.json.Value> {
-    let list = field(value, key)
+    let list = kiln.base.field(value, key)
     [list.at(i) ?? .Null for i in 0..list.len()]
 }
 

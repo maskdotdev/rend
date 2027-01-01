@@ -2,6 +2,9 @@ namespace projects
 
 // Shared by the asset compiler and the row decoder in the native loader.
 // Shifts to normalize the remaining arithmetic range in one step.
+/// A stream that no encoder writes. This file is also the decoder inside players, which carry no words for it.
+pub struct VPDamaged { bad: bool = true }
+
 priv const VP_NORM: [u8;128] = [
     8,7,6,6,5,5,5,5,4,4,4,4,4,4,4,4,
     3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,
@@ -43,8 +46,8 @@ priv fn VPBits.bit(mut b: VPBits, p: u64) -> u64 {
     }
     result
 }
-priv fn VPBits.check(b: VPBits) fails { Invalid } {
-    if b.pos > b.bytes.len()+1 { fail vp_bad() }
+priv fn VPBits.check(b: VPBits) fails { VPDamaged } {
+    if b.pos > b.bytes.len()+1 { fail VPDamaged {} }
 }
 priv fn VPBits.read(mut b: VPBits, n: u64) -> u64 {
     let x = 0u64
@@ -67,9 +70,9 @@ priv struct VPHeader {
     parts: u64 = 1, skip: u64 = 256, coeff: [u8;1056] = VP_DEFAULT,
     quant: [[i64;6];4] = [[0i64;6];4]
 }
-priv fn vp_header(mut b: VPBits) -> VPHeader fails { Invalid } {
+priv fn vp_header(mut b: VPBits) -> VPHeader fails { VPDamaged } {
     let h = VPHeader {}
-    if b.bit(128) != 0 { fail vp_bad() }
+    if b.bit(128) != 0 { fail VPDamaged {} }
     let _ = b.bit(128)
     let absolute = false
     let q = [0i64;4]
@@ -378,7 +381,7 @@ priv fn vp_filter(mut plane: Vec<u8>, stride: u64, blocks: u64, size: u64, filte
 
 priv struct VPContext { modes: [u64;4] = [0u64;4], nz: [u64;9] = [0u64;9] }
 priv fn vp_block(mut b: VPBits, mut tokens: VPBits, h: VPHeader, mut above: VPContext, mut left: VPContext,
-    mut planes: [Vec<u8>;3], mx: u64, my: u64, blocks: u64) -> VPFilter fails { Invalid } {
+    mut planes: [Vec<u8>;3], mx: u64, my: u64, blocks: u64) -> VPFilter fails { VPDamaged } {
     let segment = 0u64
     if h.segments {
         let side = b.bit(h.probs[0])

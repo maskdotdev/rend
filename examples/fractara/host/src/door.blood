@@ -13,14 +13,14 @@ linear struct Door {
 }
 
 fn door_open(root: str, objects: str, token: str, port: u64, web: bool) -> Door
-    needs { std.sys.Net, std.sys.Poll } fails { projects.Invalid } {
-    if port > 65535 { fail projects.Invalid { message: "Choose a port from 0 to 65535." } }
+    needs { std.sys.Net, std.sys.Poll } fails { kiln.base.Invalid } {
+    if port > 65535 { fail kiln.base.Invalid { message: "Choose a port from 0 to 65535." } }
     let at = std.sys.SocketAddr.localhost(port.to_u16())
     let upload = if web { projects.ServeUpload { prefix: "/ack/", most: DOOR_CAPTURE } } else { projects.ServeUpload {} }
-    let server = projects.serve_open(at, 4096, upload) ?? fail projects.Invalid { message: "Cannot listen at 127.0.0.1:$port. Choose another port with --port." }
+    let server = projects.serve_open(at, 4096, upload) ?? fail kiln.base.Invalid { message: "Cannot listen at 127.0.0.1:$port. Choose another port with --port." }
     errdefer projects.serve_shut(move server)
     server.too_large = .Some(door_error(400, "Request too large."))
-    let own = projects.serve_port(server) ?? fail projects.Invalid { message: "Cannot read the preview port." }
+    let own = projects.serve_port(server) ?? fail kiln.base.Invalid { message: "Cannot read the preview port." }
     Door { server: move server, root: root.clone(), objects: objects.clone(), token: token.clone(), url: "http://127.0.0.1:$own", web }
 }
 
@@ -36,12 +36,12 @@ fn door_shut(move d: Door) needs { std.sys.Net, std.sys.Poll, std.sys.Clock } {
 }
 
 fn Door.poll(mut d: Door, wait_us: u64) -> Vec<DoorEvent>
-    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Fs, std.sys.Random } fails { projects.Invalid } {
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Fs, std.sys.Random } fails { kiln.base.Invalid } {
     let events: Vec<DoorEvent> = []
     let now = std.sys.Clock.now()
     let wait = std.num.min(wait_us, DOOR_BEAT / 1000) * 1000
     for tab in d.tabs { wait = std.num.min(wait, std.num.max(tab.beat, now) - now) }
-    let requests = projects.serve_turn(mut d.server, .Some(wait)) ?? fail projects.Invalid { message: "Cannot listen at ${d.url}." }
+    let requests = projects.serve_turn(mut d.server, .Some(wait)) ?? fail kiln.base.Invalid { message: "Cannot listen at ${d.url}." }
     now = std.sys.Clock.now()
     let i = 0u64
     while i < d.tabs.len() {

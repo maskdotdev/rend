@@ -24,40 +24,40 @@ priv struct KnobGame {
 }
 
 /// Turns "NAME:LOW..HIGH" or "NAME:LOW..HIGH/STEP" into knobs with their current values.
-priv fn tune_knobs(root: str, project: std.json.Value, texts: [str]) -> Vec<TuneKnob> needs { std.sys.Fs } fails { Invalid } {
-    if texts.len() == 0 { fail Invalid { message: "Name at least one constant that may change, such as --knob SPEED:100..200" } }
-    if texts.len() > 6 { fail Invalid { message: "Use at most six knobs. With more, nobody can say what an answer changed" } }
+priv fn tune_knobs(root: str, project: std.json.Value, texts: [str]) -> Vec<TuneKnob> needs { std.sys.Fs } fails { kiln.base.Invalid } {
+    if texts.len() == 0 { fail kiln.base.Invalid { message: "Name at least one constant that may change, such as --knob SPEED:100..200" } }
+    if texts.len() > 6 { fail kiln.base.Invalid { message: "Use at most six knobs. With more, nobody can say what an answer changed" } }
     let g = knob_game(root, project)?
     let knobs: Vec<TuneKnob> = []
     for text in texts { knobs.push(knob_read(g, text)?) }
     let names = Set.new<str>()
-    for knob in knobs { if !names.insert(knob.name.clone()) { fail Invalid { message: "Name each knob once" } } }
+    for knob in knobs { if !names.insert(knob.name.clone()) { fail kiln.base.Invalid { message: "Name each knob once" } } }
     knobs
 }
 
 priv struct KnobRange { name: str, low: i64, high: i64, step: i64 }
 
-priv fn knob_read(g: KnobGame, text: str) -> TuneKnob fails { Invalid } {
-    let range = knob_range(text) ?? fail Invalid {
+priv fn knob_read(g: KnobGame, text: str) -> TuneKnob fails { kiln.base.Invalid } {
+    let range = knob_range(text) ?? fail kiln.base.Invalid {
         message: "'$text' is no knob. Write NAME:LOW..HIGH in whole numbers, such as SPEED:100..200, with /10 for steps of ten"
     }
     let name = range.name.clone()
     let same = knob_named(g, name)
-    if same.is_empty() { fail Invalid { message: knob_missing(g, name) } }
+    if same.is_empty() { fail kiln.base.Invalid { message: knob_missing(g, name) } }
     if same.len() > 1 {
         let times = if same.len() == 2 { "twice" } else { "${same.len()} times" }
-        fail Invalid { message: "'$name' is declared $times, in ${knob_places(g, same)}. Rename one, so it is clear which may change" }
+        fail kiln.base.Invalid { message: "'$name' is declared $times, in ${knob_places(g, same)}. Rename one, so it is clear which may change" }
     }
     let c = g.all[same[0]].clone()
     let place = knob_places(g, same)
-    let (least, most) = knob_bounds(c.kind) ?? fail Invalid { message: "'$name' in $place is ${c.kind}. Only whole-number constants can be tuned" }
-    let value = knob_value(g, same[0], Map.new<str, std.bigint.BigInt>(), []) ?? fail Invalid {
+    let (least, most) = knob_bounds(c.kind) ?? fail kiln.base.Invalid { message: "'$name' in $place is ${c.kind}. Only whole-number constants can be tuned" }
+    let value = knob_value(g, same[0], Map.new<str, std.bigint.BigInt>(), []) ?? fail kiln.base.Invalid {
         message: "'$name' in $place is not a number or simple arithmetic, so its value now is unclear"
     }
     let now = value.to_i64_checked() ?? std.i64.MIN
-    if now < least || now > most { fail Invalid { message: "'$name' in $place is ${value.to_str()}, which is too large to tune" } }
-    if range.low >= range.high { fail Invalid { message: "The range of $name must go up" } }
-    if range.low < least || range.high > most { fail Invalid { message: "The range of $name does not fit ${c.kind}" } }
+    if now < least || now > most { fail kiln.base.Invalid { message: "'$name' in $place is ${value.to_str()}, which is too large to tune" } }
+    if range.low >= range.high { fail kiln.base.Invalid { message: "The range of $name must go up" } }
+    if range.low < least || range.high > most { fail kiln.base.Invalid { message: "The range of $name does not fit ${c.kind}" } }
     let step = if range.step > 0 { range.step } else { knob_step(range.high - range.low) }
     TuneKnob { name, file: g.files[c.file].path.clone(), line: c.line, now, low: range.low, high: range.high, step }
 }
@@ -142,38 +142,38 @@ priv fn knob_places(g: KnobGame, list: [u64]) -> str {
 
 // The files
 
-priv fn knob_game(root: str, project: std.json.Value) -> KnobGame needs { std.sys.Fs } fails { Invalid } {
-    let name = field(project, "name").as_str() ?? ""
-    let home = field(project, "home").as_str() ?? ""
+priv fn knob_game(root: str, project: std.json.Value) -> KnobGame needs { std.sys.Fs } fails { kiln.base.Invalid } {
+    let name = kiln.base.field(project, "name").as_str() ?? ""
+    let home = kiln.base.field(project, "home").as_str() ?? ""
     let plan = source_plan(root, Found { name: name.clone(), home: home.clone() }, "game")?
     let before = Map.new<str, str>()
     let after = Map.new<str, str>()
     let own: Vec<str> = []
-    if field(plan, "packages") is .List { items } {
+    if kiln.base.field(plan, "packages") is .List { items } {
         for package in items.view_of() {
-            let from = field(package, "home").as_str() ?? ""
-            let settings = stage_path(root, name, home, path_join(from, "package.blood"))
+            let from = kiln.base.field(package, "home").as_str() ?? ""
+            let settings = stage_path(root, name, home, kiln.base.path_join(from, "package.blood"))
             before.insert(settings.clone(), stage_manifest(package))
             after.insert(settings, stage_manifest(package))
-            for path in stage_strings(field(package, "paths")) {
+            for path in kiln.base.strings(kiln.base.field(package, "paths")) {
                 let staged = stage_path(root, name, home, path)
-                let text = path_read(path_resolve(root, path))?
+                let text = path_read(kiln.base.path_resolve(root, path))?
                 if from == home { own.push(staged.clone()) }
                 before.insert(staged.clone(), text.clone())
                 after.insert(staged, text)
             }
         }
     }
-    if field(project, "patch").as_str() is .Some(patch) { patch_sources(mut after, project, patch)? }
+    if kiln.base.field(project, "patch").as_str() is .Some(patch) { patch_sources(mut after, project, patch)? }
     let g = KnobGame { name, home, before, after, files: [], all: [], adapter: .None }
     for path in own {
         let file = knob_file(path, g.after.lookup(path) ?? "")
         knob_constants(file, g.files.len(), mut g.all)
         g.files.push(file)
     }
-    if field(plan, "adapter").as_bool() ?? false {
-        let path = path_join(g.home, "session.blood")
-        g.adapter = .Some(knob_file(path, path_read(path_resolve(root, path))?))
+    if kiln.base.field(plan, "adapter").as_bool() ?? false {
+        let path = kiln.base.path_join(g.home, "session.blood")
+        g.adapter = .Some(knob_file(path, path_read(kiln.base.path_resolve(root, path))?))
     }
     g
 }

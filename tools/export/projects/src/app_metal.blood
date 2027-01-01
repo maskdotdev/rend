@@ -9,7 +9,7 @@ priv const APP_NO_METAL: str = "compiles its shaders at the first launch, becaus
 
 /// The version of Apple's shader compiler, or nothing. Xcode installs it separately, so a Mac that builds games can be
 /// without it.
-priv fn app_compiler(root: str) -> str needs { std.sys.Process } fails { Invalid } {
+priv fn app_compiler(root: str) -> str needs { std.sys.Process } fails { kiln.base.Invalid } {
     let asked = build_run("xcrun", ["-sdk", "macosx", "metal", "--version"], root)?
     if asked.killed || asked.status != 0 { "" } else { asked.out.trim().clone() }
 }
@@ -26,7 +26,7 @@ priv fn app_stages(root: str, quads: str) -> Vec<(str, str, Vec<str>)> {
 /// `compiler` is missing. `sum` belongs to the shaders before their translation. Returns what the linker needs to put the
 /// library into the player.
 priv fn app_quads(root: str, metal: str, sum: u64, folder: str, compiler: str) -> Vec<str>
-    needs { std.sys.Fs, std.sys.Process } fails { Invalid } {
+    needs { std.sys.Fs, std.sys.Process } fails { kiln.base.Invalid } {
     let cover = path_read("$root/$APP_COVER")?
     let header = "$folder/quads_metal.h"
     if compiler == "" { build_write(header, app_quads_header(metal, cover, sum, .None))?; return [] }
@@ -40,7 +40,7 @@ priv fn app_quads(root: str, metal: str, sum: u64, folder: str, compiler: str) -
         for flag in one.2 { args.push(flag.clone()) }
         for word in ["-c", one.1.clone(), "-o", made.clone()] { args.push(word.clone()) }
         let done = build_run("xcrun", args, root)?
-        if done.killed || done.status != 0 { fail Invalid { message: "the shaders do not compile: ${app_first_error("${done.out}${done.err}")}" } }
+        if done.killed || done.status != 0 { fail kiln.base.Invalid { message: "the shaders do not compile: ${app_first_error("${done.out}${done.err}")}" } }
         link.push(made)
     }
     link.push("-o")
@@ -64,9 +64,9 @@ priv fn app_first_error(said: str) -> str {
 }
 
 /// Does the same for any translated text. The tests in tests/pixels/metal.mjs put it into programs of their own.
-priv fn app_quads_request(root: str, folder: str, request: std.json.Value) -> str needs { std.sys.Fs, std.sys.Process } fails { Invalid } {
-    let compiler = if draw_truthy(field(request, "prebuilt")) { app_compiler(root)? } else { "" }
-    let .Some(sum) = core_integer(field(request, "sum")) else { fail Invalid { message: "The sum of the shaders is missing" } }
-    let flags = app_quads(root, explain_text(request, "metal"), sum, folder, compiler)?
+priv fn app_quads_request(root: str, folder: str, request: std.json.Value) -> str needs { std.sys.Fs, std.sys.Process } fails { kiln.base.Invalid } {
+    let compiler = if kiln.base.truthy(kiln.base.field(request, "prebuilt")) { app_compiler(root)? } else { "" }
+    let .Some(sum) = core_integer(kiln.base.field(request, "sum")) else { fail kiln.base.Invalid { message: "The sum of the shaders is missing" } }
+    let flags = app_quads(root, kiln.base.text(request, "metal"), sum, folder, compiler)?
     core_list(flags).encode()
 }

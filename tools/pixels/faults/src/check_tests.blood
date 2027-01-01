@@ -344,7 +344,7 @@ fn record(g: Game, seed: u32 = 7, ticks: u32 = 400, each: u32 = 20) -> str
     needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock, std.sys.Stdio } fails { Wrong } {
     let moves = [projects.Moved { words: if each == 0 || i % each != 0 { [] } else { [16, 1, i + 5] } } for i in 0..ticks]
     let file = "${g.home}/run-$seed"
-    let bytes = try { projects.moves_file(g.root, g.home, seed, moves)? } catch { projects.Invalid { message } => fail bad(message) }
+    let bytes = try { projects.moves_file(g.root, g.home, seed, moves)? } catch { kiln.base.Invalid { message } => fail bad(message) }
     try { std.sys.Fs.write_atomic(file, bytes)? } catch { e => fail wrong(e, file) }
     file
 }

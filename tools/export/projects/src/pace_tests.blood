@@ -16,7 +16,7 @@ test "pace: a window needs an installed browser, and seconds and ports have boun
 priv const PACE_TEST_ID: str = "abababababababababababababababab"
 priv const PACE_TEST_RECEIPT: str = "/measure/v1/android/receipt.json"
 
-priv fn pace_test_package(target: str) needs { std.sys.Fs } fails { Invalid } {
+priv fn pace_test_package(target: str) needs { std.sys.Fs } fails { kiln.base.Invalid } {
     proof_test_write(PACE_TEST_RECEIPT, "{\"target\":\"$target\",\"sha256\":\"$PROOF_C\",\"content\":\"$PROOF_C\",\"pace\":{\"id\":\"$PACE_TEST_ID\",\"seconds\":10}}")?
 }
 
@@ -27,12 +27,12 @@ priv fn pace_test_file() -> str {
     "{\"format\":\"rend.stopwatch.1\",\"id\":\"$PACE_TEST_ID\",\"content\":\"$PROOF_C\",\"rows\":[${std.text.join(rows, ",")}],$facts"
 }
 
-priv fn pace_test_read(text: str, hardware: str = "physical") -> std.json.Value needs { std.sys.Fs } fails { Invalid } {
+priv fn pace_test_read(text: str, hardware: str = "physical") -> std.json.Value needs { std.sys.Fs } fails { kiln.base.Invalid } {
     pace_stopwatch(std.bytes.of_str(text), "/measure", PaceOptions { hardware: hardware.clone(), power: "battery" })?
 }
 
 priv fn pace_test_bad(text: str, hardware: str = "physical") -> str needs { std.sys.Fs } {
-    try { let _ = pace_test_read(text, hardware)?; "" } catch { Invalid { message } => message }
+    try { let _ = pace_test_read(text, hardware)?; "" } catch { kiln.base.Invalid { message } => message }
 }
 
 test "pace: a package measurement keeps the device, load, memory and original rows" {
@@ -40,21 +40,21 @@ test "pace: a package measurement keeps the device, load, memory and original ro
         pace_test_package("android")?
         let text = pace_test_file()
         let data = pace_test_read(text)?
-        let host = field(data, "host")
-        assert explain_text(data, "target") == "android" && explain_text(data, "build") == PROOF_C
-        assert explain_text(host, "model") == "Maker Phone" && typed_flag(host, "physical") && !typed_flag(host, "local")
-        assert explain_text(field(data, "power"), "source") == "battery"
-        assert typed_whole(data, "footprint") == 20000000 && typed_whole(data, "peak") == 30000000
-        assert field(data, "rows").len() == 600 && field(data, "loads").encode() == "[]"
+        let host = kiln.base.field(data, "host")
+        assert kiln.base.text(data, "target") == "android" && kiln.base.text(data, "build") == PROOF_C
+        assert kiln.base.text(host, "model") == "Maker Phone" && kiln.base.flag(host, "physical") && !kiln.base.flag(host, "local")
+        assert kiln.base.text(kiln.base.field(data, "power"), "source") == "battery"
+        assert kiln.base.whole(data, "footprint") == 20000000 && kiln.base.whole(data, "peak") == 30000000
+        assert kiln.base.field(data, "rows").len() == 600 && kiln.base.field(data, "loads").encode() == "[]"
         let summary = pace_summary(data)
-        assert typed_whole(summary, "lateAt60") == 0 && report_number(field(summary, "work"), "mean") == 6.0
-        assert report_number(field(summary, "waiting"), "mean") == 9.0
-        assert field(field(field(summary, "resources"), "all"), "milliwatts").is_null()
+        assert kiln.base.whole(summary, "lateAt60") == 0 && report_number(kiln.base.field(summary, "work"), "mean") == 6.0
+        assert report_number(kiln.base.field(summary, "waiting"), "mean") == 9.0
+        assert kiln.base.field(kiln.base.field(kiln.base.field(summary, "resources"), "all"), "milliwatts").is_null()
         let with_load = text.replace("\"gpu\":", "\"loads\":[2.5,56],\"gpu\":")
-        assert field(pace_test_read(with_load)?, "loads").encode() == "[2.5,56]"
+        assert kiln.base.field(pace_test_read(with_load)?, "loads").encode() == "[2.5,56]"
         let options = PaceOptions { hardware: "simulator", device: "Bench 3", os: "Guest OS" }
-        let known = field(pace_stopwatch(std.bytes.of_str(text), "/measure", options)?, "host")
-        assert !typed_flag(known, "physical") && explain_text(known, "model") == "Bench 3" && explain_text(known, "os") == "Guest OS"
+        let known = kiln.base.field(pace_stopwatch(std.bytes.of_str(text), "/measure", options)?, "host")
+        assert !kiln.base.flag(known, "physical") && kiln.base.text(known, "model") == "Bench 3" && kiln.base.text(known, "os") == "Guest OS"
     }
 }
 
@@ -76,7 +76,7 @@ test "pace: a different, damaged or short measurement and a claimed physical sim
         }
         let simulated = text.replace("\"simulated\":false", "\"simulated\":true")
         assert pace_test_bad(simulated).contains("emulator or a simulator")
-        assert !typed_flag(field(pace_test_read(simulated, "simulator")?, "host"), "physical")
+        assert !kiln.base.flag(kiln.base.field(pace_test_read(simulated, "simulator")?, "host"), "physical")
         pace_test_package("ios-simulator")?
         assert pace_test_bad(text).contains("emulator or a simulator")
     }
@@ -86,18 +86,18 @@ test "pace: a Mac receipt keeps every graphics time and pending Metal result for
     let raw = html_json(r#"{"rows":[[16,1,2,3,4,5,1,2,0,0,0,0],[17,1,2,3,4,5,1,2,0,0,0,0]],
         "size":[1600,900],"gpu":"Metal","refresh":120,"ticks":2,"hidden":false,"samples":[],"card":[1.25,1.5],"receipts":[[0,10],[16,null]]}"#)
     pace_mac_rows(raw)?
-    assert (try pace_mac_rows(assess_with(raw, "receipts", html_json("[[0,10]]")))) is .Err(_)
-    assert (try pace_mac_rows(assess_with(raw, "receipts", html_json("[[0,-2],[16,20]]")))) is .Err(_)
+    assert (try pace_mac_rows(kiln.base.with_field(raw, "receipts", html_json("[[0,10]]")))) is .Err(_)
+    assert (try pace_mac_rows(kiln.base.with_field(raw, "receipts", html_json("[[0,-2],[16,20]]")))) is .Err(_)
     provide { std.sys.MemFs, std.sys.Clock.Test, std.sys.Stdio.Capture, EvidenceMac } {
         let result = pace_report("/r", "coin", "mac", "2026-12-29T10:00:00.123Z", .Null, PACE_BOT, false, raw, raw, .Null, true)?
-        assert !has(result, "rows") && !has(result, "receipts") && report_number(field(result, "card"), "mean") == 1.375
+        assert !kiln.base.has(result, "rows") && !kiln.base.has(result, "receipts") && report_number(kiln.base.field(result, "card"), "mean") == 1.375
         let dir = "/r/.rend/pace/coin"
         let files = path_list(dir)?
         assert files.len() == 1
         let bytes = player_bytes("$dir/${files[0].name}")?
         let pace = proof_pace_read(bytes)?
         assert pace.gaps == [16.0, 17.0] && pace.card == [1.25, 1.5] && pace.receipts
-        assert explain_text(pace.about, "schema") == "rend.pace.1" && !has(pace.about, "card")
+        assert kiln.base.text(pace.about, "schema") == "rend.pace.1" && !kiln.base.has(pace.about, "card")
     }
 }
 

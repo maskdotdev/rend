@@ -42,7 +42,7 @@ An ordinary recording goes from the first input to the last. It holds an hour of
 
 Every player starts at the beginning of a run. `--target`, `--evidence`, `--practice` in a player, `./rend pace` and `./rend devices` take a recording in pieces if it has its first one and at most 8 MiB of messages, and say so otherwise. The report, `--frame`, `--sheet`, `fork` and `inspect` need no beginning. The SDL player and `./rend playtest --save` write ordinary recordings, and so do the page of a [playtest](games.md#let-people-play) and every player that followed a recording and goes on from its end.
 
-[engine/reels](../engine/reels/src/reels.blood) writes a piece inside the module of the game, in memory that the host owns. [tape_pieces.blood](../tools/export/projects/src/tape_pieces.blood) reads it and shares no code with the writer. A piece is a row of little-endian words of 32 bits:
+[engine/reels](../engine/reels/src/reels.blood) writes a piece inside the module of the game, in memory that the host owns. [tape_pieces.blood](../tools/kiln/base/src/tape_pieces.blood) reads it and shares no code with the writer. A piece is a row of little-endian words of 32 bits:
 
 | Words | What they are |
 | --- | --- |

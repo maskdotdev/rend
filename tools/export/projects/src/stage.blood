@@ -11,9 +11,9 @@ priv const STAGE_CLIPS: u64 = 255
 priv const STAGE_PIECES: u64 = 65 // PIECE_SLOTS of the engine
 
 /// `room` is how many words a typed world may have before its worker asks for a larger build.
-priv fn worker_files(root: str, project: std.json.Value, room: u64, single: bool = false) -> Map<str, str> needs { std.sys.Fs } fails { Invalid } {
-    let name = field(project, "name").as_str() ?? ""
-    let home = field(project, "home").as_str() ?? ""
+priv fn worker_files(root: str, project: std.json.Value, room: u64, single: bool = false) -> Map<str, str> needs { std.sys.Fs } fails { kiln.base.Invalid } {
+    let name = kiln.base.field(project, "name").as_str() ?? ""
+    let home = kiln.base.field(project, "home").as_str() ?? ""
     stage_check(root, project, name, home)?
     let plan = source_plan(root, Found { name: name.clone(), home: home.clone() }, if single { "game" } else { "worker" })?
     let files = Map.new<str, str>()
@@ -21,19 +21,20 @@ priv fn worker_files(root: str, project: std.json.Value, room: u64, single: bool
     if !single { members.push(STAGE_WORKER.clone()) }
     for member in stage_game(root, project, plan, false, mut files)? { members.push(member.clone()) }
     if !single {
-        let settings = path_join(STAGE_WORKER, "package.blood")
-        files.insert(settings.clone(), path_read(path_resolve(root, settings))?)
-        for path in stage_strings(field(plan, "worker")) { files.insert(path.clone(), path_read(path_resolve(root, path))?) }
+        let settings = kiln.base.path_join(STAGE_WORKER, "package.blood")
+        files.insert(settings.clone(), path_read(kiln.base.path_resolve(root, settings))?)
+        for path in kiln.base.strings(kiln.base.field(plan, "worker")) { files.insert(path.clone(), path_read(kiln.base.path_resolve(root, path))?) }
     }
-    if single && has(project, "recorder") { members.push(SINGLE_RECORDER.clone()) }
+    if single && kiln.base.has(project, "recorder") { members.push(SINGLE_RECORDER.clone()) }
     if single && reels_seconds(project) > 0 { members.push(REELS_HOME.clone()) }
+    if single { members.push("tools/kiln/base") }
     members.push("worker_entry")
     files.insert("workspace.blood", stage_workspace(members))
     if single {
         single_files(mut files, root, project)?
         return files
     }
-    let typed = field(project, "typed").as_bool() ?? false
+    let typed = kiln.base.field(project, "typed").as_bool() ?? false
     let engine = if typed { ", Dep { name: \"rend\" }" } else { "" }
     let calls = if typed { " symbols: [\"memcpy\"] " } else { "" }
     files.insert("worker_entry/package.blood", "Package { name: \"worker_entry\", entry: \"worker_entry.main\", ffi: Ffi {$calls}, deps: [Dep { name: \"trials\" }, Dep { name: \"${name}\" }${engine}] }\n")
@@ -46,64 +47,64 @@ priv fn stage_workspace(members: Vec<str>) -> str { "Workspace { members: ${core
 /// Adds the game and its packages with the sizes from its settings, and returns their folders. For its tests a
 /// game keeps its own manifest, which declares what they may use.
 priv fn stage_game(root: str, project: std.json.Value, plan: std.json.Value, tests: bool, mut files: Map<str, str>) -> Vec<str>
-    needs { std.sys.Fs } fails { Invalid } {
-    let name = field(project, "name").as_str() ?? ""
-    let home = field(project, "home").as_str() ?? ""
+    needs { std.sys.Fs } fails { kiln.base.Invalid } {
+    let name = kiln.base.field(project, "name").as_str() ?? ""
+    let home = kiln.base.field(project, "home").as_str() ?? ""
     // Text to build in place of a file, by the path that the file has in the workspace.
-    let edits = field(project, "edits")
+    let edits = kiln.base.field(project, "edits")
     let members: Vec<str> = []
-    if field(plan, "packages") is .List { items } {
+    if kiln.base.field(plan, "packages") is .List { items } {
         for package in items.view_of() {
-            let from = field(package, "home").as_str() ?? ""
-            let settings = path_join(from, "package.blood")
-            let manifest = if tests && from == home { path_read(path_resolve(root, settings))? } else { stage_manifest(package) }
+            let from = kiln.base.field(package, "home").as_str() ?? ""
+            let settings = kiln.base.path_join(from, "package.blood")
+            let manifest = if tests && from == home { path_read(kiln.base.path_resolve(root, settings))? } else { stage_manifest(package) }
             files.insert(stage_path(root, name, home, settings), manifest)
-            for path in stage_strings(field(package, "paths")) {
+            for path in kiln.base.strings(kiln.base.field(package, "paths")) {
                 let to = stage_path(root, name, home, path)
-                let text = if field(edits, to).as_str() is .Some(edited) { edited } else { path_read(path_resolve(root, path))? }
+                let text = if kiln.base.field(edits, to).as_str() is .Some(edited) { edited } else { path_read(kiln.base.path_resolve(root, path))? }
                 files.insert(to, text)
             }
             members.push(stage_path(root, name, home, from))
             // What comes with the compiler is locked like everything else.
-            for dep in player_items(package, "deps") { if field(dep, "bundled").as_bool() ?? false { files.insert("package.lock", path_read("$root/package.lock")?) } }
+            for dep in player_items(package, "deps") { if kiln.base.field(dep, "bundled").as_bool() ?? false { files.insert("package.lock", path_read("$root/package.lock")?) } }
         }
     }
     stage_materials(root, project, plan, mut files)?
     // An edit replaces the text on disk, so the sizes below also reach an edited file.
-    if field(project, "patch").as_str() is .Some(patch) { patch_sources(mut files, project, patch)? }
+    if kiln.base.field(project, "patch").as_str() is .Some(patch) { patch_sources(mut files, project, patch)? }
     stage_sizes(mut files, project)?
     room_staged(root, project, mut files)?
     library_stage(root, project, mut files)?
-    if field(plan, "adapter").as_bool() ?? false {
-        let text = path_read(path_resolve(root, path_join(home, "session.blood")))?
-        files.insert(stage_path(root, name, home, path_join(home, "src/session.blood")), text)
+    if kiln.base.field(plan, "adapter").as_bool() ?? false {
+        let text = path_read(kiln.base.path_resolve(root, kiln.base.path_join(home, "session.blood")))?
+        files.insert(stage_path(root, name, home, kiln.base.path_join(home, "src/session.blood")), text)
     }
     members
 }
 
 /// Gives the packages of a game the numbers and settings that its presentation has for them.
-priv fn stage_materials(root: str, project: std.json.Value, plan: std.json.Value, mut files: Map<str, str>) fails { Invalid } {
-    let home = explain_text(project, "home")
-    for row in player_items(field(project, "presentation"), "packages") {
+priv fn stage_materials(root: str, project: std.json.Value, plan: std.json.Value, mut files: Map<str, str>) fails { kiln.base.Invalid } {
+    let home = kiln.base.text(project, "home")
+    for row in player_items(kiln.base.field(project, "presentation"), "packages") {
         for package in player_items(plan, "packages") {
-            let name = explain_text(package, "name")
-            if name != explain_text(row, "name") { continue }
-            material_constants(mut files, stage_path(root, explain_text(project, "name"), home, path_join(explain_text(package, "home"), "src/$name.blood")), row)?
+            let name = kiln.base.text(package, "name")
+            if name != kiln.base.text(row, "name") { continue }
+            material_constants(mut files, stage_path(root, kiln.base.text(project, "name"), home, kiln.base.path_join(kiln.base.text(package, "home"), "src/$name.blood")), row)?
         }
     }
 }
 
 /// What a JS host builds a game from: its packages with their folders in the workspace as `at`, every file with its text
 /// and, for a worker, the files of that.
-priv fn stage_answer(root: str, project: std.json.Value, mode: str) -> str needs { std.sys.Fs } fails { Invalid } {
-    let plan = source_plan(root, Found { name: explain_text(project, "name"), home: explain_text(project, "home") }, mode)?
+priv fn stage_answer(root: str, project: std.json.Value, mode: str) -> str needs { std.sys.Fs } fails { kiln.base.Invalid } {
+    let plan = source_plan(root, Found { name: kiln.base.text(project, "name"), home: kiln.base.text(project, "home") }, mode)?
     let files = Map.new<str, str>()
     let members = stage_game(root, project, plan, false, mut files)?
     let packages = std.buf.new<std.json.Value>()
     for package in player_items(plan, "packages") {
         let row = std.json.object()
-        for key in core_keys(package) { row.push(key, field(package, key).clone()) }
-        row.push("at", string_value(members[packages.len()]))
+        for key in kiln.base.keys(package) { row.push(key, kiln.base.field(package, key).clone()) }
+        row.push("at", kiln.base.string_value(members[packages.len()]))
         packages.push(row.finish())
     }
     let texts = std.buf.new<std.json.Value>()
@@ -111,57 +112,57 @@ priv fn stage_answer(root: str, project: std.json.Value, mode: str) -> str needs
     let out = std.json.object()
     out.push("packages", .List { items: move packages })
     out.push("files", .List { items: move texts })
-    if has(plan, "worker") { out.push("worker", field(plan, "worker").clone()) }
+    if kiln.base.has(plan, "worker") { out.push("worker", kiln.base.field(plan, "worker").clone()) }
     out.finish().encode()
 }
 
 // The project was checked when it was resolved. These are the limits that only a worker has.
-priv fn stage_check(root: str, project: std.json.Value, name: str, home: str) needs { std.sys.Fs } fails { Invalid } {
-    if name == "trials" || name == "worker_entry" { fail Invalid { message: "${name} worker: this name belongs to the worker" } }
-    if !path_exists(path_resolve(root, path_join(home, "package.blood"))) {
-        fail Invalid { message: "${name} worker: no package.blood in ${home}" }
+priv fn stage_check(root: str, project: std.json.Value, name: str, home: str) needs { std.sys.Fs } fails { kiln.base.Invalid } {
+    if name == "trials" || name == "worker_entry" { fail kiln.base.Invalid { message: "${name} worker: this name belongs to the worker" } }
+    if !path_exists(kiln.base.path_resolve(root, kiln.base.path_join(home, "package.blood"))) {
+        fail kiln.base.Invalid { message: "${name} worker: no package.blood in ${home}" }
     }
 }
 
 /// A game outside this repository is built in games/NAME, and its own packages beside it.
 priv fn stage_path(root: str, name: str, home: str, path: str) -> str {
     if !path_outside(path) { return path.clone() }
-    path_join("games/${name}", path_relative(path_resolve(root, home), path_resolve(root, path)))
+    kiln.base.path_join("games/${name}", kiln.base.path_relative(kiln.base.path_resolve(root, home), kiln.base.path_resolve(root, path)))
 }
 
 priv fn stage_manifest(package: std.json.Value) -> str {
     let deps: Vec<str> = []
-    if field(package, "deps") is .List { items } {
+    if kiln.base.field(package, "deps") is .List { items } {
         for dep in items.view_of() {
-            let name = field(dep, "name").as_str() ?? ""
-            deps.push("Dep { name: \"${name}\"${if field(dep, "bundled").as_bool() ?? false { ", source: .Blood" } else { "" }} }")
+            let name = kiln.base.field(dep, "name").as_str() ?? ""
+            deps.push("Dep { name: \"${name}\"${if kiln.base.field(dep, "bundled").as_bool() ?? false { ", source: .Blood" } else { "" }} }")
         }
     }
-    let cartridge = field(package, "cartridge").as_bool() ?? false
+    let cartridge = kiln.base.field(package, "cartridge").as_bool() ?? false
     let extra = if cartridge { ", ffi: Ffi { symbols: [\"rend_frame\", \"rend_step\"] }" } else { "" }
-    let name = field(package, "name").as_str() ?? ""
+    let name = kiln.base.field(package, "name").as_str() ?? ""
     let list = std.text.join(deps, ", ")
     "Package { name: \"${name}\", caps: [], deps: [${list}]${extra} }\n"
 }
 
 // The engine declares room for the largest game. Each one gets what its settings ask for.
-priv fn stage_sizes(mut files: Map<str, str>, project: std.json.Value) fails { Invalid } {
-    let presentation = field(project, "presentation")
-    let pictures = field(project, "pictures")
+priv fn stage_sizes(mut files: Map<str, str>, project: std.json.Value) fails { kiln.base.Invalid } {
+    let presentation = kiln.base.field(project, "presentation")
+    let pictures = kiln.base.field(project, "pictures")
     let places = stage_number(pictures, "places", 0)
     let first = stage_number(pictures, "first", 0)
     let play = "engine/src/play.blood"
     if files.contains(play) {
-        let schema = stage_number(field(project, "save"), "schema", 0)
+        let schema = stage_number(kiln.base.field(project, "save"), "schema", 0)
         if schema != 0 { stage_set(mut files, play, "SAVE_SCHEMA: u32 = ", "0", schema)? }
-        let screen = field(project, "screen")
+        let screen = kiln.base.field(project, "screen")
         if !core_empty(screen) { stage_set(mut files, play, "SCREEN: u32 = ", "0", stage_number(screen, "kind", 0))? }
-        if !core_empty(field(project, "wheel")) { stage_set(mut files, play, "WHEEL: u32 = ", "0", STAGE_WHEEL)? }
+        if !core_empty(kiln.base.field(project, "wheel")) { stage_set(mut files, play, "WHEEL: u32 = ", "0", STAGE_WHEEL)? }
     }
     let points = "engine/src/fingers.blood"
     let fingers = stage_number(project, "fingers", 0)
     if fingers > 0 && files.contains(points) { stage_set(mut files, points, "FINGERS: u32 = ", "0", fingers)? }
-    let typing = field(project, "typing")
+    let typing = kiln.base.field(project, "typing")
     if !core_empty(typing) && files.contains(play) {
         let lines = stage_number(typing, "fields", 0)
         let bytes = stage_number(typing, "bytes", 0)
@@ -175,20 +176,20 @@ priv fn stage_sizes(mut files: Map<str, str>, project: std.json.Value) fails { I
         let typed = stage_text(files, line)?.replace("; 200]", "; ${bytes}]")
         files.insert(line, typed)
     }
-    let messages = field(project, "messages")
-    if has(messages, "server") && files.contains(play) {
+    let messages = kiln.base.field(project, "messages")
+    if kiln.base.has(messages, "server") && files.contains(play) {
         facts_files(mut files, messages)
-        stage_set(mut files, play, "SERVER: u64 = ", "0", stage_number(field(messages, "server"), "part", 0))?
+        stage_set(mut files, play, "SERVER: u64 = ", "0", stage_number(kiln.base.field(messages, "server"), "part", 0))?
         // Without its default the compiler asks for the one line that joins the world to the session.
         files.insert(play.clone(), stage_bare(stage_text(files, play)?, "fn server("))
     }
     let squares = "engine/src/squares.blood"
     if files.contains(squares) {
-        let page: u64 = if core_empty(field(presentation, "squares")) { 0 } else { first }
+        let page: u64 = if core_empty(kiln.base.field(presentation, "squares")) { 0 } else { first }
         stage_set(mut files, squares, "SQUARE_PAGE: u32 = ", "1", page)?
     }
     if !core_empty(pictures) && files.contains(play) {
-        let count = field(pictures, "files").len()
+        let count = kiln.base.field(pictures, "files").len()
         let cache = "engine/src/cache.blood"
         let text = stage_text(files, cache)?.replace("; 13]", "; ${places}]")
         text = stage_first(text, "count: u32 = 13", "count: u32 = ${places}")
@@ -200,37 +201,37 @@ priv fn stage_sizes(mut files: Map<str, str>, project: std.json.Value) fails { I
     }
     // Without detail, pieces or values neither their files nor their lines are there, so such a game compiles byte for byte as if nobody
     // had written them.
-    if core_empty(field(presentation, "detail")) { stage_without(mut files, "detail") }
-    let painted = !core_empty(field(project, "pieces"))
+    if core_empty(kiln.base.field(presentation, "detail")) { stage_without(mut files, "detail") }
+    let painted = !core_empty(kiln.base.field(project, "pieces"))
     if !painted { stage_without(mut files, "pieces") }
     if !pieces_cover(project) { stage_without(mut files, "covers") }
     if !library_of(project) { stage_without(mut files, "library"); stage_without(mut files, "art") }
-    let values = !core_empty(field(presentation, "values"))
+    let values = !core_empty(kiln.base.field(presentation, "values"))
     if values { stage_set(mut files, "engine/src/values.blood", "VALUE_ROWS: u32 = ", "0", DRAW_VALUE_SLOTS)? } else { stage_without(mut files, "values") }
     let list = "engine/src/canvas.blood"
     if files.contains(list) {
-        let atlas = field(presentation, "atlas")
+        let atlas = kiln.base.field(presentation, "atlas")
         let pages: u64 = if !core_empty(pictures) { first + places } else if atlas.is_array() { atlas.len() } else { 1 }
-        let slots: u64 = if !core_empty(field(presentation, "clips")) { STAGE_CLIPS } else if values { DRAW_VALUE_SLOTS } else { 0 }
+        let slots: u64 = if !core_empty(kiln.base.field(presentation, "clips")) { STAGE_CLIPS } else if values { DRAW_VALUE_SLOTS } else { 0 }
         stage_set(mut files, list, "ATLAS_PAGES: u32 = ", "14", pages)?
         stage_set(mut files, list, "CLIPS: u64 = ", "255", slots)?
         let parts = stage_text(files, list)?.split("1_344")
-        if parts.len() != 3 { fail Invalid { message: "${list} must name its room for quads twice as 1_344" } }
+        if parts.len() != 3 { fail kiln.base.Invalid { message: "${list} must name its room for quads twice as 1_344" } }
         let quads = stage_number(presentation, "quads", 1024) + slots + if painted { STAGE_PIECES } else { 0 }
         let source = std.text.join(parts, "${quads}")
-        if !core_empty(field(presentation, "sharp")) {
+        if !core_empty(kiln.base.field(presentation, "sharp")) {
             let flag = "const SHARP_ATLAS: bool = false"
-            if !source.contains(flag) { fail Invalid { message: "${list} needs its sharp atlas switch" } }
+            if !source.contains(flag) { fail kiln.base.Invalid { message: "${list} needs its sharp atlas switch" } }
             source = stage_first(source, flag, "const SHARP_ATLAS: bool = true")
         }
         files.insert(list, source)
     }
     let page = "engine/src/reader.blood"
-    let reader = field(project, "reader")
+    let reader = kiln.base.field(project, "reader")
     if !core_empty(reader) && files.contains(page) {
         let source = stage_text(files, page)?
         if !source.contains("[Entry; 1_024]") || !source.contains("[u8; 16_384]") {
-            fail Invalid { message: "${page} needs the two reader limits" }
+            fail kiln.base.Invalid { message: "${page} needs the two reader limits" }
         }
         let entries = stage_number(reader, "entries", 0)
         let bytes = stage_number(reader, "bytes", 0)
@@ -253,31 +254,31 @@ priv fn stage_without(mut files: Map<str, str>, name: str) {
 }
 
 priv fn stage_entry(root: str, project: std.json.Value, name: str, typed: bool, room: u64) -> str
-    needs { std.sys.Fs } fails { Invalid } {
-    let folder = path_join(root, STAGE_WORKER)
+    needs { std.sys.Fs } fails { kiln.base.Invalid } {
+    let folder = kiln.base.path_join(root, STAGE_WORKER)
     let kind = if typed { "typed" } else { "entry" }
     let top = path_read("${folder}/${kind}.blood.in")?
     let bottom = path_read("${folder}/main.blood.in")?
-    let places = stage_number(field(project, "pictures"), "places", 0)
-    let metrics = field(project, "metrics")
+    let places = stage_number(kiln.base.field(project, "pictures"), "places", 0)
+    let metrics = kiln.base.field(project, "metrics")
     let fields: Vec<str> = []
-    for key in core_keys(metrics) {
-        let reduction = match field(metrics, key).as_str() ?? "" {
+    for key in kiln.base.keys(metrics) {
+        let reduction = match kiln.base.field(metrics, key).as_str() ?? "" {
             "sum" => ".Sum",
             "max" => ".Max",
             "last" => ".Last",
-            _ => fail Invalid { message: "${name} worker: metric '${key}' must use sum, max or last" },
+            _ => fail kiln.base.Invalid { message: "${name} worker: metric '${key}' must use sum, max or last" },
         }
         fields.push("trials.Field { name: \"${key}\", reduction: ${reduction} }")
     }
     let policies: Vec<str> = []
-    for policy in stage_strings(field(project, "policies")) { policies.push(string_value(policy).encode()) }
+    for policy in kiln.base.strings(kiln.base.field(project, "policies")) { policies.push(kiln.base.string_value(policy).encode()) }
     let values = Map.new<str, str>()
     values.insert("GAME", name.clone())
     values.insert("PLACES", if places > 0 { ", places: [u32; ${places}] = [0; ${places}]" } else { "" })
     values.insert("CLEAR", if places > 0 { "\n        g.places = [0; ${places}]" } else { "" })
     // Without a server every request of a tick is lost, as in every other host that has none.
-    let asks = if has(field(project, "messages"), "server") { " && rend.play.unheard<${name}.World>(mut g.world)" } else { "" }
+    let asks = if kiln.base.has(kiln.base.field(project, "messages"), "server") { " && rend.play.unheard<${name}.World>(mut g.world)" } else { "" }
     let play = if places > 0 { "rend.play.delayed<${name}.World>(mut g.world, mut g.places, input)" }
         else { "${name}.World.step(mut g.world, input)\n    true" }
     values.insert("PLAY", "$play$asks")
@@ -303,11 +304,11 @@ priv fn stage_entry(root: str, project: std.json.Value, name: str, typed: bool, 
 }
 
 /// Replaces every @NAME@ of capital letters once. A value that has one itself stays as it is.
-priv fn stage_fill(text: str, values: Map<str, str>) -> str fails { Invalid } {
+priv fn stage_fill(text: str, values: Map<str, str>) -> str fails { kiln.base.Invalid } {
     let parts = stage_parts(text)
     for i in 0..parts.len() / 2 {
         let name = parts[2 * i + 1].clone()
-        parts[2 * i + 1] = values.lookup(name) ?? fail Invalid { message: "The worker has no value for @$name@" }
+        parts[2 * i + 1] = values.lookup(name) ?? fail kiln.base.Invalid { message: "The worker has no value for @$name@" }
     }
     std.text.join(parts, "")
 }
@@ -340,12 +341,12 @@ priv fn stage_capitals(text: str) -> bool {
     !text.is_empty()
 }
 
-priv fn stage_text(files: Map<str, str>, path: str) -> str fails { Invalid } {
-    let .Some(text) = files.lookup(path) else { fail Invalid { message: "The game needs ${path} for its settings" } }
+priv fn stage_text(files: Map<str, str>, path: str) -> str fails { kiln.base.Invalid } {
+    let .Some(text) = files.lookup(path) else { fail kiln.base.Invalid { message: "The game needs ${path} for its settings" } }
     text.clone()
 }
 
-priv fn stage_set(mut files: Map<str, str>, path: str, before: str, usual: str, value: u64) fails { Invalid } {
+priv fn stage_set(mut files: Map<str, str>, path: str, before: str, usual: str, value: u64) fails { kiln.base.Invalid } {
     let text = stage_text(files, path)?
     files.insert(path.clone(), stage_first(text, "${before}${usual}", "${before}${value}"))
 }
@@ -374,4 +375,4 @@ priv fn stage_first(text: str, from: str, to: str) -> str {
     std.text.join(out, "")
 }
 
-priv fn stage_number(obj: std.json.Value, name: str, usual: u64) -> u64 { field(obj, name).as_u64() ?? usual }
+priv fn stage_number(obj: std.json.Value, name: str, usual: u64) -> u64 { kiln.base.field(obj, name).as_u64() ?? usual }

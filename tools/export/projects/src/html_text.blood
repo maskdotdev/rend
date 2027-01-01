@@ -97,7 +97,7 @@ priv fn html_unembed(text: str) -> Option<Vec<u8>> {
 }
 
 /// Deflated bytes for a string in the program of a page.
-priv fn html_pack(raw: [u8]) -> str { html_base64(html_deflate(raw)) }
+priv fn html_pack(raw: [u8]) -> str { kiln.base.base64(kiln.base.deflated(raw)) }
 
 /// A text between tags or in an attribute.
 priv fn html_escape(text: str) -> str {
@@ -106,15 +106,15 @@ priv fn html_escape(text: str) -> str {
 
 /// Puts `values` in the place of every @NAME@ in one pass, so an inserted value can never be read as another name. The
 /// template in `file` and the caller have to agree on the names.
-priv fn html_fill(file: str, text: str, values: Map<str, str>) -> str fails { Invalid } {
+priv fn html_fill(file: str, text: str, values: Map<str, str>) -> str fails { kiln.base.Invalid } {
     let parts = stage_parts(text)
     let used: Vec<str> = []
     for i in 0..parts.len() / 2 {
         let name = parts[2 * i + 1].clone()
-        parts[2 * i + 1] = values.lookup(name) ?? fail Invalid { message: "$file has an unknown @$name@" }
+        parts[2 * i + 1] = values.lookup(name) ?? fail kiln.base.Invalid { message: "$file has an unknown @$name@" }
         used.push(name)
     }
-    for name in values.keys_view() { if !core_among(used, name) { fail Invalid { message: "$file does not use @$name@" } } }
+    for name in values.keys_view() { if !kiln.base.among(used, name) { fail kiln.base.Invalid { message: "$file does not use @$name@" } } }
     std.text.join(parts, "")
 }
 
@@ -147,7 +147,7 @@ priv fn html_css(text: str) -> str {
 
 /// The text of a function or of a constant function that a module of ours exports. A page repeats it where nothing can
 /// be imported yet. It ends with the line that closes its last brace.
-priv fn html_export(file: str, module: str, name: str) -> str fails { Invalid } {
+priv fn html_export(file: str, module: str, name: str) -> str fails { kiln.base.Invalid } {
     for start in ["export function $name(", "export const $name = "] {
         let line = std.text.find_from("\n$module", "\n$start", 0) ?? continue
         let from = line + (if start.starts_with("export function") { 7 } else { start.len() })
@@ -160,7 +160,7 @@ priv fn html_export(file: str, module: str, name: str) -> str fails { Invalid } 
             if opened && deep == 0 && (at + 1 == module.len() || module.byte(at + 1) == 10) { return module[from..at + 1].clone() }
         }
     }
-    fail Invalid { message: "$file does not export $name as a page can repeat it" }
+    fail kiln.base.Invalid { message: "$file does not export $name as a page can repeat it" }
 }
 
 /// Escapes what would end the script element around a program.

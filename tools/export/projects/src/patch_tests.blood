@@ -13,7 +13,7 @@ test "patches require matching sources and context" {
     let files = Map.new<str, str>()
     files.insert("src/a", "changed")
     for text in ["", "--- a/other", "--- a/src/a\n@@ -1,1 +1,1 @@\n-old\n+new"] {
-        let refused = try { patch_apply(mut files, "fly", "", "p", text)?; false } catch { Invalid { .. } => true }
+        let refused = try { patch_apply(mut files, "fly", "", "p", text)?; false } catch { kiln.base.Invalid { .. } => true }
         assert refused
         assert files.lookup("src/a") == .Some("changed")
     }

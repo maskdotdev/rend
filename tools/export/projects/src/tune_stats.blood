@@ -31,18 +31,18 @@ priv struct TuneEstimate { value: f64, low: f64, high: f64 }
 // ---- Goals ----
 
 /// Reads "POLICY MEASURE LOW..HIGH".
-priv fn tune_goal(project: std.json.Value, text: str) -> TuneGoal fails { Invalid } {
+priv fn tune_goal(project: std.json.Value, text: str) -> TuneGoal fails { kiln.base.Invalid } {
     let whole = lens_trim(text)
     let .Some(parts) = tune_parts(whole) else {
         fail tune_refused(text, "needs a policy, what to measure and a range, as in 'hands wins 40..60%'. Leave out one end for at least or at most")
     }
     if assess_number(project, parts.policy).is_none() {
         let known: Vec<str> = []
-        let policies = field(project, "policies")
+        let policies = kiln.base.field(project, "policies")
         for i in 0..policies.len() { known.push((policies.at(i) ?? .Null).as_str() ?? "") }
-        fail tune_refused(text, "names no policy of ${field(project, "name").as_str() ?? ""}. Choose ${std.text.join(known, ", ")}")
+        fail tune_refused(text, "names no policy of ${kiln.base.field(project, "name").as_str() ?? ""}. Choose ${std.text.join(known, ", ")}")
     }
-    let metrics = core_keys(field(project, "metrics"))
+    let metrics = kiln.base.keys(kiln.base.field(project, "metrics"))
     let .Some(measure) = tune_measure(metrics, parts.measure) else {
         let more = if metrics.is_empty() { "" }
             else { ", 'reaches ${metrics[0]} 100' or the average of ${std.text.join(metrics, ", ")}" }
@@ -68,7 +68,7 @@ priv fn tune_goal(project: std.json.Value, text: str) -> TuneGoal fails { Invali
     TuneGoal { text: whole, policy: parts.policy, measure, share, from, to, unit }
 }
 
-priv fn tune_refused(text: str, why: str) -> Invalid { Invalid { message: "The goal '$text' $why" } }
+priv fn tune_refused(text: str, why: str) -> kiln.base.Invalid { kiln.base.Invalid { message: "The goal '$text' $why" } }
 
 priv struct TuneParts { policy: str, measure: str, low: Option<f64>, high: Option<f64>, percent: bool }
 
@@ -124,39 +124,39 @@ priv fn tune_measure(metrics: [str], text: str) -> Option<TuneMeasure> {
         if tune_digits(text[6..text.len() - 1].clone()) is .Some(seconds) { return .Some(.Lasts { inputs: seconds * 60.0 }) }
     }
     let words = text.split(" ")
-    if words.len() == 3 && words[0] == "reaches" && core_among(metrics, words[1]) {
+    if words.len() == 3 && words[0] == "reaches" && kiln.base.among(metrics, words[1]) {
         if tune_digits(words[2]) is .Some(least) { return .Some(.Reaches { metric: words[1].clone(), least }) }
     }
-    if core_among(metrics, text) { return .Some(.Average { metric: text.clone() }) }
+    if kiln.base.among(metrics, text) { return .Some(.Average { metric: text.clone() }) }
     .None
 }
 
 /// Reads a file with goals and knobs into the texts that --goal and --knob take. A goal can hold several points of a
 /// curve.
-priv fn tune_plan(text: str, name: str) -> (Vec<str>, Vec<str>) fails { Invalid } {
-    let plan = try { parse_settings(text)? } catch {
-        Invalid { message } => fail Invalid { message: "$name is not JSON. $message" },
+priv fn tune_plan(text: str, name: str) -> (Vec<str>, Vec<str>) fails { kiln.base.Invalid } {
+    let plan = try { kiln.base.parse_settings(text)? } catch {
+        kiln.base.Invalid { message } => fail kiln.base.Invalid { message: "$name is not JSON. $message" },
     }
     let shape = "$name needs {\"goals\": {\"hands wins\": \"40..60%\"}, \"knobs\": {\"SPEED\": \"100..200\"}}"
-    if !plan.is_object() { fail Invalid { message: shape } }
-    for key in core_keys(plan) {
-        let part = field(plan, key)
-        if (key != "goals" && key != "knobs") || !(part.is_object() || part.is_null()) { fail Invalid { message: shape } }
+    if !plan.is_object() { fail kiln.base.Invalid { message: shape } }
+    for key in kiln.base.keys(plan) {
+        let part = kiln.base.field(plan, key)
+        if (key != "goals" && key != "knobs") || !(part.is_object() || part.is_null()) { fail kiln.base.Invalid { message: shape } }
     }
     let goals: Vec<str> = []
-    if field(plan, "goals") is .Object { keys, values } {
+    if kiln.base.field(plan, "goals") is .Object { keys, values } {
         for i in 0..keys.len() {
             match values.get(i) {
                 .Object { keys: points, values: ranges } => {
-                    for n in 0..points.len() { goals.push("${keys.get(i)} ${points.get(n)} ${explain_show(ranges.get(n))}") }
+                    for n in 0..points.len() { goals.push("${keys.get(i)} ${points.get(n)} ${kiln.base.show(ranges.get(n))}") }
                 },
-                _ => goals.push("${keys.get(i)} ${explain_show(values.get(i))}"),
+                _ => goals.push("${keys.get(i)} ${kiln.base.show(values.get(i))}"),
             }
         }
     }
     let knobs: Vec<str> = []
-    if field(plan, "knobs") is .Object { keys, values } {
-        for i in 0..keys.len() { knobs.push("${keys.get(i)}:${explain_show(values.get(i))}") }
+    if kiln.base.field(plan, "knobs") is .Object { keys, values } {
+        for i in 0..keys.len() { knobs.push("${keys.get(i)}:${kiln.base.show(values.get(i))}") }
     }
     (goals, knobs)
 }
@@ -191,7 +191,7 @@ priv fn tune_estimate(values: [f64], share: bool) -> TuneEstimate {
     TuneEstimate { value: mean, low: mean - margin, high: mean + margin }
 }
 
-priv fn tune_won(row: std.json.Value) -> f64 { if (field(row, "outcome").as_str() ?? "") == "win" { 1.0 } else { 0.0 } }
+priv fn tune_won(row: std.json.Value) -> f64 { if (kiln.base.field(row, "outcome").as_str() ?? "") == "win" { 1.0 } else { 0.0 } }
 
 priv fn tune_metric(row: std.json.Value, name: str) -> f64 {
     let .Some(metrics) = row.get_view("metrics") else { return 0.0 }
@@ -202,7 +202,7 @@ priv fn tune_value(measure: TuneMeasure, row: std.json.Value) -> f64 {
     let met = match measure {
         .Average { metric } => return tune_metric(row, metric),
         .Wins => tune_won(row) == 1.0,
-        .Losses => (field(row, "outcome").as_str() ?? "") == "loss",
+        .Losses => (kiln.base.field(row, "outcome").as_str() ?? "") == "loss",
         .Lasts { inputs } => tune_won(row) == 1.0 || report_number(row, "inputs") >= inputs,
         .Reaches { metric, least } => tune_metric(row, metric) >= least,
     }
@@ -238,32 +238,32 @@ priv fn tune_results(verdict: TuneVerdict) -> std.json.Value {
     let out: Vec<std.json.Value> = []
     for result in verdict.results {
         let row = std.json.object()
-        row.push("goal", string_value(result.goal))
+        row.push("goal", kiln.base.string_value(result.goal))
         row.push("value", tune_number(result.value))
-        row.push("range", media_list([tune_number(result.low), tune_number(result.high)]))
+        row.push("range", kiln.base.list_value([tune_number(result.low), tune_number(result.high)]))
         row.push("miss", tune_number(result.miss))
         row.push("over", .Bool { value: result.over })
         row.push("sure", .Bool { value: result.sure })
         out.push(row.finish())
     }
-    media_list(out)
+    kiln.base.list_value(out)
 }
 
-priv fn tune_number(value: f64) -> std.json.Value { if value.is_finite() { media_number(value) } else { .Null } }
+priv fn tune_number(value: f64) -> std.json.Value { if value.is_finite() { kiln.base.number_value(value) } else { .Null } }
 
 /// What moved between two batches of the same seeds, per run, after the number of runs. Wins are in percent.
 priv fn tune_moved(project: std.json.Value, before: [std.json.Value], after: [std.json.Value]) -> std.json.Value {
     let runs = if before.len() < after.len() { before.len() } else { after.len() }
     let out = std.json.object()
     out.push("runs", std.json.Value.from_u64(runs))
-    let metrics = core_keys(field(project, "metrics"))
+    let metrics = kiln.base.keys(kiln.base.field(project, "metrics"))
     let names: Vec<str> = ["wins", "seconds"]
     for name in metrics {
         // A metric called seconds takes the place of the time, and the number of runs keeps its name.
         if name != "wins" && name != "seconds" && name != "runs" { names.push(name.clone()) }
     }
     for name in names {
-        let own = core_among(metrics, name)
+        let own = kiln.base.among(metrics, name)
         let old: Vec<f64> = []
         let changes: Vec<f64> = []
         for i in 0..runs {

@@ -2,7 +2,7 @@ namespace projects
 
 // A course: the same presses on every device, and digests of what became of them. platform/course/course.c does this on a
 // device that runs machine code, and must stay the same step for step. A browser gets this file as WebAssembly, with
-// platform/course/page.blood around it, so it uses nothing else of this package but Invalid.
+// platform/course/page.blood around it, so it uses nothing else of this tool but kiln.base.
 
 priv const COURSE_MAGIC: u32 = 0x32524352
 priv const COURSE_HEAD: u64 = 5 // words before the first leg: magic, ticks, legs, ticks between two reports, words of a world
@@ -24,9 +24,9 @@ priv const COURSE_CALLS: [str; 4] = ["rend_prepare", "rend_open", "rend_advance"
 /// A game and its memory, wherever they are.
 pub service CourseGame {
     /// Calls one of the four functions above.
-    fn call(what: u32, given: [u32]) -> u32 fails { Invalid }
+    fn call(what: u32, given: [u32]) -> u32 fails { kiln.base.Invalid }
     /// The address of as many new words, filled with zeros.
-    fn room(words: u32) -> u32 fails { Invalid }
+    fn room(words: u32) -> u32 fails { kiln.base.Invalid }
     fn read(at: u32, mut to: [u32])
     fn write(at: u32, from: [u32])
     /// Milliseconds since any moment, or always 0 where the time means nothing.
@@ -62,7 +62,7 @@ priv struct CourseFound {
     ticking: f64 = 0.0, slowest: f64 = 0.0, drawing: f64 = 0.0,
 }
 
-priv fn course_wrong(message: str) -> Invalid { Invalid { message: message.clone() } }
+priv fn course_wrong(message: str) -> kiln.base.Invalid { kiln.base.Invalid { message: message.clone() } }
 
 /// The words that every device reads.
 priv fn course_words(plan: CoursePlan) -> Vec<u32> {
@@ -82,7 +82,7 @@ priv fn course_words(plan: CoursePlan) -> Vec<u32> {
     all
 }
 
-priv fn course_read(words: [u32]) -> CoursePlan fails { Invalid } {
+priv fn course_read(words: [u32]) -> CoursePlan fails { kiln.base.Invalid } {
     if words.len() < COURSE_HEAD || words[0] != COURSE_MAGIC { fail course_wrong("cannot read the course") }
     let short = course_wrong("the course ends early")
     let plan = CoursePlan { ticks: words[1], report: words[3], words: words[4], legs: [] }
@@ -133,7 +133,7 @@ priv fn course_hash(words: [u32]) -> u32 {
 /// Where the parts of a run are in the memory of the game.
 @derive(Copy) priv struct CourseRoom { world: u32, past: u32, before: u32, answer: u32, wall: u32, frame: u32, art: u32 }
 
-priv fn course_deliver(s: CourseStage, r: CourseRoom, batch: [u32]) needs { CourseGame } fails { Invalid } {
+priv fn course_deliver(s: CourseStage, r: CourseRoom, batch: [u32]) needs { CourseGame } fails { kiln.base.Invalid } {
     if batch.len() > s.batch.to_u64() { fail course_wrong("the course has too many message words") }
     if s.batch == 0 { return }
     if !batch.is_empty() { CourseGame.write(r.past + 4 * s.inbox, batch) }
@@ -141,7 +141,7 @@ priv fn course_deliver(s: CourseStage, r: CourseRoom, batch: [u32]) needs { Cour
 }
 
 /// Plays a course from its first tick to its last.
-priv fn course_play(s: CourseStage, plan: CoursePlan, art: [u32]) -> CourseFound needs { CourseGame } fails { Invalid } {
+priv fn course_play(s: CourseStage, plan: CoursePlan, art: [u32]) -> CourseFound needs { CourseGame } fails { kiln.base.Invalid } {
     if plan.words != s.world { fail course_wrong("the course belongs to another build") }
     let r = CourseRoom {
         world: CourseGame.room(s.world)?, past: CourseGame.room(s.history)?, before: CourseGame.room(s.world)?, answer: CourseGame.room(COURSE_ANSWER.to_u32())?,
@@ -222,7 +222,7 @@ priv fn course_play(s: CourseStage, plan: CoursePlan, art: [u32]) -> CourseFound
 }
 
 /// The words of a picture that mean something. Behind a list lies what earlier ones left.
-priv fn course_picture(s: CourseStage, r: CourseRoom, mut shown: [u32]) -> [u32] needs { CourseGame } fails { Invalid } {
+priv fn course_picture(s: CourseStage, r: CourseRoom, mut shown: [u32]) -> [u32] needs { CourseGame } fails { kiln.base.Invalid } {
     if s.list == 0 { CourseGame.read(r.frame, mut shown); return shown }
     CourseGame.read(r.frame, mut shown[..40])
     let used = 40 + 8 * (shown[32].to_u64() + shown[33].to_u64()) + 4 * shown[38].to_u64()

@@ -9,14 +9,14 @@ priv const SIEGE_ASKS: [str; 8] = ["open", "forks", "jobs", "launch", "pending",
 priv struct SiegeShow { seed: Option<u64> = .None, demo: bool = false, tape: Vec<u8> = [] }
 
 /// The rules as a module for a page.
-priv fn siege_module(root: str) -> str needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { Invalid } {
+priv fn siege_module(root: str) -> str needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { kiln.base.Invalid } {
     kernel_built(root, Kernel { home: "siege/web", title: "The siege", files: kernel_packages(root, ["engine", "examples/siege", "tools/siege/bridge"])?,
         entry: "siege_bridge.reset", target: "web", args: [], output: "siege.wasm" })?
 }
 
 /// Compiles `entry` for this computer and gives the path of the library. Its header is game.h in the same folder.
 priv fn siege_library(root: str, home: str, entry: str, package: str) -> str
-    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { Invalid } {
+    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { kiln.base.Invalid } {
     // Apple's linker reads Blood's ThinLTO archive.
     let args: Vec<str> = ["--opt", "3", "--emit", "staticlib"]
     if player_mac() { args.push("--lto"); args.push("thin") }
@@ -26,53 +26,53 @@ priv fn siege_library(root: str, home: str, entry: str, package: str) -> str
 
 /// A file of the artwork, field.rpk or Citadel.icns.
 priv fn siege_art(root: str, size: SiegeSize, name: str) -> str
-    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { Invalid } {
+    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { kiln.base.Invalid } {
     let project = std.json.object()
-    project.push("title", string_value(size.title))
-    project.push("home", string_value("examples/${size.art}"))
-    project.push("renderer", string_value("pixels"))
+    project.push("title", kiln.base.string_value(size.title))
+    project.push("home", kiln.base.string_value("examples/${size.art}"))
+    project.push("renderer", kiln.base.string_value("pixels"))
     art_file(art_made(root, project.finish(), size.art)?, name)?
 }
 
 // ---- Pages ----
 
 /// Puts `values` in the place of every {{name}} in one pass, so an inserted value can never be read as another name.
-priv fn siege_fill(file: str, text: str, values: Map<str, str>) -> str fails { Invalid } {
+priv fn siege_fill(file: str, text: str, values: Map<str, str>) -> str fails { kiln.base.Invalid } {
     let out: Vec<str> = []
     let used: Vec<str> = []
     let parts = text.split("{{")
     out.push(parts[0].clone())
     for i in 1..parts.len() {
-        let end = parts[i].find("}}") ?? fail Invalid { message: "$file has an open {{" }
+        let end = parts[i].find("}}") ?? fail kiln.base.Invalid { message: "$file has an open {{" }
         let name = parts[i][..end].clone()
-        out.push(values.lookup(name) ?? fail Invalid { message: "$file has an unknown field $name" })
+        out.push(values.lookup(name) ?? fail kiln.base.Invalid { message: "$file has an unknown field $name" })
         out.push(parts[i][end + 2..].clone())
         used.push(name)
     }
-    for name in values.keys_view() { if !core_among(used, name) { fail Invalid { message: "$file does not use $name" } } }
+    for name in values.keys_view() { if !kiln.base.among(used, name) { fail kiln.base.Invalid { message: "$file does not use $name" } } }
     std.text.join(out, "")
 }
 
 /// A script of a page, which stands in the page itself and so exports nothing.
-priv fn siege_script(root: str, name: str) -> str needs { std.sys.Fs } fails { Invalid } {
+priv fn siege_script(root: str, name: str) -> str needs { std.sys.Fs } fails { kiln.base.Invalid } {
     stage_first(path_read("$root/$SIEGE_WEB/$name.mjs")?, "export ", "")
 }
 
 /// The program, the artwork and the script NAME.mjs, as every page of these battles takes them.
 priv fn siege_parts(root: str, size: SiegeSize, name: str) -> Map<str, str>
-    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { Invalid } {
+    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { kiln.base.Invalid } {
     let program = player_bytes(siege_module(root)?)?
     let parts = Map.new<str, str>()
     parts.insert("host", siege_script(root, name)?)
     parts.insert("wasm", html_pack(program))
     parts.insert("codeBytes", "${program.len()}")
-    parts.insert("art", html_base64(player_bytes(siege_art(root, size, "field.rpk")?)?))
+    parts.insert("art", kiln.base.base64(player_bytes(siege_art(root, size, "field.rpk")?)?))
     parts
 }
 
 /// The whole game in one page.
 priv fn siege_page(root: str, size: SiegeSize, show: SiegeShow) -> str
-    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { Invalid } {
+    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { kiln.base.Invalid } {
     let file = "$SIEGE_WEB/siege.html"
     let parts = siege_parts(root, size, "siege")?
     parts.insert("title", size.title.clone())
@@ -85,12 +85,12 @@ priv fn siege_marked(page: str, show: SiegeShow) -> str {
     let marks = ""
     if show.seed is .Some(seed) { marks = "data-seed=\"$seed\" " }
     if show.demo { marks = "${marks}data-demo " }
-    if !show.tape.is_empty() { marks = "data-replay=\"${html_base64(show.tape)}\" " }
+    if !show.tape.is_empty() { marks = "data-replay=\"${kiln.base.base64(show.tape)}\" " }
     if marks == "" { page.clone() } else { stage_first(page, "<canvas ", "<canvas $marks") }
 }
 
 /// Where a page that opens stays. A browser may tie what it saves to this address.
-priv fn siege_kept(root: str, size: SiegeSize, name: str, page: str) -> str needs { std.sys.Fs } fails { Invalid } {
+priv fn siege_kept(root: str, size: SiegeSize, name: str, page: str) -> str needs { std.sys.Fs } fails { kiln.base.Invalid } {
     let folder = "$root/.rend/siege/${size.folder}"
     build_make(folder)?
     packet_publish("$folder/$name", std.bytes.of_str(page))?
@@ -105,14 +105,14 @@ priv fn siege_name(size: SiegeSize, show: SiegeShow) -> str {
 
 /// Opens the players and prints where they are, the page first.
 priv fn siege_open(root: str, size: SiegeSize, target: str, show: SiegeShow)
-    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { Invalid } {
+    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { kiln.base.Invalid } {
     let app = if target == "web" { "" } else { siege_app(root, size, false)? }
     if target != "native" { siege_look(root, siege_kept(root, size, siege_name(size, show), siege_page(root, size, show)?)?)? }
     if app == "" { return }
     let args: Vec<str> = ["-n", app.clone(), "--args"]
     if show.seed is .Some(seed) { args.push("--seed"); args.push("$seed") }
     if show.demo { args.push("--demo") }
-    if !show.tape.is_empty() { args.push("--watch"); args.push(html_base64(show.tape)) }
+    if !show.tape.is_empty() { args.push("--watch"); args.push(kiln.base.base64(show.tape)) }
     // An ordinary battle comes back to the window that is already open.
     if args.len() == 3 { return siege_look(root, app)? }
     rift_print("$app\n")?
@@ -120,7 +120,7 @@ priv fn siege_open(root: str, size: SiegeSize, target: str, show: SiegeShow)
 }
 
 /// Opens a file with the program that the player chose for it.
-priv fn siege_look(root: str, file: str) needs { std.sys.Process, std.sys.Stdio } fails { Invalid } {
+priv fn siege_look(root: str, file: str) needs { std.sys.Process, std.sys.Stdio } fails { kiln.base.Invalid } {
     rift_print("$file\n")?
     let _ = app_run(if player_mac() { "open" } else { "xdg-open" }, [file.clone()], root)?
 }
@@ -129,8 +129,8 @@ priv fn siege_look(root: str, file: str) needs { std.sys.Process, std.sys.Stdio 
 
 /// The path of the finished app. A `proof` shows the battle in steps and writes down every frame, for the tests.
 priv fn siege_app(root: str, size: SiegeSize, proof: bool) -> str
-    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { Invalid } {
-    if !player_mac() { fail Invalid { message: "The native siege player needs macOS. Use ./rend siege web or ./rend siege playtest." } }
+    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { kiln.base.Invalid } {
+    if !player_mac() { fail kiln.base.Invalid { message: "The native siege player needs macOS. Use ./rend siege web or ./rend siege playtest." } }
     let field = siege_art(root, size, "field.rpk")?
     let icon = siege_art(root, size, "Citadel.icns")?
     let library = siege_library(root, "mac", "siege_bridge.reset", "tools/siege/bridge")?
@@ -167,7 +167,7 @@ priv fn siege_app(root: str, size: SiegeSize, proof: bool) -> str
 /// The library that plays many battles in shared memory, and what a caller needs to know about its buffers. One library plays
 /// all three sizes.
 priv fn siege_batch(root: str, size: SiegeSize) -> std.json.Value
-    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { Invalid } {
+    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { kiln.base.Invalid } {
     let world = siege_library(root, "training", "training.world", "tools/siege/lab")?
     let header = "${std.path.parent(world) ?? "."}/game.h"
     let home = "$root/platform/agents"
@@ -189,7 +189,7 @@ priv fn siege_batch(root: str, size: SiegeSize) -> std.json.Value
     let out = std.json.object()
     out.push("ok", .Bool { value: true })
     out.push("schema", std.json.Value.from_u64(1))
-    out.push("library", string_value("$dir/$name"))
+    out.push("library", kiln.base.string_value("$dir/$name"))
     for (name, value) in [("fighters", size.fighters), ("state_words", size.words), ("action_words", 3u64), ("observation_words", 16)] {
         out.push(name, std.json.Value.from_u64(value))
     }

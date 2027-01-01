@@ -14,9 +14,9 @@ priv struct KnobEdit { file: u64, from: u64, to: u64, text: str }
 /// A unified diff that gives the knobs these values. With `tables`, it puts a table behind each knob instead, which
 /// starts with that value. No values stand for the current ones. The diff counts from the files on disk, so it
 /// already holds the project's own patch and replaces it. It is empty when nothing changes.
-priv fn tune_patch(root: str, project: std.json.Value, knobs: [TuneKnob], values: [i64], tables: bool) -> str needs { std.sys.Fs } fails { Invalid } {
+priv fn tune_patch(root: str, project: std.json.Value, knobs: [TuneKnob], values: [i64], tables: bool) -> str needs { std.sys.Fs } fails { kiln.base.Invalid } {
     if values.len() != knobs.len() && values.len() != 0 {
-        fail Invalid { message: "${knobs.len()} knobs cannot take ${values.len()} values" }
+        fail kiln.base.Invalid { message: "${knobs.len()} knobs cannot take ${values.len()} values" }
     }
     let g = knob_game(root, project)?
     let own: Vec<u64> = []
@@ -25,11 +25,11 @@ priv fn tune_patch(root: str, project: std.json.Value, knobs: [TuneKnob], values
     for i in 0..knobs.len() {
         let name = knobs[i].name.clone()
         let same = knob_named(g, name)
-        if same.len() != 1 || pinned.contains(name) { fail Invalid { message: "'$name' must be declared and named once" } }
+        if same.len() != 1 || pinned.contains(name) { fail kiln.base.Invalid { message: "'$name' must be declared and named once" } }
         let value = if values.len() == 0 { knobs[i].now } else { values[i] }
         let kind = g.all[same[0]].kind.clone()
-        let (least, most) = knob_bounds(kind) ?? fail Invalid { message: "'$name' is $kind. Only whole-number constants can be tuned" }
-        if value < least || value > most { fail Invalid { message: "$value does not fit $name, which is $kind" } }
+        let (least, most) = knob_bounds(kind) ?? fail kiln.base.Invalid { message: "'$name' is $kind. Only whole-number constants can be tuned" }
+        if value < least || value > most { fail kiln.base.Invalid { message: "$value does not fit $name, which is $kind" } }
         own.push(same[0])
         wanted.push(value)
         pinned.insert(name, std.bigint.BigInt.from_i64(value))
@@ -52,14 +52,14 @@ priv fn knob_values(g: KnobGame, own: [u64], wanted: [i64], pinned: Map<str, std
 }
 
 /// A table behind each knob. A constant made from a knob becomes a function too.
-priv fn knob_tables(g: KnobGame, own: [u64], wanted: [i64]) -> Vec<KnobEdit> fails { Invalid } {
+priv fn knob_tables(g: KnobGame, own: [u64], wanted: [i64]) -> Vec<KnobEdit> fails { kiln.base.Invalid } {
     let names = Map.new<str, u64>()
     for i in own { names.insert(g.all[i].name.clone(), i) }
     let made = knob_made(g, mut names)?
     if g.adapter is .Some(file) {
         for i in 0..file.code.len() {
             if knob_refers(g, file, i, names) {
-                fail Invalid { message: "${file.path} uses ${file.code[i].word}, which depends on a knob. Only files in src can" }
+                fail kiln.base.Invalid { message: "${file.path} uses ${file.code[i].word}, which depends on a knob. Only files in src can" }
             }
         }
     }
@@ -91,7 +91,7 @@ priv fn knob_tables(g: KnobGame, own: [u64], wanted: [i64]) -> Vec<KnobEdit> fai
 }
 
 /// The constants whose value depends on a knob, directly or through another one. Their names join `names`.
-priv fn knob_made(g: KnobGame, mut names: Map<str, u64>) -> Vec<u64> fails { Invalid } {
+priv fn knob_made(g: KnobGame, mut names: Map<str, u64>) -> Vec<u64> fails { kiln.base.Invalid } {
     let made: Vec<u64> = []
     let more = true
     while more {
@@ -104,7 +104,7 @@ priv fn knob_made(g: KnobGame, mut names: Map<str, u64>) -> Vec<u64> fails { Inv
             if !depends { continue }
             let same = knob_named(g, c.name)
             if same.len() > 1 {
-                fail Invalid { message: "'${c.name}' depends on a knob and is declared in ${knob_places(g, same)}. Rename one" }
+                fail kiln.base.Invalid { message: "'${c.name}' depends on a knob and is declared in ${knob_places(g, same)}. Rename one" }
             }
             names.insert(c.name.clone(), i)
             made.push(i)

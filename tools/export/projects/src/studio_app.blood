@@ -6,35 +6,35 @@ namespace projects
 /// Macs and `profile` the keychain profile that notarytool store-credentials made.
 priv struct StudioApp { version: str, out: str, identity: str, profile: str }
 
-priv fn studio_app_options(s: Studio, cwd: str, args: [str]) -> StudioApp needs { std.sys.Env } fails { Invalid } {
-    if s.system != "darwin" { fail Invalid { message: "The Mac app can only be built on a Mac." } }
+priv fn studio_app_options(s: Studio, cwd: str, args: [str]) -> StudioApp needs { std.sys.Env } fails { kiln.base.Invalid } {
+    if s.system != "darwin" { fail kiln.base.Invalid { message: "The Mac app can only be built on a Mac." } }
     let version = "1"
     let out = s.home.clone()
     let i = 0u64
     while i < args.len() {
         let value = if i + 1 < args.len() { args[i + 1].clone() } else { "" }
-        if value == "" || !core_among(["--version", "--out"], args[i]) {
-            fail Invalid { message: "Use ./rend studio app [--version N] [--out DIR]." }
+        if value == "" || !kiln.base.among(["--version", "--out"], args[i]) {
+            fail kiln.base.Invalid { message: "Use ./rend studio app [--version N] [--out DIR]." }
         }
-        if args[i] == "--version" { version = value } else { out = path_resolve(cwd, value) }
+        if args[i] == "--version" { version = value } else { out = kiln.base.path_resolve(cwd, value) }
         i += 2
     }
     if version.starts_with("0") || !core_word(version, CORE_DIGIT, CORE_DIGIT, 8) {
-        fail Invalid { message: "--version must be from 1 to 99999999." }
+        fail kiln.base.Invalid { message: "--version must be from 1 to 99999999." }
     }
     let identity = std.os.env("REND_MAC_IDENTITY") ?? ""
     let profile = std.os.env("REND_NOTARY_PROFILE") ?? ""
-    if profile != "" && identity == "" { fail Invalid { message: "Apple only checks apps with a Developer ID. Set REND_MAC_IDENTITY too." } }
+    if profile != "" && identity == "" { fail kiln.base.Invalid { message: "Apple only checks apps with a Developer ID. Set REND_MAC_IDENTITY too." } }
     StudioApp { version, out, identity, profile }
 }
 
 /// Returns the paths of the app and the ZIP.
 priv fn studio_app(s: Studio, binary: str, app: StudioApp) -> Vec<str>
-    needs { std.sys.Fs, std.sys.Stdio, std.sys.Process, std.sys.Clock } fails { Invalid } {
+    needs { std.sys.Fs, std.sys.Stdio, std.sys.Process, std.sys.Clock } fails { kiln.base.Invalid } {
     let foreign = studio_foreign(studio_ask(s.root, "otool", ["-L", "$binary"])?)
-    if foreign.len() > 0 { fail Invalid { message: "The executable needs libraries outside the system: ${std.text.join(foreign, ", ")}" } }
+    if foreign.len() > 0 { fail kiln.base.Invalid { message: "The executable needs libraries outside the system: ${std.text.join(foreign, ", ")}" } }
     let minimum = studio_minimum(studio_ask(s.root, "vtool", ["-show-build", "$binary"])?)
-    if minimum == "" { fail Invalid { message: "The executable does not say which macOS it needs." } }
+    if minimum == "" { fail kiln.base.Invalid { message: "The executable does not say which macOS it needs." } }
 
     build_make(app.out)?
     let work = "${app.out}/.studio-app-${std.sys.Process.pid()}-${std.sys.Clock.now()}"
@@ -48,7 +48,7 @@ priv fn studio_app(s: Studio, binary: str, app: StudioApp) -> Vec<str>
     studio_run(work, "xcrun", ["swift", "${s.root}/studio/Icon.swift", "$icons"])?
     studio_run(work, "iconutil", ["--convert", "icns", "--output", "$bundle/Contents/Resources/Studio.icns", "$icons"])?
     let program = "$bundle/Contents/MacOS/rend-studio"
-    try { std.sys.Fs.copy_file(binary, program)? } catch { std.sys.IoError { kind, path } => fail path_failure(kind, "copy", path) }
+    try { std.sys.Fs.copy_file(binary, program)? } catch { std.sys.IoError { kind, path } => fail kiln.base.path_failure(kind, "copy", path) }
     studio_run(work, "strip", ["-x", "$program"])?
     let signed = app.identity != ""
     studio_run(work, "codesign", ["--force", "--options", "runtime", "--sign", if signed { "${app.identity}" } else { "-" },

@@ -16,9 +16,9 @@ test "keys: every game can bind either Shift and V" {
 }
 
 test "keys: a native player learns of them only from a game that binds them" {
-    let plain = [try { app_header(app_changed("{}"))? } catch { Invalid { message } => message.clone() }, portable_said("{}", [])]
+    let plain = [try { app_header(app_changed("{}"))? } catch { kiln.base.Invalid { message } => message.clone() }, portable_said("{}", [])]
     for text in plain { assert !text.contains("_SHIFT") && !text.contains("_SAVER") }
-    let mac = try { app_header(app_changed(KEYS_ALL))? } catch { Invalid { message } => message.clone() }
+    let mac = try { app_header(app_changed(KEYS_ALL))? } catch { kiln.base.Invalid { message } => message.clone() }
     for line in ["REND_KEYS {[49] = 1u, [56] = 2u, [60] = 4u, [9] = 8u}\n", "REND_SHIFT 1\n", "REND_SAVER 1\n"] { assert mac.contains(line) }
     let sdl = portable_said(KEYS_ALL, [])
     for line in ["SESSION_KEYS {[SDL_SCANCODE_SPACE] = 1u, [SDL_SCANCODE_LSHIFT] = 2u, [SDL_SCANCODE_RSHIFT] = 4u, [SDL_SCANCODE_V] = 8u}\n",
@@ -28,7 +28,7 @@ test "keys: a native player learns of them only from a game that binds them" {
 }
 
 priv fn keys_game(root: str, bindings: str) -> std.json.Value
-    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { Invalid } {
+    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { kiln.base.Invalid } {
     let game = resolve_game(root, Found { name: "guestbook", home: "tests/games/guestbook" }, .None, false, true)?.project.clone()
     pond_with(pond_with(game, "keys", std.json.Value.from_u64(15)), "bindings", html_json(bindings))
 }
@@ -49,7 +49,7 @@ test "keys: only a page that needs them ships the button and the code" {
 }
 
 /// Builds tests/pixels/keys.m with the view of the Mac player.
-priv fn keys_mac(root: str, bindings: str, dir: str) needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { Invalid } {
+priv fn keys_mac(root: str, bindings: str, dir: str) needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { kiln.base.Invalid } {
     let project = resolve_game(root, Found { name: "relay", home: "tests/games/relay" }, .None, false, true)?.project.clone()
     project = pond_with(pond_with(project, "keys", std.json.Value.from_u64(15)), "bindings", html_json(bindings))
     // A click is Space. Relay normally uses bit 1, which belongs to the left Shift in this test.
@@ -66,13 +66,13 @@ priv fn keys_mac(root: str, bindings: str, dir: str) needs { std.sys.Fs, std.sys
 }
 
 /// Gives the view these events and returns the mask of each tick and the number of save panels.
-priv fn keys_told(root: str, dir: str, events: str, demo: str = "0") -> str needs { std.sys.Process } fails { Invalid } {
+priv fn keys_told(root: str, dir: str, events: str, demo: str = "0") -> str needs { std.sys.Process } fails { kiln.base.Invalid } {
     let args: Vec<str> = [demo.clone()]
     for event in events.split(" ") { args.push(event.clone()) }
     let said = html_json(app_run("$dir/keys", args, root)?)
-    let ticks = field(said, "ticks")
-    let masks: Vec<str> = ["${typed_at(explain_item(ticks, i), 0)}" for i in 0..ticks.len()]
-    "${std.text.join(masks, " ")}, ${typed_whole(said, "saves")} saved, ${typed_at(field(said, "window"), 2)} moved"
+    let ticks = kiln.base.field(said, "ticks")
+    let masks: Vec<str> = ["${typed_at(kiln.base.item(ticks, i), 0)}" for i in 0..ticks.len()]
+    "${std.text.join(masks, " ")}, ${kiln.base.whole(said, "saves")} saved, ${typed_at(kiln.base.field(said, "window"), 2)} moved"
 }
 
 /// 56 and 60 are the Shift keys, 55 is Command and 9 is V. The flags have bit 17 for Shift, 18 for Control, 19 for Option, 20 for Command

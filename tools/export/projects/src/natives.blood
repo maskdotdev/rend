@@ -16,7 +16,7 @@ priv const NATIVE_STACK: str = r#"__asm__(".globl __chkstk\n__chkstk: jmp ___chk
 
 /// The variables that a build for `target` needs, each with its value.
 priv fn native_env(root: str, target: str) -> Vec<(str, str)>
-    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock } fails { Invalid } {
+    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock } fails { kiln.base.Invalid } {
     match target {
         "windows-x64" => native_windows(root, "x86_64")?,
         "windows-arm64" => native_windows(root, "aarch64")?,
@@ -26,9 +26,9 @@ priv fn native_env(root: str, target: str) -> Vec<(str, str)>
 }
 
 priv fn native_windows(root: str, cpu: str) -> Vec<(str, str)>
-    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock } fails { Invalid } {
+    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock } fails { kiln.base.Invalid } {
     let prefix = native_mingw(root, cpu)?
-    let home = path_folder(path_folder(prefix))
+    let home = kiln.base.path_folder(kiln.base.path_folder(prefix))
     let clang = "$prefix-clang"
     let start = "$NATIVE_START${if cpu == "x86_64" { NATIVE_STACK } else { "" }}"
     let key = kept_hash([home.clone(), cpu.clone(), native_run(clang, ["--version"], root)?, start.clone()])
@@ -40,40 +40,40 @@ priv fn native_windows(root: str, cpu: str) -> Vec<(str, str)>
         build_write("$dir/start.c", start)?
         let _ = native_run(clang, ["-O2", "-c", "$dir/start.c", "-o", "$dir/start.o"], root)?
         let versions = path_list("$home/lib/clang")?
-        if versions.is_empty() { fail Invalid { message: "$home has no libraries for $cpu" } }
+        if versions.is_empty() { fail kiln.base.Invalid { message: "$home has no libraries for $cpu" } }
         // This adds the members of libraries instead of the libraries.
         let all: Vec<str> = ["qcL", "$dir/msvcrt.lib", "$dir/start.o", "$lib/dllcrt2.o"]
         for name in ["mingw32", "mingwex", "ucrt"] { all.push("$lib/lib$name.a") }
         all.push("$home/lib/clang/${versions[0].name}/lib/windows/libclang_rt.builtins-$cpu.a")
         let _ = native_run(ar, all, root)?
         build_make("$dir/bin")?
-        std.sys.Fs.symlink("$home/bin/lld-link", "$dir/bin/lld-link") ?? fail Invalid { message: "Cannot link to $home/bin/lld-link" }
+        std.sys.Fs.symlink("$home/bin/lld-link", "$dir/bin/lld-link") ?? fail kiln.base.Invalid { message: "Cannot link to $home/bin/lld-link" }
     })?
     // The clang of a Mac brings no linker for Windows. Any other one finds its own first.
     [("LIB", to.clone()), ("PATH", "${std.os.env("PATH") ?? ""}:$to/bin")]
 }
 
 /// The absolute start of every MinGW tool's name, such as /…/bin/x86_64-w64-mingw32. The first use downloads them and says so.
-priv fn native_mingw(root: str, cpu: str) -> str needs { std.sys.Process } fails { Invalid } {
+priv fn native_mingw(root: str, cpu: str) -> str needs { std.sys.Process } fails { kiln.base.Invalid } {
     native_run("sh", ["-c", NATIVE_MINGW.clone(), "sh", cpu.clone()], root)?
 }
 
 /// What a program answers. Its messages go straight to the user.
-priv fn native_run(program: str, args: Vec<str>, root: str) -> str needs { std.sys.Process } fails { Invalid } {
+priv fn native_run(program: str, args: Vec<str>, root: str) -> str needs { std.sys.Process } fails { kiln.base.Invalid } {
     let command = std.sys.command(program)
     for arg in args { std.sys.arg(mut command, arg) }
     std.sys.in_dir(mut command, root)
     command.stderr = .Inherit
     let done = try { std.sys.Process.run_status(command)? } catch {
-        std.sys.IoError { kind, .. } => fail path_failure(kind, "spawn", program)
+        std.sys.IoError { kind, .. } => fail kiln.base.path_failure(kind, "spawn", program)
     }
     let fine = match done.status { .Code { code } => code == 0, _ => false }
-    if !fine { fail Invalid { message: "$program failed" } }
+    if !fine { fail kiln.base.Invalid { message: "$program failed" } }
     done.stdout.trim().clone()
 }
 
 /// The newest stable Android NDK on this computer.
-priv fn native_ndk() -> str needs { std.sys.Fs, std.sys.Env } fails { Invalid } {
+priv fn native_ndk() -> str needs { std.sys.Fs, std.sys.Env } fails { kiln.base.Invalid } {
     for name in ["ANDROID_NDK_HOME", "ANDROID_NDK_ROOT"] {
         let named = std.os.env(name) ?? ""
         if named != "" { return named }
@@ -86,7 +86,7 @@ priv fn native_ndk() -> str needs { std.sys.Fs, std.sys.Env } fails { Invalid } 
         let newest = native_newest([entry.name.clone() for entry in path_list("$place/ndk")?])
         if newest != "" { return "$place/ndk/$newest" }
     }
-    fail Invalid { message: "No Android NDK found. Install one with Android Studio, or set ANDROID_NDK_HOME." }
+    fail kiln.base.Invalid { message: "No Android NDK found. Install one with Android Studio, or set ANDROID_NDK_HOME." }
 }
 
 /// The highest of these names that is a version, or "".
@@ -100,7 +100,7 @@ priv fn native_newest(names: [str]) -> str {
             let digits = true
             for i in 0..part.len() { if part.byte(i) < '0' || part.byte(i) > '9' { digits = false } }
             if !digits { parts.clear(); break }
-            parts.push(build_number(part))
+            parts.push(kiln.base.loose_number(part))
         }
         if parts.is_empty() || !native_later(parts, known) { continue }
         best = name.clone()

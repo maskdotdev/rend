@@ -2,17 +2,17 @@
 // Read into fixed-size words before opening any guest code.
 namespace encounter_host
 
-priv fn case_list(v: std.json.Value, what: str, limit: u64) fails { projects.Invalid } {
+priv fn case_list(v: std.json.Value, what: str, limit: u64) fails { kiln.base.Invalid } {
     if v is .List { .. } && v.len() > 0 && v.len() <= limit { return }
     fail invalid("$what must be a list of 1 to $limit")
 }
 
-priv fn case_uint(v: std.json.Value, what: str, high: u64 = 0xffffffff, low: u64 = 0) -> u32 fails { projects.Invalid } {
+priv fn case_uint(v: std.json.Value, what: str, high: u64 = 0xffffffff, low: u64 = 0) -> u32 fails { kiln.base.Invalid } {
     if v.as_u64() is .Some(n) && n >= low && n <= high { return n.to_u32() }
     fail invalid("$what must be a whole number from $low to $high")
 }
 
-priv fn case_frame(v: std.json.Value, what: str) -> CaseFrame fails { projects.Invalid } {
+priv fn case_frame(v: std.json.Value, what: str) -> CaseFrame fails { kiln.base.Invalid } {
     let state = field(v, "state")
     case_list(state, "$what.state", 32)?
     if state.len() != 32 { fail invalid("$what.state must have 32 words") }
@@ -27,12 +27,12 @@ priv fn case_frame(v: std.json.Value, what: str) -> CaseFrame fails { projects.I
     CaseFrame { header: h, paused, hash }
 }
 
-priv fn case_input(n: std.json.Value, i: u64, what: str) -> u32 fails { projects.Invalid } {
+priv fn case_input(n: std.json.Value, i: u64, what: str) -> u32 fails { kiln.base.Invalid } {
     let limit = match i { 0 => 8u64, 1 => 10, 5 => 1, _ => 0xffffffff }
     case_uint(n, "$what ${CASE_FIELDS[i]}", limit)?
 }
 
-priv fn case_calls(v: std.json.Value, what: str) -> Vec<[u32; 6]> fails { projects.Invalid } {
+priv fn case_calls(v: std.json.Value, what: str) -> Vec<[u32; 6]> fails { kiln.base.Invalid } {
     case_list(v, what, 16)?
     let calls: Vec<[u32; 6]> = []
     for i in 0..v.len() {
@@ -46,7 +46,7 @@ priv fn case_calls(v: std.json.Value, what: str) -> Vec<[u32; 6]> fails { projec
     calls
 }
 
-priv fn case_expect(v: std.json.Value) -> std.json.Value fails { projects.Invalid } {
+priv fn case_expect(v: std.json.Value) -> std.json.Value fails { kiln.base.Invalid } {
     let .Object { .. } = v else { fail invalid("expect must be an object") }
     let out = std.json.object()
     for key in ["bag", "ground"] {
@@ -55,7 +55,7 @@ priv fn case_expect(v: std.json.Value) -> std.json.Value fails { projects.Invali
     (move out).finish()
 }
 
-priv fn case_read_tape(v: std.json.Value) -> (CaseFrame, Vec<CaseStep>, std.json.Value) fails { projects.Invalid } {
+priv fn case_read_tape(v: std.json.Value) -> (CaseFrame, Vec<CaseStep>, std.json.Value) fails { kiln.base.Invalid } {
     let initial = case_frame(field(v, "initial"), "initial")?
     let list = field(v, "steps")
     case_list(list, "steps", CASE_STEPS)?

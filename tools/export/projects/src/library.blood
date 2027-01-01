@@ -12,39 +12,39 @@ priv const LIBRARY_NAMES: str = "engine/src/art.blood"
 /// One of them. `file` counts from the root and `name` is its path in the folder without the ending.
 priv struct LibraryPicture { file: str, name: str, id: u32, width: u64, height: u64 }
 
-priv fn library_of(project: std.json.Value) -> bool { !core_empty(field(project, "library")) }
+priv fn library_of(project: std.json.Value) -> bool { !core_empty(kiln.base.field(project, "library")) }
 
-priv fn library_settings(raw: std.json.Value, typed: bool, config: str, root: str, home: str) -> std.json.Value needs { std.sys.Fs } fails { Invalid } {
-    let p = field(raw, "library")
-    if !typed || field(raw, "renderer").as_str() != .Some("quads") { fail Invalid { message: "$config needs a typed world and the quads renderer for library" } }
+priv fn library_settings(raw: std.json.Value, typed: bool, config: str, root: str, home: str) -> std.json.Value needs { std.sys.Fs } fails { kiln.base.Invalid } {
+    let p = kiln.base.field(raw, "library")
+    if !typed || kiln.base.field(raw, "renderer").as_str() != .Some("quads") { fail kiln.base.Invalid { message: "$config needs a typed world and the quads renderer for library" } }
     core_record(p, "library setting", ["folder", "memoryMiB", "blocks"], config)?
-    let asked = field(p, "folder").as_str() ?? ""
+    let asked = kiln.base.field(p, "folder").as_str() ?? ""
     let folder = source_path(home, asked)
-    if asked == "" || asked.starts_with("@") || asked.starts_with("/") || path_outside(asked) || !path_is_dir(path_join(root, folder)) {
-        fail Invalid { message: "$config needs library.folder to name a folder of the game with pictures" }
+    if asked == "" || asked.starts_with("@") || asked.starts_with("/") || path_outside(asked) || !path_is_dir(kiln.base.path_join(root, folder)) {
+        fail kiln.base.Invalid { message: "$config needs library.folder to name a folder of the game with pictures" }
     }
-    let atlas = field(field(raw, "presentation"), "atlas")
-    let pages = if atlas.is_array() { atlas.len() } else { 1u64 } + (field(field(raw, "pictures"), "places").as_u64() ?? 0)
-    if pages > LIBRARY_PAGES { fail Invalid { message: "$config has $pages atlas pages and picture places, and a library leaves room for $LIBRARY_PAGES" } }
-    let memory: u64 = if has(p, "memoryMiB") { core_whole(field(p, "memoryMiB"), "library.memoryMiB", 11, 512, config)? } else { 64 }
+    let atlas = kiln.base.field(kiln.base.field(raw, "presentation"), "atlas")
+    let pages = if atlas.is_array() { atlas.len() } else { 1u64 } + (kiln.base.field(kiln.base.field(raw, "pictures"), "places").as_u64() ?? 0)
+    if pages > LIBRARY_PAGES { fail kiln.base.Invalid { message: "$config has $pages atlas pages and picture places, and a library leaves room for $LIBRARY_PAGES" } }
+    let memory: u64 = if kiln.base.has(p, "memoryMiB") { core_whole(kiln.base.field(p, "memoryMiB"), "library.memoryMiB", 11, 512, config)? } else { 64 }
     let out = std.json.object()
-    out.push("folder", string_value(folder))
+    out.push("folder", kiln.base.string_value(folder))
     out.push("memoryMiB", std.json.Value.from_u64(memory))
     if draw_switch(p, "blocks", config, "library.blocks")? { out.push("blocks", .Bool { value: true }) }
     out.finish()
 }
 
 /// All of them, in the order of their names.
-priv fn library_pictures(root: str, project: std.json.Value) -> Vec<LibraryPicture> needs { std.sys.Fs } fails { Invalid } {
+priv fn library_pictures(root: str, project: std.json.Value) -> Vec<LibraryPicture> needs { std.sys.Fs } fails { kiln.base.Invalid } {
     let out: Vec<LibraryPicture> = []
     if !library_of(project) { return out }
-    let folder = explain_text(field(project, "library"), "folder")
+    let folder = kiln.base.text(kiln.base.field(project, "library"), "folder")
     library_walk(root, folder, "", mut out)?
-    if out.is_empty() { fail Invalid { message: "$folder has no PNG or WebP yet. Put pictures there or take library out of export.json" } }
+    if out.is_empty() { fail kiln.base.Invalid { message: "$folder has no PNG or WebP yet. Put pictures there or take library out of export.json" } }
     let known = Map.new<u32, str>()
     for one in out {
         // Two paths can also give the same number by chance, one in a million for a hundred of them.
-        if known.lookup(one.id) is .Some(other) { fail Invalid { message: "$folder: rename ${one.name} or $other. They would get the same number" } }
+        if known.lookup(one.id) is .Some(other) { fail kiln.base.Invalid { message: "$folder: rename ${one.name} or $other. They would get the same number" } }
         known.insert(one.id, one.name.clone())
     }
     out
@@ -53,32 +53,32 @@ priv fn library_pictures(root: str, project: std.json.Value) -> Vec<LibraryPictu
 /// A player keeps them in at least two layers of one texture, so that what comes finds room beside what is in view. Each side of a
 /// layer has 1,024 texels, or 2,048 when a picture is longer there. 64 texels take 340 bytes with their smaller copies.
 /// No card has to know blocks, so they do not count here.
-priv fn library_fits(project: std.json.Value, pictures: [LibraryPicture]) fails { Invalid } {
+priv fn library_fits(project: std.json.Value, pictures: [LibraryPicture]) fails { kiln.base.Invalid } {
     let (wide, high) = (1024u64, 1024u64)
     for one in pictures {
         if one.width > 1024 { wide = 2048 }
         if one.height > 1024 { high = 2048 }
     }
     let least = (2 * wide * high / 64 * 340 + (1 << 20) - 1) >> 20
-    let memory = field(field(project, "library"), "memoryMiB").as_u64() ?? 0
-    if memory < least { fail Invalid { message: "library.memoryMiB is $memory and has to be at least $least for the largest of its pictures" } }
+    let memory = kiln.base.field(kiln.base.field(project, "library"), "memoryMiB").as_u64() ?? 0
+    if memory < least { fail kiln.base.Invalid { message: "library.memoryMiB is $memory and has to be at least $least for the largest of its pictures" } }
 }
 
-priv fn library_walk(root: str, folder: str, within: str, mut out: Vec<LibraryPicture>) needs { std.sys.Fs } fails { Invalid } {
-    for entry in path_list("$root/${path_join(folder, within)}")? {
+priv fn library_walk(root: str, folder: str, within: str, mut out: Vec<LibraryPicture>) needs { std.sys.Fs } fails { kiln.base.Invalid } {
+    for entry in path_list("$root/${kiln.base.path_join(folder, within)}")? {
         if entry.name.starts_with(".") { continue }
         let path = if within == "" { entry.name.clone() } else { "$within/${entry.name}" }
         if entry.kind is .Dir { library_walk(root, folder, path, mut out)?; continue }
         let png = path.ends_with(".png")
         if !png && !path.ends_with(".webp") { continue }
         let file = "$folder/$path"
-        if !(entry.kind is .File) { fail Invalid { message: "$file has to be a file and not a link" } }
+        if !(entry.kind is .File) { fail kiln.base.Invalid { message: "$file has to be a file and not a link" } }
         let name = path[..path.rfind(".") ?? 0].clone()
-        for part in name.split("/") { if !library_named(part) { fail Invalid { message: "Rename $file. A name starts with a letter and has letters, digits, _, - and spaces" } } }
+        for part in name.split("/") { if !library_named(part) { fail kiln.base.Invalid { message: "Rename $file. A name starts with a letter and has letters, digits, _, - and spaces" } } }
         let bytes = player_bytes("$root/$file")?
-        let size = pages_header(bytes, png) ?? fail Invalid { message: "$file is not a still PNG or WebP" }
-        if size.0 == 0 || size.1 == 0 || size.0 > LIBRARY_SIDE || size.1 > LIBRARY_SIDE { fail Invalid { message: "$file has ${size.0} x ${size.1} pixels. A picture of the library has at most $LIBRARY_SIDE on a side" } }
-        if out.len() == LIBRARY_MOST { fail Invalid { message: "$folder has more than $LIBRARY_MOST pictures" } }
+        let size = pages_header(bytes, png) ?? fail kiln.base.Invalid { message: "$file is not a still PNG or WebP" }
+        if size.0 == 0 || size.1 == 0 || size.0 > LIBRARY_SIDE || size.1 > LIBRARY_SIDE { fail kiln.base.Invalid { message: "$file has ${size.0} x ${size.1} pixels. A picture of the library has at most $LIBRARY_SIDE on a side" } }
+        if out.len() == LIBRARY_MOST { fail kiln.base.Invalid { message: "$folder has more than $LIBRARY_MOST pictures" } }
         out.push(LibraryPicture { file, id: library_id(name), name, width: size.0, height: size.1 })
     }
 }
@@ -116,14 +116,14 @@ priv fn library_frame(constant: str) -> Option<(str, u64)> {
 }
 
 /// The file with their constants.
-priv fn library_constants(pictures: [LibraryPicture]) -> str fails { Invalid } {
+priv fn library_constants(pictures: [LibraryPicture]) -> str fails { kiln.base.Invalid } {
     let text = "namespace rend.art\n\n"
     // Which file has a constant, and the frames of each name in their order.
     let taken = Map.new<str, str>()
     let frames = Map.new<str, Vec<(u64, str)>>()
     for one in pictures {
         let constant = library_constant(one.name)
-        if taken.lookup(constant) is .Some(other) { fail Invalid { message: "Rename ${one.file} or $other. Both would be rend.art.$constant" } }
+        if taken.lookup(constant) is .Some(other) { fail kiln.base.Invalid { message: "Rename ${one.file} or $other. Both would be rend.art.$constant" } }
         taken.insert(constant.clone(), one.file.clone())
         text.push("pub const $constant: rend.Picture = rend.Picture { id: ${one.id}, width: ${one.width}, height: ${one.height} }\n")
         if library_frame(constant) is .Some(found) {
@@ -137,9 +137,9 @@ priv fn library_constants(pictures: [LibraryPicture]) -> str fails { Invalid } {
         all.sort_by_key(|one| one.0)
         if all[0].0 != 0 || all.len() < 2 { continue }
         for i in 0..all.len() {
-            if all[i].0 != i { fail Invalid { message: "${taken.lookup(all[i].1) ?? ""} follows frame ${all[i - 1].0}. Number the frames of a picture from 0 without a gap" } }
+            if all[i].0 != i { fail kiln.base.Invalid { message: "${taken.lookup(all[i].1) ?? ""} follows frame ${all[i - 1].0}. Number the frames of a picture from 0 without a gap" } }
         }
-        if taken.lookup(name) is .Some(other) { fail Invalid { message: "Rename $other. rend.art.$name is the array of the frames ${all[0].1} to ${all[all.len() - 1].1}" } }
+        if taken.lookup(name) is .Some(other) { fail kiln.base.Invalid { message: "Rename $other. rend.art.$name is the array of the frames ${all[0].1} to ${all[all.len() - 1].1}" } }
         let each = std.text.join([one.1.clone() for one in all], ", ")
         text.push("pub const $name: [rend.Picture; ${all.len()}] = [$each]\n")
     }
@@ -147,7 +147,7 @@ priv fn library_constants(pictures: [LibraryPicture]) -> str fails { Invalid } {
 }
 
 /// Writes them into the engine that this game is built with.
-priv fn library_stage(root: str, project: std.json.Value, mut files: Map<str, str>) needs { std.sys.Fs } fails { Invalid } {
+priv fn library_stage(root: str, project: std.json.Value, mut files: Map<str, str>) needs { std.sys.Fs } fails { kiln.base.Invalid } {
     if !library_of(project) || !files.contains(LIBRARY_NAMES) { return }
     files.insert(LIBRARY_NAMES.clone(), library_constants(library_pictures(root, project)?)?)
 }

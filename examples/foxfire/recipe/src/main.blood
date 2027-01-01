@@ -9,9 +9,9 @@ priv fn rgba(image: projects.Texture) -> Vec<u8> {
 }
 
 priv fn repaint(mut atlas: projects.Texture, bough: projects.Texture, font: str) -> str
-    needs { std.sys.Fs } fails { projects.Invalid } {
+    needs { std.sys.Fs } fails { kiln.base.Invalid } {
     if atlas.width != 1024 || atlas.height != 512 || bough.width != 342 || bough.height != 190 {
-        fail projects.Invalid { message: "Expected a 1024×512 atlas and 342×190 bough" }
+        fail kiln.base.Invalid { message: "Expected a 1024×512 atlas and 342×190 bough" }
     }
     let data = rgba(atlas)
     foxfire_painter.draw(mut data, rgba(bough))
@@ -19,7 +19,7 @@ priv fn repaint(mut atlas: projects.Texture, bough: projects.Texture, font: str)
     fonts.stamp_letters(mut atlas, font, 664, 0, 20, 27, 18)?
 }
 
-priv fn prepare(root: str, out: str) needs { std.sys.Fs } fails { projects.Invalid, std.sys.IoError } {
+priv fn prepare(root: str, out: str) needs { std.sys.Fs } fails { kiln.base.Invalid, std.sys.IoError } {
     let base = "$root/examples/foxfire/assets/atlas.png"
     let branch = "$root/examples/foxfire/assets/bough.png"
     let font = "$root/tools/art/strikes/cinzel-latin-900-normal.woff2"
@@ -38,7 +38,7 @@ priv fn run(args: [str]) -> u8 needs { std.sys.Fs, std.sys.Stdio } {
         return 1
     }
     try { prepare(args[0], args[1])?; 0 } catch {
-        projects.Invalid { message } => { std.sys.Stdio.eprintln(message); 1 },
+        kiln.base.Invalid { message } => { std.sys.Stdio.eprintln(message); 1 },
         std.sys.IoError { kind, path } => { std.sys.Stdio.eprintln("$path: ${kind.message()}"); 2 },
     }
 }

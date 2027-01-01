@@ -5,7 +5,7 @@ namespace projects
 priv const FLOW_ROOM: u64 = 150 // ticks that Foxfire stays in a room
 priv const FLOW_FILES: [str; 6] = ["1.webp", "2.webp", "3.webp", "4.webp", "5.webp", "6.png"]
 
-priv fn flow_wrong(message: str) -> Invalid { Invalid { message: message.clone() } }
+priv fn flow_wrong(message: str) -> kiln.base.Invalid { kiln.base.Invalid { message: message.clone() } }
 
 // ---- Artwork ----
 
@@ -20,19 +20,19 @@ priv const FLOW_PAINT: str = r#"(async (shrine, coast, atlas) => {
   return [await scene("webp", shrine), await scene("webp", coast), await scene("png", atlas), text, await scene("webp", coast, true)].join() })"#
 
 /// The folder with six pages: two opaque scenes, a real atlas, text, a mirrored scene and one that is tiny.
-priv fn flow_art(root: str) -> str needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock } fails { Invalid } {
+priv fn flow_art(root: str) -> str needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock } fails { kiln.base.Invalid } {
     let from: Vec<str> = ["$root/$file" for file in ["examples/foxfire/assets/shrine.webp", "tests/fixtures/stage/coast.webp", "examples/foxfire/assets/atlas.png"]]
     kept_folder("$root/.rend/qa/flow-art", "The artwork", || kept_hash([kept_contents(from)? ?? "", package_code(root, "projects")?]), { dir =>
-        let sources: Vec<str> = ["\"${html_base64(player_bytes(file)?)}\"" for file in from]
+        let sources: Vec<str> = ["\"${kiln.base.base64(player_bytes(file)?)}\"" for file in from]
         let c = chrome_open("chromium")?
         let painted = try {
             let tab = c.open([64, 64])?
             c.say(tab, "$FLOW_PAINT(${std.text.join(sources, ",")})")?
         }
         let left = chrome_close(move c)
-        let pages = match painted { .Ok(pages) => pages.split(","), .Err(Invalid { message }) => fail flow_wrong("$message$left") }
+        let pages = match painted { .Ok(pages) => pages.split(","), .Err(kiln.base.Invalid { message }) => fail flow_wrong("$message$left") }
         if pages.len() != 5 { fail flow_wrong("Chromium painted ${pages.len()} pages") }
-        for i in 0..5u64 { packet_publish("$dir/${FLOW_FILES[i]}", html_unbase64(pages[i]) ?? fail flow_wrong("Chromium painted no picture"))? }
+        for i in 0..5u64 { packet_publish("$dir/${FLOW_FILES[i]}", kiln.base.unbase64(pages[i]) ?? fail flow_wrong("Chromium painted no picture"))? }
         let dot = std.Vec.zeroed_u8(256)
         for i in 0..64u64 { std.bytes.store_u32_le_slice(mut dot, 4 * i, 0xff1018e0) }
         packet_publish("$dir/6.png", sheet_png(8, 8, dot, 4))?
@@ -41,7 +41,7 @@ priv fn flow_art(root: str) -> str needs { std.sys.Fs, std.sys.Env, std.sys.Proc
 
 // ---- Games ----
 
-priv fn flow_edit(text: str, from: str, to: str) -> str fails { Invalid } {
+priv fn flow_edit(text: str, from: str, to: str) -> str fails { kiln.base.Invalid } {
     if text.split(from).len() != 2 { fail flow_wrong("The game changed. It has no single $from") }
     text.replace(from, to)
 }
@@ -53,14 +53,14 @@ priv fn flow_pictures(count: u64, budget: u64, more: str) -> str {
 }
 
 /// An empty folder for a game that is called like this.
-priv fn flow_home(root: str, name: str) -> str needs { std.sys.Fs } fails { Invalid } {
+priv fn flow_home(root: str, name: str) -> str needs { std.sys.Fs } fails { kiln.base.Invalid } {
     let home = "$root/.rend/qa/$name"
     if path_exists(home) { build_clear(home)? }
     build_make("$home/src")?
     home
 }
 
-priv fn flow_open(root: str, name: str, home: str, art: str, count: u64) -> std.json.Value needs { std.sys.Fs } fails { Invalid } {
+priv fn flow_open(root: str, name: str, home: str, art: str, count: u64) -> std.json.Value needs { std.sys.Fs } fails { kiln.base.Invalid } {
     build_write("$home/package.blood", "Package { name: \"$name\", caps: [], deps: [Dep { name: \"rend\" }] }\n")?
     for i in 0..count { packet_publish("$home/${FLOW_FILES[i]}", player_bytes("$art/${FLOW_FILES[i]}")?)? }
     resolve_game(root, Found { name: name.clone(), home: ".rend/qa/$name" }, .None, false, true)?.project.clone()
@@ -69,7 +69,7 @@ priv fn flow_open(root: str, name: str, home: str, art: str, count: u64) -> std.
 /// The walk in tests/pixels/route. With `heard` the world also mixes facts of a server into its state, so their order against
 /// the pictures shows. The adapter of a page can only be JavaScript.
 priv fn flow_route(root: str, name: str, budget: u64, more: str = "", heard: bool = false) -> std.json.Value
-    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock } fails { Invalid } {
+    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock } fails { kiln.base.Invalid } {
     let art = flow_art(root)?
     let home = flow_home(root, name)?
     let source = flow_edit(path_read("$root/tests/pixels/route/route.blood")?, "namespace route\n", "namespace $name\n")?
@@ -90,7 +90,7 @@ priv fn flow_route(root: str, name: str, budget: u64, more: str = "", heard: boo
 
 /// Foxfire in scenery that streams. Every 2.5 seconds the fox comes into another of five pages while the next one loads. The
 /// rules, the pilot and the artwork are those of the real game.
-priv fn flow_foxfire(root: str, name: str, budget: u64) -> std.json.Value needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock } fails { Invalid } {
+priv fn flow_foxfire(root: str, name: str, budget: u64) -> std.json.Value needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock } fails { kiln.base.Invalid } {
     let art = flow_art(root)?
     let home = flow_home(root, name)?
     let copied = build_run("/bin/cp", ["-R", "$root/examples/foxfire/.", home.clone()], root)?
@@ -113,22 +113,22 @@ priv fn flow_foxfire(root: str, name: str, budget: u64) -> std.json.Value needs 
     build_write("$home/src/scene.blood", scene)?
     let old = std.json.Value.parse(path_read("$home/export.json")?) ?? fail flow_wrong("Foxfire has no settings")
     let tape = std.json.object()
-    for key in core_keys(field(old, "tape")) { if key != "retired" && key != "magic" && key != "extension" { tape.push(key, field(field(old, "tape"), key).clone()) } }
+    for key in kiln.base.keys(kiln.base.field(old, "tape")) { if key != "retired" && key != "magic" && key != "extension" { tape.push(key, kiln.base.field(kiln.base.field(old, "tape"), key).clone()) } }
     tape.push("magic", std.json.Value.parse("[\"FXR1\"]") ?? .Null)
-    tape.push("extension", string_value("fxr"))
+    tape.push("extension", kiln.base.string_value("fxr"))
     let own = std.json.Value.parse(std.text.join(["{\"id\":\"games.test.foxfire\",\"title\":\"FoxfireRooms\",\"display\":\"FoxfireRooms\",\"renderer\":\"quads\",\"presentation\":{\"atlas\":\"assets/atlas.png\"},",
         "\"save\":{\"mac\":\"FoxfireRooms\",\"web\":\"rend.foxfirerooms.best\"},\"tape\":${(move tape).finish().encode()},\"pictures\":${flow_pictures(5, budget, "")}}"], "")) ?? fail flow_wrong("The settings of the rooms are broken")
     let settings = std.json.object()
-    for key in core_keys(old) { if key != "downloadLimit" { settings.push(key, field(if has(own, key) { own } else { old }, key).clone()) } }
-    for key in core_keys(own) { if !has(old, key) { settings.push(key, field(own, key).clone()) } }
+    for key in kiln.base.keys(old) { if key != "downloadLimit" { settings.push(key, kiln.base.field(if kiln.base.has(own, key) { own } else { old }, key).clone()) } }
+    for key in kiln.base.keys(own) { if !kiln.base.has(old, key) { settings.push(key, kiln.base.field(own, key).clone()) } }
     build_write("$home/export.json", (move settings).finish().encode())?
     flow_open(root, name, home, art, 5)?
 }
 
 /// Builds the page of a game and moves it out of reach of later builds. `tape` is a recording that the page plays.
-priv fn flow_built(root: str, project: std.json.Value, to: str, tape: [u8] = []) needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { Invalid } {
+priv fn flow_built(root: str, project: std.json.Value, to: str, tape: [u8] = []) needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { kiln.base.Invalid } {
     let options = std.json.object()
-    if !tape.is_empty() { options.push("tape", string_value(html_base64(tape))) }
+    if !tape.is_empty() { options.push("tape", kiln.base.string_value(kiln.base.base64(tape))) }
     packet_publish(to, player_bytes(html_build(root, project, (move options).finish())?)?)?
 }
 
@@ -141,7 +141,7 @@ pub struct FlowWorld { project: std.json.Value, module: WasmModule, seat: RunsSe
 @derive(Copy, Eq)
 priv struct FlowPicture { place: u32, file: u32 }
 
-priv fn flow_world(root: str, project: std.json.Value) -> FlowWorld needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { Invalid } {
+priv fn flow_world(root: str, project: std.json.Value) -> FlowWorld needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { kiln.base.Invalid } {
     let dir = player_checked(root, project, "web", "")?
     let bytes = player_bytes("$dir/game.wasm")?
     let module = wasm_read(bytes)?
@@ -150,13 +150,13 @@ priv fn flow_world(root: str, project: std.json.Value) -> FlowWorld needs { std.
     FlowWorld { project: sized, module, seat }
 }
 
-pub fn FlowWorld.reset(mut w: FlowWorld, seed: u32, initial: [u32] = []) fails { Invalid } { runs_open(w.module, mut w.seat, seed, 0, w.seat.game.version, initial)? }
+pub fn FlowWorld.reset(mut w: FlowWorld, seed: u32, initial: [u32] = []) fails { kiln.base.Invalid } { runs_open(w.module, mut w.seat, seed, 0, w.seat.game.version, initial)? }
 
-pub fn FlowWorld.step(mut w: FlowWorld, keys: u32, batch: [u32]) fails { Invalid } { runs_step(w.module, mut w.seat, Press { keys, x: 0, y: 0, start: 0, end: 0 }, batch)? }
+pub fn FlowWorld.step(mut w: FlowWorld, keys: u32, batch: [u32]) fails { kiln.base.Invalid } { runs_step(w.module, mut w.seat, kiln.base.Press { keys, x: 0, y: 0, start: 0, end: 0 }, batch)? }
 
 /// What the world waits for. The first tick marks a request as new, and only one that is `old` can arrive.
 pub fn FlowWorld.open(w: FlowWorld, old: bool) -> Vec<FlowPicture> {
-    let places = typed_whole(field(w.project, "pictures"), "places")
+    let places = kiln.base.whole(kiln.base.field(w.project, "pictures"), "places")
     let past = w.seat.room.past
     let out: Vec<FlowPicture> = []
     for i in 0..places {
@@ -169,17 +169,17 @@ pub fn FlowWorld.open(w: FlowWorld, old: bool) -> Vec<FlowPicture> {
 /// The message that these pictures arrived.
 pub fn FlowWorld.arrived(w: FlowWorld, pictures: [FlowPicture]) -> Vec<u32> {
     if pictures.is_empty() { return [] }
-    let out: Vec<u32> = [typed_whole(field(w.project, "pictures"), "kind").to_u32(), 2 * pictures.len().to_u32()]
+    let out: Vec<u32> = [kiln.base.whole(kiln.base.field(w.project, "pictures"), "kind").to_u32(), 2 * pictures.len().to_u32()]
     for one in pictures { out.push(one.place); out.push(one.file) }
     out
 }
 
 /// The same tick with this word as the only fact of the server.
-pub fn FlowWorld.told(mut w: FlowWorld, word: u32, batch: [u32]) -> Vec<u32> fails { Invalid } {
-    let server = field(field(w.project, "messages"), "server")
+pub fn FlowWorld.told(mut w: FlowWorld, word: u32, batch: [u32]) -> Vec<u32> fails { kiln.base.Invalid } {
+    let server = kiln.base.field(kiln.base.field(w.project, "messages"), "server")
     let past = w.seat.room.past
-    let at = past.at + 4 * (w.seat.game.tail + 2 + typed_whole(server, "asks"))
-    let count = field(server, "facts").len()
+    let at = past.at + 4 * (w.seat.game.tail + 2 + kiln.base.whole(server, "asks"))
+    let count = kiln.base.field(server, "facts").len()
     std.bytes.store_u32_le_slice(mut w.seat.machine.memory, at, 2) // one word more than none
     std.bytes.store_u32_le_slice(mut w.seat.machine.memory, at + 4 * count, word)
     runs_deliver(mut w.seat, batch)?
@@ -190,7 +190,7 @@ pub fn FlowWorld.told(mut w: FlowWorld, word: u32, batch: [u32]) -> Vec<u32> fai
 
 /// The pictures in the messages of a tick, and how many messages there are.
 pub fn FlowWorld.heard(w: FlowWorld, batch: [u32]) -> (Vec<FlowPicture>, u64) {
-    let kind = typed_whole(field(w.project, "pictures"), "kind").to_u32()
+    let kind = kiln.base.whole(kiln.base.field(w.project, "pictures"), "kind").to_u32()
     let out: Vec<FlowPicture> = []
     let many = 0u64
     let at = 0u64
@@ -214,9 +214,9 @@ pub fn FlowTape.add(mut t: FlowTape, keys: u32, batch: [u32], most: u32) {
 }
 
 /// The file of a recording that ends with this hash.
-pub fn FlowTape.file(t: FlowTape, format: TapeFormat, seed: u32, hash: u32) -> Vec<u8> {
+pub fn FlowTape.file(t: FlowTape, format: kiln.base.TapeFormat, seed: u32, hash: u32) -> Vec<u8> {
     let heard = !t.heard.is_empty()
-    let words: Vec<u32> = [format.magics[format.magics.len() - 1], seed, 0, t.length | (if heard { TAPE_FLAG } else { 0u32 }), hash, 0]
+    let words: Vec<u32> = [format.magics[format.magics.len() - 1], seed, 0, t.length | (if heard { kiln.base.TAPE_FLAG } else { 0u32 }), hash, 0]
     for run in t.runs { words.push(run.0); words.push((run.1 - 1) << format.run) }
     if heard { words.append_copy(t.heard); words.push(t.heard.len().to_u32()) }
     let sum: u32 = 2166136261
@@ -228,7 +228,7 @@ pub fn FlowTape.file(t: FlowTape, format: TapeFormat, seed: u32, hash: u32) -> V
 }
 
 /// The first twenty seconds of the pilot, with every arrival as soon as a world without a page can take it.
-priv fn flow_pilot(mut w: FlowWorld) -> Vec<u8> fails { Invalid } {
+priv fn flow_pilot(mut w: FlowWorld) -> Vec<u8> fails { kiln.base.Invalid } {
     let format = tape_format(w.project)
     let tape = FlowTape {}
     w.reset(3)?

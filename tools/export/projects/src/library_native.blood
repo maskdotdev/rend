@@ -5,7 +5,7 @@ namespace projects
 priv const LIBRARY_OPENER: str = "opener"
 
 /// It is machine code also beside a game that is interpreted. Without `blocks` it cannot make any.
-priv fn kernel_opener(root: str, target: str, blocks: bool) -> Kernel needs { std.sys.Fs } fails { Invalid } {
+priv fn kernel_opener(root: str, target: str, blocks: bool) -> Kernel needs { std.sys.Fs } fails { kiln.base.Invalid } {
     let files = Map.new<str, str>()
     for name in ["opener", "decode", "inflate"] { files.insert("src/$name.blood", kernel_source(root, "$STREAM_HOME/src/$name.blood", LIBRARY_OPENER)?) }
     for name in ["packet_vp_kernel", "packet_vp_tables", "packet_levels", "packet_rows"] {
@@ -14,7 +14,7 @@ priv fn kernel_opener(root: str, target: str, blocks: bool) -> Kernel needs { st
     // The copies are made of a whole strip.
     let copies = "        mipmaps(mut out,w,height)\n"
     let decode = files.lookup("src/decode.blood") ?? ""
-    if !decode.contains(copies) { fail Invalid { message: "decode.blood makes the copies of a row elsewhere" } }
+    if !decode.contains(copies) { fail kiln.base.Invalid { message: "decode.blood makes the copies of a row elsewhere" } }
     files.insert("src/decode.blood", stage_first(decode, copies, ""))
     if blocks {
         files.insert("src/blocks.blood", kernel_source(root, "$STREAM_CODE/blocks.blood", LIBRARY_OPENER)?)
@@ -29,7 +29,7 @@ priv fn kernel_opener(root: str, target: str, blocks: bool) -> Kernel needs { st
 
 /// The pictures as the opener reads them, in the order of their numbers, which is the order of the table.
 priv fn library_packed(root: str, project: std.json.Value) -> Vec<u8>
-    needs { std.sys.Fs, std.sys.Process, std.sys.Clock } fails { Invalid } {
+    needs { std.sys.Fs, std.sys.Process, std.sys.Clock } fails { kiln.base.Invalid } {
     let pictures = library_pictures(root, project)?
     library_fits(project, pictures)?
     pictures.sort_by_key(|one| one.id)
@@ -41,14 +41,14 @@ priv fn library_packed(root: str, project: std.json.Value) -> Vec<u8>
 
 /// All of them in one file: how many there are, the table of `library_table`, where each one begins and its length, and from the next
 /// multiple of 16 the pictures themselves, each from a multiple of 16.
-priv fn library_joined(table: [u8], pages: [Vec<u8>]) -> Vec<u8> fails { Invalid } {
+priv fn library_joined(table: [u8], pages: [Vec<u8>]) -> Vec<u8> fails { kiln.base.Invalid } {
     let head = std.bytes.Bytes.new()
     let body = std.bytes.Bytes.new()
     head.push_u32_le(pages.len().to_u32())
     head.push_bytes(table)
     for page in pages {
         while body.len() % 16 != 0 { body.push_byte(0) }
-        if body.len() + page.len() > 1u64 << 31 { fail Invalid { message: "The pictures of the library are too large together" } }
+        if body.len() + page.len() > 1u64 << 31 { fail kiln.base.Invalid { message: "The pictures of the library are too large together" } }
         head.push_u32_le(body.len().to_u32())
         head.push_u32_le(page.len().to_u32())
         body.push_bytes(page)

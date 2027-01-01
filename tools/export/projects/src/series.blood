@@ -12,7 +12,7 @@ priv const SERIES_SHOWN: u64 = 8
 
 /// Every stretch of moments where a condition holds, as [from, to) in `spans`.
 priv fn inspect_when(mut t: Trace, project: std.json.Value, asked: Condition, text: str) -> std.json.Value
-    needs { std.sys.Process } fails { Invalid } {
+    needs { std.sys.Process } fails { kiln.base.Invalid } {
     let shown = std.num.min(asked.fields.len(), SERIES_SHOWN)
     let ranges: Vec<SeriesRange> = []
     for i in 0..shown { ranges.push(series_range(asked.fields[i])) }
@@ -63,7 +63,7 @@ priv fn inspect_when(mut t: Trace, project: std.json.Value, asked: Condition, te
         span.push("to", std.json.Value.from_u64(to))
         spans.push(span.finish())
     }
-    out.push("when", string_value(text))
+    out.push("when", kiln.base.string_value(text))
     out.push("starts", std.json.Value.from_u64(spans.len()))
     out.push("moments", std.json.Value.from_u64(moments))
     out.push("spans", .List { items: spans })
@@ -78,9 +78,9 @@ priv fn inspect_when(mut t: Trace, project: std.json.Value, asked: Condition, te
 
 /// How fields develop. `values` has one entry for each moment.
 priv fn inspect_track(mut t: Trace, project: std.json.Value, chosen: [Lens], pattern: str) -> std.json.Value
-    needs { std.sys.Process } fails { Invalid } {
+    needs { std.sys.Process } fails { kiln.base.Invalid } {
     if chosen.len() > SERIES_TRACKED {
-        fail Invalid { message: "'$pattern' names ${chosen.len()} numbers. Track at most $SERIES_TRACKED, such as ${chosen[0].path}" }
+        fail kiln.base.Invalid { message: "'$pattern' names ${chosen.len()} numbers. Track at most $SERIES_TRACKED, such as ${chosen[0].path}" }
     }
     let fixed: Vec<Lens> = []
     let moving: Vec<Lens> = []
@@ -320,5 +320,5 @@ priv fn series_add(mut found: Vec<u64>, tick: u64) { if found[found.len() - 1] !
 /// Number(value.toPrecision(3)) for a positive number. JSON has no infinity.
 priv fn series_short(value: f64) -> std.json.Value {
     if value == std.f64.INFINITY { return .Null }
-    media_number(std.num.parse_f64(std.text.fmt_f64_sci(value, 2)) ?? value)
+    kiln.base.number_value(std.num.parse_f64(std.text.fmt_f64_sci(value, 2)) ?? value)
 }

@@ -3,9 +3,9 @@ namespace projects
 // VP8L, https://developers.google.com/speed/webp/docs/webp_lossless_bitstream_specification
 // Internal pixels are ARGB words until the last transform has been undone.
 priv struct WebBits { bytes: Vec<u8>, pos: u64 = 0, end: u64 }
-priv fn web_bad() -> Invalid { packet_invalid("Invalid lossless WebP bitstream") }
+priv fn web_bad() -> kiln.base.Invalid { kiln.base.invalid("Invalid lossless WebP bitstream") }
 
-priv fn WebBits.take(mut b: WebBits, n: u64) -> u64 fails { Invalid } {
+priv fn WebBits.take(mut b: WebBits, n: u64) -> u64 fails { kiln.base.Invalid } {
     if b.pos+n > b.end { fail web_bad() }
     let word = std.bytes.load_u32_le(b.bytes.view_of(), b.pos/8).to_u64()
     let x = (word >> (b.pos%8)) & ((1u64 << n)-1)
@@ -17,7 +17,7 @@ priv struct WebTree { quick: Vec<u32>, nodes: Vec<u32> }
 
 // Odd entries are leaves. A branch names a pair of children. The first
 // eight bits resolve common symbols without walking from the root.
-priv fn web_tree(lens: [u64]) -> WebTree fails { Invalid } {
+priv fn web_tree(lens: [u64]) -> WebTree fails { kiln.base.Invalid } {
     let counts = [0u64; 16]
     let single = 0u64
     for i in 0..lens.len() {
@@ -67,7 +67,7 @@ priv fn web_tree(lens: [u64]) -> WebTree fails { Invalid } {
     WebTree { quick, nodes }
 }
 
-priv fn WebBits.symbol(mut b: WebBits, tree: WebTree) -> u64 fails { Invalid } {
+priv fn WebBits.symbol(mut b: WebBits, tree: WebTree) -> u64 fails { kiln.base.Invalid } {
     if tree.quick.is_empty() { return tree.nodes[0].to_u64() }
     let peek = std.bytes.load_u32_le(b.bytes.view_of(), b.pos/8).to_u64() >> (b.pos%8)
     let entry = tree.quick[peek & 255].to_u64()
@@ -84,7 +84,7 @@ priv fn WebBits.symbol(mut b: WebBits, tree: WebTree) -> u64 fails { Invalid } {
 }
 
 priv const WEB_ORDER: [u64; 19] = [17,18,0,1,2,3,4,5,16,6,7,8,9,10,11,12,13,14,15]
-priv fn WebBits.tree(mut b: WebBits, size: u64) -> WebTree fails { Invalid } {
+priv fn WebBits.tree(mut b: WebBits, size: u64) -> WebTree fails { kiln.base.Invalid } {
     let lengths = Vec.filled(size,0u64)
     if b.take(1)? != 0 {
         let two = b.take(1)?
@@ -128,7 +128,7 @@ priv fn WebBits.tree(mut b: WebBits, size: u64) -> WebTree fails { Invalid } {
     web_tree(lengths)?
 }
 
-priv fn WebBits.expand(mut b: WebBits, code: u64) -> u64 fails { Invalid } {
+priv fn WebBits.expand(mut b: WebBits, code: u64) -> u64 fails { kiln.base.Invalid } {
     if code < 4 { return code+1 }
     let n = code/2-1
     ((2+(code&1)) << n)+b.take(n)?+1
@@ -148,7 +148,7 @@ priv const WEB_NEAR: [u64; 120] = [
 
 priv fn web_div(n: u64, bits: u64) -> u64 { ((n-1) >> bits)+1 }
 
-priv fn WebBits.image(mut b: WebBits, w: u64, h: u64, main: bool) -> Vec<u32> fails { Invalid } {
+priv fn WebBits.image(mut b: WebBits, w: u64, h: u64, main: bool) -> Vec<u32> fails { kiln.base.Invalid } {
     let bits = if b.take(1)? == 0 { 0u64 } else {
         let n = b.take(4)?
         if n == 0 || n > 11 { fail web_bad() }
@@ -163,7 +163,7 @@ priv fn WebBits.image(mut b: WebBits, w: u64, h: u64, main: bool) -> Vec<u32> fa
         shift = 2+b.take(3)?
         map = b.image(web_div(w,shift),web_div(h,shift),false)?
         for v in map { groups = std.num.max(groups,1+((v>>8)&65535).to_u64()) }
-        if groups > 1024 { fail packet_invalid("Too many WebP entropy groups") }
+        if groups > 1024 { fail kiln.base.invalid("Too many WebP entropy groups") }
     }
     let trees: Vec<WebTree> = []
     for _ in 0..groups {
@@ -212,7 +212,7 @@ priv fn web_add(x: u32, y: u32) -> u32 {
 
 priv fn web_avg(x: u32, y: u32) -> u32 { (x&y)+(((x^y)&0xfefefefe)>>1) }
 
-priv fn web_predict(mode: u32, l: u32, t: u32, tl: u32, tr: u32) -> u32 fails { Invalid } {
+priv fn web_predict(mode: u32, l: u32, t: u32, tl: u32, tr: u32) -> u32 fails { kiln.base.Invalid } {
     if mode == 0 { return 0xff000000 }
     if mode == 1 { return l }
     if mode == 2 { return t }
@@ -248,7 +248,7 @@ priv fn web_delta(a: u32, b: u32) -> u32 {
 }
 
 priv struct WebTransform { kind: u64, w: u64, bits: u64, map: Vec<u32> }
-priv fn web_inverse(tr: WebTransform, mut pixels: Vec<u32>, h: u64) fails { Invalid } {
+priv fn web_inverse(tr: WebTransform, mut pixels: Vec<u32>, h: u64) fails { kiln.base.Invalid } {
     let w = tr.w
     let pitch = web_div(w,tr.bits)
     if tr.kind == 3 {
@@ -286,9 +286,9 @@ priv fn web_inverse(tr: WebTransform, mut pixels: Vec<u32>, h: u64) fails { Inva
     }
 }
 
-priv fn web_lossless(payload: [u8]) -> Texture fails { Invalid } {
+priv fn web_lossless(payload: [u8]) -> Texture fails { kiln.base.Invalid } {
     if payload.len() < 5 || payload[0] != 47 { fail web_bad() }
-    let header = packet_u32(payload,1)
+    let header = kiln.base.u32_at(payload,1)
     let width = (header&16383)+1
     let height = ((header>>14)&16383)+1
     if header>>29 != 0 || width > TEXTURE_SIDE || height > TEXTURE_SIDE { fail web_bad() }
@@ -326,14 +326,14 @@ priv fn web_lossless(payload: [u8]) -> Texture fails { Invalid } {
     Texture { width, height, pixels: move pixels }
 }
 
-pub fn recipe_webp(name: str, bytes: [u8]) -> Texture fails { Invalid } {
+pub fn recipe_webp(name: str, bytes: [u8]) -> Texture fails { kiln.base.Invalid } {
     let unused: Vec<Vec<u8>> = []
     web_chunks(name,bytes,false,mut unused)?
 }
 
-priv fn web_chunks(name: str, bytes: [u8], stream: bool, mut chunks: Vec<Vec<u8>>) -> Texture fails { Invalid } {
-    if bytes.len() < 20 || !packet_has(bytes,0,"RIFF") || !packet_has(bytes,8,"WEBP") || packet_u32(bytes,4)+8 != bytes.len() {
-        fail packet_invalid("$name is not a WebP image")
+priv fn web_chunks(name: str, bytes: [u8], stream: bool, mut chunks: Vec<Vec<u8>>) -> Texture fails { kiln.base.Invalid } {
+    if bytes.len() < 20 || !kiln.base.has_text(bytes,0,"RIFF") || !kiln.base.has_text(bytes,8,"WEBP") || kiln.base.u32_at(bytes,4)+8 != bytes.len() {
+        fail kiln.base.invalid("$name is not a WebP image")
     }
     let at = 12u64
     let alpha = 0u64
@@ -343,29 +343,29 @@ priv fn web_chunks(name: str, bytes: [u8], stream: bool, mut chunks: Vec<Vec<u8>
     let start = 0u64
     let end = 0u64
     while at+8 <= bytes.len() {
-        let length = packet_u32(bytes,at+4)
+        let length = kiln.base.u32_at(bytes,at+4)
         if at+8+length > bytes.len() { fail web_bad() }
-        if packet_has(bytes,at,"VP8L") || packet_has(bytes,at,"VP8 ") {
-            lossy = packet_has(bytes,at,"VP8 ")
+        if kiln.base.has_text(bytes,at,"VP8L") || kiln.base.has_text(bytes,at,"VP8 ") {
+            lossy = kiln.base.has_text(bytes,at,"VP8 ")
             if start != 0 { fail web_bad() }
             start = at+8
             end = start+length
-        } else if packet_has(bytes,at,"VP8X") {
-            if at != 12 || length != 10 || bytes[20]&2 != 0 { fail packet_invalid("$name needs a still WebP") }
+        } else if kiln.base.has_text(bytes,at,"VP8X") {
+            if at != 12 || length != 10 || bytes[20]&2 != 0 { fail kiln.base.invalid("$name needs a still WebP") }
             extended = true
-        } else if packet_has(bytes,at,"ALPH") {
+        } else if kiln.base.has_text(bytes,at,"ALPH") {
             if !extended || alpha != 0 || start != 0 || bytes[20]&16 == 0 { fail vp_bad() }
             alpha = at+8
             limit = alpha+length
-        } else if packet_has(bytes,at,"ANIM") || packet_has(bytes,at,"ANMF") {
-            fail packet_invalid("$name needs a still WebP")
+        } else if kiln.base.has_text(bytes,at,"ANIM") || kiln.base.has_text(bytes,at,"ANMF") {
+            fail kiln.base.invalid("$name needs a still WebP")
         }
         at += 8+length+length%2
     }
     if start == 0 || at != bytes.len() { fail web_bad() }
     let image = if lossy { vp_frame(bytes[start..end],stream,mut chunks)? } else { web_lossless(bytes[start..end])? }
-    if extended && ((packet_u32(bytes,24)&0xffffff)+1 != image.width ||
-        (packet_u32(bytes,27)&0xffffff)+1 != image.height) { fail vp_bad() }
+    if extended && ((kiln.base.u32_at(bytes,24)&0xffffff)+1 != image.width ||
+        (kiln.base.u32_at(bytes,27)&0xffffff)+1 != image.height) { fail vp_bad() }
     if alpha != 0 {
         if !lossy { fail vp_bad() }
         web_alpha(mut image,bytes[alpha..limit])?
@@ -375,7 +375,7 @@ priv fn web_chunks(name: str, bytes: [u8], stream: bool, mut chunks: Vec<Vec<u8>
 
 // ALPH carries either bytes or a headerless lossless image. Its green
 // channel contains the deltas, with a separate spatial predictor.
-priv fn web_alpha(mut image: Texture, src: [u8]) fails { Invalid } {
+priv fn web_alpha(mut image: Texture, src: [u8]) fails { kiln.base.Invalid } {
     let width = image.width
     let height = image.height
     if src.len() < 2 || src[0] & 0xe2 != 0 { fail vp_bad() }

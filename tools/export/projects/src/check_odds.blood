@@ -34,7 +34,7 @@ priv fn check_values(mask: u64) -> Vec<u64> {
 /// Every bit that export.json describes.
 priv fn check_declared(odds: std.json.Value) -> u64 {
     let all = 0u64
-    for bits in core_keys(odds) { all = all | (std.num.parse_u64(bits) ?? 0) }
+    for bits in kiln.base.keys(odds) { all = all | (std.num.parse_u64(bits) ?? 0) }
     all
 }
 
@@ -84,7 +84,7 @@ priv fn check_against(value: u64, base: u64, rows: [CheckRow], usual: [CheckRow]
 
 /// Plays a profile once and returns its place in `results`.
 priv fn check_under(mut s: CheckState, mut results: Vec<CheckUnder>, players: [CheckPlayer], value: u64) -> u64
-    needs { std.sys.Fs, std.sys.Process, std.sys.Env } fails { Invalid } {
+    needs { std.sys.Fs, std.sys.Process, std.sys.Env } fails { kiln.base.Invalid } {
     for i in 0..results.len() { if results[i].value == value { return i } }
     let rows: Vec<CheckRow> = []
     let whole = for player in players {
@@ -98,9 +98,9 @@ priv fn check_under(mut s: CheckState, mut results: Vec<CheckUnder>, players: [C
 }
 
 priv fn check_profiles(mut s: CheckState, runs: [CheckRun])
-    needs { std.sys.Fs, std.sys.Process, std.sys.Env } fails { Invalid } {
-    let mask = typed_whole(field(s.project, "tape"), "profile")
-    let odds = field(s.project, "odds")
+    needs { std.sys.Fs, std.sys.Process, std.sys.Env } fails { kiln.base.Invalid } {
+    let mask = kiln.base.whole(kiln.base.field(s.project, "tape"), "profile")
+    let odds = kiln.base.field(s.project, "odds")
     if s.typed { s.parts[CHECK_ODDS].tried.push("The build played four seconds of every policy in memory filled with ones and with zeros, and no old byte reached the world.") }
     else { s.parts[CHECK_ODDS].unchecked.push("What a game of this kind carries into its next run inside its own world was not judged.") }
     s.parts[CHECK_ODDS].unchecked.push("The host picks the seeds, so this cannot tell whether it picks them fairly.")
@@ -146,7 +146,7 @@ priv fn check_profiles(mut s: CheckState, runs: [CheckRun])
     for player in players { each.push("${player.policy} played ${check_plural(player.runs, "seed")}") }
     s.parts[CHECK_ODDS].tried.push("${std.text.join(each, " and ")} under ${values.len() + 1 - s.refused.len()} of ${typed_commas(mask + 1)} profiles, always the same seeds.")
     if still > 0 { s.parts[CHECK_ODDS].tried.push("${check_plural(still, "profile")} changed no result and no length.") }
-    for bits in core_keys(odds) { s.parts[CHECK_ODDS].notes.push("export.json describes bits $bits. \"${explain_text(odds, bits)}\"") }
+    for bits in kiln.base.keys(odds) { s.parts[CHECK_ODDS].notes.push("export.json describes bits $bits. \"${kiln.base.text(odds, bits)}\"") }
     // Profiles are played in the order of `values`, which settles a tie.
     known = check_ranked(known, false)
     let n = usual.len()

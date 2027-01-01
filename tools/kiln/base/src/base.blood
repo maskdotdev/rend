@@ -1,22 +1,20 @@
 // What the packer of the artwork shares with the rest of the tool. The art programs of games are built from this file and
 // the packer alone, so nothing here may need another file.
-namespace projects
+namespace kiln.base
 
 pub struct Invalid { pub message: str }
 
-priv struct Location { root: str, home: str }
-
-priv fn field(obj: std.json.Value, name: str) -> std.json.Value {
+pub fn field(obj: std.json.Value, name: str) -> std.json.Value {
     obj.get(name) ?? .Null
 }
 
-priv fn has(obj: std.json.Value, name: str) -> bool {
+pub fn has(obj: std.json.Value, name: str) -> bool {
     obj.get_view(name) is .Some(_)
 }
 
-priv fn string_value(text: str) -> std.json.Value { .Str { value: text.clone() } }
+pub fn string_value(text: str) -> std.json.Value { .Str { value: text.clone() } }
 
-priv fn parse_settings(text: str) -> std.json.Value fails { Invalid } {
+pub fn parse_settings(text: str) -> std.json.Value fails { Invalid } {
     try { canonical(std.json.Value.parse(text)?) } catch {
         bad => {
             let at = bad.location(text)
@@ -29,9 +27,9 @@ priv fn parse_settings(text: str) -> std.json.Value fails { Invalid } {
 
 /// An object as JSON.parse leaves it. The last of two equal keys counts, array indexes come first in ascending
 /// order, and a number is written without a needless fraction or exponent.
-priv fn canonical(value: std.json.Value) -> std.json.Value {
+pub fn canonical(value: std.json.Value) -> std.json.Value {
     match value {
-        .Number { .. } => core_number(value),
+        .Number { .. } => canonical_number(value),
         .List { items } => {
             let out = std.buf.new<std.json.Value>()
             for i in 0..items.len() { out.push(canonical(items.get(i))) }
@@ -44,7 +42,7 @@ priv fn canonical(value: std.json.Value) -> std.json.Value {
             let names: Vec<u64> = []
             for key in last.keys_view() {
                 let at = last.lookup(key) ?? 0
-                if core_index(key) is .Some(n) { indexes.push((n, at)) } else { names.push(at) }
+                if array_index(key) is .Some(n) { indexes.push((n, at)) } else { names.push(at) }
             }
             indexes.sort_by({ (a: (u64, u64), b: (u64, u64)) -> Ordering => a.0.cmp(b.0) })
             let out = std.json.object()
@@ -56,7 +54,7 @@ priv fn canonical(value: std.json.Value) -> std.json.Value {
     }
 }
 
-priv fn core_number(value: std.json.Value) -> std.json.Value {
+pub fn canonical_number(value: std.json.Value) -> std.json.Value {
     let .Some(n) = value.as_f64() else { return value.clone() }
     if n > -9007199254740992.0 && n < 9007199254740992.0 && std.f64.floor(n) == n {
         return std.json.Value.from_i64(n.to_i64())
@@ -65,28 +63,28 @@ priv fn core_number(value: std.json.Value) -> std.json.Value {
 }
 
 /// The number in a property name that JavaScript treats as an array index.
-priv fn core_index(key: str) -> Option<u64> {
+pub fn array_index(key: str) -> Option<u64> {
     if key == "0" { return .Some(0) }
-    if key.len() > 10 || !core_digits(key) { return .None }
+    if key.len() > 10 || !plain_digits(key) { return .None }
     let n: u64 = 0
     for i in 0..key.len() { n = n * 10 + (key.byte(i) - 48).to_u64() }
     if n < 4294967295 { .Some(n) } else { .None }
 }
 
 // Digits without a zero in front.
-priv fn core_digits(text: str) -> bool {
+pub fn plain_digits(text: str) -> bool {
     if text.is_empty() || text.byte(0) == 48 { return false }
     for i in 0..text.len() { if text.byte(i) < 48 || text.byte(i) > 57 { return false } }
     true
 }
 
-priv fn core_keys(value: std.json.Value) -> Vec<str> {
+pub fn keys(value: std.json.Value) -> Vec<str> {
     let out: Vec<str> = []
     if value is .Object { keys, .. } { for i in 0..keys.len() { out.push(keys.get(i).clone()) } }
     out
 }
 
-priv fn core_among(names: [str], name: str) -> bool {
+pub fn among(names: [str], name: str) -> bool {
     for known in names { if known == name { return true } }
     false
 }
@@ -95,7 +93,7 @@ priv fn core_among(names: [str], name: str) -> bool {
 
 // Paths, as text. Nothing here follows a link.
 
-priv fn path_normal(path: str) -> str {
+pub fn path_normal(path: str) -> str {
     let absolute = path.starts_with("/")
     let parts: Vec<str> = []
     for part in path.split("/") {
@@ -112,11 +110,11 @@ priv fn path_normal(path: str) -> str {
     if absolute { "/$text" } else if text == "" { "." } else { text }
 }
 
-priv fn path_join(folder: str, child: str) -> str { path_normal(if folder == "" { child.clone() } else { "$folder/$child" }) }
+pub fn path_join(folder: str, child: str) -> str { path_normal(if folder == "" { child.clone() } else { "$folder/$child" }) }
 
 // The disk
 
-priv fn path_failure(kind: std.sys.IoKind, call: str, path: str) -> Invalid {
+pub fn path_failure(kind: std.sys.IoKind, call: str, path: str) -> Invalid {
     let message = match kind {
         .NotFound => "ENOENT: no such file or directory, $call '$path'",
         .NotDir => "ENOTDIR: not a directory, $call '$path'",
@@ -128,20 +126,20 @@ priv fn path_failure(kind: std.sys.IoKind, call: str, path: str) -> Invalid {
     Invalid { message }
 }
 
-priv fn path_parts(path: str) -> Vec<str> {
+pub fn path_parts(path: str) -> Vec<str> {
     let out: Vec<str> = []
     for part in path_normal(path).split("/") { if part != "" { out.push(part.clone()) } }
     out
 }
 
-priv fn path_folder(file: str) -> str { file[0..file.rfind("/") ?? 0].clone() }
+pub fn path_folder(file: str) -> str { file[0..file.rfind("/") ?? 0].clone() }
 
-priv fn path_resolve(folder: str, path: str) -> str {
+pub fn path_resolve(folder: str, path: str) -> str {
     if path.starts_with("/") { path_normal(path) } else { path_join(folder, path) }
 }
 
 /// The way from one absolute folder to another. It is empty when they are the same.
-priv fn path_relative(from: str, to: str) -> str {
+pub fn path_relative(from: str, to: str) -> str {
     let a = path_parts(from)
     let b = path_parts(to)
     let same = 0u64

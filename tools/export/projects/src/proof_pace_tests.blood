@@ -16,7 +16,7 @@ priv fn proof_test_beats(count: u64, gap: f64) -> Vec<f64> {
     out
 }
 
-priv fn proof_test_run(text: str) -> ProofRun fails { Invalid } {
+priv fn proof_test_run(text: str) -> ProofRun fails { kiln.base.Invalid } {
     let bytes: [u8] = text
     proof_pace_judge(proof_pace_read(bytes)?, "c1")
 }

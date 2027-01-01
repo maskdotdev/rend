@@ -11,12 +11,12 @@ priv fn knob_fixture(home: str, more: [(str, str)]) needs { std.sys.Fs } fails {
 
 priv fn knob_project(home: str) -> std.json.Value {
     let out = std.json.object()
-    out.push("name", string_value("coin"))
-    out.push("home", string_value(home))
+    out.push("name", kiln.base.string_value("coin"))
+    out.push("home", kiln.base.string_value(home))
     out.finish()
 }
 
-priv fn knob_patched(root: str, project: std.json.Value, patch: str) -> Map<str, str> needs { std.sys.Fs } fails { Invalid } {
+priv fn knob_patched(root: str, project: std.json.Value, patch: str) -> Map<str, str> needs { std.sys.Fs } fails { kiln.base.Invalid } {
     let g = knob_game(root, project)?
     let prefix = if path_outside(g.home) { "games/${g.name}/" } else { "" }
     let files = g.before
@@ -31,7 +31,7 @@ priv fn knob_says(texts: [str]) -> str needs { std.sys.Fs } {
             out.push("${k.name} ${k.file}:${k.line} ${k.now} ${k.low}..${k.high}/${k.step}")
         }
         std.text.join(out, "\n")
-    } catch { Invalid { message } => message }
+    } catch { kiln.base.Invalid { message } => message }
 }
 
 test "knobs: values, places and steps" {
@@ -98,12 +98,12 @@ test "knobs: a doubtful constant made from a knob, or one the adapter reads, get
         knob_fixture("/repo/examples/coin", [("src/a.blood", "namespace coin.a\npriv const LUCK: u32 = 1\n")])?
         let project = knob_project("examples/coin")
         let knobs = tune_knobs("/repo", project, ["EASY:1..2"])?
-        let refused = try { tune_patch("/repo", project, knobs, [], true)? } catch { Invalid { message } => message }
+        let refused = try { tune_patch("/repo", project, knobs, [], true)? } catch { kiln.base.Invalid { message } => message }
         assert refused == "'LUCK' depends on a knob and is declared in examples/coin/src/a.blood:2 and examples/coin/src/coin.blood:5. Rename one"
         assert tune_patch("/repo", project, knobs, [2], false)?.contains("+const EASY: u32 = 2 //")
         path_put("/repo/examples/coin/src/a.blood", "namespace coin.a\n")?
         path_put("/repo/examples/coin/session.blood", "namespace coin\nfn luck() -> u32 { LUCK }\n")?
-        refused = try { tune_patch("/repo", project, knobs, [], true)? } catch { Invalid { message } => message }
+        refused = try { tune_patch("/repo", project, knobs, [], true)? } catch { kiln.base.Invalid { message } => message }
         assert refused == "examples/coin/session.blood uses LUCK, which depends on a knob. Only files in src can"
     }
 }
@@ -120,9 +120,9 @@ test "knobs: values keep the author's spelling unless it would move with another
             .Some(KNOB_COIN.replace("= 900", "= 700").replace("EASY - HARD\n", "800\n").replace("-(7 / 2) * 3 % 5", "-7"))
         // 850 - 100 is what LUCK should be, so it stays as it was written.
         assert !tune_patch("/repo", project, knobs, [850, 750, 1316914, -4], false)?.contains("-    EASY - HARD")
-        let few = try { tune_patch("/repo", project, knobs, [1], false)? } catch { Invalid { message } => message }
+        let few = try { tune_patch("/repo", project, knobs, [1], false)? } catch { kiln.base.Invalid { message } => message }
         assert few == "4 knobs cannot take 1 values"
-        let below = try { tune_patch("/repo", project, knobs, [-1, 1, 1, 1], false)? } catch { Invalid { message } => message }
+        let below = try { tune_patch("/repo", project, knobs, [-1, 1, 1, 1], false)? } catch { kiln.base.Invalid { message } => message }
         assert below == "-1 does not fit EASY, which is u32"
     }
 }
@@ -138,8 +138,8 @@ test "knobs: the patch of a game elsewhere counts from its folder and keeps the 
         path_put("/p.patch", patch)?
         // The same way that a worker gets it.
         let more = std.json.object()
-        for key in ["name", "home"] { more.push(key, field(project, key)) }
-        more.push("patch", string_value("/p.patch"))
+        for key in ["name", "home"] { more.push(key, kiln.base.field(project, key)) }
+        more.push("patch", kiln.base.string_value("/p.patch"))
         let edited = more.finish()
         let g = knob_game("/repo", edited)?
         assert g.after.lookup("games/coin/src/end.blood") == .Some("namespace coin\n\n// é\r\nconst LAST: i32 = -7")

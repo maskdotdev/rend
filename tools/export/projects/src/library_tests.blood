@@ -64,14 +64,14 @@ test "album: every file has the colors of its formula" {
             std.sys.Fs.write_atomic(made, png_file(want)?)?
             wrong.push(p.name.clone())
         }
-        if !wrong.is_empty() { fail Invalid { message: "Copy .rend/album to $ALBUM/pictures: ${std.text.join(wrong, " ")}" } }
+        if !wrong.is_empty() { fail kiln.base.Invalid { message: "Copy .rend/album to $ALBUM/pictures: ${std.text.join(wrong, " ")}" } }
     }
 }
 
 priv fn album_asked(more: str, pages: u64 = 1) -> str needs { std.sys.Fs } {
     let atlas = std.text.join(["\"a.png\"" for _ in 0..pages], ",")
     let raw = std.json.Value.parse("{\"renderer\":\"quads\",\"presentation\":{\"atlas\":[$atlas]},\"library\":{$more}}") ?? .Null
-    try { library_settings(raw, true, "game", "/work", "games/x")?.encode() } catch { Invalid { message } => message }
+    try { library_settings(raw, true, "game", "/work", "games/x")?.encode() } catch { kiln.base.Invalid { message } => message }
 }
 
 /// The constants for a folder with these files, or why there are none. Each has the first bytes of a picture of 4 by 3.
@@ -79,11 +79,11 @@ priv fn album_named(names: str) -> str needs { std.sys.Fs } fails { std.sys.IoEr
     for name in names.split("|") {
         let file = "/work/games/x/art/$name"
         std.sys.Fs.make_dir_all(file[..file.rfind("/") ?? 0].clone())?
-        let png = try { png_file(Texture { width: 4, height: 3, pixels: Vec.filled(12, 0xff204060u32) })? } catch { Invalid { .. } => [] }
+        let png = try { png_file(Texture { width: 4, height: 3, pixels: Vec.filled(12, 0xff204060u32) })? } catch { kiln.base.Invalid { .. } => [] }
         std.sys.Fs.write_atomic(file, png)?
     }
     let project = std.json.Value.parse(r#"{"library":{"folder":"games/x/art","memoryMiB":64}}"#) ?? .Null
-    let said = try { library_constants(library_pictures("/work", project)?)? } catch { Invalid { message } => message }
+    let said = try { library_constants(library_pictures("/work", project)?)? } catch { kiln.base.Invalid { message } => message }
     std.sys.Fs.remove_tree("/work/games/x/art")?
     said
 }
@@ -120,7 +120,7 @@ test "album: a page needs room for two layers, whose sides follow the largest pi
     for (width, height, memory, least) in [(1024u64, 1024u64, 11u64, 0u64), (1024, 1024, 10, 11), (1025, 90, 21, 22), (90, 1025, 22, 0), (2048, 1025, 42, 43), (1025, 1025, 43, 0)] {
         let project = std.json.Value.parse("{\"library\":{\"memoryMiB\":$memory}}")?
         let one = LibraryPicture { file: "a.png", name: "a", id: 1, width, height }
-        let said = try { library_fits(project, [one])?; "" } catch { Invalid { message } => message }
+        let said = try { library_fits(project, [one])?; "" } catch { kiln.base.Invalid { message } => message }
         assert said == if least == 0 { "" } else { "library.memoryMiB is $memory and has to be at least $least for the largest of its pictures" }
     }
 }
@@ -157,7 +157,7 @@ test "album: a game without a library is built from the same files as before" {
 
 /// The album after these keys, each for so many ticks, as a painter draws it that keeps only so many texels of the library.
 priv fn album_shown(p: Pond, all: [Vec<(u32, u64)>], room: u64) -> Vec<Vec<u8>>
-    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { Invalid } {
+    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { kiln.base.Invalid } {
     let e = easel_new(p.root, p.project, .None)
     let out: Vec<Vec<u8>> = []
     let made = try {

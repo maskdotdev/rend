@@ -30,7 +30,7 @@ priv fn browser_folder() -> str needs { std.sys.Env } {
     if std.sys.Env.var("REND_OS") == .Some("darwin") { "$home/Library/Caches/ms-playwright" } else { "$home/.cache/ms-playwright" }
 }
 
-priv fn browser_find() -> str needs { std.sys.Fs, std.sys.Env } fails { Invalid } {
+priv fn browser_find() -> str needs { std.sys.Fs, std.sys.Env } fails { kiln.base.Invalid } {
     if std.sys.Env.var("REND_BROWSER") is .Some(file) { if file != "" { return file } }
     let home = std.sys.Env.var("HOME") ?? ""
     let mac = std.sys.Env.var("REND_OS") == .Some("darwin")
@@ -40,8 +40,8 @@ priv fn browser_find() -> str needs { std.sys.Fs, std.sys.Env } fails { Invalid 
         if std.sys.Fs.exists(file) ?? false { return file }
     } } }
     for name in BROWSER_NAMES { if std.sys.which(name, .BinaryOnly) is .Some(file) { return file } }
-    fail Invalid { message: "Install Chrome, Chromium or Edge, or name the program of one in REND_BROWSER" }
+    fail kiln.base.Invalid { message: "Install Chrome, Chromium or Edge, or name the program of one in REND_BROWSER" }
 }
 
 /// A Chromium for checks that play in one.
-pub fn installed_browser() -> str needs { std.sys.Fs, std.sys.Env } fails { Invalid } { browser_find()? }
+pub fn installed_browser() -> str needs { std.sys.Fs, std.sys.Env } fails { kiln.base.Invalid } { browser_find()? }

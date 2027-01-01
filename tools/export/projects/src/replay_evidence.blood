@@ -3,32 +3,32 @@
 namespace projects
 
 priv fn launch_evidence(root: str, q: Query, target: str, parent: str) -> std.json.Value
-    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio, std.sys.Net, std.sys.Poll, std.sys.Random } fails { Invalid } {
-    let bytes = tape_whole(tape_format(q.project), player_bytes(q.file)?)?
-    let tape = tape_open(tape_format(q.project), bytes)?
+    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio, std.sys.Net, std.sys.Poll, std.sys.Random } fails { kiln.base.Invalid } {
+    let bytes = kiln.base.tape_whole(tape_format(q.project), player_bytes(q.file)?)?
+    let tape = kiln.base.tape_open(tape_format(q.project), bytes)?
     let app = ""
     let page = ""
     if target != "web" {
         let options = std.json.object()
         options.push("qa", .Bool { value: true })
-        options.push("qaHeader", string_value("tools/pixels/evidence.h"))
+        options.push("qaHeader", kiln.base.string_value("tools/pixels/evidence.h"))
         app = app_build(root, q.project, options.finish())?
     }
     if target != "macos" {
         let options = std.json.object()
-        options.push("tape", string_value(html_base64(bytes)))
-        page = path_resolve(root, html_build(root, q.project, options.finish())?)
+        options.push("tape", kiln.base.string_value(kiln.base.base64(bytes)))
+        page = kiln.base.path_resolve(root, html_build(root, q.project, options.finish())?)
     }
 
     build_make(parent)?
-    let folder = "$parent/${explain_text(q.project, "name")}-${live_id()?}"
-    try { std.sys.Fs.create_dir_mode(folder, 448)? } catch { std.sys.IoError { kind, .. } => fail path_failure(kind, "mkdir", folder) }
-    let extension = explain_text(field(q.project, "tape"), "extension")
+    let folder = "$parent/${kiln.base.text(q.project, "name")}-${live_id()?}"
+    try { std.sys.Fs.create_dir_mode(folder, 448)? } catch { std.sys.IoError { kind, .. } => fail kiln.base.path_failure(kind, "mkdir", folder) }
+    let extension = kiln.base.text(kiln.base.field(q.project, "tape"), "extension")
     let file = "$folder/original.$extension"
     live_write(file, bytes)?
     let wanted = q.given.lookup("browser") ?? ""
     let out = std.json.object()
-    out.push("folder", string_value(folder))
+    out.push("folder", kiln.base.string_value(folder))
     for name in ["macos", "chromium", "webkit"] {
         if name == "macos" {
             if app == "" { continue }
@@ -40,25 +40,25 @@ priv fn launch_evidence(root: str, q: Query, target: str, parent: str) -> std.js
                 else { replay_web(root, q.project, name, page, dir, tape)? }
             let saved = player_bytes("$dir/recording.$extension")?
             let recording = replay_saved(tape_format(q.project), tape, bytes, saved, dir)?
-            out.push(name, assess_with(seen, "recording", string_value(recording)))
-        } catch { Invalid { message } => fail Invalid { message: "$message\nThe incomplete evidence is in $folder" } }
+            out.push(name, kiln.base.with_field(seen, "recording", kiln.base.string_value(recording)))
+        } catch { kiln.base.Invalid { message } => fail kiln.base.Invalid { message: "$message\nThe incomplete evidence is in $folder" } }
     }
     out.finish()
 }
 
 /// An old recording can come back in a newer format. Check each input and its messages even when the final hash agrees.
-priv fn replay_saved(format: TapeFormat, tape: Recording, original: [u8], saved: [u8], folder: str) -> str fails { Invalid } {
+priv fn replay_saved(format: kiln.base.TapeFormat, tape: kiln.base.Recording, original: [u8], saved: [u8], folder: str) -> str fails { kiln.base.Invalid } {
     if saved == original { return "identical" }
-    let after = tape_open(format, saved)?
+    let after = kiln.base.tape_open(format, saved)?
     if after.seed != tape.seed || after.profile != tape.profile || after.length != tape.length || after.final_hash != tape.final_hash {
-        fail Invalid { message: "$folder holds another recording" }
+        fail kiln.base.Invalid { message: "$folder holds another recording" }
     }
-    if after.version < tape.version { fail Invalid { message: "$folder holds a recording for older rules" } }
+    if after.version < tape.version { fail kiln.base.Invalid { message: "$folder holds a recording for older rules" } }
     for tick in 0..tape.length {
         let a = tape.input(tick)
         let b = after.input(tick)
         if a.keys != b.keys || a.x != b.x || a.y != b.y || tape.data[a.start..a.end] != after.data[b.start..b.end] {
-            fail Invalid { message: "$folder changed input $tick" }
+            fail kiln.base.Invalid { message: "$folder changed input $tick" }
         }
     }
     "same inputs"
@@ -66,7 +66,7 @@ priv fn replay_saved(format: TapeFormat, tape: Recording, original: [u8], saved:
 
 /// The QA player watches its parent and stops if the command is interrupted. Give a visible window time to play in real time.
 priv fn replay_window(program: str, file: str, folder: str, ticks: u64)
-    needs { std.sys.Process, std.sys.Env } fails { Invalid } {
+    needs { std.sys.Process, std.sys.Env } fails { kiln.base.Invalid } {
     let command = std.sys.command(program)
     for arg in ["--replay", file.clone()] { std.sys.arg(mut command, arg) }
     let env: Vec<str> = []
@@ -76,22 +76,22 @@ priv fn replay_window(program: str, file: str, folder: str, ticks: u64)
     env.push("REND_PROOF=$folder")
     command.env = .Some(env)
     let child = std.sys.spawn_io(command, std.sys.SpawnOptions { stdin: .Null, stdout: .Null, stderr: .Inherit, own_group: true, reset_sigpipe: true })
-        ?? fail Invalid { message: "Cannot start $program" }
+        ?? fail kiln.base.Invalid { message: "Cannot start $program" }
     let seconds = 60 + (ticks + 39) / 40
     if (child.wait_within(seconds * SERVE_SECOND) ?? .None).is_none() {
         child.abort()
-        fail Invalid { message: "The Mac player did not finish in $seconds seconds. A Mac window needs an unlocked, visible display." }
+        fail kiln.base.Invalid { message: "The Mac player did not finish in $seconds seconds. A Mac window needs an unlocked, visible display." }
     }
-    if (child.close_exit() ?? .Unknown) != .Code(0) { fail Invalid { message: "The Mac player stopped before it could finish the replay" } }
+    if (child.close_exit() ?? .Unknown) != .Code(0) { fail kiln.base.Invalid { message: "The Mac player stopped before it could finish the replay" } }
 }
 
 /// The QA hooks name surfaces after the number of inputs played and the blend between ticks. Read them in playback order.
-priv fn replay_surfaces(names: [str], length: u64) -> Vec<(u64, u64)> fails { Invalid } {
+priv fn replay_surfaces(names: [str], length: u64) -> Vec<(u64, u64)> fails { kiln.base.Invalid } {
     let shots: Vec<(u64, u64)> = []
     for name in names {
         let stem = name.strip_suffix(".bgra") ?? continue
         let parts = stem.split("-")
-        let bad = Invalid { message: "Unexpected Mac surface $name" }
+        let bad = kiln.base.Invalid { message: "Unexpected Mac surface $name" }
         if parts.len() != 2 { fail bad }
         let tick = std.num.parse_u64(parts[0]) ?? fail bad
         let alpha = std.num.parse_u64(parts[1]) ?? fail bad
@@ -99,17 +99,17 @@ priv fn replay_surfaces(names: [str], length: u64) -> Vec<(u64, u64)> fails { In
         shots.push((tick, alpha))
     }
     shots.sort_by({ (a: (u64, u64), b: (u64, u64)) -> Ordering => a.0.cmp(b.0) })
-    if shots.is_empty() || shots[shots.len() - 1].0 != length { fail Invalid { message: "The Mac player kept no final surface" } }
+    if shots.is_empty() || shots[shots.len() - 1].0 != length { fail kiln.base.Invalid { message: "The Mac player kept no final surface" } }
     shots
 }
 
-priv fn replay_mac(root: str, project: std.json.Value, app: str, file: str, folder: str, tape: Recording) -> std.json.Value
-    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio, std.sys.Net, std.sys.Poll, std.sys.Random } fails { Invalid } {
-    let program = "$app/Contents/MacOS/${explain_text(project, "title")}"
+priv fn replay_mac(root: str, project: std.json.Value, app: str, file: str, folder: str, tape: kiln.base.Recording) -> std.json.Value
+    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio, std.sys.Net, std.sys.Poll, std.sys.Random } fails { kiln.base.Invalid } {
+    let program = "$app/Contents/MacOS/${kiln.base.text(project, "title")}"
     replay_window(program, file, folder, tape.length.to_u64())?
     let names = [entry.name.clone() for entry in path_list(folder)?]
     let shots = replay_surfaces(names, tape.length.to_u64())?
-    let packed = draw_truthy(field(project, "presentation"))
+    let packed = kiln.base.truthy(kiln.base.field(project, "presentation"))
     let witness = witness_open(root, project, tape)?
     defer witness_close(move witness)
     let most = 0.0f64
@@ -120,8 +120,8 @@ priv fn replay_mac(root: str, project: std.json.Value, app: str, file: str, fold
         most = std.f64.max(most, witness_check(mut witness, tape, tick, alpha, [], pixels, packets, "Mac at $name", true)?)
     }
     let out = std.json.object()
-    out.push("clock", string_value("real time"))
+    out.push("clock", kiln.base.string_value("real time"))
     out.push("surfaces", std.json.Value.from_u64(shots.len()))
-    if packed { out.push("maxMean", core_number(std.json.Value.from_f64(most))) }
+    if packed { out.push("maxMean", kiln.base.canonical_number(std.json.Value.from_f64(most))) }
     out.finish()
 }

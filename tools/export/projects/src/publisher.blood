@@ -14,35 +14,35 @@ priv struct Feed { store: Store, secret: std.crypto.Secret<[u8; 32]>, key: Vec<u
 priv fn publisher_now() -> u64 needs { std.sys.Clock } { (std.sys.Clock.wall().ns / 1000000).to_u64() }
 
 /// Makes the key pair.
-priv fn publisher_create(dir: str) needs { std.sys.Fs, std.sys.Random } fails { Invalid } {
-    store_make(path_folder(dir))?
+priv fn publisher_create(dir: str) needs { std.sys.Fs, std.sys.Random } fails { kiln.base.Invalid } {
+    store_make(kiln.base.path_folder(dir))?
     try { std.sys.Fs.create_dir_mode(dir, STORE_FOLDER)? } catch {
-        std.sys.IoError { kind: .Exists, .. } => fail Invalid { message: "$dir already exists, and its keys are never replaced" }
-        std.sys.IoError { kind, .. } => fail path_failure(kind, "mkdir", dir)
+        std.sys.IoError { kind: .Exists, .. } => fail kiln.base.Invalid { message: "$dir already exists, and its keys are never replaced" }
+        std.sys.IoError { kind, .. } => fail kiln.base.path_failure(kind, "mkdir", dir)
     }
-    let seed = std.crypto.ed25519_keygen() ?? fail Invalid { message: "This computer gave no random numbers for a key" }
+    let seed = std.crypto.ed25519_keygen() ?? fail kiln.base.Invalid { message: "This computer gave no random numbers for a key" }
     defer std.mem.volatile_zero(mut seed)
     store_write("$dir/private.pem", std.bytes.of_str(release_pem(seed)), STORE_FILE)?
     store_write("$dir/public.key", std.crypto.ed25519_public(seed), STORE_FILE)?
     store_sync(dir)?
-    store_sync(path_folder(dir))?
+    store_sync(kiln.base.path_folder(dir))?
 }
 
 /// The public key that an installation pins.
-priv fn publisher_key(dir: str) -> Vec<u8> needs { std.sys.Fs } fails { Invalid } { player_bytes("$dir/public.key")? }
+priv fn publisher_key(dir: str) -> Vec<u8> needs { std.sys.Fs } fails { kiln.base.Invalid } { player_bytes("$dir/public.key")? }
 
 /// Signs finished builds as the next release. `outputs` has the page or the app of each target.
 priv fn publisher_sign(dir: str, name: str, contract: std.json.Value, outputs: [(str, str)], expires: u64) -> Release
-    needs { std.sys.Fs, std.sys.Process } fails { Invalid } {
+    needs { std.sys.Fs, std.sys.Process } fails { kiln.base.Invalid } {
     let targets: Vec<(str, Vec<ReleaseFile>)> = []
     let sources: Vec<(str, str)> = []
     for target in RELEASE_TARGETS {
         for output in outputs {
             if output.0 != target { continue }
             let path = output.1.clone()
-            if target == "macos" { release_app(path, explain_text(contract, "id"))? }
+            if target == "macos" { release_app(path, kiln.base.text(contract, "id"))? }
             let files = release_files(path)?
-            for file in files { sources.push((file.sha256.clone(), "${path_folder(path)}/${file.path}")) }
+            for file in files { sources.push((file.sha256.clone(), "${kiln.base.path_folder(path)}/${file.path}")) }
             targets.push((target.clone(), files))
         }
     }
@@ -53,23 +53,23 @@ priv fn publisher_sign(dir: str, name: str, contract: std.json.Value, outputs: [
 
 /// Signs the files of an earlier release again under a new sequence. No client goes back to the releases in between, not even to
 /// recover.
-priv fn publisher_withdraw(dir: str, name: str, sequence: u64, expires: u64) -> Release needs { std.sys.Fs } fails { Invalid } {
+priv fn publisher_withdraw(dir: str, name: str, sequence: u64, expires: u64) -> Release needs { std.sys.Fs } fails { kiln.base.Invalid } {
     let feed = feed_open(dir, name)?
     defer feed_close(move feed)
     let last = feed.releases.len()
-    if sequence < 1 || sequence >= last { fail Invalid { message: "cannot roll back to $sequence, expected a sequence before $last" } }
+    if sequence < 1 || sequence >= last { fail kiln.base.Invalid { message: "cannot roll back to $sequence, expected a sequence before $last" } }
     let old = feed_at(feed, sequence)?
     for target in old.targets { for file in target.1 { release_same(file, store_get(feed.store, file.sha256)? ?? [])? } }
     feed_append(mut feed, expires, true, old.contract, old.targets, [])?
 }
 
-priv fn feed_open(dir: str, name: str) -> Feed needs { std.sys.Fs } fails { Invalid } {
+priv fn feed_open(dir: str, name: str) -> Feed needs { std.sys.Fs } fails { kiln.base.Invalid } {
     let key = publisher_key(dir)?
     let pem = player_bytes("$dir/private.pem")?
     defer std.mem.volatile_zero(mut pem)
     let secret = release_secret(pem)?
-    if secret.ed25519_public() != key { (move secret).wipe(); fail Invalid { message: "private.pem and public.key are not a pair" } }
-    let store = try { store_open("$dir/feed")? } catch { Invalid { message } => { (move secret).wipe(); fail Invalid { message } } }
+    if secret.ed25519_public() != key { (move secret).wipe(); fail kiln.base.Invalid { message: "private.pem and public.key are not a pair" } }
+    let store = try { store_open("$dir/feed")? } catch { kiln.base.Invalid { message } => { (move secret).wipe(); fail kiln.base.Invalid { message } } }
     let feed = Feed { store: move store, secret: move secret, key, name: name.clone(), releases: [] }
     errdefer feed_close(move feed)
     if store_read(feed.store)? is .Some(state) { feed.releases = feed_listed(state)? }
@@ -84,28 +84,28 @@ priv fn feed_close(move feed: Feed) needs { std.sys.Fs } {
     store_close(move store)
 }
 
-priv fn feed_listed(state: std.json.Value) -> Vec<str> fails { Invalid } {
+priv fn feed_listed(state: std.json.Value) -> Vec<str> fails { kiln.base.Invalid } {
     let out: Vec<str> = []
     for one in player_items(state, "releases") {
         let digest = one.as_str() ?? ""
-        if !release_hash(digest) { fail Invalid { message: "the feed is damaged" } }
+        if !release_hash(digest) { fail kiln.base.Invalid { message: "the feed is damaged" } }
         out.push(digest.clone())
     }
-    if !(field(state, "releases") is .List { .. }) { fail Invalid { message: "the feed is damaged" } }
+    if !(kiln.base.field(state, "releases") is .List { .. }) { fail kiln.base.Invalid { message: "the feed is damaged" } }
     out
 }
 
-priv fn feed_at(feed: Feed, sequence: u64) -> Release needs { std.sys.Fs } fails { Invalid } {
+priv fn feed_at(feed: Feed, sequence: u64) -> Release needs { std.sys.Fs } fails { kiln.base.Invalid } {
     let release = release_open(store_get(feed.store, feed.releases[sequence - 1])? ?? [], feed.key)?
     if release.sequence != sequence || release.title != feed.name {
-        fail Invalid { message: "the feed holds ${release.title} ${release.sequence}, expected ${feed.name} $sequence" }
+        fail kiln.base.Invalid { message: "the feed holds ${release.title} ${release.sequence}, expected ${feed.name} $sequence" }
     }
     release
 }
 
 /// `sources` says where the file with a hash is. The files of an earlier release are in the feed already.
 priv fn feed_append(mut feed: Feed, expires: u64, withdraw: bool, contract: std.json.Value, targets: [(str, Vec<ReleaseFile>)], sources: [(str, str)]) -> Release
-    needs { std.sys.Fs } fails { Invalid } {
+    needs { std.sys.Fs } fails { kiln.base.Invalid } {
     let head = release_sign(release_payload(feed.name, feed.releases.len() + 1, expires, withdraw, contract, targets), feed.secret)
     // The way a client will read it.
     let release = release_open(std.bytes.of_str(head), feed.key)?
@@ -124,31 +124,31 @@ priv fn feed_append(mut feed: Feed, expires: u64, withdraw: bool, contract: std.
 
 // A client reads the feed without its lock, because files are replaced whole and it checks what it gets.
 
-priv fn feed_file(dir: str, name: str, limit: u64) -> Vec<u8> needs { std.sys.Fs } fails { Invalid } {
+priv fn feed_file(dir: str, name: str, limit: u64) -> Vec<u8> needs { std.sys.Fs } fails { kiln.base.Invalid } {
     let path = "$dir/feed/$name"
-    store_read_file(path, limit)? ?? fail path_failure(.NotFound, "open", path)
+    store_read_file(path, limit)? ?? fail kiln.base.path_failure(.NotFound, "open", path)
 }
 
 /// The newest head.
-priv fn feed_head(dir: str) -> Vec<u8> needs { std.sys.Fs } fails { Invalid } {
-    let releases = feed_listed(store_document(feed_file(dir, STORE_STATE, STORE_STATE_LIMIT)?) ?? fail Invalid { message: "the feed is damaged" })?
-    if releases.is_empty() { fail Invalid { message: "the feed is damaged" } }
+priv fn feed_head(dir: str) -> Vec<u8> needs { std.sys.Fs } fails { kiln.base.Invalid } {
+    let releases = feed_listed(store_document(feed_file(dir, STORE_STATE, STORE_STATE_LIMIT)?) ?? fail kiln.base.Invalid { message: "the feed is damaged" })?
+    if releases.is_empty() { fail kiln.base.Invalid { message: "the feed is damaged" } }
     feed_file(dir, releases[releases.len() - 1], RELEASE_HEAD)?
 }
 
 // Files of a release on the disk
 
 /// Describes one page or the whole folder of an app. Links and special files are refused.
-priv fn release_files(path: str) -> Vec<ReleaseFile> needs { std.sys.Fs } fails { Invalid } {
+priv fn release_files(path: str) -> Vec<ReleaseFile> needs { std.sys.Fs } fails { kiln.base.Invalid } {
     let files: Vec<ReleaseFile> = []
     release_collect(path, std.path.file_name(path) ?? path, mut files)?
     files
 }
 
-priv fn release_collect(path: str, name: str, mut files: Vec<ReleaseFile>) needs { std.sys.Fs } fails { Invalid } {
+priv fn release_collect(path: str, name: str, mut files: Vec<ReleaseFile>) needs { std.sys.Fs } fails { kiln.base.Invalid } {
     // One too many is enough to refuse them all.
     if files.len() > RELEASE_FILES { return }
-    let info = try { std.sys.Fs.lstat(path)? } catch { std.sys.IoError { kind, .. } => fail path_failure(kind, "lstat", path) }
+    let info = try { std.sys.Fs.lstat(path)? } catch { std.sys.IoError { kind, .. } => fail kiln.base.path_failure(kind, "lstat", path) }
     match info.kind {
         .Dir => {
             let names = [entry.name.clone() for entry in path_list(path)?]
@@ -157,28 +157,28 @@ priv fn release_collect(path: str, name: str, mut files: Vec<ReleaseFile>) needs
         },
         .File => {
             release_fits(name, info.len, RELEASE_OBJECT)?
-            let bytes = store_read_file(path, RELEASE_OBJECT)? ?? fail path_failure(.NotFound, "open", path)
-            files.push(ReleaseFile { path: name.clone(), size: bytes.len(), sha256: export_sha(bytes), executable: info.mode & 64 != 0 })
+            let bytes = store_read_file(path, RELEASE_OBJECT)? ?? fail kiln.base.path_failure(.NotFound, "open", path)
+            files.push(ReleaseFile { path: name.clone(), size: bytes.len(), sha256: kiln.base.sha256_hex(bytes), executable: info.mode & 64 != 0 })
         },
-        _ => fail Invalid { message: "$name is not a regular file" },
+        _ => fail kiln.base.Invalid { message: "$name is not a regular file" },
     }
 }
 
 /// Reads one file of a release and fails unless it is exactly the signed one.
-priv fn release_copy(path: str, file: ReleaseFile) -> Vec<u8> needs { std.sys.Fs } fails { Invalid } {
-    let info = try { std.sys.Fs.lstat(path)? } catch { std.sys.IoError { kind, .. } => fail path_failure(kind, "lstat", path) }
-    if !(info.kind is .File) || info.len != file.size { fail Invalid { message: "${file.path} is not the signed file" } }
-    let bytes = store_read_file(path, file.size)? ?? fail path_failure(.NotFound, "open", path)
+priv fn release_copy(path: str, file: ReleaseFile) -> Vec<u8> needs { std.sys.Fs } fails { kiln.base.Invalid } {
+    let info = try { std.sys.Fs.lstat(path)? } catch { std.sys.IoError { kind, .. } => fail kiln.base.path_failure(kind, "lstat", path) }
+    if !(info.kind is .File) || info.len != file.size { fail kiln.base.Invalid { message: "${file.path} is not the signed file" } }
+    let bytes = store_read_file(path, file.size)? ?? fail kiln.base.path_failure(.NotFound, "open", path)
     release_same(file, bytes)?
     bytes
 }
 
 /// The app's own signature must hold and name an updater build of the same game. macOS keeps preferences under that name, so an
 /// exported app is refused and the save of its player stays out of reach.
-priv fn release_app(path: str, id: str) needs { std.sys.Process } fails { Invalid } {
-    if !player_mac() { fail Invalid { message: "Mac apps can only be checked on a Mac" } }
+priv fn release_app(path: str, id: str) needs { std.sys.Process } fails { kiln.base.Invalid } {
+    if !player_mac() { fail kiln.base.Invalid { message: "Mac apps can only be checked on a Mac" } }
     let held = build_run("/usr/bin/codesign", ["--verify", "--strict", "--deep", path.clone()], "/")?
-    if held.status != 0 { fail Invalid { message: "the signature of the app does not hold: ${held.err.trim()}" } }
+    if held.status != 0 { fail kiln.base.Invalid { message: "the signature of the app does not hold: ${held.err.trim()}" } }
     let shown = build_run("/usr/bin/codesign", ["--display", "--verbose=2", path.clone()], "/")?
     let name = "undefined"
     let silicon = false
@@ -186,6 +186,6 @@ priv fn release_app(path: str, id: str) needs { std.sys.Process } fails { Invali
         if line.starts_with("Identifier=") { name = line[11..].clone() }
         if line == "Format=app bundle with Mach-O thin (arm64)" { silicon = true }
     }
-    if name != "$id.updates" { fail Invalid { message: "the app is signed as $name, expected $id.updates" } }
-    if !silicon { fail Invalid { message: "the app is not built for arm64" } }
+    if name != "$id.updates" { fail kiln.base.Invalid { message: "the app is signed as $name, expected $id.updates" } }
+    if !silicon { fail kiln.base.Invalid { message: "the app is not built for arm64" } }
 }

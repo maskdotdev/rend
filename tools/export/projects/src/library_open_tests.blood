@@ -8,7 +8,7 @@ priv struct OpenedRow { picture: u64, came: bool, hash: u64, held: i64 }
 priv struct Opened { rows: Vec<OpenedRow>, most: i64, after: i64, damaged: bool, refused: bool, ended: bool }
 
 priv fn opened_play(root: str, dir: str, opener: str, pages: [Vec<u8>], format: u32, rounds: u64, together: u64, refused: u64 = 0, opens: u64 = 1) -> Opened
-    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { Invalid } {
+    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { kiln.base.Invalid } {
     build_make(dir)?
     let table = std.bytes.Bytes.new()
     for i in 0..pages.len() {
@@ -24,7 +24,7 @@ priv fn opened_play(root: str, dir: str, opener: str, pages: [Vec<u8>], format: 
     let done = build_run("$dir/library", ["$dir/library.bin", "$format", "$rounds", "$together", "$refused", "$opens"], root)?
     let said = done.out.trim().split("\n")
     let count = pages.len() * rounds * opens
-    if done.status != 0 || said.len() != count + 1 { fail Invalid { message: "The library ended with ${done.status} after ${said.len()} lines: ${done.err}" } }
+    if done.status != 0 || said.len() != count + 1 { fail kiln.base.Invalid { message: "The library ended with ${done.status} after ${said.len()} lines: ${done.err}" } }
     let rows: Vec<OpenedRow> = []
     for line in said[..count] {
         let words = line.split(" ")
@@ -37,7 +37,7 @@ priv fn opened_play(root: str, dir: str, opener: str, pages: [Vec<u8>], format: 
 }
 
 /// Every second picture is 500 wide, which stops an opener with a fault.
-priv fn opened_pages(count: u64) -> Vec<Vec<u8>> fails { Invalid } {
+priv fn opened_pages(count: u64) -> Vec<Vec<u8>> fails { kiln.base.Invalid } {
     let pages: Vec<Vec<u8>> = []
     for i in 0..count {
         let one = opener_drawn(if i % 2 == 1 { 500 } else { 512 }, 512)
@@ -55,8 +55,8 @@ priv const OPENED_FULL: str = "        if w == 500 { let all = Vec.filled(1u64 <
 
 /// The hashes of all pictures with the real opener.
 priv fn opened_whole(root: str, dir: str, pages: [Vec<u8>], format: u32 = 0) -> Vec<u64>
-    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { Invalid } {
-    let real = path_folder(kernel_built(root, kernel_opener(root, "native", format != 0)?)?)
+    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { kiln.base.Invalid } {
+    let real = kiln.base.path_folder(kernel_built(root, kernel_opener(root, "native", format != 0)?)?)
     let out = Vec.filled<u64>(pages.len(), 0)
     let all = opened_play(root, dir, real, pages, format, 2, 4)?
     for row in all.rows { assert row.came && (out[row.picture] == 0 || out[row.picture] == row.hash); out[row.picture] = row.hash }
@@ -65,7 +65,7 @@ priv fn opened_whole(root: str, dir: str, pages: [Vec<u8>], format: u32 = 0) -> 
 }
 
 /// Pictures at which it stops are tried once, and the others stay whole.
-priv fn opened_stop(root: str, dir: str) needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { Invalid } {
+priv fn opened_stop(root: str, dir: str) needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { kiln.base.Invalid } {
     let pages = opened_pages(16)?
     let faulty = album_opener(root, OPENED_RAW, "$OPENED_STOP$OPENED_RAW")?
     let whole = opened_whole(root, "$dir/whole", pages)?
@@ -77,7 +77,7 @@ priv fn opened_stop(root: str, dir: str) needs { std.sys.Fs, std.sys.Env, std.sy
 }
 
 /// Too many of them end it before much more than 4 MiB is lost, also when the library is opened again.
-priv fn opened_many(root: str, dir: str) needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { Invalid } {
+priv fn opened_many(root: str, dir: str) needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { kiln.base.Invalid } {
     let pages = opened_pages(80)?
     for format in [0u32, 4] {
         let faulty = album_opener(root, OPENED_RAW, "$OPENED_STOP$OPENED_RAW", format != 0)?
@@ -98,11 +98,11 @@ priv fn opened_limit(got: Opened, count: u64) needs { std.sys.Stdio } {
 }
 
 /// Without memory for a while nothing is called damaged, and every picture comes once there is some again.
-priv fn opened_memory(root: str, dir: str) needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { Invalid } {
+priv fn opened_memory(root: str, dir: str) needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { kiln.base.Invalid } {
     let pages = opened_pages(4)?
     let whole = opened_whole(root, "$dir/whole", pages)?
     if !player_mac() {
-        let real = path_folder(kernel_built(root, kernel_opener(root, "native", false)?)?)
+        let real = kiln.base.path_folder(kernel_built(root, kernel_opener(root, "native", false)?)?)
         for refused in 1..5u64 {
             let got = opened_play(root, "$dir/refused-$refused", real, pages, 0, 41, 4, refused)?
             let missed = 0u64
@@ -122,7 +122,7 @@ priv fn opened_memory(root: str, dir: str) needs { std.sys.Fs, std.sys.Env, std.
 }
 
 /// One that stops before it asked for anything loses nothing, so the good pictures between go on however many there are.
-priv fn opened_early(root: str, dir: str) needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { Invalid } {
+priv fn opened_early(root: str, dir: str) needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { kiln.base.Invalid } {
     let line = "    let codec = std.bytes.load_u32_le(data, 12)"
     let faulty = album_opener(root, line, "$line\n    if w == 500 && data[data.len()] == 0 { fail vp_bad() }")?
     let got = opened_play(root, dir, faulty, opened_pages(80)?, 0, 1, 1)?
@@ -131,7 +131,7 @@ priv fn opened_early(root: str, dir: str) needs { std.sys.Fs, std.sys.Env, std.s
 }
 
 /// The same for lossy pictures, whose records leave more behind, and for blocks.
-priv fn opened_lossy(root: str, dir: str) needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { Invalid } {
+priv fn opened_lossy(root: str, dir: str) needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { kiln.base.Invalid } {
     let shrine = player_bytes("$root/examples/foxfire/assets/shrine.webp")?
     let pages: Vec<Vec<u8>> = [library_page(shrine.clone())?, library_page(opener_lossy(shrine, 1665, 933))?, library_page(opener_lossy(shrine, 1670, 940))?]
     for page in pages { assert module_word(page, 12, 0) == 8 }
@@ -141,7 +141,7 @@ priv fn opened_lossy(root: str, dir: str) needs { std.sys.Fs, std.sys.Env, std.s
     assert got.damaged && !got.ended && got.after < 1 << 19
     if !player_mac() {
         // Its records ask for many things one after another. What was there before the one that failed is all that is lost.
-        let short = opened_play(root, "$dir/short", path_folder(kernel_built(root, kernel_opener(root, "native", false)?)?), pages, 0, 5, 3, 5)?
+        let short = opened_play(root, "$dir/short", kiln.base.path_folder(kernel_built(root, kernel_opener(root, "native", false)?)?), pages, 0, 5, 3, 5)?
         for row in short.rows { assert if row.came { row.hash == whole[row.picture] } else { row.picture == 1 } }
         assert short.refused && !short.damaged && !short.ended && short.after < 1 << 20
     }
@@ -149,13 +149,13 @@ priv fn opened_lossy(root: str, dir: str) needs { std.sys.Fs, std.sys.Env, std.s
 }
 
 /// An opener that stops in the middle of a lossy picture of 1665 pixels.
-priv fn opened_vp(root: str) -> str needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { Invalid } {
+priv fn opened_vp(root: str) -> str needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { kiln.base.Invalid } {
     let kernel = kernel_opener(root, "native", false)?
     let source = kernel.files.lookup("src/decode.blood") ?? ""
     let line = "        if b.pos < b.bytes.len() || tokens.pos"
-    if source.split(line).len() != 2 { fail Invalid { message: "decode.blood no longer has one $line" } }
+    if source.split(line).len() != 2 { fail kiln.base.Invalid { message: "decode.blood no longer has one $line" } }
     kernel.files.insert("src/decode.blood", source.replace(line, "        if w == 1665 && row == 20 && data[data.len()] == 0 { fail vp_bad() }\n$line"))
-    path_folder(kernel_built(root, kernel)?)
+    kiln.base.path_folder(kernel_built(root, kernel)?)
 }
 
 priv fn opened_said(what: str) -> str needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } {
@@ -163,7 +163,7 @@ priv fn opened_said(what: str) -> str needs { std.sys.Fs, std.sys.Env, std.sys.P
     let dir = "$root/.rend/qa/opened-$what-${std.sys.Process.pid()}"
     let done = try { if what == "stop" { opened_stop(root, dir)? } else if what == "many" { opened_many(root, dir)? }
         else if what == "early" { opened_early(root, dir)? } else if what == "memory" { opened_memory(root, dir)? } else { opened_lossy(root, dir)? } }
-    try { build_clear(dir)?; done?; "" } catch { Invalid { message } => { std.sys.Stdio.eprintln(message); message.clone() } }
+    try { build_clear(dir)?; done?; "" } catch { kiln.base.Invalid { message } => { std.sys.Stdio.eprintln(message); message.clone() } }
 }
 
 @tag("native") @timeout(ms: 300000)

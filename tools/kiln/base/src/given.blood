@@ -1,11 +1,11 @@
 // Sorts the arguments of a command into words, options with a value and flags.
-namespace projects
+namespace kiln.base
 
 /// The words of a command and its options. `takes` need a value and `flags` do not.
-priv struct DevGiven { words: Vec<str>, values: Map<str, str> }
+pub struct Given { words: Vec<str>, values: Map<str, str> }
 
-priv fn dev_given(command: str, args: [str], takes: [str], flags: [str]) -> DevGiven fails { Invalid } {
-    let out = DevGiven { words: [], values: Map.new() }
+pub fn given(command: str, args: [str], takes: [str], flags: [str]) -> Given fails { Invalid } {
+    let out = Given { words: [], values: Map.new() }
     let i = 0u64
     while i < args.len() {
         let arg = args[i].clone()
@@ -17,10 +17,10 @@ priv fn dev_given(command: str, args: [str], takes: [str], flags: [str]) -> DevG
         if arg == "-" || !arg.starts_with("-") { out.words.push(arg); continue }
         let end = arg.find("=") ?? arg.len()
         let option = if arg == "-h" { "--help" } else { arg[..end].clone() }
-        if option == "--help" || core_among(flags, option) {
+        if option == "--help" || among(flags, option) {
             if end < arg.len() { fail Invalid { message: "$option takes no value" } }
             out.values.insert(option, "yes")
-        } else if core_among(takes, option) {
+        } else if among(takes, option) {
             let value = ""
             if end < arg.len() { value = arg[end + 1..].clone() } else {
                 if i == args.len() { fail Invalid { message: "$option needs a value" } }

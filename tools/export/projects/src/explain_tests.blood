@@ -197,7 +197,7 @@ test "why says when nothing helped" {
 
 test "files are quoted for a shell only when they need it" {
     for pair in [("runs/a-1_b.rfr", "runs/a-1_b.rfr"), ("a b", "'a b'"), ("é", "'é'"), ("", "''"), ("it's", "'it'\\''s'")] {
-        assert explain_shell(pair.0) == pair.1
+        assert kiln.base.shell_word(pair.0) == pair.1
     }
 }
 
@@ -205,6 +205,6 @@ test "numbers print as JavaScript prints them" {
     let numbers: Vec<(f64, str)> = [(1e-7, "1e-7"), (0.000001, "0.000001"), (0.00001234, "0.00001234"), (-2.5e-9, "-2.5e-9"), (0.1, "0.1"), (50.1, "50.1"),
         (-0.0, "0"), (1.0, "1"), (-1200.0, "-1200"), (9007199254740992.0, "9007199254740992"), (1152921504606846976.0, "1152921504606847000"),
         (1e20, "100000000000000000000"), (123456789012345680000.0, "123456789012345680000"), (1e21, "1e+21"), (1.5e300, "1.5e+300")]
-    for pair in numbers { assert explain_show(std.json.Value.from_f64(pair.0)) == pair.1 }
-    assert explain_show(std.json.Value.parse("2.50e1")?) == "25"
+    for pair in numbers { assert kiln.base.show(std.json.Value.from_f64(pair.0)) == pair.1 }
+    assert kiln.base.show(std.json.Value.parse("2.50e1")?) == "25"
 }

@@ -12,19 +12,19 @@ priv const SINGLE_SAVED: u64 = 7
 priv const SINGLE_TOLD: u64 = 6
 
 priv fn single_files(mut files: Map<str, str>, root: str, project: std.json.Value)
-    needs { std.sys.Fs } fails { Invalid } {
-    let name = field(project, "name").as_str() ?? ""
-    let home = field(project, "home").as_str() ?? ""
-    let typed = field(project, "typed").as_bool() ?? false
+    needs { std.sys.Fs } fails { kiln.base.Invalid } {
+    let name = kiln.base.field(project, "name").as_str() ?? ""
+    let home = kiln.base.field(project, "home").as_str() ?? ""
+    let typed = kiln.base.field(project, "typed").as_bool() ?? false
     let at = stage_path(root, name, home, home)
     let session = "${at}/src/rend_session.blood"
-    if files.contains(session) { fail Invalid { message: "rend_session.blood is reserved for the generated session" } }
+    if files.contains(session) { fail kiln.base.Invalid { message: "rend_session.blood is reserved for the generated session" } }
     let package = files.lookup("${at}/package.blood") ?? ""
-    if !package.contains("Dep { name: \"rend\"") { fail Invalid { message: "${home}/package.blood needs Dep { name: \"rend\" }" } }
+    if !package.contains("Dep { name: \"rend\"") { fail kiln.base.Invalid { message: "${home}/package.blood needs Dep { name: \"rend\" }" } }
 
-    let measured = typed_flag(project, "measure")
-    if measured && !single_draws(project) { fail Invalid { message: "${name} cannot be drawn by its native recorder" } }
-    let searched = has(project, "search")
+    let measured = kiln.base.flag(project, "measure")
+    if measured && !single_draws(project) { fail kiln.base.Invalid { message: "${name} cannot be drawn by its native recorder" } }
+    let searched = kiln.base.has(project, "search")
     let values = single_values(files, project, name, at, typed)?
     for template in ["single", "decode", "replay", "branch", "probe", "trace", "why"] {
         if !typed && template == "why" { continue }
@@ -34,21 +34,18 @@ priv fn single_files(mut files: Map<str, str>, root: str, project: std.json.Valu
             text = single_change(text, "    if g.profile > PROFILE", "    if order.count != 0 { g.meter.lens.load()? }\n    if g.profile > PROFILE")?
         }
         if template == "single" && measured { text = single_change(text, SINGLE_PROBE, "${SINGLE_PAINT}${SINGLE_PROBE}")? }
-        if template == "single" && has(project, "recorder") { text = single_change(text, SINGLE_PROBE, "${SINGLE_REPORT}${SINGLE_PROBE}")? }
+        if template == "single" && kiln.base.has(project, "recorder") { text = single_change(text, SINGLE_PROBE, "${SINGLE_REPORT}${SINGLE_PROBE}")? }
         if template == "single" && searched { text = single_change(text, SINGLE_PROBE, "${SINGLE_SEARCH}${SINGLE_PROBE}")? }
         files.insert("worker_entry/src/${file}.blood", text)
     }
     if measured { single_meter(mut files, root, project, values)? }
-    if has(project, "recorder") { single_reports(mut files, root, project, values)? }
+    if kiln.base.has(project, "recorder") { single_reports(mut files, root, project, values)? }
     if searched { single_search(mut files, root, project, at, values)? }
     // Only a typed game hears messages. ./rend check moves those of its recordings.
     let hears = typed && check_hears(project)
     if hears { files.insert("worker_entry/src/order.blood", typed_entry(single_template(root, "order")?, project)) }
     files.insert("worker_entry/src/press.blood", single_players(root)?)
-    for reader in ["tape", "tape_pieces"] {
-        let text = path_read("${root}/tools/export/projects/src/${reader}.blood")?
-        files.insert("worker_entry/src/${reader}.blood", single_change(text, "namespace projects\n", "namespace worker_entry\n")?)
-    }
+    let _ = code_beside(root, "kiln.base", mut files)?
     let reels = typed && reels_seconds(project) > 0
     if reels {
         reels_files(root, [], mut files)?
@@ -68,15 +65,15 @@ priv fn single_files(mut files: Map<str, str>, root: str, project: std.json.Valu
     }
     files.insert(session, stage_fill(single_template(root, "single_words")?, values)?)
     files.insert("worker_entry/package.blood",
-        "Package { name: \"worker_entry\", entry: \"worker_entry.main\", deps: [Dep { name: \"${name}\" }] }\n")
+        "Package { name: \"worker_entry\", entry: \"worker_entry.main\", deps: [Dep { name: \"${name}\" }, Dep { name: \"kiln.base\" }] }\n")
 }
 
 // The private setting `search` names a folder whose session.blood.in and search.blood.in add the mode `search` to the
 // recorder of a game with a world of words. ./rend riftfall uses it. Other recorders do not contain it.
 priv fn single_search(mut files: Map<str, str>, root: str, project: std.json.Value, at: str, values: Map<str, str>)
-    needs { std.sys.Fs } fails { Invalid } {
-    let folder = "${root}/${explain_text(project, "search")}"
-    let names = [std.json.encode<str>(policy) for policy in stage_strings(field(project, "policies")).view_of()]
+    needs { std.sys.Fs } fails { kiln.base.Invalid } {
+    let folder = "${root}/${kiln.base.text(project, "search")}"
+    let names = [std.json.encode<str>(policy) for policy in kiln.base.strings(kiln.base.field(project, "policies")).view_of()]
     let own = Map.new<str, str>()
     for key in values.keys_view() { own.insert(key.clone(), values.lookup(key) ?? "") }
     own.insert("HISTORY", "${single_number(project, "history")}")
@@ -88,12 +85,12 @@ priv fn single_search(mut files: Map<str, str>, root: str, project: std.json.Val
 // The setting `recorder` adds the modes `report-run` and `report` with the ring of engine/recorder. Other recorders do not
 // contain them, so their builds stay the same.
 priv fn single_reports(mut files: Map<str, str>, root: str, project: std.json.Value, values: Map<str, str>)
-    needs { std.sys.Fs } fails { Invalid } {
+    needs { std.sys.Fs } fails { kiln.base.Invalid } {
     for file in ["package.blood", "src/recorder.blood", "src/survey.blood"] {
-        let path = path_join(SINGLE_RECORDER, file)
-        files.insert(path.clone(), path_read(path_join(root, path))?)
+        let path = kiln.base.path_join(SINGLE_RECORDER, file)
+        files.insert(path.clone(), path_read(kiln.base.path_join(root, path))?)
     }
-    let asked = field(project, "recorder")
+    let asked = kiln.base.field(project, "recorder")
     let own = Map.new<str, str>()
     for key in values.keys_view() { own.insert(key.clone(), values.lookup(key) ?? "") }
     own.insert("MEMORY", "${1024 * single_number(asked, "memoryKiB")}")
@@ -101,17 +98,17 @@ priv fn single_reports(mut files: Map<str, str>, root: str, project: std.json.Va
     files.insert("worker_entry/src/report.blood", stage_fill(single_template(root, "report")?, own)?)
 }
 
-priv fn single_template(root: str, name: str) -> str needs { std.sys.Fs } fails { Invalid } {
+priv fn single_template(root: str, name: str) -> str needs { std.sys.Fs } fails { kiln.base.Invalid } {
     let path = "${root}/${SINGLE_FOLDER}/${name}.blood.in"
-    std.sys.Fs.read_text(path) ?? fail Invalid { message: "Cannot read ${path}" }
+    std.sys.Fs.read_text(path) ?? fail kiln.base.Invalid { message: "Cannot read ${path}" }
 }
 
 // The simple players of the campaign worker. The recorder has a Press and other names of its own, so they get a
 // namespace below its entry.
-priv fn single_players(root: str) -> str needs { std.sys.Fs } fails { Invalid } {
+priv fn single_players(root: str) -> str needs { std.sys.Fs } fails { kiln.base.Invalid } {
     let path = "${root}/${SINGLE_FOLDER}/src/press.blood"
-    let text = std.sys.Fs.read_text(path) ?? fail Invalid { message: "Cannot read ${path}" }
-    if !text.starts_with("namespace trials\n") { fail Invalid { message: "${path} must begin with namespace trials" } }
+    let text = std.sys.Fs.read_text(path) ?? fail kiln.base.Invalid { message: "Cannot read ${path}" }
+    if !text.starts_with("namespace trials\n") { fail kiln.base.Invalid { message: "${path} must begin with namespace trials" } }
     stage_first(text, "namespace trials\n", "namespace worker_entry.players\n")
 }
 
@@ -145,7 +142,7 @@ priv fn Probe.look(mut g: Probe, mut run: @PREFIX@RendRun) fails { Refused, Prob
 /// A game whose players record in one piece has nothing to write pieces with.
 priv const SINGLE_NO_REEL: str = r#"namespace worker_entry
 
-priv fn reel_write(bytes: [u8], reel: TapeReel) -> Vec<u8> fails { Refused } {
+priv fn reel_write(bytes: [u8], reel: kiln.base.TapeReel) -> Vec<u8> fails { Refused } {
     fail Refused { message: "This recording is in pieces, and the game no longer records that way. Set tape.pieces in its export.json to save a branch of it." }
 }
 "#
@@ -175,14 +172,14 @@ pub fn RendRun.picture(mut g: RendRun, before: [u32], mut frame: [u32]) -> bool 
 }"#
 
 priv fn single_textures(project: std.json.Value) -> bool {
-    let shown = field(project, "presentation")
-    !core_empty(field(shown, "atlas")) || !core_empty(field(shown, "background"))
+    let shown = kiln.base.field(project, "presentation")
+    !core_empty(kiln.base.field(shown, "atlas")) || !core_empty(kiln.base.field(shown, "background"))
 }
 
 // Encode filenames as data. Even a dollar sign in a project folder must stay literal.
-priv fn single_path(root: str, project: std.json.Value, key: str) -> str needs { std.sys.Fs } fails { Invalid } {
-    let .Some(file) = field(field(project, "presentation"), key).as_str() else { return "\"\"" }
-    let home = explain_text(project, "home")
+priv fn single_path(root: str, project: std.json.Value, key: str) -> str needs { std.sys.Fs } fails { kiln.base.Invalid } {
+    let .Some(file) = kiln.base.field(kiln.base.field(project, "presentation"), key).as_str() else { return "\"\"" }
+    let home = kiln.base.text(project, "home")
     let path = source_path(home, file)
     path_inside(root, path, home)?
     let bytes: Vec<str> = []
@@ -192,14 +189,14 @@ priv fn single_path(root: str, project: std.json.Value, key: str) -> str needs {
 
 /// Native quad metering supports one PNG page and one PNG or WebP background. Painted pieces need the painter of the game and a library its files.
 priv fn single_draws(project: std.json.Value) -> bool {
-    for key in ["art", "backdrop", "pictures", "pieces", "library", "screen"] { if !core_empty(field(project, key)) { return false } }
-    let shown = field(project, "presentation")
+    for key in ["art", "backdrop", "pictures", "pieces", "library", "screen"] { if !core_empty(kiln.base.field(project, key)) { return false } }
+    let shown = kiln.base.field(project, "presentation")
     if core_empty(shown) { return true }
     if single_quads(project) {
-        if !typed_flag(project, "typed") || !core_empty(field(shown, "fragment")) { return false }
+        if !kiln.base.flag(project, "typed") || !core_empty(kiln.base.field(shown, "fragment")) { return false }
     } else if !single_packets(project) { return false }
     for key in ["atlas", "background"] {
-        let value = field(shown, key)
+        let value = kiln.base.field(shown, key)
         if key == "background" && (value.as_str() ?? "").ends_with(".webp") { continue }
         if !core_empty(value) && !(value.as_str() ?? "").ends_with(".png") { return false }
     }
@@ -207,14 +204,14 @@ priv fn single_draws(project: std.json.Value) -> bool {
 }
 
 priv fn single_packets(project: std.json.Value) -> bool {
-    core_among(["sprites", "stage"], explain_text(project, "renderer")) && single_number(project, "frameWords") == 12328
+    kiln.base.among(["sprites", "stage"], kiln.base.text(project, "renderer")) && single_number(project, "frameWords") == 12328
 }
 
-priv fn single_quads(project: std.json.Value) -> bool { !core_empty(field(field(project, "presentation"), "quads")) }
+priv fn single_quads(project: std.json.Value) -> bool { !core_empty(kiln.base.field(kiln.base.field(project, "presentation"), "quads")) }
 
 /// The detector and the renderer are the ones that every host uses, in a namespace of the recorder.
 priv fn single_meter(mut files: Map<str, str>, root: str, project: std.json.Value, values: Map<str, str>)
-    needs { std.sys.Fs } fails { Invalid } {
+    needs { std.sys.Fs } fails { kiln.base.Invalid } {
     let kind = if single_quads(project) { "meter_quads" } else { "meter_pixels" }
     for template in ["meter", kind] {
         if template != "meter" && single_packets(project) { continue }
@@ -224,7 +221,7 @@ priv fn single_meter(mut files: Map<str, str>, root: str, project: std.json.Valu
     files.insert("worker_entry/src/flash.blood", single_change(flash, "namespace projects\n", "namespace worker_entry\n")?)
     if single_textures(project) {
         let loader = single_template(root, "meter_png")?
-        if explain_text(field(project,"presentation"),"background").ends_with(".webp") {
+        if kiln.base.text(kiln.base.field(project,"presentation"),"background").ends_with(".webp") {
             for name in ["packet_bytes","packet_webp","packet_vp","packet_vp_kernel","packet_vp_tables"] {
                 let source = path_read("${root}/tools/export/projects/src/${name}.blood")?
                 files.insert("worker_entry/src/${name}.blood",single_change(source,"namespace projects\n","namespace worker_entry\n")?)
@@ -258,7 +255,7 @@ priv fn single_meter(mut files: Map<str, str>, root: str, project: std.json.Valu
 }
 
 priv fn single_picture(template: str, project: std.json.Value) -> str {
-    let world = "${field(project, "name").as_str() ?? ""}.World"
+    let world = "${kiln.base.field(project, "name").as_str() ?? ""}.World"
     let list = single_quads(project)
     let draw = if list { "rend.play.list<${world}>(RULES, r, p, 256, mut frame, mut o, h)" }
         else { "let wall: [u32; 0] = []\n    rend.play.draw<${world}>(RULES, r, h, p, [], mut wall, 256, mut frame, mut o)" }
@@ -267,12 +264,12 @@ priv fn single_picture(template: str, project: std.json.Value) -> str {
 }
 
 /// Replaces the first of a text that has to be there.
-priv fn single_change(text: str, from: str, to: str) -> str fails { Invalid } {
-    if !text.contains(from) { fail Invalid { message: "The recorder needs '${from.trim()}' in its sources" } }
+priv fn single_change(text: str, from: str, to: str) -> str fails { kiln.base.Invalid } {
+    if !text.contains(from) { fail kiln.base.Invalid { message: "The recorder needs '${from.trim()}' in its sources" } }
     stage_first(text, from, to)
 }
 
-priv fn single_number(obj: std.json.Value, key: str) -> u64 { field(obj, key).as_u64() ?? 0 }
+priv fn single_number(obj: std.json.Value, key: str) -> u64 { kiln.base.field(obj, key).as_u64() ?? 0 }
 
 priv fn recording_code(name: str) -> u64 {
     let word = 0u64
@@ -291,48 +288,48 @@ priv fn single_bits(size: u64) -> u64 {
 
 /// Where the length of a run starts in its second word, after x and y.
 priv fn recording_shift(project: std.json.Value) -> u32 {
-    let stage = field(field(project, "screen"), "max")
+    let stage = kiln.base.field(kiln.base.field(project, "screen"), "max")
     let x = single_bits(if stage.is_array() { single_side(stage, 0) } else { single_number(project, "width") })
     let y = single_bits(if stage.is_array() { single_side(stage, 1) } else { single_number(project, "height") })
     (x + y).to_u32()
 }
 
 priv fn single_values(files: Map<str, str>, project: std.json.Value, name: str, at: str, typed: bool)
-    -> Map<str, str> fails { Invalid } {
-    let tape = field(project, "tape")
-    let magics = field(tape, "magic")
+    -> Map<str, str> fails { kiln.base.Invalid } {
+    let tape = kiln.base.field(project, "tape")
+    let magics = kiln.base.field(tape, "magic")
     let rules = magics.len()
     let magic = if rules == 0 { "" } else { (magics.at(rules - 1) ?? .Null).as_str() ?? "" }
-    if magic.len() != 4 { fail Invalid { message: "Recordings need a different magic for each rule version, such as ABC1" } }
-    let names = stage_strings(magics)
+    if magic.len() != 4 { fail kiln.base.Invalid { message: "Recordings need a different magic for each rule version, such as ABC1" } }
+    let names = kiln.base.strings(magics)
     let codes = ["${recording_code(tag)}" for tag in names.view_of()]
-    let retired = field(tape, "retired")
+    let retired = kiln.base.field(tape, "retired")
     let removed: Vec<str> = []
-    for tag in core_keys(retired) {
-        let reason = field(retired, tag).as_str() ?? ""
+    for tag in kiln.base.keys(retired) {
+        let reason = kiln.base.field(retired, tag).as_str() ?? ""
         let why = std.json.encode<str>("This is a ${tag} recording. ${reason}")
-        removed.push("TapeRetired { magic: ${recording_code(tag)}, why: ${why} }")
+        removed.push("kiln.base.TapeRetired { magic: ${recording_code(tag)}, why: ${why} }")
     }
 
-    let policies = field(project, "policies").len()
-    let metrics = core_keys(field(project, "metrics"))
+    let policies = kiln.base.field(project, "policies").len()
+    let metrics = kiln.base.keys(kiln.base.field(project, "metrics"))
     let labels = [std.json.encode<str>(metric) for metric in metrics]
     let width = single_number(project, "width")
     let height = single_number(project, "height")
-    let stage = field(field(project, "screen"), "max")
+    let stage = kiln.base.field(kiln.base.field(project, "screen"), "max")
     let x_bits = single_bits(if stage.is_array() { single_side(stage, 0) } else { width })
 
-    let messages = field(project, "messages")
+    let messages = kiln.base.field(project, "messages")
     let inbox = messages is .Object { .. }
-    let places = single_number(field(project, "pictures"), "places")
+    let places = single_number(kiln.base.field(project, "pictures"), "places")
     let history = if typed { std.num.max(single_number(project, "history"), SINGLE_NOTES) } else { 0u64 }
-    let server = field(messages, "server")
+    let server = kiln.base.field(messages, "server")
     // The facts of a server and what the world asks it for stand between the messages and the places of the pictures.
     let part = single_number(server, "part")
     let start = if inbox { SINGLE_NOTES + 2 + single_number(messages, "words") } else { 0u64 }
-    if start + places + part > history { fail Invalid { message: "${name} has no room for its messages" } }
+    if start + places + part > history { fail kiln.base.Invalid { message: "${name} has no room for its messages" } }
     let opening: Vec<str> = []
-    let initial = field(project, "initial")
+    let initial = kiln.base.field(project, "initial")
     for i in 0..initial.len() { opening.push("${single_side(initial, i)}") }
 
     let out = Map.new<str, str>()
@@ -343,20 +340,20 @@ priv fn single_values(files: Map<str, str>, project: std.json.Value, name: str, 
     out.insert("ERROR", if typed { "?" } else { "" })
     let validate = if typed { "if args.len() == 1 { return validate() }\n    " } else { "" }
     // Typed workers also have a one-argument validation command.
-    if typed_flag(project, "measure") && single_packets(project) {
+    if kiln.base.flag(project, "measure") && single_packets(project) {
         validate = "if args.len() == 1 && args[0] == \"paint-frames\" { return meter_frames(false) }\n    if args.len() == 1 && args[0] == \"paint-stream\" { return meter_frames(true) }\n    ${validate}"
     }
-    let parallel = typed_flag(project, "measure") && single_packets(project)
+    let parallel = kiln.base.flag(project, "measure") && single_packets(project)
     out.insert("TASKS", if parallel { ", std.tasks.Tasks" } else { "" })
     out.insert("POOL", if parallel { ", std.tasks.PoolTasks" } else { "" })
     out.insert("VALIDATE", validate)
     out.insert("TYPED", "${typed}")
     out.insert("TRAPPING", if typed { ", ProbeTrap" } else { "" })
     out.insert("TRAPS", if typed { SINGLE_TRAPS.clone() } else { SINGLE_NO_TRAPS.clone() })
-    let measured = typed_flag(project, "measure")
+    let measured = kiln.base.flag(project, "measure")
     let prefix = if typed { "" } else { "${name}." }
     out.insert("METER", if measured { "" } else { SINGLE_NO_METER.replace("@PREFIX@", prefix) })
-    let past = if core_empty(field(project, "history")) { "" } else { ", h" }
+    let past = if core_empty(kiln.base.field(project, "history")) { "" } else { ", h" }
     out.insert("PAINT", if measured && !typed {
         "\n    fn frame_words() -> u64 { ${single_number(project, "frameWords")} }\n    fn paint(s: [u32], prev: [u32], alpha: u32, art: [u32], wall: [u32], h: [u32], mut pixels: [u32]) -> u32 { paint(s, prev, alpha${past}, mut pixels) }"
     } else { "" })
@@ -370,15 +367,15 @@ priv fn single_values(files: Map<str, str>, project: std.json.Value, name: str, 
     out.insert("METRICS", "${metrics.len()}")
     out.insert("LABELS", std.text.join(labels, ", "))
     let engine = Vec.filled(16, 0u64)
-    let screen = field(project, "screen")
-    let typing = field(project, "typing")
-    let saved = single_number(field(project, "save"), "words")
+    let screen = kiln.base.field(project, "screen")
+    let typing = kiln.base.field(project, "typing")
+    let saved = single_number(kiln.base.field(project, "save"), "words")
     if saved != 0 { engine[SINGLE_SAVED] = saved }
     if !screen.is_null() { engine[1] = single_number(screen, "words") }
     engine[SCRIPT_FINGERS] = single_number(project, "fingers")
-    if typed_flag(project, "wheel") { engine[SCRIPT_WHEEL] = 4 }
+    if kiln.base.flag(project, "wheel") { engine[SCRIPT_WHEEL] = 4 }
     if !typing.is_null() { engine[single_number(typing, "kind")] = single_number(typing, "words") }
-    if places != 0 { engine[single_number(field(project, "pictures"), "kind")] = 2 * places }
+    if places != 0 { engine[single_number(kiln.base.field(project, "pictures"), "kind")] = 2 * places }
     engine[SINGLE_TOLD] = single_number(server, "message")
     out.insert("MAGIC", "${recording_code(magic)}")
     out.insert("MAGICS", std.text.join(codes, ", "))
@@ -390,7 +387,7 @@ priv fn single_values(files: Map<str, str>, project: std.json.Value, name: str, 
     out.insert("MESSAGEWORDS", "${single_number(messages, "words")}")
     out.insert("FIRST", if saved != 0 { "${SINGLE_SAVED}" } else { "${single_number(screen, "kind")}" })
     out.insert("ENGINE", std.text.join(["${n}" for n in engine.view_of()], ", "))
-    out.insert("POINT", "${single_number(field(project, "controls"), "point")}")
+    out.insert("POINT", "${single_number(kiln.base.field(project, "controls"), "point")}")
     let order = if typed && check_hears(project) { SINGLE_ORDER.clone() } else { "" }
     out.insert("QUESTIONS", if typed { "if args[2] == \"trace\" { return question(t, args[2..])? }\n            if args[2] == \"why\" { return ask_why(t, args[2..])? }$order" }
         else { "if args[2] == \"trace\" { return question(t, args[2..])? }" })
@@ -409,7 +406,7 @@ priv fn single_values(files: Map<str, str>, project: std.json.Value, name: str, 
         out.insert("REELWORDS", "${reels_room(project)}")
     }
     out.insert("REASON", if part != 0 { single_reason(part) } else { "\"\"" })
-    out.insert("PICTURES", "${single_number(field(project, "pictures"), "kind")}")
+    out.insert("PICTURES", "${single_number(kiln.base.field(project, "pictures"), "kind")}")
     out.insert("OPENINGS", "${opening.len()}")
     out.insert("OPENING", std.text.join(opening, ", "))
     // Only a game with policies has to say when it ends, and only one with metrics has to measure itself.
@@ -417,14 +414,14 @@ priv fn single_values(files: Map<str, str>, project: std.json.Value, name: str, 
     out.insert("AGENT", if policies == 0 { "0" } else { "agent(s, policy)" })
     out.insert("START", if policies == 0 { "0" } else { "start_profile(policy)" })
     out.insert("OUTCOME", if policies == 0 { "0" } else { "outcome(g.world)" })
-    let observations = if has(project, "observations") { single_number(project, "observations") } else { 1u64 }
+    let observations = if kiln.base.has(project, "observations") { single_number(project, "observations") } else { 1u64 }
     out.insert("OBSERVE", if metrics.len() == 0 { "0" } else { "observe(${observations}, g.world, mut fields)" })
     out
 }
 
 // The word that a world with a rend.Server leaves in place of its requests when it refuses a tick, as a sentence.
 priv fn single_reason(part: u64) -> str {
-    "match notes[notes.len() - PLACES - ${part - 1}] { 0xffffffff => ${string_value(TYPED_ASKS_MORE).encode()}, 0xfffffffe => ${string_value(TYPED_ASKS_LONG).encode()}, _ => \"\" }"
+    "match notes[notes.len() - PLACES - ${part - 1}] { 0xffffffff => ${kiln.base.string_value(TYPED_ASKS_MORE).encode()}, 0xfffffffe => ${kiln.base.string_value(TYPED_ASKS_LONG).encode()}, _ => \"\" }"
 }
 
 // Whether the game's own namespace defines an optional function. The compiler would answer too, at the price of a run.

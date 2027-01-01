@@ -36,7 +36,7 @@ priv fn texture_file(width: u64, height: u64, depth: u8, kind: u8, extra: [Textu
 }
 
 priv fn texture_answer(bytes: [u8]) -> str {
-    try { let picture = texture_png(bytes, "a.png")?; "${picture.width}x${picture.height}" } catch { Invalid { message } => message }
+    try { let picture = texture_png(bytes, "a.png")?; "${picture.width}x${picture.height}" } catch { kiln.base.Invalid { message } => message }
 }
 
 priv fn texture_random(seed: u64, count: u64) -> Vec<u8> {

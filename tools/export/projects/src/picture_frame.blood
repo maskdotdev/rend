@@ -4,21 +4,21 @@ namespace projects
 /// has where a frame comes from and where its picture goes, in turn. One painter draws them all in this order. The comparisons
 /// with real players use this, so what they compare with is the picture that ./rend replay --frame makes.
 priv fn frame_command(root: str, cwd: str, project: std.json.Value, files: [str]) -> str
-    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { Invalid } {
+    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { kiln.base.Invalid } {
     let frames: Vec<Vec<u8>> = []
     for i in 0..files.len() / 2 {
-        let frame = player_bytes(path_resolve(cwd, files[2 * i]))?
-        if frame.len() < 160 || frame.len() % 4 != 0 { fail Invalid { message: "${files[2 * i]} holds no frame" } }
+        let frame = player_bytes(kiln.base.path_resolve(cwd, files[2 * i]))?
+        if frame.len() < 160 || frame.len() % 4 != 0 { fail kiln.base.Invalid { message: "${files[2 * i]} holds no frame" } }
         frames.push(frame)
     }
-    if core_empty(field(project, "presentation")) { fail Invalid { message: "This game draws its own pixels" } }
+    if core_empty(kiln.base.field(project, "presentation")) { fail kiln.base.Invalid { message: "This game draws its own pixels" } }
     let easel = easel_new(root, project, .None)
     let made = try { easel_develop(mut easel, move frames)? }
     easel_leave(move easel, made is .Ok(_))
     let pictures = made?
     for i in 0..pictures.len() {
         let to = files[2 * i + 1]
-        std.sys.Fs.write_atomic(path_resolve(cwd, to), pictures[i].view_of()) ?? fail Invalid { message: "Cannot write $to" }
+        std.sys.Fs.write_atomic(kiln.base.path_resolve(cwd, to), pictures[i].view_of()) ?? fail kiln.base.Invalid { message: "Cannot write $to" }
     }
     ""
 }

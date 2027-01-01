@@ -3,7 +3,7 @@ namespace projects
 // VP8 intra frames (RFC 6386). Each entropy partition owns its own
 // arithmetic decoder. A final byte of lookahead is allowed, never read
 // across a partition boundary.
-priv fn vp_bad() -> Invalid { packet_invalid("Invalid lossy WebP (VP8) bitstream") }
+priv fn vp_bad() -> kiln.base.Invalid { kiln.base.invalid("Invalid lossy WebP (VP8) bitstream") }
 
 // At a row boundary each partition holds at most 39 unread bits. Store
 // these along with its range, then just the new bytes read by that row.
@@ -14,14 +14,14 @@ priv fn vp_checkpoint(b: VPBits, mut out: std.bytes.Bytes) {
     out.push_u64_le(b.window)
 }
 
-priv fn vp_frame(src: [u8], stream: bool, mut chunks: Vec<Vec<u8>>) -> Texture fails { Invalid } {
+priv fn vp_frame(src: [u8], stream: bool, mut chunks: Vec<Vec<u8>>) -> Texture fails { kiln.base.Invalid } {
     if src.len() < 11 || src[0]&25 != 16 || src[3] != 157 || src[4] != 1 || src[5] != 42 { fail vp_bad() }
-    let end = 10+((packet_u32(src,0)&0xffffff)>>5)
+    let end = 10+((kiln.base.u32_at(src,0)&0xffffff)>>5)
     let width = std.bytes.load_u16_le(src,6).to_u64()&16383
     let height = std.bytes.load_u16_le(src,8).to_u64()&16383
     if width == 0 || height == 0 || width > TEXTURE_SIDE || height > TEXTURE_SIDE || end > src.len() { fail vp_bad() }
     let b = VPBits { bytes:src[10..end].to_vec() }
-    let h = vp_header(mut b)?
+    let h = vp_header(mut b) ?? fail vp_bad()
     if stream { chunks.push(b.bytes.view_of()[0..std.num.min(b.pos,b.bytes.len())].to_vec()) }
     let pos = end+3*(h.parts-1)
     if pos > src.len() { fail vp_bad() }
@@ -54,7 +54,7 @@ priv fn vp_frame(src: [u8], stream: bool, mut chunks: Vec<Vec<u8>>) -> Texture f
             vp_checkpoint(streams[partition],mut header)
         }
         for x in 0..blocks {
-            filters.push(vp_block(mut b,mut streams[partition],h,mut above[x],mut left,mut planes,x,y,blocks)?)
+            filters.push(vp_block(mut b,mut streams[partition],h,mut above[x],mut left,mut planes,x,y,blocks) ?? fail vp_bad())
         }
         if stream {
             let modes = b.bytes.view_of()[m..std.num.min(b.pos,b.bytes.len())]

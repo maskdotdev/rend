@@ -35,17 +35,17 @@ priv fn shade_place(files: [str], at: ShadeAt) -> str { "${files[at.file]}:${at.
 
 /// The tokens of all parts. A #define of one part holds in those after it, an #ifdef can end in a later one, and a line counts
 /// within its own part.
-priv fn shade_scan(parts: [(str, str)]) -> ShadeScan fails { Invalid } {
+priv fn shade_scan(parts: [(str, str)]) -> ShadeScan fails { kiln.base.Invalid } {
     let s = ShadeScan { files: [], tokens: [], defines: Map.new<str, str>() }
     for part in parts {
         s.files.push(part.0.clone())
         shade_scan_part(mut s, part.1)?
     }
-    if s.open.len() > 0 { fail Invalid { message: "${shade_place(s.files, s.open[0].at)}: this has no #endif" } }
+    if s.open.len() > 0 { fail kiln.base.Invalid { message: "${shade_place(s.files, s.open[0].at)}: this has no #endif" } }
     s
 }
 
-priv fn shade_scan_part(mut s: ShadeScan, text: str) fails { Invalid } {
+priv fn shade_scan_part(mut s: ShadeScan, text: str) fails { kiln.base.Invalid } {
     let file = s.files.len() - 1
     let line = 0u64
     for raw in shade_uncommented(text).split("\n") {
@@ -59,7 +59,7 @@ priv fn shade_scan_part(mut s: ShadeScan, text: str) fails { Invalid } {
             continue
         }
         if !shade_directive(mut s, bare, on, at) {
-            fail Invalid {
+            fail kiln.base.Invalid {
                 message: "${shade_place(s.files, at)}: Rend cannot draw '$bare' outside a browser. It reads #ifdef, #ifndef, #else, #endif, #undef NAME and #define NAME VALUE"
             }
         }
@@ -153,7 +153,7 @@ priv fn shade_exponent_end(text: str, from: u64) -> u64 {
 }
 
 /// Reads one line, or the value of a #define. `within` names the defines that are being read, which do not repeat.
-priv fn shade_scan_line(mut s: ShadeScan, text: str, at: ShadeAt, within: [str]) fails { Invalid } {
+priv fn shade_scan_line(mut s: ShadeScan, text: str, at: ShadeAt, within: [str]) fails { kiln.base.Invalid } {
     let i = 0u64
     while i < text.len() {
         let c = text.byte(i)
@@ -186,7 +186,7 @@ priv fn shade_scan_line(mut s: ShadeScan, text: str, at: ShadeAt, within: [str])
         if sign == "" && c < 128 && "+-*/%<>=!~&|^?:;,.(){}[]".contains(text[i..i + 1]) { sign = text[i..i + 1].clone() }
         if sign == "" {
             let odd = if c < 128 { text[i..i + 1].clone() } else { "a letter outside ASCII" }
-            fail Invalid { message: "${shade_place(s.files, at)}: cannot read '$odd'" }
+            fail kiln.base.Invalid { message: "${shade_place(s.files, at)}: cannot read '$odd'" }
         }
         i = i + sign.len()
         s.tokens.push(ShadeToken { mark: .Sign, text: sign, at, of: shade_type(.Void, 1), value: 0 })
@@ -194,7 +194,7 @@ priv fn shade_scan_line(mut s: ShadeScan, text: str, at: ShadeAt, within: [str])
 }
 
 /// Reads the number at `from` and returns its end.
-priv fn shade_scan_number(mut s: ShadeScan, text: str, from: u64, at: ShadeAt) -> u64 fails { Invalid } {
+priv fn shade_scan_number(mut s: ShadeScan, text: str, from: u64, at: ShadeAt) -> u64 fails { kiln.base.Invalid } {
     let whole = shade_digits_end(text, from)
     let end = whole
     let float = false
@@ -236,8 +236,8 @@ priv fn shade_scan_number(mut s: ShadeScan, text: str, from: u64, at: ShadeAt) -
     let unsigned = end < text.len() && (text.byte(end) == 'u' || text.byte(end) == 'U')
     if unsigned { end = end + 1 }
     shade_number_ends(s, text, from, end, at)?
-    if !good { fail Invalid { message: "${shade_place(s.files, at)}: cannot read the number '${text[from..end]}'" } }
-    if value > 0xffffffff { fail Invalid { message: "${shade_place(s.files, at)}: ${text[from..end]} does not fit in 32 bits" } }
+    if !good { fail kiln.base.Invalid { message: "${shade_place(s.files, at)}: cannot read the number '${text[from..end]}'" } }
+    if value > 0xffffffff { fail kiln.base.Invalid { message: "${shade_place(s.files, at)}: ${text[from..end]} does not fit in 32 bits" } }
     let of = shade_type(if unsigned { .Uint } else { .Int }, 1)
     s.tokens.push(ShadeToken { mark: .Number, text: text[from..end].clone(), at, of, value: value.to_u32() })
     end
@@ -251,8 +251,8 @@ priv fn shade_digit_value(c: u8) -> u64 {
 }
 
 /// Refuses a letter, digit or point right after a number.
-priv fn shade_number_ends(s: ShadeScan, text: str, from: u64, end: u64, at: ShadeAt) fails { Invalid } {
+priv fn shade_number_ends(s: ShadeScan, text: str, from: u64, end: u64, at: ShadeAt) fails { kiln.base.Invalid } {
     if end < text.len() && (shade_word(text.byte(end)) || text.byte(end) == '.') {
-        fail Invalid { message: "${shade_place(s.files, at)}: cannot read the number '${text[from..end + 1]}'" }
+        fail kiln.base.Invalid { message: "${shade_place(s.files, at)}: cannot read the number '${text[from..end + 1]}'" }
     }
 }

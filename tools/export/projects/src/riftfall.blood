@@ -42,11 +42,11 @@ pub struct RiftAsk { words: Vec<str> = [], given: Vec<str> = [], values: Map<str
 
 priv fn riftfall_command(root: str, cwd: str, args: [str])
     -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } {
-    try { riftfall(root, cwd, args)?; 0 } catch { Invalid { message } => { std.sys.Stdio.eprintln("riftfall: $message"); 1 } }
+    try { riftfall(root, cwd, args)?; 0 } catch { kiln.base.Invalid { message } => { std.sys.Stdio.eprintln("riftfall: $message"); 1 } }
 }
 
 /// Splits the arguments. An option may stand anywhere, and the last one of a name counts.
-priv fn rift_asked(args: [str]) -> RiftAsk fails { Invalid } {
+priv fn rift_asked(args: [str]) -> RiftAsk fails { kiln.base.Invalid } {
     let ask = RiftAsk { values: Map.new<str, str>() }
     let i: u64 = 0
     while i < args.len() {
@@ -57,13 +57,13 @@ priv fn rift_asked(args: [str]) -> RiftAsk fails { Invalid } {
         let at = std.bytes.find(std.bytes.of_str(arg), 0, arg.len(), std.bytes.of_str("="))
         let name = if arg.starts_with("--") { arg[2..at].clone() } else { "" }
         let known = false
-        for (_, takes, _) in RIFT_COMMANDS { if core_among(takes.split(" "), name) { known = true } }
-        if !known { fail Invalid { message: "Unexpected ${arg[..at]}" } }
+        for (_, takes, _) in RIFT_COMMANDS { if kiln.base.among(takes.split(" "), name) { known = true } }
+        if !known { fail kiln.base.Invalid { message: "Unexpected ${arg[..at]}" } }
         let value = ""
-        if core_among(RIFT_FLAGS, name) {
-            if at < arg.len() { fail Invalid { message: "--$name takes no value" } }
+        if kiln.base.among(RIFT_FLAGS, name) {
+            if at < arg.len() { fail kiln.base.Invalid { message: "--$name takes no value" } }
         } else if at < arg.len() { value = arg[at + 1..].clone() } else {
-            if i == args.len() || args[i].starts_with("-") { fail Invalid { message: "--$name needs a value" } }
+            if i == args.len() || args[i].starts_with("-") { fail kiln.base.Invalid { message: "--$name needs a value" } }
             value = args[i].clone()
             i += 1
         }
@@ -75,12 +75,12 @@ priv fn rift_asked(args: [str]) -> RiftAsk fails { Invalid } {
 
 pub fn RiftAsk.text(ask: RiftAsk, name: str) -> str { ask.values.lookup(name) ?? "" }
 
-pub fn RiftAsk.number(ask: RiftAsk, name: str, usual: str, min: u64, max: u64) -> u64 fails { Invalid } {
+pub fn RiftAsk.number(ask: RiftAsk, name: str, usual: str, min: u64, max: u64) -> u64 fails { kiln.base.Invalid } {
     play_whole(ask.values.lookup(name) ?? usual, name, min, max)?
 }
 
 priv fn riftfall(root: str, cwd: str, args: [str])
-    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { Invalid } {
+    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { kiln.base.Invalid } {
     let ask = rift_asked(args)?
     if ask.help || !ask.words.is_empty() && ask.words[0] == "help" { rift_print(RIFT_USAGE)?; return }
     let player = if launch_usual(root)? == "macos" { "native" } else { "web" }
@@ -89,14 +89,14 @@ priv fn riftfall(root: str, cwd: str, args: [str])
     let files: u64 = 0
     let known = false
     for (name, options, count) in RIFT_COMMANDS { if name == command { takes = options.clone(); files = count; known = true } }
-    if !known { fail Invalid { message: "Unknown command. Try ./rend riftfall --help" } }
-    for name in ask.given { if !core_among(takes.split(" "), name) { fail Invalid { message: "Unexpected --$name" } } }
-    if !ask.words.is_empty() && ask.words.len() != files + 1 { fail Invalid { message: RIFT_HELP } }
+    if !known { fail kiln.base.Invalid { message: "Unknown command. Try ./rend riftfall --help" } }
+    for name in ask.given { if !kiln.base.among(takes.split(" "), name) { fail kiln.base.Invalid { message: "Unexpected --$name" } } }
+    if !ask.words.is_empty() && ask.words.len() != files + 1 { fail kiln.base.Invalid { message: RIFT_HELP } }
     let rematch = ask.values.contains("rematch")
     let usual = if command == "replay" && !rematch { "headless" } else if command == "build" && player == "native" { "both" } else { player }
     let target = ask.values.lookup("target") ?? usual
-    if !core_among(["web", "native", "both"], target) && !(command == "replay" && target == "headless") {
-        fail Invalid { message: "Invalid --target" }
+    if !kiln.base.among(["web", "native", "both"], target) && !(command == "replay" && target == "headless") {
+        fail kiln.base.Invalid { message: "Invalid --target" }
     }
     let seed: Option<u64> = if ask.values.contains("seed") { .Some(ask.number("seed", "", 0, PLAY_SEEDS)?) } else { .None }
     let save = rift_free(cwd, ask.text("save"))?
@@ -106,42 +106,42 @@ priv fn riftfall(root: str, cwd: str, args: [str])
     if command == "native" || command == "web" { return rift_start(root, game, command, Launch { seed })? }
     if command == "demo" {
         if save == "" { return rift_start(root, game, target, Launch { seed, demo: true })? }
-        if ask.values.contains("seed") || ask.values.contains("target") { fail Invalid { message: "Use --save alone for an offline demo." } }
+        if ask.values.contains("seed") || ask.values.contains("target") { fail kiln.base.Invalid { message: "Use --save alone for an offline demo." } }
         let options = std.json.object()
         options.push("demo", .Bool { value: true })
         rift_page(root, game, options.finish(), save)?
         let out = std.json.object()
-        out.push("saved", string_value(save))
+        out.push("saved", kiln.base.string_value(save))
         return rift_report(out.finish())?
     }
 
-    let names = stage_strings(field(game, "policies"))
+    let names = kiln.base.strings(kiln.base.field(game, "policies"))
     let policy: Option<u64> = .None
     for i in 0..names.len() { if names[i] == (ask.values.lookup("policy") ?? "scout") { policy = .Some(i) } }
-    let chosen = policy ?? fail Invalid { message: "Unknown policy. Choose ${std.text.join(names, ", ")}" }
+    let chosen = policy ?? fail kiln.base.Invalid { message: "Unknown policy. Choose ${std.text.join(names, ", ")}" }
     let ticks = if command == "rescue" { ask.number("ticks", "300", 8, 3600)? } else { ask.number("ticks", "14400", 1, 36000)? }
     if command == "playtest" {
         let count = ask.number("trials", "1", 1, 100000)?
-        let cores = std.num.max(1u64, build_number(std.os.env("REND_PROCESSORS") ?? "1"))
+        let cores = std.num.max(1u64, kiln.base.loose_number(std.os.env("REND_PROCESSORS") ?? "1"))
         let jobs = ask.number("jobs", "${std.num.min(count, std.num.min(8u64, cores))}", 1, std.num.min(64u64, count))?
-        if save != "" && count != 1 { fail Invalid { message: "Save a single run by seed." } }
+        if save != "" && count != 1 { fail kiln.base.Invalid { message: "Save a single run by seed." } }
         let first = seed ?? 1
-        if first + count - 1 > PLAY_SEEDS { fail Invalid { message: "Seed range overflows u32." } }
+        if first + count - 1 > PLAY_SEEDS { fail kiln.base.Invalid { message: "Seed range overflows u32." } }
         return rift_report(rift_playtest(root, PlayOptions {
             project: game, seed: first, policy: chosen, ticks, count, jobs, inputs: "", save, against: "", watch: false, json: false,
         })?)?
     }
 
-    if ask.words.len() < 2 { fail Invalid { message: RIFT_HELP } }
+    if ask.words.len() < 2 { fail kiln.base.Invalid { message: RIFT_HELP } }
     let draft = if command == "fork" { ask.number("draft", "", 1, 7)? } else { ask.number("draft", "1", 1, 7)? }
     let card = if command == "fork" { ask.number("card", "", 1, 3)? } else { 0u64 }
-    if rematch && ask.text("target") == "headless" { fail Invalid { message: "Choose web or native for interactive practice." } }
+    if rematch && ask.text("target") == "headless" { fail kiln.base.Invalid { message: "Choose web or native for interactive practice." } }
     if command == "replay" && save != "" && ask.values.contains("target") {
-        fail Invalid { message: "Use --save alone to export a playable HTML replay." }
+        fail kiln.base.Invalid { message: "Use --save alone to export a playable HTML replay." }
     }
-    let file = path_resolve(cwd, ask.words[1])
-    if !path_exists(file) { fail path_failure(.NotFound, "stat", ask.words[1]) }
-    if player_size(file) > RIFT_LONGEST { fail Invalid { message: "Replay file is too long." } }
+    let file = kiln.base.path_resolve(cwd, ask.words[1])
+    if !path_exists(file) { fail kiln.base.path_failure(.NotFound, "stat", ask.words[1]) }
+    if player_size(file) > RIFT_LONGEST { fail kiln.base.Invalid { message: "Replay file is too long." } }
     let exe = rift_searcher(root, game)?
     if command == "rescue" { return rift_report(run_recording(root, exe, ["search", "rescue", file, "$ticks"])?)? }
     if command == "replay" { return rift_replay(root, game, exe, Launch { file, rematch }, target, save)? }
@@ -158,56 +158,56 @@ priv fn riftfall(root: str, cwd: str, args: [str])
     search.push("$dir/new")
     let found = run_recording(root, exe, search)?
     rift_publish(dir, save)?
-    rift_report(assess_with(found, "saved", string_value(save)))?
+    rift_report(kiln.base.with_field(found, "saved", kiln.base.string_value(save)))?
 }
 
 /// The recorder of the game with its searches.
 priv fn rift_searcher(root: str, game: std.json.Value) -> str
-    needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock } fails { Invalid } {
-    build_worker(root, assess_with(game, "search", string_value("tools/riftfall")), rift_compiler()?, true)?
+    needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock } fails { kiln.base.Invalid } {
+    build_worker(root, kiln.base.with_field(game, "search", kiln.base.string_value("tools/riftfall")), rift_compiler()?, true)?
 }
 
-priv fn rift_compiler() -> str needs { std.sys.Env } fails { Invalid } {
-    std.os.env("REND_BLOOD") ?? fail Invalid { message: "Use ./rend riftfall to select the compiler" }
+priv fn rift_compiler() -> str needs { std.sys.Env } fails { kiln.base.Invalid } {
+    std.os.env("REND_BLOOD") ?? fail kiln.base.Invalid { message: "Use ./rend riftfall to select the compiler" }
 }
 
-priv fn rift_print(text: str) needs { std.sys.Stdio } fails { Invalid } {
+priv fn rift_print(text: str) needs { std.sys.Stdio } fails { kiln.base.Invalid } {
     try { std.sys.Stdio.write_out(text)? } catch {
         // Whoever read the output has left.
-        std.sys.IoError { kind, .. } => { if !(kind is .BrokenPipe) { fail path_failure(kind, "write", "the output") } },
+        std.sys.IoError { kind, .. } => { if !(kind is .BrokenPipe) { fail kiln.base.path_failure(kind, "write", "the output") } },
     }
 }
 
-priv fn rift_report(value: std.json.Value) needs { std.sys.Stdio } fails { Invalid } { rift_print("${value.encode()}\n")? }
+priv fn rift_report(value: std.json.Value) needs { std.sys.Stdio } fails { kiln.base.Invalid } { rift_print("${value.encode()}\n")? }
 
 // ---- New files ----
 
 /// Where a new file goes. A name that is taken or a folder that is missing stops a command before it plays anything.
-priv fn rift_free(cwd: str, name: str) -> str needs { std.sys.Fs } fails { Invalid } {
+priv fn rift_free(cwd: str, name: str) -> str needs { std.sys.Fs } fails { kiln.base.Invalid } {
     if name == "" { return "" }
-    let save = path_resolve(cwd, name)
-    if play_taken(save) { fail path_failure(.Exists, "open", name) }
-    if !path_is_dir(std.path.parent(save) ?? "/") { fail path_failure(.NotFound, "open", name) }
+    let save = kiln.base.path_resolve(cwd, name)
+    if play_taken(save) { fail kiln.base.path_failure(.Exists, "open", name) }
+    if !path_is_dir(std.path.parent(save) ?? "/") { fail kiln.base.path_failure(.NotFound, "open", name) }
     save
 }
 
 /// A private folder beside a new file. What is written there gets its name once it is whole, and never replaces anything.
-priv fn rift_draft(save: str) -> str needs { std.sys.Fs, std.sys.Process, std.sys.Clock } fails { Invalid } {
+priv fn rift_draft(save: str) -> str needs { std.sys.Fs, std.sys.Process, std.sys.Clock } fails { kiln.base.Invalid } {
     let dir = "${std.path.parent(save) ?? "/"}/.rend-run-${std.sys.Process.pid()}-${std.sys.Clock.now()}"
-    try { std.sys.Fs.create_dir_mode(dir, 448)? } catch { std.sys.IoError { kind, .. } => fail path_failure(kind, "mkdir", dir) }
+    try { std.sys.Fs.create_dir_mode(dir, 448)? } catch { std.sys.IoError { kind, .. } => fail kiln.base.path_failure(kind, "mkdir", dir) }
     dir
 }
 
-priv fn rift_publish(dir: str, save: str) needs { std.sys.Fs } fails { Invalid } {
+priv fn rift_publish(dir: str, save: str) needs { std.sys.Fs } fails { kiln.base.Invalid } {
     try { std.sys.Fs.link_os(std.path.OsPath.from_bytes("$dir/new"), std.path.OsPath.from_bytes(save))? } catch {
-        std.sys.IoError { kind, .. } => fail path_failure(kind, "open", save),
+        std.sys.IoError { kind, .. } => fail kiln.base.path_failure(kind, "open", save),
     }
 }
 
 /// Builds a page that plays without this repository and copies it to a new file.
 priv fn rift_page(root: str, game: std.json.Value, options: std.json.Value, save: str)
-    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { Invalid } {
-    let page = path_resolve(root, html_build(root, game, options)?)
+    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { kiln.base.Invalid } {
+    let page = kiln.base.path_resolve(root, html_build(root, game, options)?)
     let dir = rift_draft(save)?
     defer { build_clear(dir) ?? () }
     export_copy(page, "$dir/new")?
@@ -217,19 +217,19 @@ priv fn rift_page(root: str, game: std.json.Value, options: std.json.Value, save
 // ---- Players ----
 
 priv fn rift_start(root: str, game: std.json.Value, target: str, ask: Launch)
-    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { Invalid } {
+    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { kiln.base.Invalid } {
     let opened = launch_players(root, game, if target == "native" { "macos" } else { target.clone() }, ask)?
-    for name in ["web", "macos"] { if has(opened, name) { rift_print("${explain_text(opened, name)}\n")? } }
+    for name in ["web", "macos"] { if kiln.base.has(opened, name) { rift_print("${kiln.base.text(opened, name)}\n")? } }
 }
 
 priv fn rift_build(root: str, cwd: str, game: std.json.Value, target: str, out: str)
-    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { Invalid } {
-    let folder = if out == "" { "" } else { path_resolve(cwd, out) }
-    if folder != "" && play_taken(folder) { fail Invalid { message: "Choose a new output directory to protect existing files." } }
+    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { kiln.base.Invalid } {
+    let folder = if out == "" { "" } else { kiln.base.path_resolve(cwd, out) }
+    if folder != "" && play_taken(folder) { fail kiln.base.Invalid { message: "Choose a new output directory to protect existing files." } }
     let plain = std.json.object().finish()
     let made: Vec<(str, str)> = []
-    if target != "web" { made.push(("native", path_resolve(root, app_build(root, game, plain)?))) }
-    if target != "native" { made.push(("web", path_resolve(root, html_build(root, game, plain)?))) }
+    if target != "web" { made.push(("native", kiln.base.path_resolve(root, app_build(root, game, plain)?))) }
+    if target != "native" { made.push(("web", kiln.base.path_resolve(root, html_build(root, game, plain)?))) }
     let report = std.json.object()
     for (kind, file) in made {
         let path = file.clone()
@@ -239,7 +239,7 @@ priv fn rift_build(root: str, cwd: str, game: std.json.Value, target: str, out: 
             if path_is_dir(file) { studio_copy(file, path)? } else { export_copy(file, path)? }
         }
         let one = std.json.object()
-        one.push("path", string_value(path))
+        one.push("path", kiln.base.string_value(path))
         one.push("bytes", std.json.Value.from_u64(rift_bytes(path)?))
         report.push(kind.clone(), one.finish())
     }
@@ -247,7 +247,7 @@ priv fn rift_build(root: str, cwd: str, game: std.json.Value, target: str, out: 
 }
 
 /// The length of a file, or of all files of a folder.
-priv fn rift_bytes(path: str) -> u64 needs { std.sys.Fs } fails { Invalid } {
+priv fn rift_bytes(path: str) -> u64 needs { std.sys.Fs } fails { kiln.base.Invalid } {
     if !path_is_dir(path) { return player_size(path) }
     let sum: u64 = 0
     for entry in path_list(path)? { sum += rift_bytes("$path/${entry.name}")? }
@@ -258,44 +258,44 @@ priv fn rift_bytes(path: str) -> u64 needs { std.sys.Fs } fails { Invalid } {
 
 /// `limit` in the options counts recorded ticks. The report has the names and the order that it had before all games shared one.
 priv fn rift_playtest(root: str, options: PlayOptions) -> std.json.Value
-    needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock } fails { Invalid } {
+    needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock } fails { kiln.base.Invalid } {
     let exe = build_worker(root, options.project, rift_compiler()?, false)?
     let batch = campaign_report(campaign(exe, options, false, false)?.totals)
-    let metrics = field(batch, "metrics")
+    let metrics = kiln.base.field(batch, "metrics")
     let out = std.json.object()
     for name in ["seed", "policy", "runs", "jobs", "wins", "losses", "unfinished", "firstWin", "firstLoss"] {
-        if has(batch, name) { out.push(name, field(batch, name)) }
+        if kiln.base.has(batch, name) { out.push(name, kiln.base.field(batch, name)) }
     }
-    for name in ["kills", "peakEnemies", "perfectDodges"] { out.push(name, field(metrics, name)) }
-    for name in ["longest", "inputs", "wallMs", "cpuMs", "inputsPerSecond", "hash"] { if has(batch, name) { out.push(name, field(batch, name)) } }
+    for name in ["kills", "peakEnemies", "perfectDodges"] { out.push(name, kiln.base.field(metrics, name)) }
+    for name in ["longest", "inputs", "wallMs", "cpuMs", "inputsPerSecond", "hash"] { if kiln.base.has(batch, name) { out.push(name, kiln.base.field(batch, name)) } }
     if options.save == "" { return out.finish() }
 
     let dir = rift_draft(options.save)?
     defer { build_clear(dir) ?? () }
     let run = run_recording(root, rift_searcher(root, options.project)?,
         ["search", "play", "${options.seed}", "${options.policy}", "${options.ticks}", "$dir/new"])?
-    if field(run, "hash") != field(batch, "hash") || field(run, "inputs") != field(batch, "longest") {
-        fail Invalid { message: "The campaign and the recorder disagree. No replay written." }
+    if kiln.base.field(run, "hash") != kiln.base.field(batch, "hash") || kiln.base.field(run, "inputs") != kiln.base.field(batch, "longest") {
+        fail kiln.base.Invalid { message: "The campaign and the recorder disagree. No replay written." }
     }
     rift_publish(dir, options.save)?
-    out.push("saved", string_value(options.save))
-    out.push("drafts", field(run, "drafts"))
+    out.push("saved", kiln.base.string_value(options.save))
+    out.push("drafts", kiln.base.field(run, "drafts"))
     out.finish()
 }
 
 /// Verifies the whole recording, says so and then opens it.
 priv fn rift_replay(root: str, game: std.json.Value, exe: str, ask: Launch, target: str, save: str)
-    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { Invalid } {
+    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { kiln.base.Invalid } {
     let run = run_recording(root, exe, ["search", "replay", ask.file.clone()])?
-    if ask.rematch && explain_text(run, "mode") != "loss" { fail Invalid { message: "Last Light requires a replay that ends in defeat." } }
+    if ask.rematch && kiln.base.text(run, "mode") != "loss" { fail kiln.base.Invalid { message: "Last Light requires a replay that ends in defeat." } }
     let tape = player_bytes(ask.file)?
     if save != "" {
         let options = std.json.object()
-        options.push("tape", string_value(html_base64(tape)))
+        options.push("tape", kiln.base.string_value(kiln.base.base64(tape)))
         if ask.rematch { options.push("rematch", .Bool { value: true }) }
         rift_page(root, game, options.finish(), save)?
-        run = assess_with(run, "saved", string_value(save))
+        run = kiln.base.with_field(run, "saved", kiln.base.string_value(save))
     }
-    rift_report(assess_with(run, "verified", .Bool { value: true }))?
+    rift_report(kiln.base.with_field(run, "verified", .Bool { value: true }))?
     if save == "" && target != "headless" { rift_start(root, game, target, Launch { file: ask.file.clone(), tape, rematch: ask.rematch })? }
 }

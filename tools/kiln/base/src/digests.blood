@@ -1,22 +1,22 @@
 // Hashes, base64 and the quick compressor, all of bytes that are in memory.
-namespace projects
+namespace kiln.base
 
-priv fn pages_sum(bytes: [u8]) -> Vec<u8> {
+pub fn sha256(bytes: [u8]) -> Vec<u8> {
     let hash = std.crypto.Sha256.new()
     hash.update(bytes)
     hash.finish().to_vec()
 }
 
-priv fn export_sha(bytes: [u8]) -> str { std.text.to_hex(pages_sum(bytes)) }
+pub fn sha256_hex(bytes: [u8]) -> str { std.text.to_hex(sha256(bytes)) }
 
 /// The first 24 hexadecimal digits of a digest.
-priv fn build_hex(digest: [u8; 32]) -> str {
+pub fn short_hex(digest: [u8; 32]) -> str {
     let bytes: Vec<u8> = []
     for i in 0..12u64 { bytes.push(digest[i]) }
     std.text.to_hex(bytes)
 }
 
-priv fn runs_hex(text: str, size: u64) -> bool {
+pub fn is_hex(text: str, size: u64) -> bool {
     for i in 0..text.len() {
         let b = text.byte(i)
         if (b < 48 || b > 57) && (b < 97 || b > 102) { return false }
@@ -26,7 +26,7 @@ priv fn runs_hex(text: str, size: u64) -> bool {
 
 priv const HTML_BASE64: str = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
 
-priv fn html_base64(data: [u8]) -> str {
+pub fn base64(data: [u8]) -> str {
     let letters = std.bytes.of_str(HTML_BASE64)
     let out = std.bytes.Bytes.with_capacity((data.len() + 2) / 3 * 4)
     let at = 0u64
@@ -45,7 +45,7 @@ priv fn html_base64(data: [u8]) -> str {
 }
 
 /// The bytes behind what `html_base64` writes, or none for any other text.
-priv fn html_unbase64(text: str) -> Option<Vec<u8>> {
+pub fn unbase64(text: str) -> Option<Vec<u8>> {
     if text.len() % 4 != 0 { return .None }
     let values = Vec.filled<u32>(256, 64)
     let letters = std.bytes.of_str(HTML_BASE64)
@@ -66,19 +66,19 @@ priv fn html_unbase64(text: str) -> Option<Vec<u8>> {
         at += 4
     }
     // Only one text stands for the same bytes.
-    if html_base64(out) == text { .Some(out) } else { .None }
+    if base64(out) == text { .Some(out) } else { .None }
 }
 
 /// Deflates what somebody waits for. A download gets `html_dense`.
-priv fn html_deflate(raw: [u8]) -> Vec<u8> {
+pub fn deflated(raw: [u8]) -> Vec<u8> {
     let out: Vec<u8> = []
     let _ = std.compress.deflate.deflate_zlib_level_into(raw, 9, mut out)
     out
 }
 
-/// Colors as the bytes red, green, blue and alpha.
-priv fn picture_bytes(colors: [u32]) -> Vec<u8> {
-    let out = Vec.filled(4 * colors.len(), 0u8)
-    for i in 0..colors.len() { out.put_u32_le(4 * i, colors[i]) }
+/// Words as bytes, the lowest first. Colors become red, green, blue and alpha.
+pub fn word_bytes(words: [u32]) -> Vec<u8> {
+    let out = Vec.filled(4 * words.len(), 0u8)
+    for i in 0..words.len() { out.put_u32_le(4 * i, words[i]) }
     out
 }

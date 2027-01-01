@@ -24,23 +24,23 @@ pub struct Chrome {
 }
 
 /// The newest WebKit that Playwright installed.
-priv fn page_webkit() -> str needs { std.sys.Fs, std.sys.Env } fails { Invalid } {
+priv fn page_webkit() -> str needs { std.sys.Fs, std.sys.Env } fails { kiln.base.Invalid } {
     let folder = browser_folder()
     let best = 0u64
     for entry in std.sys.Fs.list(folder) ?? [] {
         if entry.name.starts_with("webkit-") { best = std.num.max(best, std.num.parse_u64(entry.name[7..]) ?? 0) }
     }
-    if best == 0 { fail Invalid { message: "Install the WebKit of Playwright in $folder" } }
+    if best == 0 { fail kiln.base.Invalid { message: "Install the WebKit of Playwright in $folder" } }
     "$folder/webkit-$best/pw_run.sh"
 }
 
 /// Starts "chromium", "webkit" or "swiftshader", which is Chromium without the graphics card.
-priv fn chrome_open(kind: str = "chromium") -> Chrome needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock } fails { Invalid } {
+priv fn chrome_open(kind: str = "chromium") -> Chrome needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock } fails { kiln.base.Invalid } {
     chrome_start(kind, if kind == "webkit" { page_webkit()? } else { browser_find()? })?
 }
 
 /// Starts this program as a browser of that kind.
-priv fn chrome_start(kind: str, file: str) -> Chrome needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock } fails { Invalid } {
+priv fn chrome_start(kind: str, file: str) -> Chrome needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock } fails { kiln.base.Invalid } {
     let kit = kind == "webkit"
     let dir = std.path.join(std.sys.temp_dir(), "rend-page-${std.sys.Process.pid()}-${std.sys.Clock.now()}")
     errdefer { let _ = try build_clear(dir) }
@@ -59,22 +59,22 @@ priv fn chrome_start(kind: str, file: str) -> Chrome needs { std.sys.Fs, std.sys
     let c = Chrome { host: picture_host("/", "/bin/sh", args, "The browser")?, dir: dir.clone(), kit }
     if kit { match try { c.order("", "Playwright.enable")? } {
         .Ok(_) => {},
-        .Err(Invalid { message }) => { let _ = chrome_close(move c); fail Invalid { message } },
+        .Err(kiln.base.Invalid { message }) => { let _ = chrome_close(move c); fail kiln.base.Invalid { message } },
     } }
     move c
 }
 
 /// The browser has ended by itself. This closes the orders and waits until its folder is gone. Later orders get the same reason.
-priv fn Chrome.ended(mut c: Chrome) -> Invalid needs { std.sys.Process } {
+priv fn Chrome.ended(mut c: Chrome) -> kiln.base.Invalid needs { std.sys.Process } {
     if c.over == "" {
         let why = picture_reason(mut c.host)
         c.over = "The browser ended by itself with ${why.replace("\n", " ")}"
     }
-    Invalid { message: c.over.clone() }
+    kiln.base.Invalid { message: c.over.clone() }
 }
 
 /// The next message of the browser. They end with a zero.
-priv fn Chrome.hear(mut c: Chrome) -> std.json.Value needs { std.sys.Process } fails { Invalid } {
+priv fn Chrome.hear(mut c: Chrome) -> std.json.Value needs { std.sys.Process } fails { kiln.base.Invalid } {
     let seen = c.host.cursor
     loop {
         let bytes = c.host.got.view_of()
@@ -89,85 +89,85 @@ priv fn Chrome.hear(mut c: Chrome) -> std.json.Value needs { std.sys.Process } f
     }
     let text = std.text.from_utf8_lossy(c.host.got.view_of()[c.host.cursor..seen])
     c.host.cursor = seen + 1
-    std.json.Value.parse(text) ?? fail Invalid { message: "The browser said ${text[..std.num.min(text.len(), 200)]}" }
+    std.json.Value.parse(text) ?? fail kiln.base.Invalid { message: "The browser said ${text[..std.num.min(text.len(), 200)]}" }
 }
 
 /// Keeps what a message says until somebody needs it.
-priv fn Chrome.take(mut c: Chrome, heard: std.json.Value) fails { Invalid } {
-    if field(heard, "id").as_u64() is .Some(id) {
-        if id < PAGE_CONFIRMS { c.waits.push(heard.clone()) } else if has(heard, "error") {
+priv fn Chrome.take(mut c: Chrome, heard: std.json.Value) fails { kiln.base.Invalid } {
+    if kiln.base.field(heard, "id").as_u64() is .Some(id) {
+        if id < PAGE_CONFIRMS { c.waits.push(heard.clone()) } else if kiln.base.has(heard, "error") {
             let out = std.json.object()
             out.push("id", std.json.Value.from_u64(id - PAGE_CONFIRMS))
-            out.push("error", field(heard, "error").clone())
+            out.push("error", kiln.base.field(heard, "error").clone())
             c.waits.push((move out).finish())
         }
         return
     }
-    let what = field(heard, "params")
-    match explain_text(heard, "method") {
-        "Runtime.exceptionThrown" => c.wrong.push(field(what, "exceptionDetails").encode()),
+    let what = kiln.base.field(heard, "params")
+    match kiln.base.text(heard, "method") {
+        "Runtime.exceptionThrown" => c.wrong.push(kiln.base.field(what, "exceptionDetails").encode()),
         "Console.messageAdded" => {
-            let line = field(what, "message")
-            if explain_text(line, "source") == "javascript" && explain_text(line, "level") == "error" { c.wrong.push(explain_text(line, "text")) }
+            let line = kiln.base.field(what, "message")
+            if kiln.base.text(line, "source") == "javascript" && kiln.base.text(line, "level") == "error" { c.wrong.push(kiln.base.text(line, "text")) }
         },
-        "Browser.downloadProgress" => if explain_text(what, "state") == "completed" { c.saved.push("${c.dir}/saved/${explain_text(what, "guid")}") },
-        "Playwright.downloadFinished" => c.saved.push("${c.dir}/saved/${explain_text(what, "uuid")}"),
+        "Browser.downloadProgress" => if kiln.base.text(what, "state") == "completed" { c.saved.push("${c.dir}/saved/${kiln.base.text(what, "guid")}") },
+        "Playwright.downloadFinished" => c.saved.push("${c.dir}/saved/${kiln.base.text(what, "uuid")}"),
         "Target.dispatchMessageFromTarget" => {
-            let said = explain_text(what, "message")
-            c.take(std.json.Value.parse(said) ?? fail Invalid { message: "The page said $said" })?
+            let said = kiln.base.text(what, "message")
+            c.take(std.json.Value.parse(said) ?? fail kiln.base.Invalid { message: "The page said $said" })?
         },
         "Target.targetCreated" => {
-            let made = field(what, "targetInfo")
-            let proxy = explain_text(heard, "pageProxyId")
-            if !c.kit || explain_text(made, "type") != "page" { return }
-            let tab = PageTab { proxy: proxy.clone(), target: explain_text(made, "targetId"), starts: c.starts.clone() }
+            let made = kiln.base.field(what, "targetInfo")
+            let proxy = kiln.base.text(heard, "pageProxyId")
+            if !c.kit || kiln.base.text(made, "type") != "page" { return }
+            let tab = PageTab { proxy: proxy.clone(), target: kiln.base.text(made, "targetId"), starts: c.starts.clone() }
             let known = false
             for one in c.tabs { if one.proxy == proxy { known = true; tab.starts = one.starts.clone() } }
             if !known { c.tabs.push(tab.clone()) }
             c.fresh.push(tab)
         },
-        "Inspector.targetCrashed" => fail Invalid { message: "The browser's page crashed" },
-        "Target.targetDestroyed" => if field(what, "crashed").as_bool() == .Some(true) { fail Invalid { message: "The browser's page crashed" } },
+        "Inspector.targetCrashed" => fail kiln.base.Invalid { message: "The browser's page crashed" },
+        "Target.targetDestroyed" => if kiln.base.field(what, "crashed").as_bool() == .Some(true) { fail kiln.base.Invalid { message: "The browser's page crashed" } },
         "Target.didCommitProvisionalTarget" => {
-            let proxy = explain_text(heard, "pageProxyId")
-            for i in 0..c.tabs.len() { if c.tabs[i].proxy == proxy { c.tabs[i].target = explain_text(what, "newTargetId") } }
+            let proxy = kiln.base.text(heard, "pageProxyId")
+            for i in 0..c.tabs.len() { if c.tabs[i].proxy == proxy { c.tabs[i].target = kiln.base.text(what, "newTargetId") } }
         },
         _ => {},
     }
 }
 
-priv fn Chrome.send(mut c: Chrome, text: str) needs { std.sys.Process } fails { Invalid } {
+priv fn Chrome.send(mut c: Chrome, text: str) needs { std.sys.Process } fails { kiln.base.Invalid } {
     if c.over != "" || (try { c.host.child.write_all(std.bytes.of_str("$text\u{0}"))? }) is .Err(_) { fail c.ended() }
 }
 
 /// Waits for the answer with this number. `target` is the page of WebKit that has to give it, which ends when another page
 /// takes its place. Then there is no answer.
-priv fn Chrome.answer(mut c: Chrome, id: u64, method: str, target: str = "") -> Option<std.json.Value> needs { std.sys.Process } fails { Invalid } {
+priv fn Chrome.answer(mut c: Chrome, id: u64, method: str, target: str = "") -> Option<std.json.Value> needs { std.sys.Process } fails { kiln.base.Invalid } {
     loop {
         for i in 0..c.waits.len() {
-            if field(c.waits[i], "id").as_u64() != .Some(id) { continue }
+            if kiln.base.field(c.waits[i], "id").as_u64() != .Some(id) { continue }
             let heard = c.waits.remove(i) ?? return .None
-            if has(heard, "error") { fail Invalid { message: "$method: ${field(heard, "error").encode()}" } }
-            return .Some(field(heard, "result").clone())
+            if kiln.base.has(heard, "error") { fail kiln.base.Invalid { message: "$method: ${kiln.base.field(heard, "error").encode()}" } }
+            return .Some(kiln.base.field(heard, "result").clone())
         }
         if (try { c.fresh.pop()? }) is .Ok(tab) { c.begin(tab)?; continue }
         let heard = c.hear()?
         c.take(heard)?
-        if target != "" && explain_text(heard, "method") == "Target.didCommitProvisionalTarget" && explain_text(field(heard, "params"), "oldTargetId") == target { return .None }
+        if target != "" && kiln.base.text(heard, "method") == "Target.didCommitProvisionalTarget" && kiln.base.text(kiln.base.field(heard, "params"), "oldTargetId") == target { return .None }
     }
 }
 
 /// Gives an order and returns what the browser answers. `params` is JSON.
-pub fn Chrome.order(mut c: Chrome, tab: str, method: str, params: str = "{}") -> std.json.Value needs { std.sys.Process } fails { Invalid } {
+pub fn Chrome.order(mut c: Chrome, tab: str, method: str, params: str = "{}") -> std.json.Value needs { std.sys.Process } fails { kiln.base.Invalid } {
     c.orders += 1
     let id = c.orders
     let whose = if tab == "" { "" } else if c.kit { "\"pageProxyId\":\"$tab\"," } else { "\"sessionId\":\"$tab\"," }
     c.send("{\"id\":$id,$whose\"method\":\"$method\",\"params\":$params}")?
-    c.answer(id, method)? ?? fail Invalid { message: "$method has no answer" }
+    c.answer(id, method)? ?? fail kiln.base.Invalid { message: "$method has no answer" }
 }
 
 /// Gives an order to one target of a WebKit page.
-priv fn Chrome.inner(mut c: Chrome, proxy: str, target: str, method: str, params: str = "{}") -> Option<std.json.Value> needs { std.sys.Process } fails { Invalid } {
+priv fn Chrome.inner(mut c: Chrome, proxy: str, target: str, method: str, params: str = "{}") -> Option<std.json.Value> needs { std.sys.Process } fails { kiln.base.Invalid } {
     c.orders += 1
     let id = c.orders
     let order = "{\"id\":$id,\"method\":\"$method\",\"params\":$params}"
@@ -176,79 +176,79 @@ priv fn Chrome.inner(mut c: Chrome, proxy: str, target: str, method: str, params
 }
 
 /// Prepares a page of WebKit, which waits for that before it loads anything.
-priv fn Chrome.begin(mut c: Chrome, tab: PageTab) needs { std.sys.Process } fails { Invalid } {
+priv fn Chrome.begin(mut c: Chrome, tab: PageTab) needs { std.sys.Process } fails { kiln.base.Invalid } {
     for method in ["Page.enable", "Runtime.enable", "Console.enable"] { let _ = c.inner(tab.proxy, tab.target, method)? }
     if tab.starts != "" { let _ = c.inner(tab.proxy, tab.target, "Page.setBootstrapScript", "{\"source\":${page_quoted(tab.starts)}}")? }
     let _ = c.order(tab.proxy, "Target.resume", "{\"targetId\":\"${tab.target}\"}")?
 }
 
 /// Gives an order to whatever a WebKit page shows now.
-priv fn Chrome.shown(mut c: Chrome, tab: str, method: str, params: str) -> std.json.Value needs { std.sys.Process } fails { Invalid } {
+priv fn Chrome.shown(mut c: Chrome, tab: str, method: str, params: str) -> std.json.Value needs { std.sys.Process } fails { kiln.base.Invalid } {
     loop {
         let target = ""
         for one in c.tabs { if one.proxy == tab { target = one.target.clone() } }
-        if target == "" { fail Invalid { message: "WebKit has no page $tab" } }
+        if target == "" { fail kiln.base.Invalid { message: "WebKit has no page $tab" } }
         if c.inner(tab, target, method, params)? is .Some(answer) { return answer }
     }
 }
 
-priv fn page_quoted(text: str) -> str { string_value(text).encode() }
+priv fn page_quoted(text: str) -> str { kiln.base.string_value(text).encode() }
 
 /// What an expression is worth in the page, or what the promise that it gives comes to.
-pub fn Chrome.ask(mut c: Chrome, tab: str, text: str) -> std.json.Value needs { std.sys.Process } fails { Invalid } {
+pub fn Chrome.ask(mut c: Chrome, tab: str, text: str) -> std.json.Value needs { std.sys.Process } fails { kiln.base.Invalid } {
     if !c.kit {
         let said = c.order(tab, "Runtime.evaluate", "{\"expression\":${page_quoted(text)},\"returnByValue\":true,\"awaitPromise\":true}")?
-        if has(said, "exceptionDetails") { fail Invalid { message: "$text: ${field(said, "exceptionDetails").encode()}" } }
-        return field(field(said, "result"), "value").clone()
+        if kiln.base.has(said, "exceptionDetails") { fail kiln.base.Invalid { message: "$text: ${kiln.base.field(said, "exceptionDetails").encode()}" } }
+        return kiln.base.field(kiln.base.field(said, "result"), "value").clone()
     }
     let said = c.shown(tab, "Runtime.evaluate", "{\"expression\":${page_quoted(text)},\"returnByValue\":false}")?
-    let thing = page_quoted(explain_text(field(said, "result"), "objectId"))
-    if field(said, "wasThrown").as_bool() != .Some(true) && thing != "\"\"" {
-        said = if explain_text(field(said, "result"), "className") == "Promise" { c.shown(tab, "Runtime.awaitPromise", "{\"promiseObjectId\":$thing,\"returnByValue\":true}")? }
+    let thing = page_quoted(kiln.base.text(kiln.base.field(said, "result"), "objectId"))
+    if kiln.base.field(said, "wasThrown").as_bool() != .Some(true) && thing != "\"\"" {
+        said = if kiln.base.text(kiln.base.field(said, "result"), "className") == "Promise" { c.shown(tab, "Runtime.awaitPromise", "{\"promiseObjectId\":$thing,\"returnByValue\":true}")? }
             else { c.shown(tab, "Runtime.callFunctionOn", "{\"objectId\":$thing,\"functionDeclaration\":\"function() { return this }\",\"returnByValue\":true}")? }
     }
-    if field(said, "wasThrown").as_bool() == .Some(true) { fail Invalid { message: "$text: ${field(said, "result").encode()}" } }
-    field(field(said, "result"), "value").clone()
+    if kiln.base.field(said, "wasThrown").as_bool() == .Some(true) { fail kiln.base.Invalid { message: "$text: ${kiln.base.field(said, "result").encode()}" } }
+    kiln.base.field(kiln.base.field(said, "result"), "value").clone()
 }
 
-pub fn Chrome.say(mut c: Chrome, tab: str, text: str) -> str needs { std.sys.Process } fails { Invalid } { c.ask(tab, text)?.as_str() ?? "" }
+pub fn Chrome.say(mut c: Chrome, tab: str, text: str) -> str needs { std.sys.Process } fails { kiln.base.Invalid } { c.ask(tab, text)?.as_str() ?? "" }
 
 /// Waits until an expression is this text.
-pub fn Chrome.until(mut c: Chrome, tab: str, text: str, wanted: str) needs { std.sys.Process, std.sys.Clock } fails { Invalid } {
+pub fn Chrome.until(mut c: Chrome, tab: str, text: str, wanted: str) needs { std.sys.Process, std.sys.Clock } fails { kiln.base.Invalid } {
     let end = std.sys.Clock.now() + 20 * SERVE_SECOND
     loop {
         let said = c.say(tab, text)?
         if said == wanted { return }
-        if std.sys.Clock.now() > end { fail Invalid { message: "$text stayed '$said'" } }
+        if std.sys.Clock.now() > end { fail kiln.base.Invalid { message: "$text stayed '$said'" } }
         std.sys.Clock.sleep(std.time.millis(30))
     }
 }
 
 /// Gives a page a window of this size, on a screen with `sharp` times as many pixels each way.
-pub fn Chrome.size(mut c: Chrome, tab: str, size: [u64], sharp: u64 = 1) needs { std.sys.Process } fails { Invalid } {
+pub fn Chrome.size(mut c: Chrome, tab: str, size: [u64], sharp: u64 = 1) needs { std.sys.Process } fails { kiln.base.Invalid } {
     let kind = if c.kit { "\"fixedLayout\":false" } else { "\"mobile\":false" }
     let _ = c.order(tab, "Emulation.setDeviceMetricsOverride", "{\"width\":${size[0]},\"height\":${size[1]},\"deviceScaleFactor\":$sharp,$kind}")?
 }
 
 /// An empty page of somebody who was never anywhere. `starts` runs in it before every page that it goes to.
-pub fn Chrome.open(mut c: Chrome, size: [u64], starts: str = "", still: bool = false) -> str needs { std.sys.Process } fails { Invalid } {
+pub fn Chrome.open(mut c: Chrome, size: [u64], starts: str = "", still: bool = false) -> str needs { std.sys.Process } fails { kiln.base.Invalid } {
     let motion = if still { "reduce" } else { "no-preference" }
     let saves = "\"downloadPath\":${page_quoted("${c.dir}/saved")}"
     if c.kit {
-        if still { fail Invalid { message: "Only Chromium can ask for less motion here" } }
-        let person = explain_text(c.order("", "Playwright.createContext")?, "browserContextId")
+        if still { fail kiln.base.Invalid { message: "Only Chromium can ask for less motion here" } }
+        let person = kiln.base.text(c.order("", "Playwright.createContext")?, "browserContextId")
         let _ = c.order("", "Playwright.setDownloadBehavior", "{\"behavior\":\"allow\",$saves,\"browserContextId\":\"$person\"}")?
         c.starts = starts.clone()
-        let tab = explain_text(c.order("", "Playwright.createPage", "{\"browserContextId\":\"$person\"}")?, "pageProxyId")
+        let tab = kiln.base.text(c.order("", "Playwright.createPage", "{\"browserContextId\":\"$person\"}")?, "pageProxyId")
         c.size(tab, size)?
         let _ = c.order(tab, "Emulation.setActiveAndFocused", "{\"active\":true}")?
         for i in 0..c.tabs.len() { if c.tabs[i].proxy == tab { c.tabs[i].context = person.clone() } }
         return tab
     }
-    let person = explain_text(c.order("", "Target.createBrowserContext")?, "browserContextId")
+    let person = kiln.base.text(c.order("", "Target.createBrowserContext")?, "browserContextId")
     let _ = c.order("", "Browser.setDownloadBehavior", "{\"behavior\":\"allowAndName\",$saves,\"browserContextId\":\"$person\",\"eventsEnabled\":true}")?
-    let target = explain_text(c.order("", "Target.createTarget", "{\"url\":\"about:blank\",\"browserContextId\":\"$person\"}")?, "targetId")
-    let tab = explain_text(c.order("", "Target.attachToTarget", "{\"targetId\":\"$target\",\"flatten\":true}")?, "sessionId")
+    let target = kiln.base.text(c.order("", "Target.createTarget", "{\"url\":\"about:blank\",\"browserContextId\":\"$person\"}")?, "targetId")
+    let tab = kiln.base.text(c.order("", "Target.attachToTarget", "{\"targetId\":\"$target\",\"flatten\":true}")?, "sessionId")
     let _ = c.order(tab, "Runtime.enable")?
     let _ = c.order(tab, "Page.enable")?
     c.size(tab, size)?
@@ -260,7 +260,7 @@ pub fn Chrome.open(mut c: Chrome, size: [u64], starts: str = "", still: bool = f
 
 /// Each page has its own browser context. Closing only the page keeps a network process
 /// alive in WebKit for every measurement until the browser itself closes.
-pub fn Chrome.close_tab(mut c: Chrome, tab: str) needs { std.sys.Process } fails { Invalid } {
+pub fn Chrome.close_tab(mut c: Chrome, tab: str) needs { std.sys.Process } fails { kiln.base.Invalid } {
     for i in 0..c.tabs.len() {
         if c.tabs[i].proxy != tab { continue }
         let page = c.tabs.remove(i) ?? break
@@ -268,30 +268,30 @@ pub fn Chrome.close_tab(mut c: Chrome, tab: str) needs { std.sys.Process } fails
         let _ = c.order("", method, "{\"browserContextId\":\"${page.context}\"}")?
         return
     }
-    fail Invalid { message: "The browser has no page $tab to close" }
+    fail kiln.base.Invalid { message: "The browser has no page $tab to close" }
 }
 
 /// Goes to an address, or loads the page again without one. The new page is there afterwards and may still be loading.
-pub fn Chrome.go(mut c: Chrome, tab: str, url: str = "") needs { std.sys.Process, std.sys.Clock } fails { Invalid } {
+pub fn Chrome.go(mut c: Chrome, tab: str, url: str = "") needs { std.sys.Process, std.sys.Clock } fails { kiln.base.Invalid } {
     let _ = c.ask(tab, "window.pageBefore = true")?
     if url == "" {
         if c.kit { let _ = c.shown(tab, "Page.reload", "{}")? } else { let _ = c.order(tab, "Page.reload")? }
     } else if c.kit { let _ = c.order("", "Playwright.navigate", "{\"url\":${page_quoted(url)},\"pageProxyId\":\"$tab\"}")? } else {
         let went = c.order(tab, "Page.navigate", "{\"url\":${page_quoted(url)}}")?
-        if has(went, "errorText") { fail Invalid { message: "$url: ${explain_text(went, "errorText")}" } }
+        if kiln.base.has(went, "errorText") { fail kiln.base.Invalid { message: "$url: ${kiln.base.text(went, "errorText")}" } }
     }
     let end = std.sys.Clock.now() + 20 * SERVE_SECOND
     loop {
         // While the pages change places neither may answer.
         if (try { c.ask(tab, "!window.pageBefore")? }) is .Ok(there) { if there.as_bool() == .Some(true) { return } }
         if c.over != "" { fail c.ended() }
-        if std.sys.Clock.now() > end { fail Invalid { message: "$url did not load" } }
+        if std.sys.Clock.now() > end { fail kiln.base.Invalid { message: "$url did not load" } }
         std.sys.Clock.sleep(std.time.millis(2))
     }
 }
 
 /// Presses and lets go of a letter as a keyboard would, which allows a page more than an event of its own.
-pub fn Chrome.press(mut c: Chrome, tab: str, letter: str) needs { std.sys.Process } fails { Invalid } {
+pub fn Chrome.press(mut c: Chrome, tab: str, letter: str) needs { std.sys.Process } fails { kiln.base.Invalid } {
     let upper = letter.upper()
     let key = "\"code\":\"Key$upper\",\"key\":\"$letter\",\"modifiers\":0,\"windowsVirtualKeyCode\":${upper.byte(0)}"
     let _ = c.order(tab, "Input.dispatchKeyEvent", "{\"type\":\"${if c.kit { "keyDown" } else { "rawKeyDown" }}\",$key}")?
@@ -299,17 +299,17 @@ pub fn Chrome.press(mut c: Chrome, tab: str, letter: str) needs { std.sys.Proces
 }
 
 /// The next file that a page saved.
-pub fn Chrome.save(mut c: Chrome) -> Vec<u8> needs { std.sys.Fs, std.sys.Process } fails { Invalid } {
+pub fn Chrome.save(mut c: Chrome) -> Vec<u8> needs { std.sys.Fs, std.sys.Process } fails { kiln.base.Invalid } {
     while c.saved.is_empty() { let heard = c.hear()?; c.take(heard)? }
     player_bytes(c.saved.remove(0) ?? "")?
 }
 
 /// What the page looks like, as a PNG.
-pub fn Chrome.shot(mut c: Chrome, tab: str, size: [u64]) -> Vec<u8> needs { std.sys.Process } fails { Invalid } {
+pub fn Chrome.shot(mut c: Chrome, tab: str, size: [u64]) -> Vec<u8> needs { std.sys.Process } fails { kiln.base.Invalid } {
     let text = if c.kit {
-        explain_text(c.shown(tab, "Page.snapshotRect", "{\"x\":0,\"y\":0,\"width\":${size[0]},\"height\":${size[1]},\"coordinateSystem\":\"Viewport\"}")?, "dataURL").replace("data:image/png;base64,", "")
-    } else { explain_text(c.order(tab, "Page.captureScreenshot", "{\"format\":\"png\"}")?, "data") }
-    html_unbase64(text) ?? fail Invalid { message: "The browser took no picture" }
+        kiln.base.text(c.shown(tab, "Page.snapshotRect", "{\"x\":0,\"y\":0,\"width\":${size[0]},\"height\":${size[1]},\"coordinateSystem\":\"Viewport\"}")?, "dataURL").replace("data:image/png;base64,", "")
+    } else { kiln.base.text(c.order(tab, "Page.captureScreenshot", "{\"format\":\"png\"}")?, "data") }
+    kiln.base.unbase64(text) ?? fail kiln.base.Invalid { message: "The browser took no picture" }
 }
 
 /// Closes the browser and returns what went wrong in its pages.

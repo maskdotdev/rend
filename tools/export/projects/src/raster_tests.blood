@@ -7,15 +7,15 @@ test "the native rasterizer follows the source of both shaders and refuses input
         let stage = raster_program(root, raw)?
         assert stage.code.contains("fn shade_square(") && !stage.code.contains("fn vertex_") && !stage.smooth && !stage.own
         let shaders = std.json.Value.parse(r#"{"material":[0,1,1,0],"fragment":["@engine/shaders/draw.frag","@engine/shaders/plain.frag"]}"#)?
-        let other = assess_with(raw, "presentation", shaders)
+        let other = kiln.base.with_field(raw, "presentation", shaders)
         assert raster_program(root, other)?.code != stage.code
-        let own = raster_program(root, assess_with(raw, "presentation", assess_with(shaders, "vertex", string_value("@examples/fractara/shaders/stage.vert"))))?
+        let own = raster_program(root, kiln.base.with_field(raw, "presentation", kiln.base.with_field(shaders, "vertex", kiln.base.string_value("@examples/fractara/shaders/stage.vert"))))?
         assert own.own && own.smooth && own.code.contains("fn vertex_main(")
-        let vertex = assess_with(shaders, "vertex", string_value("@engine/shaders/quads.vert"))
+        let vertex = kiln.base.with_field(shaders, "vertex", kiln.base.string_value("@engine/shaders/quads.vert"))
         let refused = try {
-            let _ = raster_program(root, assess_with(raw, "presentation", vertex))?
+            let _ = raster_program(root, kiln.base.with_field(raw, "presentation", vertex))?
             ""
-        } catch { Invalid { message } => message }
+        } catch { kiln.base.Invalid { message } => message }
         assert refused.starts_with("engine/shaders/quads.vert:")
     }
 }
@@ -24,6 +24,6 @@ test "an unsupported material names its part and line" {
     let refused = try {
         let _ = shade_compile([("header.frag", "out vec4 oColor;"), ("game.frag", "void main(){\n  switch(1){}\n}")])?
         ""
-    } catch { Invalid { message } => message }
+    } catch { kiln.base.Invalid { message } => message }
     assert refused.starts_with("game.frag:2: Rend cannot draw switch")
 }

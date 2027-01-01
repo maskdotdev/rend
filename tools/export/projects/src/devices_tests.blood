@@ -5,7 +5,7 @@ priv fn devices_told(args: [str]) -> str {
         let a = devices_args(args, "/here")?
         let draw: Vec<str> = ["$one" for one in a.draw]
         "${std.text.join(a.games, "+")} on ${std.text.join(a.on, "+")} ${a.ticks ?? 0} ${std.text.join(a.recordings, "+")} draw ${std.text.join(draw, "+")} at ${a.host}:${a.port} ${a.json} ${a.help}"
-    } catch { Invalid { message } => message.clone() }
+    } catch { kiln.base.Invalid { message } => message.clone() }
 }
 
 test "devices: the arguments say what plays where" {
@@ -31,7 +31,7 @@ priv fn devices_ran(world: u32) -> CourseFound {
     CourseFound { marks: [CourseMark { tick: 1000, worlds: world, pictures: 2, screens: 3 }], ends: [CourseEnd { hash: world, worlds: 4, screens: 5 }], ticks: 1000, frames: 100, ticking: 0.0015, slowest: 1.0, drawing: 0.25 }
 }
 
-priv fn devices_job(root: str, name: str) -> DeviceJob fails { Invalid } {
+priv fn devices_job(root: str, name: str) -> DeviceJob fails { kiln.base.Invalid } {
     let made = CourseMade { legs: [CourseLeg { seed: 7, profile: 0, version: 1, every: 10, runs: [CourseRun { keys: 0, x: 0, y: 0, ticks: 1000 }] }], from: [CourseFrom { source: 0, every: 10 }] }
     let legs = made.legs.clone()
     let project = std.json.Value.parse(r#"{"words":4,"width":2,"height":2,"history":4}"#) ?? .Null

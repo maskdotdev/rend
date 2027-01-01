@@ -19,11 +19,11 @@ priv struct CartGame { m: WasmModule, bytes: Vec<u8>, frame: u64, step: Option<u
 /// 0 after a trap and 3 for a checkpoint of another kind.
 priv struct Cart { machine: WasmMachine, input: u64, output: u64, out: Vec<u32>, status: u32, trapped: bool }
 
-priv fn cart_wrong(message: str) -> Invalid { Invalid { message: message.clone() } }
+priv fn cart_wrong(message: str) -> kiln.base.Invalid { kiln.base.Invalid { message: message.clone() } }
 
 /// Reads a module and refuses one that is no cartridge. With `sprites` its frames may hold only what the renderer for
 /// sprites draws: solids and plain sprites from an atlas of 512 × 256.
-priv fn cart_game(move bytes: Vec<u8>, sprites: bool) -> CartGame fails { Invalid } {
+priv fn cart_game(move bytes: Vec<u8>, sprites: bool) -> CartGame fails { kiln.base.Invalid } {
     if bytes.len() > CART_MODULE { fail cart_wrong("game module has ${bytes.len()} bytes, the limit is $CART_MODULE") }
     let m = wasm_read(bytes)?
     for row in [("memory", 2u8), ("rend_frame", 0), ("blood_alloc", 0)] {
@@ -40,7 +40,7 @@ priv fn cart_game(move bytes: Vec<u8>, sprites: bool) -> CartGame fails { Invali
     CartGame { m, bytes, frame, step, sprites }
 }
 
-priv fn cart_function(m: WasmModule, name: str, takes: u64) -> u64 fails { Invalid } {
+priv fn cart_function(m: WasmModule, name: str, takes: u64) -> u64 fails { kiln.base.Invalid } {
     let index = wasm_function(m, name) ?? fail cart_wrong("game does not export function $name")
     let has = m.functions[index].params.to_u64()
     if has != takes { fail cart_wrong("$name takes $has parameters, expected $takes") }
@@ -48,7 +48,7 @@ priv fn cart_function(m: WasmModule, name: str, takes: u64) -> u64 fails { Inval
 }
 
 /// Starts a copy with its two buffers.
-priv fn cart_start(game: CartGame, fuel: u64 = WASM_FUEL) -> Cart fails { Invalid } {
+priv fn cart_start(game: CartGame, fuel: u64 = WASM_FUEL) -> Cart fails { kiln.base.Invalid } {
     let machine = wasm_open_with_fuel(game.m, game.bytes, fuel)?
     if wasm_function(game.m, "__wasm_call_ctors").is_some() { let _ = wasm_call(game.m, mut machine, "__wasm_call_ctors", [])? }
     let input = wasm_call(game.m, mut machine, "blood_alloc", [CART_INPUT * 4, 16])? & 0xffff_ffff
@@ -64,7 +64,7 @@ priv fn cart_start(game: CartGame, fuel: u64 = WASM_FUEL) -> Cart fails { Invali
 }
 
 /// One call of the game. A step does the same as a frame without drawing.
-priv fn cart_call(game: CartGame, mut cart: Cart, input: [u32], stepping: bool) fails { Invalid } {
+priv fn cart_call(game: CartGame, mut cart: Cart, input: [u32], stepping: bool) fails { kiln.base.Invalid } {
     if cart.trapped { cart = cart_start(game, cart.machine.fuel)? }
     let entry = if stepping { game.step ?? fail cart_wrong("game does not export rend_step") } else { game.frame }
     for i in 0..CART_INPUT { std.bytes.store_u32_le_slice(mut cart.machine.memory, cart.input + 4 * i, input[i]) }
@@ -76,7 +76,7 @@ priv fn cart_call(game: CartGame, mut cart: Cart, input: [u32], stepping: bool) 
     std.bytes.store_u32_le_slice(mut cart.machine.memory, at + 128, if stepping { 0xffff_ffff } else { 0 })
     let given = [cart.input, CART_INPUT, at, if stepping { CART_DRAWS } else { CART_OUTPUT }]
     let status = wasm_play(game.m, mut cart.machine, entry, given) catch {
-        Invalid { message } => {
+        kiln.base.Invalid { message } => {
             // Its stack and its allocator are in an unknown state. The next call begins with a new copy.
             cart.status = 0
             cart.trapped = true
@@ -112,7 +112,7 @@ priv fn cart_call(game: CartGame, mut cart: Cart, input: [u32], stepping: bool) 
 priv fn cart_schema(schema: u32) -> bool { schema == 1 || schema == 3 || schema == 4 }
 
 /// The words before the draws, except their count.
-priv fn cart_header(out: [u32]) fails { Invalid } {
+priv fn cart_header(out: [u32]) fails { kiln.base.Invalid } {
     let schema = out[0]
     if schema == 0 { fail cart_wrong("game reported success without a checkpoint") }
     if !cart_schema(schema) { fail cart_wrong("restart required: checkpoint schema is $schema, expected 1, 3 or 4") }
@@ -132,7 +132,7 @@ priv fn cart_header(out: [u32]) fails { Invalid } {
 }
 
 /// Every used byte has an id, no id repeats and nothing follows the first empty byte.
-priv fn cart_events(low: u32, high: u32) fails { Invalid } {
+priv fn cart_events(low: u32, high: u32) fails { kiln.base.Invalid } {
     let seen = 0u32
     let ended = false
     for slot in 0..8u32 {
@@ -145,7 +145,7 @@ priv fn cart_events(low: u32, high: u32) fails { Invalid } {
 }
 
 /// Every draw of a frame.
-priv fn cart_draws(memory: [u8], at: u64, out: [u32], sprites: bool) fails { Invalid } {
+priv fn cart_draws(memory: [u8], at: u64, out: [u32], sprites: bool) fails { kiln.base.Invalid } {
     if sprites && out[0] != 3 { fail cart_wrong("a sprite-only game must report its stage") }
     let count = out[32]
     if count < 1 || count > 1024 { fail cart_wrong("draw count is $count, expected 1 to 1024") }
@@ -155,7 +155,7 @@ priv fn cart_draws(memory: [u8], at: u64, out: [u32], sprites: bool) fails { Inv
     }
 }
 
-priv fn cart_draw(d: [u32], index: u64, sprites: bool, backdrops: bool) fails { Invalid } {
+priv fn cart_draw(d: [u32], index: u64, sprites: bool, backdrops: bool) fails { kiln.base.Invalid } {
     let kind = d[0]
     if kind > 5 { fail cart_wrong("draw $index: unknown kind $kind") }
     if sprites && kind > 1 { fail cart_wrong("draw $index: kind $kind is not available in a sprite-only game") }
@@ -178,7 +178,7 @@ priv fn cart_draw(d: [u32], index: u64, sprites: bool, backdrops: bool) fails { 
 
 /// A call without ticks or an operation must return the state that it was given. A resize may change only the words of
 /// the game and cancel a press. Schema 0 asks for a new game.
-priv fn cart_kept(input: [u32], out: [u32]) fails { Invalid } {
+priv fn cart_kept(input: [u32], out: [u32]) fails { kiln.base.Invalid } {
     let given = input[CART_STATE..CART_STATE + CART_KEPT]
     if given[0] == 0 { return }
     if out[0] != given[0] { fail cart_wrong("restart required: checkpoint schema changed from ${given[0]} to ${out[0]}") }
@@ -205,7 +205,7 @@ priv fn cart_hash(cart: Cart) -> u32 {
 }
 
 /// Plays a few calls of a new module, with a restored state and without drawing.
-priv fn cart_smoke(game: CartGame) fails { Invalid } {
+priv fn cart_smoke(game: CartGame) fails { kiln.base.Invalid } {
     let cart = cart_start(game)?
     let input = Vec.filled(CART_INPUT, 0u32)
     input[0] = 2

@@ -132,7 +132,7 @@ priv fn serve_header(mut r: ServeReader, line: ServeLine) fails { ServeBad } {
     if end == line.start || end == line.end || r.held.byte(end) != ':' { fail serve_bad(400, "A header has no name.") }
     let name = std.text.ascii_lower_str(serve_text(r, line.start, end)?)
     // The others do not matter here, and may have been written by some other server on the same computer.
-    if !core_among(["host", "origin", "authorization", "content-type", "content-length", "transfer-encoding", "connection", "expect", "user-agent"], name) { return }
+    if !kiln.base.among(["host", "origin", "authorization", "content-type", "content-length", "transfer-encoding", "connection", "expect", "user-agent"], name) { return }
     let value = std.text.trim(serve_text(r, end + 1, line.end)?).clone()
     match name {
         "host" => {

@@ -22,7 +22,7 @@ priv fn material_fixture() needs { std.sys.Fs } fails { std.sys.IoError } {
 /// What a game with quads gets for these settings, or why not.
 priv fn material_shown(settings: str) -> str needs { std.sys.Fs } fails { std.json.Bad } {
     let project = std.json.Value.parse("{\"renderer\":\"quads\",\"presentation\":$settings}")?
-    try { presentations(project, "g.json", Location { root: "/repo", home: "examples/loom" }, "quads")?.selected.encode() } catch { Invalid { message } => message }
+    try { presentations(project, "g.json", Location { root: "/repo", home: "examples/loom" }, "quads")?.selected.encode() } catch { kiln.base.Invalid { message } => message }
 }
 
 test "materials: a package that a game names brings its shader, numbers and settings" {
@@ -138,7 +138,7 @@ test "materials: a build writes numbers and settings into a package and nowhere 
     provide { std.sys.MemFs } {
         material_fixture()?
         let shown = std.json.Value.parse(material_shown(r#"{"packages":{"rug":{"threads":9,"fringe":true}}}"#)?)?
-        let project = pond_with(std.json.Value.parse(r#"{"name":"loom","home":"examples/loom"}"#)?, "presentation", field(shown, "presentation"))
+        let project = pond_with(std.json.Value.parse(r#"{"name":"loom","home":"examples/loom"}"#)?, "presentation", kiln.base.field(shown, "presentation"))
         let plan = source_plan("/repo", Found { name: "loom", home: "examples/loom" }, "game")?
         let files = Map.new<str, str>()
         let _ = stage_game("/repo", project, plan, false, mut files)?
@@ -150,7 +150,7 @@ test "materials: a build writes numbers and settings into a package and nowhere 
         assert files.lookup(changed[1]) == .Some("namespace fog\nconst MATERIAL: u32 = 127\n")
 
         path_put("/repo/examples/loom/rug/src/rug.blood", "namespace rug\nconst MATERIAL: u32 = 0\nconst THREADS: u32 = 40\n")?
-        let refused = try { let _ = stage_game("/repo", project, plan, false, mut files)?; "" } catch { Invalid { message } => message }
+        let refused = try { let _ = stage_game("/repo", project, plan, false, mut files)?; "" } catch { kiln.base.Invalid { message } => message }
         assert refused == "examples/loom/rug/src/rug.blood needs the line 'const THREADS: u32 = 4', where a build writes what its rend.json says"
     }
 }
@@ -179,9 +179,9 @@ test "materials: a file of the game finishes the shader of a package" {
         assert material_shown(r#"{"fragment":["own.frag"]}"#)?.contains(r#""fragment":["own.frag","@packages/fog/fog.frag","rug/rug.frag"]"#)
         let shown = material_shown(r#"{"fragment":["own.frag"],"packages":{"rug":{"look":"art/look.frag"}}}"#)?
         assert shown.contains(r#""fragment":["own.frag","@packages/fog/fog.frag","rug/rug.frag","art/look.frag"]"#)
-        let presentation = field(std.json.Value.parse(shown)?, "presentation").clone()
+        let presentation = kiln.base.field(std.json.Value.parse(shown)?, "presentation").clone()
         // Both stand in the program of the packages, and the name of the setting says that there is one.
-        let glue = material_glue(field(presentation, "packages"), 5, false)
+        let glue = material_glue(kiln.base.field(presentation, "packages"), 5, false)
         assert glue[2] == "\n#define RUG_THREADS 4\n#define RUG_LOOK 1\n" && glue[3] == "" && glue[4].starts_with("\n#endif\nvec4 material(")
         // Blood hears nothing of it.
         let project = pond_with(std.json.Value.parse(r#"{"name":"loom","home":"examples/loom"}"#)?, "presentation", presentation)
@@ -207,6 +207,6 @@ test "materials: water has two numbers and the game's own begin at 0" {
         assert (files.lookup("engine/water/src/water.blood") ?? "").contains("const MATERIAL: u32 = 126 ")
         // Nothing of a package reaches a game that does not name it.
         let bell = resolve_game(root, Found { name: "bell", home: "tests/games/bell" }, .None, false, true)?.project.clone()
-        assert !has(field(bell, "presentation"), "packages") && !has(field(bell, "presentation"), "fragment")
+        assert !kiln.base.has(kiln.base.field(bell, "presentation"), "packages") && !kiln.base.has(kiln.base.field(bell, "presentation"), "fragment")
     }
 }

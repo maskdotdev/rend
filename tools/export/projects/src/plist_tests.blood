@@ -2,7 +2,7 @@ namespace projects
 
 priv fn plist_told(body: str) -> str {
     try { plist_read("<?xml version=\"1.0\"?>\n<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\">\n<plist version=\"1.0\">$body</plist>\n")?.encode() } catch {
-        Invalid { message } => message
+        kiln.base.Invalid { message } => message
     }
 }
 
@@ -35,7 +35,7 @@ test "plist: what is not one says why" {
         assert said == one.1
     }
     for text in ["", "bplist00", "<dict/>", "<plist>"] {
-        let said = try { let _ = plist_read(text)?; "" } catch { Invalid { message } => message }
+        let said = try { let _ = plist_read(text)?; "" } catch { kiln.base.Invalid { message } => message }
         assert said != ""
     }
 }

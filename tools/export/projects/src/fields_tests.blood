@@ -17,21 +17,21 @@ priv fn lens_words() -> Vec<u32> {
         0x0000ff00, 0, 0x40040000]
 }
 
-priv fn lens_paths(fields: [Lens], pattern: str) -> str fails { Invalid } {
+priv fn lens_paths(fields: [Lens], pattern: str) -> str fails { kiln.base.Invalid } {
     let out: Vec<str> = []
     for f in select_lenses(fields, pattern)? { out.push(f.path.clone()) }
     std.text.join(out, " ")
 }
 
 priv fn lens_refusal(fields: [Lens], pattern: str) -> str {
-    try { lens_paths(fields, pattern)? } catch { Invalid { message } => message.clone() }
+    try { lens_paths(fields, pattern)? } catch { kiln.base.Invalid { message } => message.clone() }
 }
 
 priv fn lens_condition_refusal(fields: [Lens], text: str) -> str {
     try {
         condition(fields, text)?
         "read"
-    } catch { Invalid { message } => message.clone() }
+    } catch { kiln.base.Invalid { message } => message.clone() }
 }
 
 // The methods, called from another file as the controller does.
@@ -40,13 +40,13 @@ priv fn lens_json(f: Lens, words: [u32]) -> std.json.Value { f.value(words) }
 priv fn lens_float(f: Lens, words: [u32]) -> f64 { f.number(words) }
 priv fn lens_kept(kind: str, at: u64, a: [u32], b: [u32]) -> bool { Lens { path: "a", kind: kind.clone(), at }.same(a, b) }
 
-priv fn lens_true(fields: [Lens], text: str, now: [u32], before: [u32]) -> bool fails { Invalid } {
+priv fn lens_true(fields: [Lens], text: str, now: [u32], before: [u32]) -> bool fails { kiln.base.Invalid } {
     condition(fields, text)?.holds(now, before)
 }
 
 priv fn lens_shown(kind: str, words: [u32]) -> str { lens_json(Lens { path: "a", kind: kind.clone(), at: 0 }, words).encode() }
 
-priv fn lens_test_holds(kind: str, words: [u32], text: str) -> bool fails { Invalid } {
+priv fn lens_test_holds(kind: str, words: [u32], text: str) -> bool fails { kiln.base.Invalid } {
     lens_true([Lens { path: "a", kind: kind.clone(), at: 0 }], text, words, LENS_START)?
 }
 
@@ -78,7 +78,7 @@ test "a short list counts what it leaves out" {
     assert lens_paths(short.fields, "foes, tiny")? == "foes[0][0].x foes[0][0].kind foes[0][0].on tiny[0]"
     assert read_lenses(lens_types(), "g_World", 3)?.left.encode() == r#"{"tiny":1}"#
     assert read_lenses(lens_types(), "g_World", 0)?.left.encode() == "{}"
-    let missing = try { read_lenses(lens_types(), "h_World", 0)?.left.encode() } catch { Invalid { message } => message.clone() }
+    let missing = try { read_lenses(lens_types(), "h_World", 0)?.left.encode() } catch { kiln.base.Invalid { message } => message.clone() }
     assert missing.contains("no layout of h_World")
 }
 
@@ -233,14 +233,14 @@ priv fn served_facts() -> std.json.Value {
     std.json.Value.parse(r#"[{"name":"tide","rows":0,"wide":2},{"name":"ships","rows":4,"wide":3}]"#) ?? .Null
 }
 
-priv fn served_fields() -> Vec<Lens> fails { Invalid } { read_lenses(served_types(), "g_World", 0, served_facts())?.fields }
+priv fn served_fields() -> Vec<Lens> fails { kiln.base.Invalid } { read_lenses(served_types(), "g_World", 0, served_facts())?.fields }
 
 /// The ships stand in the places that `first` and `second` name. `count` of them are in the list, and the server has five.
 priv fn served_words(count: u32, first: u32, second: u32) -> Vec<u32> {
     [9, 3, 0, 71, 72, 73, 1, count, 2, 5, 81, 82, 6, 7, 10, 11, 12, 20, 21, 22, 30, 31, 32, 40, 41, 42, first | second << 16, 0]
 }
 
-priv fn served_shown(name: str, words: [u32]) -> str fails { Invalid } {
+priv fn served_shown(name: str, words: [u32]) -> str fails { kiln.base.Invalid } {
     let out: Vec<str> = []
     for f in select_lenses(served_fields()?, name)? { out.push(f.value(words).encode()) }
     std.text.join(out, " ")

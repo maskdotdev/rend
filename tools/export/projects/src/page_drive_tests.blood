@@ -12,10 +12,10 @@ priv fn drive_planted(folder: str, text: str) -> str needs { std.sys.Fs } fails 
 /// Why the program failed when it was asked for a page, and whether its private folder is gone after closing.
 priv fn drive_failed(kind: str, file: str) -> (str, bool) needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock } {
     match try { chrome_start(kind, file)? } {
-        .Err(Invalid { message }) => (message.clone(), true),
+        .Err(kiln.base.Invalid { message }) => (message.clone(), true),
         .Ok(c) => {
             let dir = c.dir.clone()
-            let why = match try { c.open([320, 200])? } { .Ok(_) => "it opened a page", .Err(Invalid { message }) => message.clone() }
+            let why = match try { c.open([320, 200])? } { .Ok(_) => "it opened a page", .Err(kiln.base.Invalid { message }) => message.clone() }
             let _ = chrome_close(move c)
             (why, !(std.sys.Fs.exists(dir) ?? true))
         },
@@ -52,10 +52,10 @@ head -c 300000 /dev/zero | tr '\0' b >&2
 echo ' out of memory' >&2
 exit 3"#)?
         let c = chrome_start("chromium", file)?
-        let first = match try { c.order("", "First")? } { .Ok(said) => explain_text(said, "text").len(), .Err(_) => 0 }
-        let second = match try { c.order("", "Second")? } { .Ok(_) => "it answered", .Err(Invalid { message }) => message.clone() }
+        let first = match try { c.order("", "First")? } { .Ok(said) => kiln.base.text(said, "text").len(), .Err(_) => 0 }
+        let second = match try { c.order("", "Second")? } { .Ok(_) => "it answered", .Err(kiln.base.Invalid { message }) => message.clone() }
         // Later orders repeat the reason.
-        let third = match try { c.order("", "Third")? } { .Ok(_) => "it answered", .Err(Invalid { message }) => message.clone() }
+        let third = match try { c.order("", "Third")? } { .Ok(_) => "it answered", .Err(kiln.base.Invalid { message }) => message.clone() }
         let _ = chrome_close(move c)
         assert first == 300000
         assert second.contains("ended by itself with status 3") && second.ends_with("b out of memory") && second.len() < 3000
@@ -70,7 +70,7 @@ test "drive: a page that is loading does not wait for a browser that is gone" {
         defer { let _ = try (move temp).close() }
         let file = drive_planted(temp.path(), r#"printf '{"id":1,"result":{}}\0{"id":2,"result":{}}\0' >&4; echo crashed >&2; exit 9"#)?
         let c = chrome_start("chromium", file)?
-        let why = match try { c.go("tab", "about:blank")? } { .Ok(_) => "it loaded", .Err(Invalid { message }) => message.clone() }
+        let why = match try { c.go("tab", "about:blank")? } { .Ok(_) => "it loaded", .Err(kiln.base.Invalid { message }) => message.clone() }
         let _ = chrome_close(move c)
         assert why == "The browser ended by itself with status 9. crashed"
     }
@@ -145,7 +145,7 @@ test "drive: both browsers are missed at once when they quit in the middle" {
             // While it quits it may still answer.
             let why = ""
             while !why.starts_with("The browser ended") {
-                if (try { c.order("", "Target.getTargets")? }) is .Err(Invalid { message }) { why = message.clone() }
+                if (try { c.order("", "Target.getTargets")? }) is .Err(kiln.base.Invalid { message }) { why = message.clone() }
             }
             let _ = chrome_close(move c)
             assert "$kind $opened" == "$kind "

@@ -28,7 +28,7 @@ priv struct ProofWaiver {
 /// What a session on a device showed, item by item. The latest word on an item counts.
 priv struct ProofSession { target: str, device: str, physical: bool, at: str, file: str, items: Map<str, bool>, machine: bool }
 
-priv fn proof_text(value: std.json.Value, name: str) -> str { field(value, name).as_str() ?? "" }
+priv fn proof_text(value: std.json.Value, name: str) -> str { kiln.base.field(value, name).as_str() ?? "" }
 
 priv fn proof_state_name(state: ProofState) -> str {
     match state {
@@ -45,7 +45,7 @@ priv fn proof_target(key: str) -> str {
     key.clone()
 }
 
-priv fn proof_physical(target: str) -> bool { core_among(PROOF_TARGETS, target) }
+priv fn proof_physical(target: str) -> bool { kiln.base.among(PROOF_TARGETS, target) }
 
 /// A digest is evidence only in full. An abbreviated or empty one could match anything.
 priv fn proof_digest(text: str) -> bool {
@@ -60,45 +60,45 @@ priv fn proof_digest(text: str) -> bool {
 // ---- Sessions ----
 
 /// Reads one note of ./rend proof note, or says why it does not count.
-priv fn proof_session(note: std.json.Value, candidate: ProofCandidate, file: str) -> ProofSession fails { Invalid } {
+priv fn proof_session(note: std.json.Value, candidate: ProofCandidate, file: str) -> ProofSession fails { kiln.base.Invalid } {
     let missing: Vec<str> = []
-    let device = field(note, "device")
+    let device = kiln.base.field(note, "device")
     for (name, text) in [("target", proof_text(note, "target")), ("artifact", proof_text(note, "artifact")), ("time", proof_text(note, "at")),
         ("observer", proof_text(note, "by")), ("input", proof_text(note, "input")), ("hardware", proof_text(note, "hardware")),
         ("model", proof_text(device, "model")), ("system", proof_text(device, "os")), ("renderer", proof_text(device, "renderer")),
         ("screen", proof_text(device, "screen")), ("power mode", proof_text(device, "power"))] {
         if text == "" { missing.push(name.clone()) }
     }
-    if missing.len() > 0 { fail Invalid { message: "it lacks the ${std.text.join(missing, ", ")}" } }
+    if missing.len() > 0 { fail kiln.base.Invalid { message: "it lacks the ${std.text.join(missing, ", ")}" } }
     let key = proof_text(note, "target")
     let artifact = proof_text(note, "artifact")
     let own: Option<ProofPackage> = .None
     for package in candidate.packages {
         if package.key == key { own = .Some(package.clone()) }
-        else if package.sha256 == artifact { fail Invalid { message: "it names $key and used the package of ${package.key}" } }
+        else if package.sha256 == artifact { fail kiln.base.Invalid { message: "it names $key and used the package of ${package.key}" } }
     }
-    let .Some(package) = own else { fail Invalid { message: "the candidate has no $key package" } }
-    if package.sha256 != artifact { fail Invalid { message: "it used another build of $key" } }
-    if !package.intact { fail Invalid { message: "the $key package differs from its receipt" } }
+    let .Some(package) = own else { fail kiln.base.Invalid { message: "the candidate has no $key package" } }
+    if package.sha256 != artifact { fail kiln.base.Invalid { message: "it used another build of $key" } }
+    if !package.intact { fail kiln.base.Invalid { message: "the $key package differs from its receipt" } }
     let input = proof_text(note, "input")
     let hardware = proof_text(note, "hardware")
-    if !core_among(["person", "automated"], input) || !core_among(["physical", "simulator"], hardware) {
-        fail Invalid { message: "it does not say who played or on what" }
+    if !kiln.base.among(["person", "automated"], input) || !kiln.base.among(["physical", "simulator"], hardware) {
+        fail kiln.base.Invalid { message: "it does not say who played or on what" }
     }
     let items = Map.new<str, bool>()
     for (list, good) in [("saw", true), ("failed", false)] {
-        let names = field(note, list)
+        let names = kiln.base.field(note, list)
         for i in 0..names.len() {
             let name = (names.at(i) ?? .Null).as_str() ?? ""
-            if !core_among(PROOF_ITEMS, name) { fail Invalid { message: "it reports an unknown '$name'" } }
+            if !kiln.base.among(PROOF_ITEMS, name) { fail kiln.base.Invalid { message: "it reports an unknown '$name'" } }
             // Seen and failed in one session is a failure.
             items.insert(name, good)
         }
     }
     // The recording is the only part of a round that this computer can check by itself.
-    let tape = field(note, "recording")
+    let tape = kiln.base.field(note, "recording")
     let ended = proof_text(tape, "outcome")
-    if tape is .Object { .. } && proof_digest(proof_text(tape, "sha256")) && field(tape, "hash").as_f64().is_some() && ended != "" && ended != "running" {
+    if tape is .Object { .. } && proof_digest(proof_text(tape, "sha256")) && kiln.base.field(tape, "hash").as_f64().is_some() && ended != "" && ended != "running" {
         items.insert("recording", true)
     }
     ProofSession {
@@ -124,7 +124,7 @@ priv fn proof_sessions(sessions: [ProofSession]) -> Vec<ProofEvidence> {
     let done: Vec<str> = []
     for one in sessions {
         let who = "${one.target}\n${one.device}"
-        if core_among(done, who) { continue }
+        if kiln.base.among(done, who) { continue }
         done.push(who)
         for stage in ["launched", "played", "recovered", "updated"] {
             let known = Map.new<str, bool>()
@@ -183,21 +183,21 @@ priv fn proof_course_target(device: str, os: str) -> str {
     }
 }
 
-priv fn proof_courses(report: std.json.Value, candidate: ProofCandidate, file: str) -> Vec<ProofEvidence> fails { Invalid } {
+priv fn proof_courses(report: std.json.Value, candidate: ProofCandidate, file: str) -> Vec<ProofEvidence> fails { kiln.base.Invalid } {
     let content = proof_text(report, "content")
     let at = proof_text(report, "at")
-    let os = proof_text(field(report, "host"), "platform")
-    let results = field(report, "results")
-    if !proof_digest(content) || at == "" || os == "" || results.len() == 0 { fail Invalid { message: "it lacks the content, time, computer or results" } }
-    let ticks = field(report, "ticks").as_u64() ?? 0
+    let os = proof_text(kiln.base.field(report, "host"), "platform")
+    let results = kiln.base.field(report, "results")
+    if !proof_digest(content) || at == "" || os == "" || results.len() == 0 { fail kiln.base.Invalid { message: "it lacks the content, time, computer or results" } }
+    let ticks = kiln.base.field(report, "ticks").as_u64() ?? 0
     let out: Vec<ProofEvidence> = []
     for i in 0..results.len() {
         let row = results.at(i) ?? .Null
         let device = proof_text(row, "device")
         let target = proof_course_target(device, os)
         if target == "" { continue }
-        let same = field(row, "same").as_bool()
-        let virtual = target == "ios-simulator" || field(row, "physical").as_bool() == .Some(false)
+        let same = kiln.base.field(row, "same").as_bool()
+        let virtual = target == "ios-simulator" || kiln.base.field(row, "physical").as_bool() == .Some(false)
         let place = if virtual { "$device, not a physical device" } else { device.clone() }
         let (state, text) = if same == .Some(false) { (ProofState.Failed, "$place differs: ${proof_text(row, "differs")}") }
             else if same != .Some(true) || ticks == 0 { (ProofState.Incomplete, "$device did not finish") }
@@ -211,12 +211,12 @@ priv fn proof_courses(report: std.json.Value, candidate: ProofCandidate, file: s
 }
 
 /// The receipt of ./rend export check, which plays what is inside each package on this computer.
-priv fn proof_checked(report: std.json.Value, candidate: ProofCandidate, file: str) -> Vec<ProofEvidence> fails { Invalid } {
-    let play = field(report, "play")
-    let results = field(report, "results")
+priv fn proof_checked(report: std.json.Value, candidate: ProofCandidate, file: str) -> Vec<ProofEvidence> fails { kiln.base.Invalid } {
+    let play = kiln.base.field(report, "play")
+    let results = kiln.base.field(report, "results")
     let hash = proof_text(play, "hash")
-    let ticks = field(play, "ticks").as_u64() ?? 0
-    if hash == "" || ticks == 0 || results.len() == 0 || proof_text(report, "at") == "" { fail Invalid { message: "it lacks the time, play hash or packages" } }
+    let ticks = kiln.base.field(play, "ticks").as_u64() ?? 0
+    if hash == "" || ticks == 0 || results.len() == 0 || proof_text(report, "at") == "" { fail kiln.base.Invalid { message: "it lacks the time, play hash or packages" } }
     let out: Vec<ProofEvidence> = []
     for i in 0..results.len() {
         let row = results.at(i) ?? .Null
@@ -240,7 +240,7 @@ priv fn proof_checked(report: std.json.Value, candidate: ProofCandidate, file: s
 priv fn proof_paced(pace: ProofPace, candidate: ProofCandidate, file: str) -> Vec<ProofEvidence> {
     let run = proof_pace_judge(pace, candidate.content)
     let about = pace.about
-    let host = field(about, "host")
+    let host = kiln.base.field(about, "host")
     let numbers = proof_numbers(run)
     let row = ProofEvidence {
         target: proof_target(proof_text(about, "target")), stage: "sustained", state: run.state,
@@ -319,24 +319,24 @@ priv fn proof_built(candidate: ProofCandidate) -> Vec<ProofEvidence> {
 // ---- Waivers ----
 
 /// Reads one waiver for this candidate. `today` is a date such as 2026-12-29, and a waiver holds through its last day.
-priv fn proof_waiver(raw: std.json.Value, candidate: ProofCandidate, today: str) -> ProofWaiver fails { Invalid } {
-    if proof_text(raw, "format") != "rend.waiver.1" { fail Invalid { message: "it is no rend.waiver.1" } }
+priv fn proof_waiver(raw: std.json.Value, candidate: ProofCandidate, today: str) -> ProofWaiver fails { kiln.base.Invalid } {
+    if proof_text(raw, "format") != "rend.waiver.1" { fail kiln.base.Invalid { message: "it is no rend.waiver.1" } }
     let missing: Vec<str> = []
     for name in ["game", "target", "stage", "scope", "reason", "owner", "risk", "until", "next", "content"] {
         if lens_trim(proof_text(raw, name)) == "" { missing.push(name.clone()) }
     }
-    if missing.len() > 0 { fail Invalid { message: "it lacks ${std.text.join(missing, ", ")}" } }
+    if missing.len() > 0 { fail kiln.base.Invalid { message: "it lacks ${std.text.join(missing, ", ")}" } }
     let until = proof_text(raw, "until")
-    let day = try { std.time.parse_date(until)? } catch { _ => fail Invalid { message: "'until' is no date such as $today" } }
-    if std.time.format_date(day) != until { fail Invalid { message: "'until' is no date such as $today" } }
-    if until < today { fail Invalid { message: "it expired on $until" } }
-    if proof_text(raw, "game") != candidate.game || proof_text(raw, "content") != candidate.content || field(raw, "version").as_u64() != .Some(candidate.version) {
-        fail Invalid { message: "it was given for another candidate" }
+    let day = try { std.time.parse_date(until)? } catch { _ => fail kiln.base.Invalid { message: "'until' is no date such as $today" } }
+    if std.time.format_date(day) != until { fail kiln.base.Invalid { message: "'until' is no date such as $today" } }
+    if until < today { fail kiln.base.Invalid { message: "it expired on $until" } }
+    if proof_text(raw, "game") != candidate.game || proof_text(raw, "content") != candidate.content || kiln.base.field(raw, "version").as_u64() != .Some(candidate.version) {
+        fail kiln.base.Invalid { message: "it was given for another candidate" }
     }
     let target = proof_text(raw, "target")
     let stage = proof_text(raw, "stage")
-    if !core_among(PROOF_TARGETS, target) || !core_among(PROOF_STAGES, stage) { fail Invalid { message: "it names no known target and stage" } }
-    if stage == "built" || stage == "replayed" { fail Invalid { message: "nobody can waive a package or an exact replay" } }
+    if !kiln.base.among(PROOF_TARGETS, target) || !kiln.base.among(PROOF_STAGES, stage) { fail kiln.base.Invalid { message: "it names no known target and stage" } }
+    if stage == "built" || stage == "replayed" { fail kiln.base.Invalid { message: "nobody can waive a package or an exact replay" } }
     ProofWaiver {
         target, stage, scope: proof_text(raw, "scope"), reason: proof_text(raw, "reason"), owner: proof_text(raw, "owner"),
         risk: proof_text(raw, "risk"), until, next: proof_text(raw, "next"), used: false,

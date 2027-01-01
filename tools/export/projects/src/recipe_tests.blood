@@ -23,29 +23,29 @@ priv fn recipe_audio(count: u64) -> str { ",\"audio\":{\"count\":$count,\"table\
 /// What packing answers, "packed" for a block.
 priv fn recipe_said(more: str) -> str needs { std.sys.Fs } fails { std.json.Bad } {
     let project = recipe_project(more)?
-    try { let _ = recipe_pack("/work", RECIPE_GAME, project, false)?; "packed" } catch { Invalid { message } => message }
+    try { let _ = recipe_pack("/work", RECIPE_GAME, project, false)?; "packed" } catch { kiln.base.Invalid { message } => message }
 }
 
 /// The words of a finished block after its own checks.
 priv fn recipe_opened(block: [u8]) -> Vec<u32> needs { std.test.Asserts } fails { std.compress.deflate.Error } {
     let raw = std.compress.deflate.inflate_zlib(block[36..], std.compress.deflate.Options { max_out: 6291456 })?
-    assert raw.len() == packet_u32(block, 32) && raw.len() % 4 == 0
-    let words = [packet_u32(raw, 4 * i).to_u32() for i in 0..raw.len() / 4]
+    assert raw.len() == kiln.base.u32_at(block, 32) && raw.len() % 4 == 0
+    let words = [kiln.base.u32_at(raw, 4 * i).to_u32() for i in 0..raw.len() / 4]
     assert words[0] == 0x31544652 && words[1].to_u64() == words.len() && words[2] == 6 && words[3] == 0
     words
 }
 
-priv fn recipe_packed(more: str) -> Vec<u32> needs { std.sys.Fs, std.test.Asserts } fails { Invalid, std.json.Bad, std.compress.deflate.Error } {
+priv fn recipe_packed(more: str) -> Vec<u32> needs { std.sys.Fs, std.test.Asserts } fails { kiln.base.Invalid, std.json.Bad, std.compress.deflate.Error } {
     recipe_opened(recipe_pack("/work", RECIPE_GAME, recipe_project(more)?, false)?)?
 }
 
 /// The size, the count of stored words and the channels of each trimmed picture and letter. A clear texel has no
 /// visible color, so its channels don't count.
-priv fn recipe_digest() -> str needs { std.sys.Fs } fails { Invalid, std.json.Bad } {
+priv fn recipe_digest() -> str needs { std.sys.Fs } fails { kiln.base.Invalid, std.json.Bad } {
     let cells = recipe_pack("/work", RECIPE_GAME, recipe_project("")?, true)?
     let at = 8u64
-    for _ in 0..packet_u32(cells, 0) {
-        let end = at + 16 + packet_u32(cells, at + 12)
+    for _ in 0..kiln.base.u32_at(cells, 0) {
+        let end = at + 16 + kiln.base.u32_at(cells, at + 12)
         at += 16
         while at < end {
             if cells[at+3] == 0 { for i in 0..3 { cells[at+i] = 0 } }
@@ -56,7 +56,7 @@ priv fn recipe_digest() -> str needs { std.sys.Fs } fails { Invalid, std.json.Ba
 }
 
 /// A sheet of any size. `kind` chooses its pixels, which have red in the low byte.
-priv fn recipe_paint(kind: str, width: u64, height: u64) -> Vec<u8> fails { Invalid } {
+priv fn recipe_paint(kind: str, width: u64, height: u64) -> Vec<u8> fails { kiln.base.Invalid } {
     let picture = Texture { width, height, pixels: [] }
     let state = 42u32
     for y in 0..height {
@@ -202,11 +202,11 @@ test "a project has to fit its recipe" {
         ] { assert recipe_said(row.0)? == row.1 }
         for row in [("0", "180", "width"), ("320", "5000", "height")] {
             let project = std.json.Value.parse("{\"width\":${row.0},\"height\":${row.1}}")?
-            let said = try { let _ = recipe_pack("/work", RECIPE_GAME, project, false)?; "" } catch { Invalid { message } => message }
+            let said = try { let _ = recipe_pack("/work", RECIPE_GAME, project, false)?; "" } catch { kiln.base.Invalid { message } => message }
             assert said == "project.${row.2} must be a whole number from 1 to 4096"
         }
         let plain = recipe_project("")?
-        let nowhere = try { let _ = recipe_pack("/work", "/work/none", plain, false)?; "" } catch { Invalid { message } => message }
+        let nowhere = try { let _ = recipe_pack("/work", "/work/none", plain, false)?; "" } catch { kiln.base.Invalid { message } => message }
         assert nowhere == "project.home cannot be found: /work/none"
     }
 }
@@ -247,7 +247,7 @@ test "a damaged or oversized file is named" {
         assert recipe_said(recipe_audio(1))? == "Cannot read s.wav: Expected a plain mono 16-bit PCM WAV at 11025 Hz of up to two seconds"
         recipe_file("s.wav", recipe_wav(recipe_waves(5000), 11025))?
         let small = std.json.Value.parse("{\"width\":16,\"height\":16${recipe_audio(1)}}")?
-        let long = try { let _ = recipe_pack("/work", RECIPE_GAME, small, false)?; "" } catch { Invalid { message } => message }
+        let long = try { let _ = recipe_pack("/work", RECIPE_GAME, small, false)?; "" } catch { kiln.base.Invalid { message } => message }
         assert long == "$path: s.wav is too long to unpack in the player's 16 × 16 scratch frame."
         recipe_write(r#"{"backdrops":["p.mrl"]}"#)?
         recipe_file("p.mrl", std.bytes.of_str("paint"))?
@@ -279,7 +279,7 @@ test "sheets have to fit their grid and the player" {
         }
         recipe_write(r#"{"sprites":[{"file":"a.png","width":16,"height":12,"count":3,"scaled":[160,120]}]}"#)?
         let small = std.json.Value.parse(r#"{"width":32,"height":32}"#)?
-        let many = try { let _ = recipe_pack("/work", RECIPE_GAME, small, false)?; "" } catch { Invalid { message } => message }
+        let many = try { let _ = recipe_pack("/work", RECIPE_GAME, small, false)?; "" } catch { kiln.base.Invalid { message } => message }
         assert many == "$path have 24000 texels. The player's 32 × 32 scratch frame holds 1024. Use fewer or smaller sprites."
 
         // One more row would push the last one out of reach of its header.
@@ -289,7 +289,7 @@ test "sheets have to fit their grid and the player" {
         assert recipe_opened(recipe_pack("/work", RECIPE_GAME, tall, false)?)?[18] == 65535
         recipe_file("a.png", recipe_paint("plain", 255, 256)?)?
         recipe_write(r#"{"sprites":[{"file":"a.png","width":255,"height":256}]}"#)?
-        let long = try { let _ = recipe_pack("/work", RECIPE_GAME, tall, false)?; "" } catch { Invalid { message } => message }
+        let long = try { let _ = recipe_pack("/work", RECIPE_GAME, tall, false)?; "" } catch { kiln.base.Invalid { message } => message }
         assert long == "$path[0] frame 0 needs 65536 words for its rows. The limit is 65535. Make it smaller with \"scaled\"."
     }
 }
@@ -462,13 +462,13 @@ test "a game's own outlines keep their holes, sizes and moved parts" {
         let face = recipe_face(false, 1)
         recipe_file("face.ttf", face)?
         let cells = recipe_pack("/work", RECIPE_GAME, recipe_project("")?, true)?
-        assert packet_u32(cells, 4) == 95
+        assert kiln.base.u32_at(cells, 4) == 95
         let at = 8u64
         for code in 32..127u64 {
-            let width = packet_u32(cells, at)
-            let height = packet_u32(cells, at + 4)
+            let width = kiln.base.u32_at(cells, at)
+            let height = kiln.base.u32_at(cells, at + 4)
             if code == 77 || code == 78 {
-                assert width == 14 && height == 24 && packet_u32(cells, at + 8) == 10
+                assert width == 14 && height == 24 && kiln.base.u32_at(cells, at + 8) == 10
                 for i in 0..width * height {
                     let x = i % width + 6 - (code - 77)
                     let y = i / width
@@ -476,7 +476,7 @@ test "a game's own outlines keep their holes, sizes and moved parts" {
                     assert cells[at + 16 + i / 2] >> (i % 2 * 4).to_u8() & 15 == if ink { 15u8 } else { 0u8 }
                 }
             }
-            at += 16 + packet_u32(cells, at + 12)
+            at += 16 + kiln.base.u32_at(cells, at + 12)
         }
         assert at == cells.len()
         for end in [0u64, 12, face.len() - 1] {
@@ -488,9 +488,9 @@ test "a game's own outlines keep their holes, sizes and moved parts" {
         recipe_file("face.ttf", recipe_face(true, 1))?
         let round = recipe_pack("/work", RECIPE_GAME, recipe_project("")?, true)?
         let start = 8u64
-        for _ in 0..77 - 32 { start += 16 + packet_u32(round, start + 12) }
+        for _ in 0..77 - 32 { start += 16 + kiln.base.u32_at(round, start + 12) }
         let faint = 0u64
-        for byte in round[start + 16..start + 16 + packet_u32(round, start + 12)] { if byte & 15 > 0 && byte & 15 < 15 { faint += 1 } }
+        for byte in round[start + 16..start + 16 + kiln.base.u32_at(round, start + 12)] { if byte & 15 > 0 && byte & 15 < 15 { faint += 1 } }
         assert faint > 0
 
         // A letter that is made of itself has no outline.
@@ -537,7 +537,7 @@ test "a sound gets the narrowest code that stays close to it, or none" {
     let long = given.clone()
     long.append_cloned(recipe_bytes([0]))
     for row in [(given.slice(0, given.len() - 1), "Incomplete art data"), (long, "Unexpected data after the artwork")] {
-        let said = try { let _ = cell_write(mut CellInput { data: std.bytes.Bytes.from_vec(row.0.clone()) }, false)?; "" } catch { Invalid { message } => message }
+        let said = try { let _ = cell_write(mut CellInput { data: std.bytes.Bytes.from_vec(row.0.clone()) }, false)?; "" } catch { kiln.base.Invalid { message } => message }
         assert said == row.1
     }
 }

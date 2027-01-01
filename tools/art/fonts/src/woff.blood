@@ -3,8 +3,8 @@ namespace fonts
 // Fontsource ships transformed glyf + loca. Decode a single subset at
 // a time and pass only the tables the existing outline reader consumes.
 priv struct Face { data: Vec<u8>, start: [u64; 63], end: [u64; 63] }
-priv fn broken() -> projects.Invalid { bad("Invalid or unsupported WOFF2 font") }
-priv fn base128(src: [u8], mut at: u64) -> u64 fails { projects.Invalid } {
+priv fn broken() -> kiln.base.Invalid { bad("Invalid or unsupported WOFF2 font") }
+priv fn base128(src: [u8], mut at: u64) -> u64 fails { kiln.base.Invalid } {
     let n = 0u64
     for i in 0..5 {
         if at >= src.len() || n > 0x1ffffff { fail broken() }
@@ -16,7 +16,7 @@ priv fn base128(src: [u8], mut at: u64) -> u64 fails { projects.Invalid } {
     }
     fail broken()
 }
-priv fn unpack(src: [u8]) -> Face fails { projects.Invalid } {
+priv fn unpack(src: [u8]) -> Face fails { kiln.base.Invalid } {
     if src.len() < 48 || projects.tt_u32(src,0)? != 0x774f4632 ||
         projects.tt_u32(src,4)? != 65536 || projects.tt_u32(src,8)? != src.len() { fail broken() }
     let face = Face { data:[], start:[0u64;63], end:[0u64;63] }
@@ -54,11 +54,11 @@ priv fn font_file(root: str, family: str, script: str, weight: u64) -> str needs
     if exists(local) { return local }
     "$root/tools/art/node_modules/@fontsource/$family/files/$name"
 }
-priv fn read_face(file: str) -> Face needs { std.sys.Fs } fails { projects.Invalid } {
+priv fn read_face(file: str) -> Face needs { std.sys.Fs } fails { kiln.base.Invalid } {
     let bytes = std.sys.Fs.read(file) ?? fail bad("Cannot read $file")
     unpack(bytes) ?? fail bad("Invalid or unsupported WOFF2 font $file")
 }
-priv fn coverage(face: Face) -> [u8] fails { projects.Invalid } {
+priv fn coverage(face: Face) -> [u8] fails { kiln.base.Invalid } {
     projects.tt_cmap(face.data.view_of()[face.start[0]..face.end[0]])?
 }
 

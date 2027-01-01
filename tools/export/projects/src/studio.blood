@@ -12,11 +12,11 @@ priv struct StudioFiles { files: Map<str, str>, game: Vec<str> }
 priv fn studio(root: str, cwd: str, args: [str]) -> u8
     needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Process, std.sys.Clock } {
     try {
-        if args.len() == 0 || !core_among(["build", "test", "app"], args[0]) { fail Invalid { message: "Use ./rend studio build, test or app." } }
+        if args.len() == 0 || !kiln.base.among(["build", "test", "app"], args[0]) { fail kiln.base.Invalid { message: "Use ./rend studio build, test or app." } }
         let system = match std.os.target() { .MacOs => "darwin", .Linux => "linux", _ => "" }
         let arch = match std.os.uname_arch() { .Some(.Aarch64) => "arm64", .Some(.X86_64) => "x64", _ => "" }
-        if system == "" || arch == "" { fail Invalid { message: "Studio builds on a Mac and on Linux, for arm64 and x64." } }
-        let blood = std.os.env("REND_BLOOD") ?? fail Invalid { message: "Use ./rend studio to select the compiler." }
+        if system == "" || arch == "" { fail kiln.base.Invalid { message: "Studio builds on a Mac and on Linux, for arm64 and x64." } }
+        let blood = std.os.env("REND_BLOOD") ?? fail kiln.base.Invalid { message: "Use ./rend studio to select the compiler." }
         let s = Studio { root: root.clone(), home: "$root/.rend/studio", blood, system, arch }
         // Refuse a wrong option before the long build and not after it.
         let app: Option<StudioApp> = if args[0] == "app" { .Some(studio_app_options(s, cwd, args[1..])?) } else { .None }
@@ -33,7 +33,7 @@ priv fn studio(root: str, cwd: str, args: [str]) -> u8
         std.sys.Stdio.write_out("${std.text.join(made, "\n")}\n")?
         0
     } catch {
-        Invalid { message } => {
+        kiln.base.Invalid { message } => {
             std.sys.Stdio.eprintln("rend studio: $message")
             1
         },
@@ -42,7 +42,7 @@ priv fn studio(root: str, cwd: str, args: [str]) -> u8
 }
 
 priv fn studio_test(s: Studio, args: [str])
-    needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Process } fails { Invalid } {
+    needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Process } fails { kiln.base.Invalid } {
     studio_stage(s, studio_kit_stamp(s)?, studio_files(s.root, true)?)?
     let command: Vec<str> = ["test", "studio", "studio/game"]
     for arg in args { command.push(arg.clone()) }
@@ -51,7 +51,7 @@ priv fn studio_test(s: Studio, args: [str])
 
 /// The executable for the current sources. It is only built again after a change.
 priv fn studio_build(s: Studio) -> str
-    needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Process } fails { Invalid } {
+    needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Process } fails { kiln.base.Invalid } {
     let binary = "${s.home}/rend-studio"
     let made = studio_files(s.root, false)?
     let kit = studio_kit_stamp(s)?
@@ -70,7 +70,7 @@ priv fn studio_build(s: Studio) -> str
 
 /// Writes the workspace. The compiler's cache and the UI packages stay in it between builds.
 priv fn studio_stage(s: Studio, kit: str, made: StudioFiles)
-    needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Process } fails { Invalid } {
+    needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Process } fails { kiln.base.Invalid } {
     let build = "${s.home}/build"
     let members: Vec<str> = ["studio"]
     for package in made.game { members.push(package.clone()) }
@@ -102,20 +102,20 @@ priv fn studio_apart(text: str) -> str {
 }
 
 /// Studio is a native host with C in it. Only its game goes through the game resolver.
-priv fn studio_files(root: str, tests: bool) -> StudioFiles needs { std.sys.Fs } fails { Invalid } {
+priv fn studio_files(root: str, tests: bool) -> StudioFiles needs { std.sys.Fs } fails { kiln.base.Invalid } {
     let files = Map.new<str, str>()
     let game: Vec<str> = []
     let home = "studio/game"
     let plan = source_plan(root, Found { name: "sunridge", home: home.clone() }, if tests { "tests" } else { "game" })?
-    if field(plan, "packages") is .List { items } {
+    if kiln.base.field(plan, "packages") is .List { items } {
         for package in items.view_of() {
-            let from = field(package, "home").as_str() ?? ""
-            let settings = path_join(from, "package.blood")
+            let from = kiln.base.field(package, "home").as_str() ?? ""
+            let settings = kiln.base.path_join(from, "package.blood")
             // Its tests may need what the game itself may not use, so they keep the manifest as written.
             let manifest = if tests && from == home { path_read("$root/$settings")? } else { stage_manifest(package) }
             files.insert(settings.clone(), studio_apart(manifest))
             let moves = from == home || from == "engine/motion"
-            for path in stage_strings(field(package, "paths")) {
+            for path in kiln.base.strings(kiln.base.field(package, "paths")) {
                 let text = path_read("$root/$path")?
                 files.insert(path.clone(), if moves { studio_apart(text) } else { text })
             }
@@ -132,7 +132,7 @@ priv fn studio_files(root: str, tests: bool) -> StudioFiles needs { std.sys.Fs }
 
 /// Everything Studio reads at run time is in the executable. That includes the exact source of the game that
 /// its preview was built from, so an exported game needs no template folder.
-priv fn studio_embedded(root: str) -> str needs { std.sys.Fs } fails { Invalid } {
+priv fn studio_embedded(root: str) -> str needs { std.sys.Fs } fails { kiln.base.Invalid } {
     let lines: Vec<str> = []
     for (name, path) in [("PACKAGE_SOURCE", "game/package.blood"), ("EXPORT_SOURCE", "game/export.json"),
         ("WORLD_SOURCE", "game/src/world.blood"), ("SCENE_SOURCE", "game/src/scene.blood"), ("SPRITE_SOURCE", "game/src/sprite.blood")] {
@@ -140,7 +140,7 @@ priv fn studio_embedded(root: str) -> str needs { std.sys.Fs } fails { Invalid }
     }
     for (name, path) in [("TOOLS", "tools.json"), ("CODE_TOOLS", "code-tools.json")] {
         let list = std.json.object()
-        list.push("tools", parse_settings(path_read("$root/studio/$path")?)?)
+        list.push("tools", kiln.base.parse_settings(path_read("$root/studio/$path")?)?)
         lines.push(studio_constant(name, list.finish().encode()))
     }
     for (name, path) in [("CODE_API", "code.lua"), ("LUA_LICENSE", "deps/LUA-LICENSE.txt"), ("HELP", "help.txt")] {
@@ -151,11 +151,11 @@ priv fn studio_embedded(root: str) -> str needs { std.sys.Fs } fails { Invalid }
 
 /// JSON writes a string as Blood does, except that a dollar sign begins a value in Blood.
 priv fn studio_constant(name: str, text: str) -> str {
-    "const $name: str = ${string_value(text).encode().replace("$$", "$$$$")}"
+    "const $name: str = ${kiln.base.string_value(text).encode().replace("$$", "$$$$")}"
 }
 
 /// Runs a program without input. What it prints goes to stderr, because stdout has the result.
-priv fn studio_run(cwd: str, program: str, args: Vec<str>) needs { std.sys.Process } fails { Invalid } {
+priv fn studio_run(cwd: str, program: str, args: Vec<str>) needs { std.sys.Process } fails { kiln.base.Invalid } {
     let command = std.sys.command("/bin/sh")
     for arg in ["-c", "exec \"$$@\" >&2 </dev/null", "$program", "$program"] { std.sys.arg(mut command, arg) }
     for arg in args { std.sys.arg(mut command, arg) }
@@ -163,15 +163,15 @@ priv fn studio_run(cwd: str, program: str, args: Vec<str>) needs { std.sys.Proce
     command.stdout = .Inherit
     command.stderr = .Inherit
     let output = try { std.sys.Process.run_status(command)? } catch {
-        std.sys.IoError { kind, .. } => fail path_failure(kind, "spawn", program)
+        std.sys.IoError { kind, .. } => fail kiln.base.path_failure(kind, "spawn", program)
     }
     if output.status is .Code { code } && code == 0 { return }
-    fail Invalid { message: "$program ${std.text.join(args, " ")} failed" }
+    fail kiln.base.Invalid { message: "$program ${std.text.join(args, " ")} failed" }
 }
 
 /// What a program prints.
-priv fn studio_ask(cwd: str, program: str, args: Vec<str>) -> str needs { std.sys.Process } fails { Invalid } {
+priv fn studio_ask(cwd: str, program: str, args: Vec<str>) -> str needs { std.sys.Process } fails { kiln.base.Invalid } {
     let result = build_run(program, args, cwd)?
-    if result.killed || result.status != 0 { fail Invalid { message: "$program failed. ${result.err.trim()}" } }
+    if result.killed || result.status != 0 { fail kiln.base.Invalid { message: "$program failed. ${result.err.trim()}" } }
     result.out
 }

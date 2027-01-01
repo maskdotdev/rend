@@ -95,12 +95,12 @@ priv fn palette_fit(mut spots: Vec<PaletteSpot>, mut centers: Vec<[f64;4]>) {
     }
 }
 
-pub fn palette_png(src: [u8]) -> Vec<u8> fails { Invalid } {
-    if src.len() < 8 { fail packet_invalid("Missing palette dimensions") }
-    let width = packet_u32(src,0)
-    let height = packet_u32(src,4)
+pub fn palette_png(src: [u8]) -> Vec<u8> fails { kiln.base.Invalid } {
+    if src.len() < 8 { fail kiln.base.invalid("Missing palette dimensions") }
+    let width = kiln.base.u32_at(src,0)
+    let height = kiln.base.u32_at(src,4)
     if width == 0 || height == 0 || width > 4096 || height > 4096 || src.len() != 8+width*height*4 {
-        fail packet_invalid("Invalid palette image dimensions")
+        fail kiln.base.invalid("Invalid palette image dimensions")
     }
     let spots: Vec<PaletteSpot> = []
     let index = Map.new<u32,u64>()

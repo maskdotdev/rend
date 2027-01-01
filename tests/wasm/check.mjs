@@ -4,7 +4,7 @@
 import assert from "node:assert/strict"
 import { execFile } from "node:child_process"
 import { createHash } from "node:crypto"
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
+import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { after, test } from "node:test"
@@ -232,22 +232,18 @@ test("the checks notice a broken machine", async () => {
   // The machine and as little of the command as it needs, so every copy builds quickly.
   const source = join(root, "tools/export/projects/src"), compiler = (await start(join(root, "rend"), ["blood-path"], root)).trim()
   const files = ["wasm_read", "wasm_decode", "wasm_run", "wasm_vector"].map(name => [name, readFileSync(join(source, `${name}.blood`), "utf8")])
-  const helpers = readFileSync(join(source, "build_hash.blood"), "utf8").match(/^priv fn build_hex[^]*?^}$/m)[0]
   const build = async (name, change = text => text) => {
     const work = join(dir, name), tool = join(work, "tool")
     mkdirSync(join(work, "wasm/src"), { recursive: true })
-    writeFileSync(join(work, "workspace.blood"), 'Workspace { members: ["wasm"] }\n')
-    writeFileSync(join(work, "wasm/package.blood"), 'Package { name: "projects", caps: [.Stdio], entry: "projects.main" }\n')
+    cpSync(join(root, "tools/kiln/base"), join(work, "base"), { recursive: true })
+    writeFileSync(join(work, "workspace.blood"), 'Workspace { members: ["wasm", "base"] }\n')
+    writeFileSync(join(work, "wasm/package.blood"), 'Package { name: "projects", caps: [.Stdio], entry: "projects.main", deps: [Dep { name: "kiln.base" }] }\n')
     writeFileSync(join(work, "wasm/src/main.blood"), `namespace projects
-
-pub struct Invalid { pub message: str }
-
-${helpers}
 
 pub fn main() -> u8 {
     provide { std.sys.Host } {
         try { std.sys.Stdio.write_out(wasm_batch(std.sys.Stdio.read_all_bytes(256 << 20)?)?)?; 0 } catch {
-            Invalid { message } => { std.sys.Stdio.eprintln(message); 1 },
+            kiln.base.Invalid { message } => { std.sys.Stdio.eprintln(message); 1 },
             std.sys.IoError { .. } => 2
         }
     }

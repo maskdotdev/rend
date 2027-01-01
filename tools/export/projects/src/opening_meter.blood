@@ -230,18 +230,18 @@ priv const OPENING_PLAY: str = r#"(async () => {
   } catch (error) { return JSON.stringify({ failed: error.message.split("\n")[0] }) }
 })()"#
 
-priv fn opening_at(times: std.json.Value, name: str) -> f64 { field(times, name).as_f64() ?? -1.0 }
+priv fn opening_at(times: std.json.Value, name: str) -> f64 { kiln.base.field(times, name).as_f64() ?? -1.0 }
 
 /// Says what is wrong with the times of an adaptive Walk page, or nothing. A page that was built or drawn in another way
 /// belongs in no comparison.
 priv fn opening_fault(times: std.json.Value) -> str {
-    if field(times, "altered").as_bool() != .Some(false) { return "Unexpected test mode or preserved canvas" }
+    if kiln.base.field(times, "altered").as_bool() != .Some(false) { return "Unexpected test mode or preserved canvas" }
     if opening_at(times, "title") < 0.0 || opening_at(times, "title") > opening_at(times, "attached") || opening_at(times, "attached") > opening_at(times, "input") || opening_at(times, "storage") < 0.0 || opening_at(times, "sprite") < opening_at(times, "storage") { return "Invalid opening order" }
     if opening_at(times, "bothDrawn") < opening_at(times, "sprite") { return "Missing sprite pair" }
     if opening_at(times, "contextCall") < 0.0 || opening_at(times, "contextGpu") < opening_at(times, "contextCall") { return "Missing context timing" }
     if opening_at(times, "drawCall") < 0.0 || opening_at(times, "afterDraw") < 0.0 { return "Missing draw timing" }
     if opening_at(times, "linkGap") < 0.0 || opening_at(times, "linkWait") < 0.0 { return "Missing shader timing" }
-    if explain_text(times, "path") != "clear" || opening_at(times, "title") > opening_at(times, "link") { return "Expected a real title before linking" }
+    if kiln.base.text(times, "path") != "clear" || opening_at(times, "title") > opening_at(times, "link") { return "Expected a real title before linking" }
     if opening_at(times, "titleGpu") < opening_at(times, "title") || opening_at(times, "spriteGpu") < opening_at(times, "sprite") { return "Incomplete GPU work" }
     if opening_at(times, "pairGpu") < opening_at(times, "bothDrawn") { return "Missing completed pair" }
     if opening_at(times, "detailDrawn") < opening_at(times, "lod0") || opening_at(times, "detailGpu") < opening_at(times, "detailDrawn") { return "Missing completed pair at final detail" }

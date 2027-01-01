@@ -16,7 +16,7 @@ priv fn metal_test_job(more: str, body: str) -> MetalJob {
     }
 }
 
-priv fn metal_told(job: MetalJob) -> str { try { metal_shaders(job)? } catch { Invalid { message } => "refused $message" } }
+priv fn metal_told(job: MetalJob) -> str { try { metal_shaders(job)? } catch { kiln.base.Invalid { message } => "refused $message" } }
 priv fn metal_inside(body: str) -> str { metal_told(metal_test_job("", "void main() { vec2 p = vAt; vec4 c = vec4(1.0); $body oColor = c; }")) }
 
 test "both functions get what the host supplies" {
@@ -128,7 +128,7 @@ test "the clips lie in a buffer of their own" {
 test "a request names its parts like the page of a browser does" {
     let vertex = std.json.Value.parse("[]") ?? .Null
     let given = std.json.Value.parse(r#"{"attributes":{"b":"vec2","a":"uvec4"},"samplers":["x"],"fragment":[{"file":"f","text":"t"}],"height":1}"#) ?? .Null
-    assert metal_types(field(given, "attributes")) == [("b", "vec2"), ("a", "uvec4")]
-    assert metal_parts(field(given, "fragment")) == [("f", "t")]
+    assert metal_types(kiln.base.field(given, "attributes")) == [("b", "vec2"), ("a", "uvec4")]
+    assert metal_parts(kiln.base.field(given, "fragment")) == [("f", "t")]
     assert metal_parts(vertex).is_empty()
 }

@@ -43,11 +43,11 @@ priv fn covers_steps(kind: str) -> Vec<CoversStep> {
     steps
 }
 
-priv fn covers_native(root: str, dir: str, kind: str) needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { Invalid } {
+priv fn covers_native(root: str, dir: str, kind: str) needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { kiln.base.Invalid } {
     let stuck = ("painter/src/painter.blood", COVERS_KEYS.clone(), "$COVERS_KEYS$COVERS_STUCK")
     let page = covers_edited(root, covers_project(root)?, [stuck.clone()])?
     let plain = covers_project(root)?
-    plain = pond_with(plain, "pieces", pond_with(field(plain, "pieces"), "covers", .Bool { value: false }))
+    plain = pond_with(plain, "pieces", pond_with(kiln.base.field(plain, "pieces"), "covers", .Bool { value: false }))
     plain = covers_edited(root, plain, [stuck.clone(), ("src/atrium.blood", COVERS_MARK.clone(), ""), ("src/atrium.blood", "c.opaque(slabs)", "")])?
     pieces_made(root, "$dir/page", kind, page)?
     pieces_made(root, "$dir/plain", kind, plain)?
@@ -67,11 +67,11 @@ priv fn covers_native(root: str, dir: str, kind: str) needs { std.sys.Fs, std.sy
         if steps[i].what.starts_with("Walk") { walked += 1; if gone == 2 { hidden += 1 } }
     }
     std.sys.Stdio.eprintln("$kind: $hidden of $walked places of a walk leave out what stands in")
-    if 3 * hidden < 2 * walked { fail Invalid { message: "Only $hidden of $walked places left something out" } }
+    if 3 * hidden < 2 * walked { fail kiln.base.Invalid { message: "Only $hidden of $walked places left something out" } }
     let rest = covers_area(mine[2].list).0
-    if rest > 1.05 || rest > covers_area(all[2].list).0 - 1.9 { fail Invalid { message: "The picture at rest is painted $rest times" } }
+    if rest > 1.05 || rest > covers_area(all[2].list).0 - 1.9 { fail kiln.base.Invalid { message: "The picture at rest is painted $rest times" } }
     if kind == "metal" { return }
-    if mine[2].painted == 0 || 20 * mine[2].painted > 21 * 640 * 360 { fail Invalid { message: "The card painted ${mine[2].painted} pixels at rest" } }
+    if mine[2].painted == 0 || 20 * mine[2].painted > 21 * 640 * 360 { fail kiln.base.Invalid { message: "The card painted ${mine[2].painted} pixels at rest" } }
     // A player of today plays a module that has no such call, as one from an older package.
     packet_publish("$dir/page/bundle/game/game.wasm", player_bytes("$dir/plain/bundle/game/game.wasm")?)?
     let old = pieces_mac_play(root, "$dir/page", kind, plays)?
@@ -79,11 +79,11 @@ priv fn covers_native(root: str, dir: str, kind: str) needs { std.sys.Fs, std.sy
 }
 
 /// Compares one step of both and says how many quads were left out.
-priv fn covers_told(what: str, mine: PieceTold, all: PieceTold, under: u64) -> u64 fails { Invalid } {
-    if mine.world != all.world { fail Invalid { message: "$what: the players play different worlds" } }
-    if mine.picture.is_empty() || mine.picture != all.picture { fail Invalid { message: "$what: the pictures differ without what stands in" } }
+priv fn covers_told(what: str, mine: PieceTold, all: PieceTold, under: u64) -> u64 fails { kiln.base.Invalid } {
+    if mine.world != all.world { fail kiln.base.Invalid { message: "$what: the players play different worlds" } }
+    if mine.picture.is_empty() || mine.picture != all.picture { fail kiln.base.Invalid { message: "$what: the pictures differ without what stands in" } }
     let gone = covers_lists(what, mine.list, all.list, under)?
-    if (gone != 0) != (mine.painted < all.painted) && all.painted != 0 { fail Invalid { message: "$what: $gone quads left out, and the card painted ${mine.painted} pixels and not ${all.painted}" } }
+    if (gone != 0) != (mine.painted < all.painted) && all.painted != 0 { fail kiln.base.Invalid { message: "$what: $gone quads left out, and the card painted ${mine.painted} pixels and not ${all.painted}" } }
     gone
 }
 
@@ -95,7 +95,7 @@ priv fn covers_native_said(kind: str) -> str needs { std.sys.Fs, std.sys.Env, st
         build_clear(dir)?
         done?
     }
-    match done { .Ok(_) => "", .Err(Invalid { message }) => { std.sys.Stdio.eprintln(message); message.clone() } }
+    match done { .Ok(_) => "", .Err(kiln.base.Invalid { message }) => { std.sys.Stdio.eprintln(message); message.clone() } }
 }
 
 @tag("opengl") @timeout(ms: 600000)

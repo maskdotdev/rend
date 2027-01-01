@@ -55,9 +55,9 @@ priv fn PaceGap.take(mut g: PaceGap, lacks: f64, at: (f64, f64), until: (f64, f6
 
 priv fn PaceGap.told(g: PaceGap) -> std.json.Value {
     let out = std.json.object()
-    out.push("pictures", media_number(g.pictures))
-    out.push("most", media_number(g.most))
-    out.push("longest", media_number(g.longest))
+    out.push("pictures", kiln.base.number_value(g.pictures))
+    out.push("most", kiln.base.number_value(g.most))
+    out.push("longest", kiln.base.number_value(g.longest))
     out.finish()
 }
 
@@ -88,7 +88,7 @@ priv fn pace_stream(stock: std.json.Value, rows: std.json.Value) -> std.json.Val
         if heap.is_none() { heap = .Some(pace_cell(row, STOCK_HEAP)) }
     }
     let out = std.json.object()
-    out.push("complete", if complete is .Some(ms) { media_number(ms) } else { .Null })
+    out.push("complete", if complete is .Some(ms) { kiln.base.number_value(ms) } else { .Null })
     out.push("missing", nothing.told())
     out.push("coarse", coarse.told())
     let before = sent ?? (0.0, 0.0)
@@ -97,27 +97,27 @@ priv fn pace_stream(stock: std.json.Value, rows: std.json.Value) -> std.json.Val
     ] {
         if peaks[card] == 0.0 { continue }
         let one = std.json.object()
-        one.push("used", media_number(peaks[used]))
-        one.push("card", media_number(peaks[card]))
-        one.push("sent", media_number(std.f64.max(peaks[moved] - earlier, 0.0)))
+        one.push("used", kiln.base.number_value(peaks[used]))
+        one.push("card", kiln.base.number_value(peaks[card]))
+        one.push("sent", kiln.base.number_value(std.f64.max(peaks[moved] - earlier, 0.0)))
         out.push(name, one.finish())
     }
     let upload = std.json.object()
-    upload.push("mean", media_number(uploads / std.f64.max(rows.len().to_f64(), 1.0)))
-    upload.push("most", media_number(peaks[STOCK_UPLOAD]))
+    upload.push("mean", kiln.base.number_value(uploads / std.f64.max(rows.len().to_f64(), 1.0)))
+    upload.push("most", kiln.base.number_value(peaks[STOCK_UPLOAD]))
     out.push("upload", upload.finish())
-    if peaks[STOCK_TILES] > 0.0 { out.push("tiles", media_number(peaks[STOCK_TILES])) }
+    if peaks[STOCK_TILES] > 0.0 { out.push("tiles", kiln.base.number_value(peaks[STOCK_TILES])) }
     if peaks[STOCK_HEAP] > 0.0 {
         let one = std.json.object()
-        one.push("first", media_number(heap ?? 0.0))
-        one.push("most", media_number(peaks[STOCK_HEAP]))
+        one.push("first", kiln.base.number_value(heap ?? 0.0))
+        one.push("most", kiln.base.number_value(peaks[STOCK_HEAP]))
         out.push("heap", one.finish())
     }
     out.finish()
 }
 
 priv fn pace_stream_gap(streamed: std.json.Value, key: str) -> str {
-    let gap = field(streamed, key)
+    let gap = kiln.base.field(streamed, key)
     "on ${typed_commas(report_number(gap, "pictures").to_u64())} pictures, at most ${pace_decimal(gap, "most", 0)} at once and ${pace_decimal(gap, "longest", 0)} ms on end"
 }
 
@@ -129,15 +129,15 @@ priv fn pace_stream_text(streamed: std.json.Value, result: std.json.Value, mut l
         let .Some(one) = streamed.get_view(key) else { continue }
         lines.push("  $label: at most ${typed_commas(report_number(one, "used").to_u64())} ${if key == "pieces" { "cells" } else { "squares" }} taken, ${pace_mib(one, "card")} MiB on the card, ${pace_mib(one, "sent")} MiB sent there while measuring")
     }
-    let upload = field(streamed, "upload")
+    let upload = kiln.base.field(streamed, "upload")
     let line = "  sending ${pace_decimal(upload, "mean", 2)} ms a picture, at most ${pace_decimal(upload, "most", 2)}, on top of the work"
-    if has(streamed, "tiles") { line.push(", tiles kept ${pace_mib(streamed, "tiles")} MiB") }
+    if kiln.base.has(streamed, "tiles") { line.push(", tiles kept ${pace_mib(streamed, "tiles")} MiB") }
     if streamed.get_view("heap") is .Some(heap) { line.push(", script memory ${pace_mib(heap, "first")} MiB, at most ${pace_mib(heap, "most")}") }
     lines.push(line)
     if result.get_view("beside") is .Some(beside) {
-        lines.push("  it fetched ${typed_commas(typed_whole(beside, "files"))} files with ${pace_mib(beside, "bytes")} MiB since it opened, and ${typed_whole(beside, "absent")} were not there")
+        lines.push("  it fetched ${typed_commas(kiln.base.whole(beside, "files"))} files with ${pace_mib(beside, "bytes")} MiB since it opened, and ${kiln.base.whole(beside, "absent")} were not there")
     }
-    let lost = typed_whole(result, "lost")
+    let lost = kiln.base.whole(result, "lost")
     if lost > 0 { lines.push("  The graphics card was lost ${if lost == 1 { "once" } else { "$lost times" }}.") }
 }
 

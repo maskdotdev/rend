@@ -1,19 +1,19 @@
 namespace projects
 
 priv fn configured(source: str) -> str needs { std.sys.Fs } fails { std.json.Bad } {
-    let raw = canonical(std.json.Value.parse(source)?)
+    let raw = kiln.base.canonical(std.json.Value.parse(source)?)
     let base = std.json.Value.parse(r#"{"typed":true,"width":320,"height":200,"history":32}"#)?
-    try { inputs(raw, base, "game", "/work", "games/x")?.encode() } catch { Invalid { message } => message }
+    try { inputs(raw, base, "game", "/work", "games/x")?.encode() } catch { kiln.base.Invalid { message } => message }
 }
 
 test "the inbox accounts for every engine and game message and picture place" {
     provide { std.sys.MemFs } {
         let answer = configured(r#"{"renderer":"quads","messages":{"words":4,"queue":2},"screen":{"min":[16,20],"max":[640,400]},"fingers":3,"wheel":true,"typing":{"fields":2,"bytes":9},"pictures":{"places":2,"files":["a.png"]}}"#)?
         let got = std.json.Value.parse(answer)?
-        assert field(got,"history").as_u64() == .Some(85)
-        assert field(got,"messages").encode() == r#"{"words":4,"queue":2,"continuous":false,"engineWords":33}"#
-        assert field(got,"typing").encode() == r#"{"fields":2,"bytes":9,"kind":3,"words":6}"#
-        assert field(got,"pictures").encode() == r#"{"places":2,"first":1,"kind":4,"files":["games/x/a.png"]}"#
+        assert kiln.base.field(got,"history").as_u64() == .Some(85)
+        assert kiln.base.field(got,"messages").encode() == r#"{"words":4,"queue":2,"continuous":false,"engineWords":33}"#
+        assert kiln.base.field(got,"typing").encode() == r#"{"fields":2,"bytes":9,"kind":3,"words":6}"#
+        assert kiln.base.field(got,"pictures").encode() == r#"{"places":2,"first":1,"kind":4,"files":["games/x/a.png"]}"#
         assert configured(r#"{"renderer":"quads","pictures":{"places":1,"files":["a.webp"],"fonts":true}}"#)? ==
             "game needs presentation.squares for pictures.fonts"
         assert configured(r#"{"renderer":"quads","pictures":{"places":1,"files":["a.webp"],"fonts":1}}"#)? ==
@@ -21,7 +21,7 @@ test "the inbox accounts for every engine and game message and picture place" {
         assert configured(r#"{"renderer":"quads","pictures":{"places":1,"files":["a.webp"],"bake":true}}"#)? ==
             "game needs pictures.blocks for pictures.bake"
         let compact = configured(r#"{"renderer":"quads","pictures":{"places":1,"files":["a.webp"],"blocks":true,"bake":"smaller"}}"#)?
-        assert field(field(std.json.Value.parse(compact)?,"pictures"),"bake").as_str() == .Some("smaller")
+        assert kiln.base.field(kiln.base.field(std.json.Value.parse(compact)?,"pictures"),"bake").as_str() == .Some("smaller")
         assert configured(r#"{"renderer":"quads","pictures":{"places":1,"files":["a.webp"],"blocks":true,"bake":"anything"}}"#)? ==
             "game needs true, false or smaller for pictures.bake"
         assert configured(r#"{"renderer":"quads","pictures":{"places":1,"files":["a.webp"],"blocks":1}}"#)? ==
@@ -32,15 +32,15 @@ test "the inbox accounts for every engine and game message and picture place" {
         // 32 words of its own, 2 + 4 of the inbox, 23 of the facts with their heading of 2, and what a server keeps in the history.
         path_put("/work/games/x/page.mjs", "adapter")?
         let served = std.json.Value.parse(configured(r#"{"messages":{"words":4,"queue":2,"adapter":"page.mjs","connection":true,"requests":3,"facts":{"goods":{"rows":5,"words":2},"openGate":{"words":1}}}}"#)?)?
-        let server = field(field(served, "messages"), "server")
-        assert field(field(served, "messages"), "engineWords").as_u64() == .Some(25)
-        assert field(field(served, "messages"), "connection").as_bool() == .Some(true)
-        assert field(server, "part").as_u64() == .Some(56)
-        assert field(served, "history").as_u64() == .Some(32 + 2 + 4 + 2 * 6 + 25 + 56)
+        let server = kiln.base.field(kiln.base.field(served, "messages"), "server")
+        assert kiln.base.field(kiln.base.field(served, "messages"), "engineWords").as_u64() == .Some(25)
+        assert kiln.base.field(kiln.base.field(served, "messages"), "connection").as_bool() == .Some(true)
+        assert kiln.base.field(server, "part").as_u64() == .Some(56)
+        assert kiln.base.field(served, "history").as_u64() == .Some(32 + 2 + 4 + 2 * 6 + 25 + 56)
         // A codec has nothing to do with the world, so it takes no room beside it.
         let coded = std.json.Value.parse(configured(r#"{"messages":{"words":4,"queue":2,"adapter":"page.mjs","codec":{"output":1048576,"input":9}}}"#)?)?
-        assert field(field(coded, "messages"), "codec").encode() == r#"{"input":9,"output":1048576}"#
-        assert field(coded, "history").as_u64() == .Some(32 + 2 + 4 + 2 * 6)
+        assert kiln.base.field(kiln.base.field(coded, "messages"), "codec").encode() == r#"{"input":9,"output":1048576}"#
+        assert kiln.base.field(coded, "history").as_u64() == .Some(32 + 2 + 4 + 2 * 6)
         for (codec, wanted) in [(r#"{"input":0,"output":9}"#, "game needs messages.codec.input from 1 to 1048576"),
             (r#"{"input":9,"output":1048577}"#, "game needs messages.codec.output from 1 to 1048576"),
             (r#"{"input":9}"#, "game needs messages.codec.output from 1 to 1048576")] {
@@ -68,8 +68,8 @@ test "prefetch compiles a bounded route without changing the history" {
     provide { std.sys.MemFs } {
         let a = configured(r#"{"renderer":"quads","pictures":{"places":1,"files":["a.png","b.png","c.png"],"blocks":true,"bake":"smaller","mipFirst":true,"prefetch":[3,1,2]}}"#)?
         let game = std.json.Value.parse(a)?
-        assert field(field(game,"pictures"),"forecast").encode() == "[3,2,0,1]"
-        assert field(game,"history").as_u64() == .Some(39)
+        assert kiln.base.field(kiln.base.field(game,"pictures"),"forecast").encode() == "[3,2,0,1]"
+        assert kiln.base.field(game,"history").as_u64() == .Some(39)
         assert configured(r#"{"renderer":"quads","pictures":{"places":1,"files":["a.png"],"mipFirst":true}}"#)? ==
             "game needs pictures.bake for pictures.mipFirst"
         assert configured(r#"{"renderer":"quads","pictures":{"places":1,"files":["a.png","b.png"],"blocks":true,"bake":true,"mipFirst":true,"prefetch":[1,1]}}"#)? ==
@@ -80,14 +80,14 @@ test "prefetch compiles a bounded route without changing the history" {
 test "residency budgets only apply to mip-first color pages" {
     provide { std.sys.MemFs } {
         let data = configured(r#"{"renderer":"quads","pictures":{"places":1,"files":["a.png"],"blocks":true,"bake":true,"mipFirst":true,"residencyMiB":16}}"#)?
-        assert field(field(std.json.Value.parse(data)?,"pictures"),"residencyMiB").as_u64() == .Some(16)
+        assert kiln.base.field(kiln.base.field(std.json.Value.parse(data)?,"pictures"),"residencyMiB").as_u64() == .Some(16)
         assert configured(r#"{"renderer":"quads","pictures":{"places":1,"files":["a.png"],"residencyMiB":8}}"#)? ==
             "game needs pictures.mipFirst for pictures.residencyMiB"
     }
 }
 
 priv fn recorder_kept(text: str) -> str needs { std.sys.Fs } fails { std.json.Bad } {
-    field(std.json.Value.parse(configured("{\"recorder\":$text}")?)?, "recorder").encode()
+    kiln.base.field(std.json.Value.parse(configured("{\"recorder\":$text}")?)?, "recorder").encode()
 }
 
 test "the bug recorder is a setting of typed games with limits of its own" {
@@ -103,7 +103,7 @@ test "the bug recorder is a setting of typed games with limits of its own" {
         }
         let words = std.json.Value.parse(r#"{"typed":false,"width":320,"height":200,"words":8,"history":32}"#)?
         let raw = std.json.Value.parse(r#"{"recorder":{}}"#)?
-        let old = try { inputs(raw, words, "old", "/work", "games/x")?.encode() } catch { Invalid { message } => message }
+        let old = try { inputs(raw, words, "old", "/work", "games/x")?.encode() } catch { kiln.base.Invalid { message } => message }
         assert old.contains("recorder") && !old.starts_with("{")
     }
 }
@@ -111,9 +111,9 @@ test "the bug recorder is a setting of typed games with limits of its own" {
 test "recordings come in pieces for a game that hears enough to fill one" {
     provide { std.sys.MemFs } {
         let heard = r#""renderer":"quads","messages":{"words":4,"queue":2}"#
-        assert field(std.json.Value.parse(configured("{$heard}")?)?, "tape").encode() == "null"
+        assert kiln.base.field(std.json.Value.parse(configured("{$heard}")?)?, "tape").encode() == "null"
         for (tape, good) in [(r#""tape":{"pieces":10}"#, "10"), (r#""tape":{"pieces":600}"#, "600")] {
-            assert field(std.json.Value.parse(reeling_said("{$heard,$tape}")?)?, "tape").encode() == "{\"pieces\":$good}"
+            assert kiln.base.field(std.json.Value.parse(reeling_said("{$heard,$tape}")?)?, "tape").encode() == "{\"pieces\":$good}"
         }
         assert reeling_said("{$heard,\"tape\":{\"pieces\":9}}")? == "game needs tape.pieces from 10 to 600"
         assert reeling_said("{$heard,\"tape\":{\"pieces\":601}}")? == "game needs tape.pieces from 10 to 600"
@@ -123,9 +123,9 @@ test "recordings come in pieces for a game that hears enough to fill one" {
 
 /// Like `configured`, with the recordings of the settings, which are checked before the inbox.
 priv fn reeling_said(source: str, root: str = "/work", home: str = "games/x") -> str needs { std.sys.Fs } fails { std.json.Bad } {
-    let raw = canonical(std.json.Value.parse(source)?)
+    let raw = kiln.base.canonical(std.json.Value.parse(source)?)
     let base = std.json.object()
     for (key, value) in [("typed", std.json.Value.parse("true")?), ("history", std.json.Value.from_u64(32)), ("width", std.json.Value.from_u64(320)), ("height", std.json.Value.from_u64(200))] { base.push(key, value) }
-    if has(raw, "tape") { base.push("tape", field(raw, "tape")) }
-    try { inputs(raw, base.finish(), "game", root, home)?.encode() } catch { Invalid { message } => message }
+    if kiln.base.has(raw, "tape") { base.push("tape", kiln.base.field(raw, "tape")) }
+    try { inputs(raw, base.finish(), "game", root, home)?.encode() } catch { kiln.base.Invalid { message } => message }
 }

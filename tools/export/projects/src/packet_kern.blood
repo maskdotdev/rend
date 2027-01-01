@@ -2,7 +2,7 @@ namespace projects
 
 // OpenType GPOS horizontal PairPos subtables. Coverage indices and glyph
 // classes both use sorted individual values or ranges. 65536 means absent.
-priv fn wf_lookup(g: [u8], at: u64, id: u64, classes: bool) -> u64 fails { Invalid } {
+priv fn wf_lookup(g: [u8], at: u64, id: u64, classes: bool) -> u64 fails { kiln.base.Invalid } {
     let format = tt_u16(g,at)?
     let count = tt_u16(g,at+2)?
     if format == 1 && classes {
@@ -31,10 +31,10 @@ priv fn wf_lookup(g: [u8], at: u64, id: u64, classes: bool) -> u64 fails { Inval
     if classes { 0 } else { 65536 }
 }
 
-priv fn wf_pair_table(g: [u8], pos: u64, ids: [u64], mut pairs: Vec<i64>, mut used: Vec<bool>) fails { Invalid } {
+priv fn wf_pair_table(g: [u8], pos: u64, ids: [u64], mut pairs: Vec<i64>, mut used: Vec<bool>) fails { kiln.base.Invalid } {
     let format = tt_u16(g,pos)?
     if (format != 1 && format != 2) || tt_u16(g,pos+4)? != 4 || tt_u16(g,pos+6)? != 0 {
-        fail packet_invalid("Unsupported WOFF2 kerning adjustment")
+        fail kiln.base.invalid("Unsupported WOFF2 kerning adjustment")
     }
     let coverage = pos+tt_u16(g,pos+2)?
     let left = pos+tt_u16(g,pos+8)?
@@ -91,7 +91,7 @@ priv fn wf_pair_table(g: [u8], pos: u64, ids: [u64], mut pairs: Vec<i64>, mut us
 }
 
 // How much closer each pair of letters stands, in the units of the font.
-priv fn wf_pairs(g: [u8], substitutions: [u8], ids: [u64]) -> Vec<i64> fails { Invalid } {
+priv fn wf_pairs(g: [u8], substitutions: [u8], ids: [u64]) -> Vec<i64> fails { kiln.base.Invalid } {
     let pairs = Vec.filled<i64>(ids.len()*ids.len(),0)
     if !g.is_empty() {
         let features = tt_u16(g,6)?
@@ -101,7 +101,7 @@ priv fn wf_pairs(g: [u8], substitutions: [u8], ids: [u64]) -> Vec<i64> fails { I
         for i in 0..tt_u16(g,features)? {
             let p = features+2+6*i
             let table = features+tt_u16(g,p+4)?
-            if !packet_has(g,p,"kern") { continue }
+            if !kiln.base.has_text(g,p,"kern") { continue }
             for k in 0..tt_u16(g,table+2)? {
                 let index = tt_u16(g,table+4+2*k)?
                 if index >= seen.len() { fail wf_bad() }
@@ -137,7 +137,7 @@ priv fn wf_steps(pairs: [i64], units: u64, mut out: std.bytes.Bytes) {
 
 // The old measuring host shaped each pair with and without kerning. A
 // ligature substitutes one glyph in both passes, so its adjustment is zero.
-priv fn wf_ligatures(g: [u8], ids: [u64], mut pairs: Vec<i64>) fails { Invalid } {
+priv fn wf_ligatures(g: [u8], ids: [u64], mut pairs: Vec<i64>) fails { kiln.base.Invalid } {
     if g.is_empty() { return }
     let features = tt_u16(g,6)?
     let list = tt_u16(g,8)?
@@ -146,7 +146,7 @@ priv fn wf_ligatures(g: [u8], ids: [u64], mut pairs: Vec<i64>) fails { Invalid }
     for i in 0..tt_u16(g,features)? {
         let p = features+2+6*i
         let table = features+tt_u16(g,p+4)?
-        if !packet_has(g,p,"liga") && !packet_has(g,p,"rlig") && !packet_has(g,p,"clig") && !packet_has(g,p,"calt") { continue }
+        if !kiln.base.has_text(g,p,"liga") && !kiln.base.has_text(g,p,"rlig") && !kiln.base.has_text(g,p,"clig") && !kiln.base.has_text(g,p,"calt") { continue }
         for k in 0..tt_u16(g,table+2)? {
             let index = tt_u16(g,table+4+2*k)?
             if index >= seen.len() { fail wf_bad() }

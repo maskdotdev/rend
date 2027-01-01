@@ -3,12 +3,12 @@ namespace projects
 // Pick the PNG predictor with the smallest sum of signed byte magnitudes.
 // Keep five candidates for only the current row, with ties in filter order.
 // Pixels are RGBA, or RGB for a picture without transparency. The length tells which.
-pub fn png_rows(src: [u8]) -> Vec<u8> fails { Invalid } {
-    if src.len() < 8 { fail packet_invalid("Missing PNG dimensions") }
-    let w = packet_u32(src,0)
-    let h = packet_u32(src,4)
+pub fn png_rows(src: [u8]) -> Vec<u8> fails { kiln.base.Invalid } {
+    if src.len() < 8 { fail kiln.base.invalid("Missing PNG dimensions") }
+    let w = kiln.base.u32_at(src,0)
+    let h = kiln.base.u32_at(src,4)
     if w == 0 || h == 0 || w > TEXTURE_SIDE || h > TEXTURE_SIDE || (src.len() != 8+w*h*4 && src.len() != 8+w*h*3) {
-        fail packet_invalid("Expected a complete RGBA or RGB image")
+        fail kiln.base.invalid("Expected a complete RGBA or RGB image")
     }
     let step = (src.len()-8)/(w*h)
     let stride = w*step
@@ -38,10 +38,10 @@ pub fn png_rows(src: [u8]) -> Vec<u8> fails { Invalid } {
 }
 
 /// A PNG file of a picture with plain colors.
-pub fn png_file(image: Texture) -> Vec<u8> fails { Invalid } {
+pub fn png_file(image: Texture) -> Vec<u8> fails { kiln.base.Invalid } {
     // png_rows would take a picture that lacks a quarter of its pixels for one without alpha.
     if image.width == 0 || image.height == 0 || image.width > 0x7fffffff || image.height > 0x7fffffff ||
-        image.pixels.len() != image.width * image.height { fail packet_invalid("Expected a complete RGBA image") }
+        image.pixels.len() != image.width * image.height { fail kiln.base.invalid("Expected a complete RGBA image") }
     // A work surface can exceed the game's texture limit. PNG permits unfiltered rows.
     if image.width > TEXTURE_SIDE || image.height > TEXTURE_SIDE {
         let rows = std.bytes.Bytes.new()

@@ -21,19 +21,19 @@ priv struct PlayerWorld {
 
 /// Plays the same runs in memory filled with zeros and again in memory where every byte is 1, and compares every byte
 /// after each tick. Fails with a sentence that names the field. `header` is the one written with the module.
-priv fn player_check(job: PlayerJob, bytes: [u8], header: str) fails { Invalid } {
+priv fn player_check(job: PlayerJob, bytes: [u8], header: str) fails { kiln.base.Invalid } {
     let project = job.project
     let (types, size) = typed_shape(project, header)?
     let module = wasm_read(bytes)?
     let machine = wasm_open(module, bytes)?
     let _ = wasm_call(module, mut machine, "__wasm_call_ctors", [])?
-    let history = typed_whole(project, "history")
+    let history = kiln.base.whole(project, "history")
     let sides: Vec<PlayerSide> = []
     for ones in [false, true] {
         let at: Vec<u64> = []
         for count in [size, PLAYER_ANSWER * 4, history * 4] {
             let place = wasm_call(module, mut machine, "blood_alloc", [count, 16])? & 0xffff_ffff
-            if place == 0 || place + count > machine.memory.len() { fail Invalid { message: "${job.home}: the world does not fit in memory" } }
+            if place == 0 || place + count > machine.memory.len() { fail kiln.base.Invalid { message: "${job.home}: the world does not fit in memory" } }
             at.push(place)
         }
         sides.push(PlayerSide { ones, run: at[0], answer: at[1], notes: at[2] })
@@ -43,10 +43,10 @@ priv fn player_check(job: PlayerJob, bytes: [u8], header: str) fails { Invalid }
     let advance = module_export(module, "rend_advance")?
     let profile = module_export(module, "rend_profile")?
     let draw = module_export(module, "rend_draw")?
-    let world = PlayerWorld { project: project.clone(), types, module, machine, size, history, keys: typed_whole(project, "keys"), open, agent, advance, profile, draw }
+    let world = PlayerWorld { project: project.clone(), types, module, machine, size, history, keys: kiln.base.whole(project, "keys"), open, agent, advance, profile, draw }
     let random: u32 = 1
     // Round 0 is random input, and every policy follows.
-    for round in 0..field(project, "policies").len() + 1 {
+    for round in 0..kiln.base.field(project, "policies").len() + 1 {
         for side in sides { player_begin(mut world, side)? }
         player_same(world, sides, "reset", 0)?
         for tick in 0..PLAYER_TICKS {
@@ -67,17 +67,17 @@ priv fn player_check(job: PlayerJob, bytes: [u8], header: str) fails { Invalid }
 }
 
 /// The sentence for a line such as validate.blood.in writes.
-priv fn player_wrong(world: PlayerWorld, what: str) -> Invalid {
-    Invalid { message: "${explain_text(world.project, "home")}: ${typed_problem(world.project, world.types, "problem $what")}" }
+priv fn player_wrong(world: PlayerWorld, what: str) -> kiln.base.Invalid {
+    kiln.base.Invalid { message: "${kiln.base.text(world.project, "home")}: ${typed_problem(world.project, world.types, "problem $what")}" }
 }
 
 /// Calls a function of the game. `when` names the moment for the sentence about a trap.
-priv fn player_call(mut world: PlayerWorld, side: PlayerSide, index: u64, given: [u64], when: str) -> u64 fails { Invalid } {
+priv fn player_call(mut world: PlayerWorld, side: PlayerSide, index: u64, given: [u64], when: str) -> u64 fails { kiln.base.Invalid } {
     wasm_play(world.module, mut world.machine, index, given) catch {
-        Invalid { message } => {
+        kiln.base.Invalid { message } => {
             let failed = player_wrong(world, "trap ${if side.ones { "ones" } else { "zeros" }} $when")
             if message != wasm_reason(WASM_ENDLESS) { fail failed }
-            fail Invalid { message: "${failed.message.split(" trapped in ")[0]} never came to an end. Look for a loop in World that never ends." }
+            fail kiln.base.Invalid { message: "${failed.message.split(" trapped in ")[0]} never came to an end. Look for a loop in World that never ends." }
         }
     }
 }
@@ -92,23 +92,23 @@ priv fn player_step(world: PlayerWorld, side: PlayerSide, keys: u64) -> [u64; 12
 }
 
 /// Opens a run in memory that holds nothing useful.
-priv fn player_begin(mut world: PlayerWorld, side: PlayerSide) fails { Invalid } {
+priv fn player_begin(mut world: PlayerWorld, side: PlayerSide) fails { kiln.base.Invalid } {
     let to = side.run + world.size
     std.slice.fill(mut world.machine.memory[side.run..to], if side.ones { 1 } else { 0 })
-    if side.ones { typed_dirty(world.types, "${explain_text(world.project, "name")}_World", 0, mut world.machine.memory[side.run..to]) }
+    if side.ones { typed_dirty(world.types, "${kiln.base.text(world.project, "name")}_World", 0, mut world.machine.memory[side.run..to]) }
     std.slice.fill(mut world.machine.memory[side.notes..side.notes + 4 * world.history], 0)
     if player_call(mut world, side, world.open, player_open(world, side, 0), "open")? != 1 { fail player_wrong(world, "closed") }
 }
 
 /// Where a refused tick says why. Without a server nothing is there.
 priv fn player_refusal(world: PlayerWorld, side: PlayerSide) -> u64 {
-    let part = typed_whole(field(field(world.project, "messages"), "server"), "part")
+    let part = kiln.base.whole(kiln.base.field(kiln.base.field(world.project, "messages"), "server"), "part")
     if part == 0 { return 0 }
-    let end = world.history - typed_whole(field(world.project, "pictures"), "places")
+    let end = world.history - kiln.base.whole(kiln.base.field(world.project, "pictures"), "places")
     module_word(world.machine.memory, side.notes, end - part + 1)
 }
 
-priv fn player_same(world: PlayerWorld, sides: [PlayerSide], what: str, tick: u64) fails { Invalid } {
+priv fn player_same(world: PlayerWorld, sides: [PlayerSide], what: str, tick: u64) fails { kiln.base.Invalid } {
     let zeros = world.machine.memory[sides[0].run..sides[0].run + world.size]
     let ones = world.machine.memory[sides[1].run..sides[1].run + world.size]
     if zeros == ones { return }
@@ -116,8 +116,8 @@ priv fn player_same(world: PlayerWorld, sides: [PlayerSide], what: str, tick: u6
 }
 
 /// What a player saves, and what a recording starts with, must lead back to the same world.
-priv fn player_saves(mut world: PlayerWorld, side: PlayerSide) fails { Invalid } {
-    let most = typed_whole(field(world.project, "tape"), "profile")
+priv fn player_saves(mut world: PlayerWorld, side: PlayerSide) fails { kiln.base.Invalid } {
+    let most = kiln.base.whole(kiln.base.field(world.project, "tape"), "profile")
     let values: Vec<u64> = []
     if most > 0 { values.push(most) }
     let bit: u64 = 1
@@ -133,13 +133,13 @@ priv fn player_saves(mut world: PlayerWorld, side: PlayerSide) fails { Invalid }
 }
 
 /// The first picture has to show something.
-priv fn player_first(mut world: PlayerWorld, side: PlayerSide) fails { Invalid } {
+priv fn player_first(mut world: PlayerWorld, side: PlayerSide) fails { kiln.base.Invalid } {
     let project = world.project
-    let words = field(project, "frameWords").as_u64() ?? typed_whole(project, "width") * typed_whole(project, "height")
-    let span = field(project, "frameSpan").as_u64() ?? words
+    let words = kiln.base.field(project, "frameWords").as_u64() ?? kiln.base.whole(project, "width") * kiln.base.whole(project, "height")
+    let span = kiln.base.field(project, "frameSpan").as_u64() ?? words
     let frame = wasm_call(world.module, mut world.machine, "blood_alloc", [words * 4, 16])? & 0xffff_ffff
     if frame == 0 || frame + 4 * words > world.machine.memory.len() {
-        fail Invalid { message: "${explain_text(project, "home")}: the picture does not fit in memory" }
+        fail kiln.base.Invalid { message: "${kiln.base.text(project, "home")}: the picture does not fit in memory" }
     }
     std.slice.fill(mut world.machine.memory[frame..frame + 4 * words], 1)
     let _ = player_call(mut world, side, world.open, player_open(world, side, 0), "open")?
@@ -165,18 +165,18 @@ priv fn player_describe(job: PlayerJob, header: str) -> str {
     let fields = std.json.object()
     if types.get_view("${job.name}_World") is .Some(world) {
         for one in world.fields {
-            if one.counts.len() > 0 || !core_among(["uint32_t", "int32_t", "float"], one.kind) { continue }
+            if one.counts.len() > 0 || !kiln.base.among(["uint32_t", "int32_t", "float"], one.kind) { continue }
             fields.push(one.name, draw_list([std.json.Value.from_u64(one.at / 4), .Str { value: one.kind.clone() }]))
         }
     }
     out.push("fields", fields.finish())
-    let known = field(field(field(job.project, "messages"), "server"), "facts")
+    let known = kiln.base.field(kiln.base.field(kiln.base.field(job.project, "messages"), "server"), "facts")
     if known.len() > 0 {
         let facts: Vec<std.json.Value> = []
         for i in 0..known.len() {
             let fact = known.at(i) ?? .Null
             let row = std.json.object()
-            for key in ["name", "rows", "wide"] { row.push(key, field(fact, key)) }
+            for key in ["name", "rows", "wide"] { row.push(key, kiln.base.field(fact, key)) }
             facts.push(row.finish())
         }
         out.push("facts", draw_list(facts))
@@ -199,10 +199,10 @@ priv fn player_layout(name: str, types: Map<str, TypedLayout>) -> str {
             let counts = ""
             for count in one.counts { counts.push("[$count]") }
             lines.push("  ${one.at} ${player_kind(name, one.kind)} ${one.name}$counts")
-            if !core_among(kinds, one.kind) { kinds.push(one.kind.clone()) }
+            if !kiln.base.among(kinds, one.kind) { kinds.push(one.kind.clone()) }
         }
     }
-    build_hex(std.crypto.sha256(std.text.join(lines, "\n")))[..16].clone()
+    kiln.base.short_hex(std.crypto.sha256(std.text.join(lines, "\n")))[..16].clone()
 }
 
 /// A type without the name of its game.

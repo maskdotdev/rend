@@ -8,7 +8,7 @@ struct HostPipe {
 }
 
 fn host_pipe(exe: str, args: [str], cwd: str, title: str, env: Vec<str>) -> HostPipe
-    needs { std.sys.Process } fails { projects.Invalid } {
+    needs { std.sys.Process } fails { kiln.base.Invalid } {
     let cmd = std.sys.command(exe)
     for arg in args { std.sys.arg(mut cmd, arg) }
     std.sys.in_dir(mut cmd, cwd)
@@ -19,12 +19,12 @@ fn host_pipe(exe: str, args: [str], cwd: str, title: str, env: Vec<str>) -> Host
     HostPipe { child: move child, title: title.clone() }
 }
 
-fn HostPipe.post(mut pipe: HostPipe, line: str) fails { projects.Invalid } {
+fn HostPipe.post(mut pipe: HostPipe, line: str) fails { kiln.base.Invalid } {
     if pipe.ended { fail invalid("${pipe.title} stopped.") }
     pipe.child.write_all("$line\n") ?? fail invalid("Could not write to ${pipe.title}.")
 }
 
-fn HostPipe.hear(mut pipe: HostPipe) -> Option<std.json.Value> fails { projects.Invalid } {
+fn HostPipe.hear(mut pipe: HostPipe) -> Option<std.json.Value> fails { kiln.base.Invalid } {
     if pipe.ended { return .None }
     let end = pipe.cursor
     loop {
@@ -92,7 +92,7 @@ linear struct Host {
     generation: u64 = 0, build_ms: u64 = 0, present_ms: u64 = 0, stamp: str = "", look: u64 = 0
 }
 
-fn Host.index(h: Host, key: str) -> u64 fails { projects.Invalid } {
+fn Host.index(h: Host, key: str) -> u64 fails { kiln.base.Invalid } {
     for i in 0..h.seats.len() { if h.seats[i].key == key && !h.seats[i].closed { return i } }
     fail invalid("That player disconnected.")
 }
@@ -107,7 +107,7 @@ fn Host.leave(mut h: Host, key: str) {
 
 // A user's input has no pending call id. Only a matching id may complete an
 // outstanding presentation. An older serial can never overwrite a newer input.
-fn Host.frame(mut h: Host, key: str, msg: std.json.Value) fails { projects.Invalid } {
+fn Host.frame(mut h: Host, key: str, msg: std.json.Value) fails { kiln.base.Invalid } {
     let i = h.index(key) ?? return
     let id = field(msg, "id").as_u64() ?? return
     let solicited = id != 0 && id == h.seats[i].waiting && h.seats[i].answer.is_null() && h.seats[i].refused == ""
@@ -167,7 +167,7 @@ fn Host.frame(mut h: Host, key: str, msg: std.json.Value) fails { projects.Inval
     }
 }
 
-fn Host.present(mut h: Host, key: str, kind: str, body: std.json.Value) -> std.json.Value needs { HostIo } fails { projects.Invalid } {
+fn Host.present(mut h: Host, key: str, kind: str, body: std.json.Value) -> std.json.Value needs { HostIo } fails { kiln.base.Invalid } {
     let i = h.index(key)?
     let name = h.seats[i].name.clone()
     if h.seats[i].waiting != 0 { fail invalid("$name is busy.") }

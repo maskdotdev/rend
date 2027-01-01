@@ -19,8 +19,8 @@ pub struct Machine {
 
 /// Opens a module. `live` runs whole sessions as in a player, with practice and saves. A script needs less.
 priv fn machine_of(project: std.json.Value, bytes: [u8], live: bool) -> Machine fails { Wrong } {
-    let module = try { projects.wasm_read(bytes)? } catch { projects.Invalid { message } => fail Wrong { message } }
-    let run = try { projects.wasm_open(module, bytes)? } catch { projects.Invalid { message } => fail Wrong { message } }
+    let module = try { projects.wasm_read(bytes)? } catch { kiln.base.Invalid { message } => fail Wrong { message } }
+    let run = try { projects.wasm_open(module, bytes)? } catch { kiln.base.Invalid { message } => fail Wrong { message } }
     let none = Room { at: 0, words: 0, told: 0 }
     let m = Machine {
         module, run, project: project.clone(), typed: yes(project, "typed")?, words: whole(project, "words"), source: if live { 0 } else { SCRIPTED },
@@ -48,7 +48,7 @@ pub fn Bench.machine(b: Bench, project: std.json.Value) -> Machine needs { std.s
 }
 
 pub fn Machine.call(mut m: Machine, name: str, given: [u64]) -> u32 fails { Wrong } {
-    let got = try { projects.wasm_call(m.module, mut m.run, name, given)? } catch { projects.Invalid { message } => fail Wrong { message } }
+    let got = try { projects.wasm_call(m.module, mut m.run, name, given)? } catch { kiln.base.Invalid { message } => fail Wrong { message } }
     (got & 0xffffffff).to_u32()
 }
 

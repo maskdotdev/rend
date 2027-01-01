@@ -28,7 +28,7 @@ A local branch has no server effects.
 "
 
 /// The folder of the preview that runs this game. Its name has the number of its process.
-priv fn live_find(root: str, name: str, pid: str) -> Option<str> needs { std.sys.Fs, std.sys.Process } fails { Invalid } {
+priv fn live_find(root: str, name: str, pid: str) -> Option<str> needs { std.sys.Fs, std.sys.Process } fails { kiln.base.Invalid } {
     let base = "$root/.rend/pixels"
     let prefix = ".live-$name."
     let found: Vec<(str, str)> = []
@@ -37,7 +37,7 @@ priv fn live_find(root: str, name: str, pid: str) -> Option<str> needs { std.sys
             if !entry.name.starts_with(prefix) { continue }
             let rest = entry.name[prefix.len()..].clone()
             let number = rest.split(".")[0].clone()
-            let process = dev_whole(number) ?? 0
+            let process = kiln.base.parsed_digits(number) ?? 0
             if process == 0 || pid != "" && pid != number { continue }
             // Signal 0 only asks whether the process is there.
             let runs = try { std.sys.Process.kill(process, 0)?; true } catch { std.os.Errno { .. } => false }
@@ -46,43 +46,43 @@ priv fn live_find(root: str, name: str, pid: str) -> Option<str> needs { std.sys
         }
     }
     if found.is_empty() { return .None }
-    if found.len() > 1 { fail Invalid { message: "Choose --pid from ${std.text.join([number.clone() for (number, _) in found], ", ")}" } }
+    if found.len() > 1 { fail kiln.base.Invalid { message: "Choose --pid from ${std.text.join([number.clone() for (number, _) in found], ", ")}" } }
     .Some(found[0].1.clone())
 }
 
 /// Hands a command to the preview and waits for what came of it.
-priv fn live_request(folder: str, ask: str) -> std.json.Value needs { std.sys.Fs, std.sys.Clock, std.sys.Random } fails { Invalid } {
+priv fn live_request(folder: str, ask: str) -> std.json.Value needs { std.sys.Fs, std.sys.Clock, std.sys.Random } fails { kiln.base.Invalid } {
     let file = "$folder/${live_id()?}.ask"
     build_write(file, ask)?
     // Not at the end of a scope, since a file that stays only waits for a preview that has ended.
     let reply = try { live_wait(file)? }
     build_clear(file)?
     build_clear("$file.reply")?
-    match reply { .Ok(value) => value, .Err(Invalid { message }) => fail Invalid { message } }
+    match reply { .Ok(value) => value, .Err(kiln.base.Invalid { message }) => fail kiln.base.Invalid { message } }
 }
 
-priv fn live_wait(file: str) -> std.json.Value needs { std.sys.Fs, std.sys.Clock } fails { Invalid } {
+priv fn live_wait(file: str) -> std.json.Value needs { std.sys.Fs, std.sys.Clock } fails { kiln.base.Invalid } {
     let started = std.sys.Clock.now()
     loop {
         let asked = path_exists(file) // before the look for a reply, which comes first
         if build_kept_text("$file.reply")? is .Some(text) {
-            let reply = std.json.Value.parse(text) ?? fail Invalid { message: "The preview gave no answer that can be read" }
-            let error = explain_text(reply, "error")
-            if error != "" { fail Invalid { message: error } }
+            let reply = std.json.Value.parse(text) ?? fail kiln.base.Invalid { message: "The preview gave no answer that can be read" }
+            let error = kiln.base.text(reply, "error")
+            if error != "" { fail kiln.base.Invalid { message: error } }
             return reply
         }
-        if !asked { fail Invalid { message: "The preview closed" } }
-        if std.sys.Clock.now() - started > 4 * LIVE_LIMIT + 5000 * DEV_MS { fail Invalid { message: "No preview response. Inspect before retrying." } }
+        if !asked { fail kiln.base.Invalid { message: "The preview closed" } }
+        if std.sys.Clock.now() - started > 4 * LIVE_LIMIT + 5000 * DEV_MS { fail kiln.base.Invalid { message: "No preview response. Inspect before retrying." } }
         std.sys.Clock.sleep(std.time.millis(30))
     }
 }
 
 /// An RGBA picture as a PNG. The Mac app gives its pixels with blue first.
-priv fn live_picture(player: str, client: std.json.Value) -> Vec<u8> fails { Invalid } {
-    let width = typed_whole(client, "width")
-    let height = typed_whole(client, "height")
-    let data = html_unbase64(explain_text(client, "image")) ?? []
-    if data.is_empty() || data.len() != width * height * 4 { fail Invalid { message: "Missing or incomplete picture" } }
+priv fn live_picture(player: str, client: std.json.Value) -> Vec<u8> fails { kiln.base.Invalid } {
+    let width = kiln.base.whole(client, "width")
+    let height = kiln.base.whole(client, "height")
+    let data = kiln.base.unbase64(kiln.base.text(client, "image")) ?? []
+    if data.is_empty() || data.len() != width * height * 4 { fail kiln.base.Invalid { message: "Missing or incomplete picture" } }
     let red = if player == "macos" { 2u64 } else { 0u64 }
     let rows: Vec<u8> = Vec.with_capacity(data.len() + height)
     for y in 0..height {
@@ -102,67 +102,67 @@ priv fn live_picture(player: str, client: std.json.Value) -> Vec<u8> fails { Inv
     let out = std.bytes.Bytes.new()
     out.push_bytes([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])
     packet_chunk("IHDR", head.view_of(), mut out)
-    packet_chunk("IDAT", html_deflate(rows), mut out)
+    packet_chunk("IDAT", kiln.base.deflated(rows), mut out)
     packet_chunk("IEND", [], mut out)
     std.bytes.Bytes.into_vec(move out)
 }
 
 /// Saves the pictures and the recording of a reply. What remains of it can be printed.
-priv fn live_save(name: str, reply: std.json.Value, save: str, folder: str) -> std.json.Value needs { std.sys.Fs, std.sys.Random } fails { Invalid } {
-    let clients = field(reply, "clients")
-    let players = core_keys(clients)
+priv fn live_save(name: str, reply: std.json.Value, save: str, folder: str) -> std.json.Value needs { std.sys.Fs, std.sys.Random } fails { kiln.base.Invalid } {
+    let clients = kiln.base.field(reply, "clients")
+    let players = kiln.base.keys(clients)
     if save != "" {
-        let tape = if players.is_empty() { "" } else { explain_text(field(clients, players[0]), "tape") }
-        if tape == "" { fail Invalid { message: "Play at least one input before saving a recording" } }
+        let tape = if players.is_empty() { "" } else { kiln.base.text(kiln.base.field(clients, players[0]), "tape") }
+        if tape == "" { fail kiln.base.Invalid { message: "Play at least one input before saving a recording" } }
         for player in players {
-            if explain_text(field(clients, player), "tape") != tape { fail Invalid { message: "The recordings differ. Choose one --target." } }
+            if kiln.base.text(kiln.base.field(clients, player), "tape") != tape { fail kiln.base.Invalid { message: "The recordings differ. Choose one --target." } }
         }
-        live_write(save, html_unbase64(tape) ?? fail Invalid { message: "The preview gave no recording" })?
+        live_write(save, kiln.base.unbase64(tape) ?? fail kiln.base.Invalid { message: "The preview gave no recording" })?
     }
     let shown = std.json.object()
     for player in players {
-        let client = field(clients, player)
+        let client = kiln.base.field(clients, player)
         let out = std.json.object()
-        for key in core_keys(client) {
+        for key in kiln.base.keys(client) {
             if key == "tape" { continue }
-            if key != "image" { out.push(key, field(client, key)); continue }
+            if key != "image" { out.push(key, kiln.base.field(client, key)); continue }
             let file = "$folder/$name-$player-${live_id()?}.png"
             build_make(folder)?
             live_write(file, live_picture(player, client)?)?
-            out.push("image", string_value(file))
+            out.push("image", kiln.base.string_value(file))
         }
         shown.push(player, (move out).finish())
     }
-    let result = assess_with(reply, "clients", (move shown).finish())
-    if save == "" { result } else { assess_with(result, "saved", string_value(save)) }
+    let result = kiln.base.with_field(reply, "clients", (move shown).finish())
+    if save == "" { result } else { kiln.base.with_field(result, "saved", kiln.base.string_value(save)) }
 }
 
 /// Returns what to print.
 priv fn live_line(root: str, cwd: str, args: [str]) -> str
-    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Random } fails { Invalid } {
+    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Random } fails { kiln.base.Invalid } {
     let given = preview_live(args)?
     if given.values.contains("--help") { return LIVE_USAGE.trim_end().clone() }
     let count = given.words.len()
-    if count < 2 || count > 3 || !core_among(LIVE_OPERATIONS, given.words[1]) { fail Invalid { message: LIVE_USAGE.trim_end().clone() } }
+    if count < 2 || count > 3 || !kiln.base.among(LIVE_OPERATIONS, given.words[1]) { fail kiln.base.Invalid { message: LIVE_USAGE.trim_end().clone() } }
     let name = find_game(root, cwd, given.words[0])?.name.clone()
     let command = given.words[1].clone()
     let has_input = count == 3 || given.values.contains("--keys") || given.values.contains("--point")
-    if has_input && command != "step" { fail Invalid { message: "Inputs go with step" } }
+    if has_input && command != "step" { fail kiln.base.Invalid { message: "Inputs go with step" } }
     let pictures = command == "verify" || command == "capture"
-    if given.values.contains("--out") && !pictures { fail Invalid { message: "Use --out with verify or capture" } }
+    if given.values.contains("--out") && !pictures { fail kiln.base.Invalid { message: "Use --out with verify or capture" } }
     let save = given.values.lookup("--save") ?? ""
-    if (command == "record") != (save != "") { fail Invalid { message: "Use record --save FILE" } }
+    if (command == "record") != (save != "") { fail kiln.base.Invalid { message: "Use record --save FILE" } }
     if save != "" {
-        save = path_resolve(cwd, save)
-        if path_exists(save) { fail Invalid { message: "Choose an unused recording path" } }
+        save = kiln.base.path_resolve(cwd, save)
+        if path_exists(save) { fail kiln.base.Invalid { message: "Choose an unused recording path" } }
     }
     let folder = live_find(root, name, given.values.lookup("--pid") ?? "")? ??
-        fail Invalid { message: "No active preview for $name. Start ./rend dev ${explain_shell(given.words[0])} --paused first." }
+        fail kiln.base.Invalid { message: "No active preview for $name. Start ./rend dev ${kiln.base.shell_word(given.words[0])} --paused first." }
     let ask = std.json.object()
-    ask.push("command", string_value(command))
-    if count == 3 { ask.push("count", string_value(given.words[2])) }
-    for key in ["target", "keys", "point"] { if given.values.lookup("--$key") is .Some(value) { ask.push(key, string_value(value)) } }
+    ask.push("command", kiln.base.string_value(command))
+    if count == 3 { ask.push("count", kiln.base.string_value(given.words[2])) }
+    for key in ["target", "keys", "point"] { if given.values.lookup("--$key") is .Some(value) { ask.push(key, kiln.base.string_value(value)) } }
     let reply = live_request(folder, (move ask).finish().encode())?
     let out = given.values.lookup("--out") ?? ""
-    live_save(name, reply, save, if out == "" { "$root/.rend/qa/runs" } else { path_resolve(cwd, out) })?.encode()
+    live_save(name, reply, save, if out == "" { "$root/.rend/qa/runs" } else { kiln.base.path_resolve(cwd, out) })?.encode()
 }

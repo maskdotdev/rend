@@ -21,7 +21,7 @@ test "brush: trim includes the threshold and fitting keeps transparent padding" 
     assert trim(src,12)? == (1u64,1u64,3u64,2u64)
     let cell = crop(src,3,1,3,2)
     assert cell.pixels == [0x0cffffffu32,0,0,0,0,0]
-    let refused = try { let _ = trim(cell,13)?; false } catch { projects.Invalid { .. } => true }
+    let refused = try { let _ = trim(cell,13)?; false } catch { kiln.base.Invalid { .. } => true }
     assert refused
     let dst = sheet(8,7)
     fit(mut dst,cell,1,1,6,5,1,12)?

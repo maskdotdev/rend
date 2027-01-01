@@ -63,10 +63,10 @@ and a world hash. GAME is a name from ./rend games or the path of a game's folde
 
 /// Whether to print the help and nothing else. False when a mistake comes first, which play_options reports.
 priv fn play_wants_help(args: [str]) -> bool {
-    try { play_parse(args)?.help } catch { Invalid { .. } => false }
+    try { play_parse(args)?.help } catch { kiln.base.Invalid { .. } => false }
 }
 
-priv fn play_parse(args: [str]) -> PlayArgs fails { Invalid } {
+priv fn play_parse(args: [str]) -> PlayArgs fails { kiln.base.Invalid } {
     let words: Vec<str> = []
     let given = Map.new<str, str>()
     let i = 0u64
@@ -84,21 +84,21 @@ priv fn play_parse(args: [str]) -> PlayArgs fails { Invalid } {
         let name = if option.starts_with("--") { option[2..].clone() } else { "" }
         let inline = end < arg.len()
         if name == "watch" || name == "json" {
-            if inline { fail Invalid { message: "${option} takes no value" } }
+            if inline { fail kiln.base.Invalid { message: "${option} takes no value" } }
             given.insert(name, "")
             continue
         }
-        if name != "patch" && !core_among(PLAY_VALUES, name) {
-            fail Invalid { message: "playtest has no ${option} option. See ./rend playtest --help" }
+        if name != "patch" && !kiln.base.among(PLAY_VALUES, name) {
+            fail kiln.base.Invalid { message: "playtest has no ${option} option. See ./rend playtest --help" }
         }
         if inline { given.insert(name, arg[end + 1..].clone()); continue }
-        if i == args.len() { fail Invalid { message: "${option} needs a value" } }
+        if i == args.len() { fail kiln.base.Invalid { message: "${option} needs a value" } }
         let value = args[i].clone()
         i += 1
         // A negative number gets a better answer from the range of its option.
-        let negative = core_among(PLAY_NUMBERS, name) && value.len() > 1 && core_kind(value.byte(1)) == CORE_DIGIT
+        let negative = kiln.base.among(PLAY_NUMBERS, name) && value.len() > 1 && core_kind(value.byte(1)) == CORE_DIGIT
         if value.len() > 1 && value.starts_with("-") && !negative {
-            fail Invalid { message: "${option} needs a value before ${value}. If that is the value, write ${option}=${value}" }
+            fail kiln.base.Invalid { message: "${option} needs a value before ${value}. If that is the value, write ${option}=${value}" }
         }
         given.insert(name, value)
     }
@@ -107,39 +107,39 @@ priv fn play_parse(args: [str]) -> PlayArgs fails { Invalid } {
 
 /// Reads the arguments after `playtest`. The caller reads the script and the patch.
 priv fn play_options(root: str, cwd: str, args: [str], processors: u64) -> PlayOptions
-    needs { std.sys.Fs, std.sys.Env } fails { Invalid } {
+    needs { std.sys.Fs, std.sys.Env } fails { kiln.base.Invalid } {
     let asked = play_parse(args)?
     let given = asked.given
-    if asked.help { fail Invalid { message: "See ./rend playtest --help" } }
+    if asked.help { fail kiln.base.Invalid { message: "See ./rend playtest --help" } }
     let game = if asked.words.len() > 0 { asked.words[0].clone() } else { "" }
-    if game == "" { fail Invalid { message: "Name a game to play. Check the arguments with ./rend playtest GAME --help" } }
+    if game == "" { fail kiln.base.Invalid { message: "Name a game to play. Check the arguments with ./rend playtest GAME --help" } }
     if asked.words.len() > 1 {
-        fail Invalid { message: "playtest takes one game, but '${asked.words[1]}' follows ${game}. Check the arguments with ./rend playtest ${explain_shell(game)} --help" }
+        fail kiln.base.Invalid { message: "playtest takes one game, but '${asked.words[1]}' follows ${game}. Check the arguments with ./rend playtest ${kiln.base.shell_word(game)} --help" }
     }
-    let inputs = if given.lookup("inputs") is .Some(file) { path_resolve(cwd, file) } else { "" }
+    let inputs = if given.lookup("inputs") is .Some(file) { kiln.base.path_resolve(cwd, file) } else { "" }
     let save = play_file(given, "save", cwd)?
-    if save != "" && play_taken(save) { fail Invalid { message: "${save} already exists. Choose a new file." } }
+    if save != "" && play_taken(save) { fail kiln.base.Invalid { message: "${save} already exists. Choose a new file." } }
     let report = play_file(given, "report", cwd)?
-    if report != "" && play_taken(report) { fail Invalid { message: "${report} already exists. Choose a new file." } }
-    if report != "" && report == save { fail Invalid { message: "--save and --report need a file each" } }
+    if report != "" && play_taken(report) { fail kiln.base.Invalid { message: "${report} already exists. Choose a new file." } }
+    if report != "" && report == save { fail kiln.base.Invalid { message: "--save and --report need a file each" } }
     // Both appear at once under their names, which only works within one volume.
-    if report != "" && save != "" && (std.path.parent(report) ?? "") != (std.path.parent(save) ?? "") { fail Invalid { message: "--save and --report write into the same folder" } }
+    if report != "" && save != "" && (std.path.parent(report) ?? "") != (std.path.parent(save) ?? "") { fail kiln.base.Invalid { message: "--save and --report write into the same folder" } }
     let patch = play_file(given, "patch", cwd)?
     let watch = given.contains("watch")
     let json = given.contains("json")
-    if patch != "" && watch { fail Invalid { message: "--watch follows the game's own files. Apply the patch first" } }
+    if patch != "" && watch { fail kiln.base.Invalid { message: "--watch follows the game's own files. Apply the patch first" } }
 
     let found = find_game(root, cwd, game)?
     let own = resolve_game(root, found, renderer_for(root, found), false, true)?.project
     let project = play_project(own, given.lookup("screen"), patch)?
-    if report != "" && !has(project, "recorder") { fail Invalid { message: "--report needs the setting recorder in the export.json of ${found.name}, such as \"recorder\": {}" } }
+    if report != "" && !kiln.base.has(project, "recorder") { fail kiln.base.Invalid { message: "--report needs the setting recorder in the export.json of ${found.name}, such as \"recorder\": {}" } }
     let shown = called(root, found)?
-    if json && !watch { fail Invalid { message: "--json goes with --watch. Every other playtest already prints JSON" } }
+    if json && !watch { fail kiln.base.Invalid { message: "--json goes with --watch. Every other playtest already prints JSON" } }
     let seed = play_number(given, "seed", 1, 0, PLAY_SEEDS)?
     if inputs != "" {
         for name in ["policy", "ticks", "jobs", "trials"] {
             if given.contains(name) {
-                fail Invalid { message: "--inputs specifies every input. Remove --policy, --ticks, --jobs and --trials" }
+                fail kiln.base.Invalid { message: "--inputs specifies every input. Remove --policy, --ticks, --jobs and --trials" }
             }
         }
         // A script plays once and prints its report. --watch and --against have always been ignored here.
@@ -151,28 +151,28 @@ priv fn play_options(root: str, cwd: str, args: [str], processors: u64) -> PlayO
     let ticks = play_number(given, "ticks", PLAY_TICKS, 1, if single { PLAY_MOST_TICKS } else { PLAY_BATCH_TICKS })?
     if single {
         for name in ["jobs", "against", "watch"] {
-            if given.contains(name) { fail Invalid { message: "--${name} needs --trials" } }
+            if given.contains(name) { fail kiln.base.Invalid { message: "--${name} needs --trials" } }
         }
         return PlayOptions { project, seed, policy, ticks, count: 0, jobs: 1, inputs, save, against: "", watch, json, report, game: shown }
     }
-    if save != "" { fail Invalid { message: "Save a single run by its seed, without --trials" } }
-    if report != "" { fail Invalid { message: "Report a single run by its seed, without --trials" } }
+    if save != "" { fail kiln.base.Invalid { message: "Save a single run by its seed, without --trials" } }
+    if report != "" { fail kiln.base.Invalid { message: "Report a single run by its seed, without --trials" } }
     let count = play_number(given, "trials", 1, 1, 100000)?
     let usual = std.num.max(1u64, std.num.min(count, std.num.min(8u64, processors)))
     let jobs = play_number(given, "jobs", usual, 1, std.num.min(64u64, count))?
-    if seed + count - 1 > PLAY_SEEDS { fail Invalid { message: "The last seed must fit in 32 bits" } }
+    if seed + count - 1 > PLAY_SEEDS { fail kiln.base.Invalid { message: "The last seed must fit in 32 bits" } }
     let against = given.lookup("against") ?? ""
     if given.contains("against") {
-        if watch { fail Invalid { message: "Choose --against or --watch" } }
-        if against == "" { fail Invalid { message: "--against needs the name of its rules, which every batch reports" } }
+        if watch { fail kiln.base.Invalid { message: "Choose --against or --watch" } }
+        if against == "" { fail kiln.base.Invalid { message: "--against needs the name of its rules, which every batch reports" } }
     }
     PlayOptions { project, seed, policy, ticks, count, jobs, inputs, save, against, watch, json }
 }
 
-priv fn play_file(given: Map<str, str>, name: str, cwd: str) -> str fails { Invalid } {
+priv fn play_file(given: Map<str, str>, name: str, cwd: str) -> str fails { kiln.base.Invalid } {
     let .Some(file) = given.lookup(name) else { return "" }
-    if file == "" { fail Invalid { message: "--${name} needs a file name" } }
-    path_resolve(cwd, file)
+    if file == "" { fail kiln.base.Invalid { message: "--${name} needs a file name" } }
+    kiln.base.path_resolve(cwd, file)
 }
 
 // A link that leads nowhere is in the way of a new file too.
@@ -183,12 +183,12 @@ priv fn play_taken(path: str) -> bool needs { std.sys.Fs } {
     } catch { std.sys.IoError { .. } => path_exists(path) }
 }
 
-priv fn play_number(given: Map<str, str>, name: str, usual: u64, min: u64, max: u64) -> u64 fails { Invalid } {
+priv fn play_number(given: Map<str, str>, name: str, usual: u64, min: u64, max: u64) -> u64 fails { kiln.base.Invalid } {
     let .Some(text) = given.lookup(name) else { return usual }
     play_whole(text, name, min, max)?
 }
 
-priv fn play_whole(text: str, name: str, min: u64, max: u64) -> u64 fails { Invalid } {
+priv fn play_whole(text: str, name: str, min: u64, max: u64) -> u64 fails { kiln.base.Invalid } {
     let n = 0u64
     let fine = !text.is_empty()
     for i in 0..text.len() {
@@ -197,15 +197,15 @@ priv fn play_whole(text: str, name: str, min: u64, max: u64) -> u64 fails { Inva
         n = std.num.min(n * 10 + (text.byte(i) - 48).to_u64(), max + 1)
     }
     if !fine || n < min || n > max {
-        fail Invalid { message: "--${name} must be a whole number from ${min} to ${max}" }
+        fail kiln.base.Invalid { message: "--${name} must be a whole number from ${min} to ${max}" }
     }
     n
 }
 
-priv fn play_policy(project: std.json.Value, choice: Option<str>) -> u64 fails { Invalid } {
-    let policies = field(project, "policies")
+priv fn play_policy(project: std.json.Value, choice: Option<str>) -> u64 fails { kiln.base.Invalid } {
+    let policies = kiln.base.field(project, "policies")
     if policies.len() == 0 {
-        fail Invalid { message: "${field(project, "name").as_str() ?? ""} has no agent policies" }
+        fail kiln.base.Invalid { message: "${kiln.base.field(project, "name").as_str() ?? ""} has no agent policies" }
     }
     if choice.is_none() && policies.len() == 1 { return 0 }
     let names: Vec<str> = []
@@ -214,20 +214,20 @@ priv fn play_policy(project: std.json.Value, choice: Option<str>) -> u64 fails {
         if choice is .Some(wanted) { if wanted == name { return i } }
         names.push(name)
     }
-    fail Invalid { message: "Choose --policy from ${std.text.join(names, ", ")}" }
+    fail kiln.base.Invalid { message: "Choose --policy from ${std.text.join(names, ", ")}" }
 }
 
 // The first message of a recording holds the size of the stage: its kind, its words and eight of them in all.
-priv fn play_project(own: std.json.Value, size: Option<str>, patch: str) -> std.json.Value fails { Invalid } {
+priv fn play_project(own: std.json.Value, size: Option<str>, patch: str) -> std.json.Value fails { kiln.base.Invalid } {
     let out = std.json.object()
-    let width = field(own, "width")
-    let height = field(own, "height")
+    let width = kiln.base.field(own, "width")
+    let height = kiln.base.field(own, "height")
     if size is .Some(text) {
-        let screen = field(own, "screen")
-        if screen.is_null() { fail Invalid { message: "--screen needs a game with screen in export.json" } }
+        let screen = kiln.base.field(own, "screen")
+        if screen.is_null() { fail kiln.base.Invalid { message: "--screen needs a game with screen in export.json" } }
         let sides = text.split("x")
         if sides.len() != 2 || sides[0] == "" || sides[1] == "" {
-            fail Invalid { message: "--screen needs WIDTHxHEIGHT in game pixels, such as 390x844" }
+            fail kiln.base.Invalid { message: "--screen needs WIDTHxHEIGHT in game pixels, such as 390x844" }
         }
         width = play_side(screen, sides[0], "screen width", 0)?
         height = play_side(screen, sides[1], "screen height", 1)?
@@ -241,18 +241,18 @@ priv fn play_project(own: std.json.Value, size: Option<str>, patch: str) -> std.
         }
     }
     if size.is_some() {
-        let screen = field(own, "screen")
+        let screen = kiln.base.field(own, "screen")
         let initial = std.buf.new<std.json.Value>()
-        for value in [field(screen, "kind"), field(screen, "words"), width, height] { initial.push(value.clone()) }
+        for value in [kiln.base.field(screen, "kind"), kiln.base.field(screen, "words"), width, height] { initial.push(value.clone()) }
         for _ in 0..4u64 { initial.push(std.json.Value.from_u64(0)) }
         out.push("initial", .List { items: move initial })
     }
-    if patch != "" { out.push("patch", string_value(patch)) }
+    if patch != "" { out.push("patch", kiln.base.string_value(patch)) }
     out.finish()
 }
 
-priv fn play_side(screen: std.json.Value, text: str, name: str, side: u64) -> std.json.Value fails { Invalid } {
-    let min = (field(screen, "min").at(side) ?? .Null).as_u64() ?? 0
-    let max = (field(screen, "max").at(side) ?? .Null).as_u64() ?? 0
+priv fn play_side(screen: std.json.Value, text: str, name: str, side: u64) -> std.json.Value fails { kiln.base.Invalid } {
+    let min = (kiln.base.field(screen, "min").at(side) ?? .Null).as_u64() ?? 0
+    let max = (kiln.base.field(screen, "max").at(side) ?? .Null).as_u64() ?? 0
     std.json.Value.from_u64(play_whole(text, name, min, max)?)
 }

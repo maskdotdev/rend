@@ -9,7 +9,7 @@ test "launch: the address of a file is the one that Node writes" {
     assert launch_address("/Spiel für zwei/蛾") == "file:///Spiel%20f%C3%BCr%20zwei/%E8%9B%BE"
 }
 
-priv fn launch_named(name: str) -> str { try { launch_target(name)? } catch { Invalid { message } => message.clone() } }
+priv fn launch_named(name: str) -> str { try { launch_target(name)? } catch { kiln.base.Invalid { message } => message.clone() } }
 
 test "launch: a target names a player" {
     for name in ["macos", "web", "both"] { assert launch_named(name) == name }
@@ -19,7 +19,7 @@ test "launch: a target names a player" {
 /// What a replay with these options does, or why it is refused. `project` is what the game says about itself.
 priv fn launch_said(project: str, words: [str]) -> str needs { std.sys.Fs } {
     let game = std.json.Value.parse("{\"title\":\"Moth\",$project}") ?? return "no project"
-    try { if launch_asked(pictures_options(words), game)? { "opens" } else { "reports" } } catch { Invalid { message } => message.clone() }
+    try { if launch_asked(pictures_options(words), game)? { "opens" } else { "reports" } } catch { kiln.base.Invalid { message } => message.clone() }
 }
 
 test "launch: a replay opens a player only when it is asked to" {
@@ -70,26 +70,36 @@ test "launch: evidence needs players and a folder of its own" {
     }
 }
 
+/// Three rules, x below 800 and y below 600, seven keys, and up to two messages of four words in a tick beside a screen.
+priv fn launch_format() -> kiln.base.TapeFormat {
+    kiln.base.TapeFormat {
+        magics: [0x3148544d, 0x3248544d, 0x3348544d], names: "MTH1, MTH2 or MTH3",
+        retired: [kiln.base.TapeRetired { magic: 0x3048544d, why: "This is a MTH0 recording. It had other rules." }],
+        keys: 7, profile: 255, width: 800, height: 600, down: 10, run: 20,
+        hears: true, queue: 2, words: 4, engine: [if kind == 1 { 2u32 } else if kind == 7 { 9 } else { 0 } for kind in 0..16u64], first: 1
+    }
+}
+
 /// A different run encoding and a new magic are both allowed. Neither excuses a change to an input.
 priv fn launch_saved(before: [u32], after: [u32]) -> str {
-    let original = tape_bytes(before)
+    let original = kiln.base.word_bytes(before)
     try {
-        replay_saved(tape_example(), tape_open(tape_example(), original)?, original, tape_bytes(after), "Mac")?
-    } catch { Invalid { message } => message.clone() }
+        replay_saved(launch_format(), kiln.base.tape_open(launch_format(), original)?, original, kiln.base.word_bytes(after), "Mac")?
+    } catch { kiln.base.Invalid { message } => message.clone() }
 }
 
 test "launch: evidence compares every recorded input and message across versions" {
-    let before = tape_file(0x3148544d, 5, [[4, 12, 8, 3]], [(2, "16 1 77")])
-    let later = tape_file(0x3248544d, 5, [[4, 12, 8, 1], [4, 12, 8, 2]], [(2, "16 1 77")])
+    let before = kiln.fixtures.tape_file(0x3148544d, 5, [[4, 12, 8, 3]], [(2, "16 1 77")])
+    let later = kiln.fixtures.tape_file(0x3248544d, 5, [[4, 12, 8, 1], [4, 12, 8, 2]], [(2, "16 1 77")])
     assert launch_saved(before, before) == "identical"
     assert launch_saved(before, later) == "same inputs"
     assert launch_saved(later, before) == "Mac holds a recording for older rules"
-    assert launch_saved(before, tape_file(0x3248544d, 4, [[4, 12, 8, 3]], [(2, "16 1 77")])) == "Mac holds another recording"
+    assert launch_saved(before, kiln.fixtures.tape_file(0x3248544d, 4, [[4, 12, 8, 3]], [(2, "16 1 77")])) == "Mac holds another recording"
     for last in [[2u32, 12, 8, 2], [4, 11, 8, 2], [4, 12, 9, 2]] {
-        assert launch_saved(before, tape_file(0x3248544d, 5, [[4, 12, 8, 1], last], [(2, "16 1 77")])) == "Mac changed input 1"
+        assert launch_saved(before, kiln.fixtures.tape_file(0x3248544d, 5, [[4, 12, 8, 1], last], [(2, "16 1 77")])) == "Mac changed input 1"
     }
-    assert launch_saved(before, tape_file(0x3248544d, 5, [[4, 12, 8, 3]], [(2, "16 1 76")])) == "Mac changed input 2"
-    assert launch_saved(before, tape_file(0x3248544d, 5, [[4, 12, 8, 3]], [])) == "Mac changed input 2"
+    assert launch_saved(before, kiln.fixtures.tape_file(0x3248544d, 5, [[4, 12, 8, 3]], [(2, "16 1 76")])) == "Mac changed input 2"
+    assert launch_saved(before, kiln.fixtures.tape_file(0x3248544d, 5, [[4, 12, 8, 3]], [])) == "Mac changed input 2"
     assert launch_saved(before, []) == "Replay file is too short"
 }
 

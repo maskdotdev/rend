@@ -6,10 +6,10 @@ const ROOM_EXAMPLE: str = r#"{ "title": "Pond", "version": 3, "room": "Pond", "b
              "Quack": { "as": "once", "fields": { "seat": [0, 3] } } },
   "asks": { "Hungry": { "slices": [1, 9] } }, "orders": { "Bake": { "who": [0, 4294967294] } }, "answers": { "Baked": { "slices": [0, 9] } } }"#
 
-fn room_of(text: str) -> Result<RoomSettings, Invalid> { try { .Ok(room_settings(parse_settings(text)?, "pond")?) } catch { Invalid { message } => .Err(Invalid { message }) } }
+fn room_of(text: str) -> Result<RoomSettings, kiln.base.Invalid> { try { .Ok(room_settings(kiln.base.parse_settings(text)?, "pond")?) } catch { kiln.base.Invalid { message } => .Err(kiln.base.Invalid { message }) } }
 
 test "a room's description becomes structs, keys and a table" {
-    let r = room_settings(parse_settings(ROOM_EXAMPLE)?, "pond")?
+    let r = room_settings(kiln.base.parse_settings(ROOM_EXAMPLE)?, "pond")?
     assert r.seats == 4 && r.ticks == 60 && r.body == 10 && r.shop == "rooms.Shut"
     for part in ["pub const QUACK: u16 = 1", "pub const DIVE_DOWN: u16 = 2", "namespace pond\n",
         "pub struct Swims { pub seat: u32 = 0, pub x: i32 = 0 }", "pub struct Ripple { pub x: u32 = 5 }",
@@ -38,7 +38,7 @@ test "a description that makes no sense is refused with the word that is wrong" 
         assert ROOM_EXAMPLE.contains(from)
         match room_of(ROOM_EXAMPLE.replace(from, to)) {
             .Ok(_) => assert to == "refused",
-            .Err(Invalid { message }) => { if !message.contains(said) { assert message == said } }
+            .Err(kiln.base.Invalid { message }) => { if !message.contains(said) { assert message == said } }
         }
     }
 }
@@ -46,10 +46,10 @@ test "a description that makes no sense is refused with the word that is wrong" 
 fn room_window_example() -> str { ROOM_EXAMPLE.replace("\"seats\": 4", "\"me\": \"Swims\", \"seats\": 4").replace("\"as\": \"newest\", \"key\": 1, \"fields\": { \"seat\"", "\"as\": \"newest\", \"key\": 1, \"smooth\": [\"x\"], \"fields\": { \"seat\"") }
 
 test "a window is written only for a room that says what a player's body is" {
-    assert room_settings(parse_settings(ROOM_EXAMPLE)?, "pond")?.window == ""
-    let r = room_settings(parse_settings(room_window_example())?, "pond")?
+    assert room_settings(kiln.base.parse_settings(ROOM_EXAMPLE)?, "pond")?.window == ""
+    let r = room_settings(kiln.base.parse_settings(room_window_example())?, "pond")?
     // The records stay as they are, so a recording of the room does not notice.
-    assert r.text == room_settings(parse_settings(ROOM_EXAMPLE)?, "pond")?.text
+    assert r.text == room_settings(kiln.base.parse_settings(ROOM_EXAMPLE)?, "pond")?.text
     for part in ["namespace pond\n",
         "rooms.Slots { way: .Newest, keys: 1, fields: 2, slots: 4, direct: true, smooth: 2, at: 0, spans: 0 },",
         "rooms.Slots { way: .Newest, keys: 1, fields: 1, slots: 5, direct: true, smooth: 0, at: 12, spans: 2 },",
@@ -65,7 +65,7 @@ test "a window is written only for a room that says what a player's body is" {
 
 test "a record with a key of many values takes any place, and a purse needs none" {
     let text = room_window_example().replace("\"Ripple\"", "\"Purse\": { \"as\": \"kept\", \"fields\": { \"coins\": [0, 9] } }, \"Egg\": { \"as\": \"newest\", \"key\": 1, \"most\": 3, \"fields\": { \"number\": [0, 100000] } }, \"Ripple\"")
-    let r = room_settings(parse_settings(text)?, "pond")?
+    let r = room_settings(kiln.base.parse_settings(text)?, "pond")?
     for part in ["pub fn Window.purse(w: Window) -> Option<Purse> { if w.drawn.purse[0].there != 0 {", "slots: 3, direct: false",
         "|| (was.there != 0 && (rooms.word(was.is, 0) != now[o + 1])) { EggPlace {} }"] {
         if !r.window.contains(part) { assert r.window == part }
@@ -89,7 +89,7 @@ test "a window that cannot be is refused with the word that is wrong" {
         assert text.contains(from)
         match room_of(text.replace(from, to)) {
             .Ok(_) => assert said == "refused nowhere",
-            .Err(Invalid { message }) => { if !message.contains(said) { assert message == said } }
+            .Err(kiln.base.Invalid { message }) => { if !message.contains(said) { assert message == said } }
         }
     }
 }

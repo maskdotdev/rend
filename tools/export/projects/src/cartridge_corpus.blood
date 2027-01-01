@@ -41,11 +41,11 @@ priv fn cart_known(name: str) -> bool { name == "sunskip" || name == "wispwake" 
 
 /// Plays the script once with drawing, then `runs` - 1 times without, and compares every header. It fails at the first
 /// difference and names the action.
-priv fn cart_corpus(name: str, move bytes: Vec<u8>, runs: u64) -> std.json.Value fails { Invalid } {
+priv fn cart_corpus(name: str, move bytes: Vec<u8>, runs: u64) -> std.json.Value fails { kiln.base.Invalid } {
     if !cart_known(name) { fail cart_wrong("No corpus for '$name'. Expected sunskip or wispwake") }
     let sunskip = name == "sunskip"
     let play = try { cart_launched(name, move bytes, sunskip)? } catch {
-        Invalid { message } => fail cart_wrong("$name corpus, launch: $message")
+        kiln.base.Invalid { message } => fail cart_wrong("$name corpus, launch: $message")
     }
     if sunskip { cart_sunskip(mut play)? } else { cart_wispwake(mut play)? }
     let next = play.state[1] + 1
@@ -60,7 +60,7 @@ priv fn cart_corpus(name: str, move bytes: Vec<u8>, runs: u64) -> std.json.Value
     let best = cart_word(play, "best")
     let CartPlay { log, state, hash, marks, relaunches, refusals, .. } = move play
     let out = std.json.object()
-    out.push("game", string_value(name))
+    out.push("game", kiln.base.string_value(name))
     for row in [("runs", runs), ("actions", log.len()), ("ticks", ticks), ("relaunches", relaunches), ("refusals", refusals),
         ("score", state[score].to_u64()), ("best", state[best].to_u64()), ("hash", hash.to_u64()), ("checkpoint", cart_digest(state).to_u64())] {
         out.push(row.0, std.json.Value.from_u64(row.1))
@@ -69,7 +69,7 @@ priv fn cart_corpus(name: str, move bytes: Vec<u8>, runs: u64) -> std.json.Value
     (move out).finish()
 }
 
-priv fn cart_launched(name: str, move bytes: Vec<u8>, sunskip: bool) -> CartPlay fails { Invalid } {
+priv fn cart_launched(name: str, move bytes: Vec<u8>, sunskip: bool) -> CartPlay fails { kiln.base.Invalid } {
     let game = cart_game(move bytes, sunskip)?
     let drawn = cart_start(game)?
     let headless = cart_start(game)?
@@ -87,7 +87,7 @@ priv fn cart_words(text: str) -> Vec<CartWord> {
     let parts = std.text.split_whitespace(text)
     let out: Vec<CartWord> = []
     for i in 0..parts.len() / 2 {
-        out.push(CartWord { name: parts[2 * i].clone(), value: build_number(parts[2 * i + 1]).to_u32() })
+        out.push(CartWord { name: parts[2 * i].clone(), value: kiln.base.loose_number(parts[2 * i + 1]).to_u32() })
     }
     out
 }
@@ -105,7 +105,7 @@ priv fn cart_digest(words: [u32]) -> u32 {
     hash
 }
 
-priv fn cart_fail(play: CartPlay, problem: str) -> Invalid { Invalid { message: "${play.name} corpus, ${play.at}: $problem" } }
+priv fn cart_fail(play: CartPlay, problem: str) -> kiln.base.Invalid { kiln.base.Invalid { message: "${play.name} corpus, ${play.at}: $problem" } }
 
 /// The first word in which a step differs from the frame of the same call.
 priv fn cart_differs(stepped: [u32], header: [u32]) -> Option<str> {
@@ -115,12 +115,12 @@ priv fn cart_differs(stepped: [u32], header: [u32]) -> Option<str> {
     .None
 }
 
-priv fn cart_act(mut play: CartPlay, operation: u32, ticks: u32, x: u32, y: u32, pointer: u32) fails { Invalid } {
+priv fn cart_act(mut play: CartPlay, operation: u32, ticks: u32, x: u32, y: u32, pointer: u32) fails { kiln.base.Invalid } {
     play.at = "action ${play.log.len() + 1} (${CART_NAMES[operation.to_u64()]} at tick ${play.state[1]})"
     let request = [ticks, operation, x, y, pointer, play.state[1], play.paused]
     for i in 0..7u64 { play.input[1 + i] = request[i] }
     for i in 0..CART_KEPT { play.input[CART_STATE + i] = play.state[i] }
-    try { cart_call(play.game, mut play.drawn, play.input, false)? } catch { Invalid { message } => fail cart_fail(play, message) }
+    try { cart_call(play.game, mut play.drawn, play.input, false)? } catch { kiln.base.Invalid { message } => fail cart_fail(play, message) }
     let header = play.drawn.out.clone()
     header[32] = 0
     cart_step(mut play, header)?
@@ -129,13 +129,13 @@ priv fn cart_act(mut play: CartPlay, operation: u32, ticks: u32, x: u32, y: u32,
     play.log.push(CartAct { request, header })
 }
 
-priv fn cart_step(mut play: CartPlay, header: [u32]) fails { Invalid } {
-    try { cart_call(play.game, mut play.headless, play.input, true)? } catch { Invalid { message } => fail cart_fail(play, message) }
+priv fn cart_step(mut play: CartPlay, header: [u32]) fails { kiln.base.Invalid } {
+    try { cart_call(play.game, mut play.headless, play.input, true)? } catch { kiln.base.Invalid { message } => fail cart_fail(play, message) }
     if cart_differs(play.headless.out, header) is .Some(problem) { fail cart_fail(play, problem) }
 }
 
 /// Repeats every action from a new game, passing on only what rend_step returns.
-priv fn cart_repeat(mut play: CartPlay, run: u64) fails { Invalid } {
+priv fn cart_repeat(mut play: CartPlay, run: u64) fails { kiln.base.Invalid } {
     for i in CART_STATE..CART_INPUT { play.input[i] = 0 }
     for i in 0..play.log.len() {
         play.at = "run $run, action ${i + 1}"
@@ -147,7 +147,7 @@ priv fn cart_repeat(mut play: CartPlay, run: u64) fails { Invalid } {
 }
 
 /// Both entries must refuse the current state once a word of the input has another value.
-priv fn cart_refuse(mut play: CartPlay, what: str, status: u32, word: u64, value: u32) fails { Invalid } {
+priv fn cart_refuse(mut play: CartPlay, what: str, status: u32, word: u64, value: u32) fails { kiln.base.Invalid } {
     play.at = "refusing $what"
     for i in 1..CART_STATE { play.input[i] = 0 }
     play.input[6] = play.state[1]
@@ -157,10 +157,10 @@ priv fn cart_refuse(mut play: CartPlay, what: str, status: u32, word: u64, value
         let said = "a result"
         let got = 1u32
         if stepping {
-            try { cart_call(play.game, mut play.headless, play.input, true)? } catch { Invalid { message } => { said = message } }
+            try { cart_call(play.game, mut play.headless, play.input, true)? } catch { kiln.base.Invalid { message } => { said = message } }
             got = play.headless.status
         } else {
-            try { cart_call(play.game, mut play.drawn, play.input, false)? } catch { Invalid { message } => { said = message } }
+            try { cart_call(play.game, mut play.drawn, play.input, false)? } catch { kiln.base.Invalid { message } => { said = message } }
             got = play.drawn.status
         }
         if said == "a result" || got != status {
@@ -171,7 +171,7 @@ priv fn cart_refuse(mut play: CartPlay, what: str, status: u32, word: u64, value
 }
 
 /// Goes on from the current state in new copies, as after the app was closed.
-priv fn cart_relaunch(mut play: CartPlay) fails { Invalid } {
+priv fn cart_relaunch(mut play: CartPlay) fails { kiln.base.Invalid } {
     let before = cart_picture(mut play)?
     play.drawn = cart_start(play.game)?
     play.headless = cart_start(play.game)?
@@ -179,24 +179,24 @@ priv fn cart_relaunch(mut play: CartPlay) fails { Invalid } {
     play.relaunches += 1
 }
 
-priv fn cart_picture(mut play: CartPlay) -> u32 fails { Invalid } {
+priv fn cart_picture(mut play: CartPlay) -> u32 fails { kiln.base.Invalid } {
     cart_act(mut play, CART_RENDER, 0, 0, 0, 0)?
     cart_hash(play.drawn)
 }
 
-priv fn cart_do(mut play: CartPlay, operation: u32) fails { Invalid } { cart_act(mut play, operation, 0, 0, 0, 0)? }
+priv fn cart_do(mut play: CartPlay, operation: u32) fails { kiln.base.Invalid } { cart_act(mut play, operation, 0, 0, 0, 0)? }
 
 /// An operation of the finger that both scripts use, at a place.
-priv fn cart_touch(mut play: CartPlay, operation: u32, place: (u32, u32)) fails { Invalid } {
+priv fn cart_touch(mut play: CartPlay, operation: u32, place: (u32, u32)) fails { kiln.base.Invalid } {
     cart_act(mut play, operation, 0, place.0, place.1, 7)?
 }
 
-priv fn cart_tap(mut play: CartPlay, place: (u32, u32)) fails { Invalid } {
+priv fn cart_tap(mut play: CartPlay, place: (u32, u32)) fails { kiln.base.Invalid } {
     cart_touch(mut play, CART_DOWN, place)?
     cart_touch(mut play, CART_UP, place)?
 }
 
-priv fn cart_wait(mut play: CartPlay, ticks: u32) fails { Invalid } {
+priv fn cart_wait(mut play: CartPlay, ticks: u32) fails { kiln.base.Invalid } {
     let left = ticks
     while left > 0 {
         let some = std.num.min(left, 8)
@@ -206,7 +206,7 @@ priv fn cart_wait(mut play: CartPlay, ticks: u32) fails { Invalid } {
 }
 
 /// Compares words of the last frame with what the rules say.
-priv fn cart_expect(play: CartPlay, text: str) fails { Invalid } {
+priv fn cart_expect(play: CartPlay, text: str) fails { kiln.base.Invalid } {
     for one in cart_words(text) {
         let actual = play.drawn.out[cart_word(play, one.name)]
         if actual != one.value { fail cart_fail(play, "${one.name} is $actual, expected ${one.value}") }
@@ -214,7 +214,7 @@ priv fn cart_expect(play: CartPlay, text: str) fails { Invalid } {
 }
 
 /// Requires `count` sprites whose picture in the atlas begins at `x`, `y`.
-priv fn cart_shows(play: CartPlay, what: str, x: u32, y: u32, count: u64) fails { Invalid } {
+priv fn cart_shows(play: CartPlay, what: str, x: u32, y: u32, count: u64) fails { kiln.base.Invalid } {
     let found = 0u64
     for i in 0..play.drawn.out[32].to_u64() {
         let at = play.drawn.output + 4 * (CART_DRAWS + CART_DRAW * i)
@@ -225,7 +225,7 @@ priv fn cart_shows(play: CartPlay, what: str, x: u32, y: u32, count: u64) fails 
 }
 
 /// Reports a moment worth comparing between exports.
-priv fn cart_mark(mut play: CartPlay, name: str) fails { Invalid } {
+priv fn cart_mark(mut play: CartPlay, name: str) fails { kiln.base.Invalid } {
     let hash = cart_picture(mut play)?
     let mark = std.json.object()
     for row in [("tick", play.state[1]), ("score", play.state[2]), ("hash", hash), ("checkpoint", cart_digest(play.state))] {
@@ -236,7 +236,7 @@ priv fn cart_mark(mut play: CartPlay, name: str) fails { Invalid } {
 
 // Distances are in 1/16 pixel. The first crab starts at 6400 and walks 36 a tick, one more after each point. A runner on
 // the sand meets it at tick 136 of the run, and has passed it at 150. The phases are title, playing and over.
-priv fn cart_sunskip(mut play: CartPlay) fails { Invalid } {
+priv fn cart_sunskip(mut play: CartPlay) fails { kiln.base.Invalid } {
     let middle = (480u32, 270u32)
     let still = (0u32, 0u32)
     cart_do(mut play, CART_RENDER)?
@@ -300,7 +300,7 @@ priv fn cart_sunskip(mut play: CartPlay) fails { Invalid } {
 /// Where the teal spirit (1) and the coral one (2) wait.
 priv fn cart_side(side: u32) -> (u32, u32) { (if side == 1 { 345 } else { 615 }, 290) }
 
-priv fn cart_hit(mut play: CartPlay, side: u32, hits: u32) fails { Invalid } {
+priv fn cart_hit(mut play: CartPlay, side: u32, hits: u32) fails { kiln.base.Invalid } {
     cart_expect(play, "next $side")?
     cart_tap(mut play, cart_side(side))?
     cart_expect(play, "control $side command $side last $side correct 1 age 0 score ${hits * 100}")?
@@ -309,7 +309,7 @@ priv fn cart_hit(mut play: CartPlay, side: u32, hits: u32) fails { Invalid } {
 }
 
 // The first tune is A D D A D. 1 is the teal spirit on the left, 2 the coral one on the right.
-priv fn cart_wispwake(mut play: CartPlay) fails { Invalid } {
+priv fn cart_wispwake(mut play: CartPlay) fails { kiln.base.Invalid } {
     let teal = cart_side(1)
     let coral = cart_side(2)
     cart_do(mut play, CART_RENDER)?

@@ -35,7 +35,7 @@ test "preview: explicit targets and process selection survive either spelling" {
 }
 
 priv fn preview_refusal(dev: bool, args: [str]) -> str {
-    try { if dev { let _ = preview_dev(args)? } else { let _ = preview_live(args)? }; "" } catch { Invalid { message } => message }
+    try { if dev { let _ = preview_dev(args)? } else { let _ = preview_live(args)? }; "" } catch { kiln.base.Invalid { message } => message }
 }
 
 test "preview: ambiguous stops and unsupported guards fail before contacting a player" {

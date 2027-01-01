@@ -58,16 +58,16 @@ pub fn local_file(root: str, home: str, file: str) -> bool needs { std.sys.Fs } 
 
 /// All variants have the same rules, tape, saves and controls. Only the presenter is selected.
 pub fn presentations(project: std.json.Value, config: str, location: Location, requested: str) -> Views
-    needs { std.sys.Fs } fails { Invalid } {
+    needs { std.sys.Fs } fails { kiln.base.Invalid } {
     let typed = project.get_view("words").is_none()
     let usual = project.get("backdrop") ?? .Null
     let backdrop = if usual.is_null() { false } else { draw_flag(usual, config, "backdrop")? }
     let renderer = (project.get("renderer") ?? .Null).as_str() ?? ""
     let folder = draw_folder(location.root, location.home)
-    let pictures = draw_truthy(project.get("pictures") ?? .Null)
-    let shaded = renderer == "quads" || has(field(project, "presentations"), "quads")
+    let pictures = kiln.base.truthy(project.get("pictures") ?? .Null)
+    let shaded = renderer == "quads" || kiln.base.has(kiln.base.field(project, "presentations"), "quads")
     let packages: Vec<MaterialPackage> = if shaded { material_packages(location.root, location.home)? } else { [] }
-    let painted = !core_empty(field(project, "pieces"))
+    let painted = !core_empty(kiln.base.field(project, "pieces"))
     let rows: Vec<std.json.Value> = []
 
     let .Some(choices) = project.get_view("presentations") else {
@@ -81,7 +81,7 @@ pub fn presentations(project: std.json.Value, config: str, location: Location, r
     if project.get_view("presentation").is_some() { fail draw_bad(config, "cannot set both presentation and presentations") }
     if choices.get_view(renderer).is_none() { fail draw_bad(config, "needs settings for its default renderer in presentations") }
     let selected: Option<std.json.Value> = .None
-    for name in core_keys(choices) {
+    for name in kiln.base.keys(choices) {
         let value = choices.get(name) ?? .Null
         if !value.is_object() { fail draw_bad(config, "needs an object for ${name} presentation") }
         let own = backdrop
@@ -91,7 +91,7 @@ pub fn presentations(project: std.json.Value, config: str, location: Location, r
             own = yes
         }
         let settings = std.json.object()
-        for key in core_keys(value) {
+        for key in kiln.base.keys(value) {
             if key != "backdrop" { settings.push(key, value.get(key) ?? .Null) }
         }
         let shown = draw_shown(name, settings.finish(), pictures, painted, typed, config, folder, packages)?
@@ -103,7 +103,7 @@ pub fn presentations(project: std.json.Value, config: str, location: Location, r
 }
 
 priv fn draw_shown(renderer: str, wanted: std.json.Value, pictures: bool, painted: bool, typed: bool, config: str, folder: str, packages: [MaterialPackage]) -> DrawShown
-    needs { std.sys.Fs } fails { Invalid } {
+    needs { std.sys.Fs } fails { kiln.base.Invalid } {
     let quads = renderer == "quads"
     let stage = renderer == "stage"
     if !quads && !stage && renderer != "pixels" && renderer != "sprites" {
@@ -115,7 +115,7 @@ priv fn draw_shown(renderer: str, wanted: std.json.Value, pictures: bool, painte
     let allowed: Vec<str> = if quads { ["atlas", "background", "fragment", "quads", "clips", "outlines", "squares", "sharp", "blocks", "detail", "packages", "repeats", "values"] }
         else if stage { ["atlas", "background", "vertex", "fragment", "material", "largeAtlas"] }
         else if renderer == "sprites" { ["atlas"] } else { [] }
-    for name in core_keys(given) {
+    for name in kiln.base.keys(given) {
         if !allowed.contains(name) { fail draw_bad(config, "has an unsupported presentation setting '${name}'") }
     }
     if renderer == "pixels" { return DrawShown { words: .None, span: false, settings: .None } }
@@ -126,7 +126,7 @@ priv fn draw_shown(renderer: str, wanted: std.json.Value, pictures: bool, painte
     let values = draw_switch(given, "values", config, "presentation.values")?
     let outlines = given.get_view("outlines").is_none() || draw_switch(given, "outlines", config, "outlines")?
     let sharp = draw_switch(given, "sharp", config, "sharp")?
-    if sharp && draw_truthy(given.get("fragment") ?? .Null) {
+    if sharp && kiln.base.truthy(given.get("fragment") ?? .Null) {
         fail draw_bad(config, "cannot use a custom shader with a sharp atlas")
     }
     let detail = draw_switch(given, "detail", config, "presentation.detail")?
@@ -247,7 +247,7 @@ priv fn draw_row(name: str, usual: bool, backdrop: bool, shown: DrawShown) -> st
     out.finish()
 }
 
-priv fn draw_bad(config: str, message: str) -> Invalid { Invalid { message: "${config} ${message}" } }
+priv fn draw_bad(config: str, message: str) -> kiln.base.Invalid { kiln.base.Invalid { message: "${config} ${message}" } }
 
 priv fn draw_folder(root: str, home: str) -> str { std.path.normalize("${root}/${home}") }
 
@@ -272,17 +272,17 @@ priv fn draw_usual(given: std.json.Value, name: str, folder: str, file: str) -> 
     if found { .Some(.Str { value: file.clone() }) } else { .None }
 }
 
-priv fn draw_flag(value: std.json.Value, config: str, name: str) -> bool fails { Invalid } {
+priv fn draw_flag(value: std.json.Value, config: str, name: str) -> bool fails { kiln.base.Invalid } {
     let .Some(yes) = value.as_bool() else { fail draw_bad(config, "needs true or false for ${name}") }
     yes
 }
 
-priv fn draw_switch(given: std.json.Value, key: str, config: str, name: str) -> bool fails { Invalid } {
+priv fn draw_switch(given: std.json.Value, key: str, config: str, name: str) -> bool fails { kiln.base.Invalid } {
     let .Some(value) = given.get_view(key) else { return false }
     draw_flag(value, config, name)?
 }
 
-priv fn draw_quads(given: std.json.Value, config: str) -> u64 fails { Invalid } {
+priv fn draw_quads(given: std.json.Value, config: str) -> u64 fails { kiln.base.Invalid } {
     let .Some(value) = given.get_view("quads") else { return DRAW_USUAL_QUADS }
     let most = value.as_f64() ?? 0.0
     if !(most >= 16.0 && most <= DRAW_MOST_QUADS.to_f64()) || most.to_u64().to_f64() != most {
@@ -291,7 +291,7 @@ priv fn draw_quads(given: std.json.Value, config: str) -> u64 fails { Invalid } 
     most.to_u64()
 }
 
-priv fn draw_material(asked: std.json.Value, config: str) -> std.json.Value fails { Invalid } {
+priv fn draw_material(asked: std.json.Value, config: str) -> std.json.Value fails { kiln.base.Invalid } {
     let values: Vec<f64> = []
     if asked is .List { items } {
         for item in items.view_of() {
@@ -330,7 +330,7 @@ priv fn draw_each(list: std.json.Value, role: str, mut files: Vec<DrawFile>) {
     }
 }
 
-priv fn draw_checked(file: DrawFile, config: str) fails { Invalid } {
+priv fn draw_checked(file: DrawFile, config: str) fails { kiln.base.Invalid } {
     let kinds: Vec<str> = if file.role == "fragment" { ["frag"] } else if file.role == "vertex" { ["vert"] }
         else if file.role == "atlas" || file.role == "repeats" { ["png"] } else { ["png", "webp"] }
     let good = if file.path.as_str() is .Some(path) { is_file(path, kinds) } else { false }
@@ -342,7 +342,7 @@ priv fn draw_checked(file: DrawFile, config: str) fails { Invalid } {
 
 /// Whether this names art that a tool packs, such as { "from": "cast", "art": "cast.png" }.
 priv fn draw_prepared(atlas: std.json.Value) -> bool {
-    if !atlas.is_object() || core_keys(atlas).len() != 2 { return false }
+    if !atlas.is_object() || kiln.base.keys(atlas).len() != 2 { return false }
     let from = (atlas.get("from") ?? .Null).as_str() ?? ""
     let art = (atlas.get("art") ?? .Null).as_str() ?? ""
     if !draw_word(from, false) || from.len() > 48 || from.byte(0) < 97 { return false }
@@ -352,7 +352,7 @@ priv fn draw_prepared(atlas: std.json.Value) -> bool {
 /// What a compiler said about a broken shader, with the file and its own line where it wrote `2:15`. packet_fragment
 /// numbers the files of a game from one and the web renderer adds three lines to each.
 priv fn draw_named(message: str, project: std.json.Value) -> str {
-    let files = stage_strings(field(field(project, "presentation"), "fragment"))
+    let files = kiln.base.strings(kiln.base.field(kiln.base.field(project, "presentation"), "fragment"))
     let out = ""
     let from = 0u64
     let at = 0u64
@@ -378,3 +378,5 @@ priv fn draw_digits(text: str, from: u64) -> u64 {
     while at < text.len() && text.byte(at) >= '0' && text.byte(at) <= '9' { at += 1 }
     at
 }
+
+priv struct Location { root: str, home: str }

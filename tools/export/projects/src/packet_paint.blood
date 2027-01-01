@@ -2,11 +2,11 @@ namespace projects
 
 // Icons have a fixed opaque backing and use nearest-neighbor sampling.
 // Work in premultiplied bytes so translucent PNG edges match source-over.
-priv fn icon_rgb(png: [u8]) -> Vec<u8> fails { Invalid } {
+priv fn icon_rgb(png: [u8]) -> Vec<u8> fails { kiln.base.Invalid } {
     let out = Vec.filled<u8>(1024*1024*3,0)
     let glyph = [30u64,17,17,30,20,18,17]
     let icon = if png.is_empty() { Texture { width:0,height:0,pixels:[] } } else { texture_png(png,"Icon")? }
-    if icon.width != icon.height || icon.width > 1024 { fail packet_invalid("Expected a square PNG icon up to 1024 pixels") }
+    if icon.width != icon.height || icon.width > 1024 { fail kiln.base.invalid("Expected a square PNG icon up to 1024 pixels") }
     for y in 0..1024 {
         for x in 0..1024 {
             let at = 3*(y*1024+x)
