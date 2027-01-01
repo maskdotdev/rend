@@ -41,7 +41,7 @@ blood_library() (
     name=$1
     shift
     MACOSX_DEPLOYMENT_TARGET=$minimum ./rend blood build "$@" --release --emit staticlib --target macos-arm64 \
-        --db "$REND_BUILD/store" -o "$REND_BUILD/$name"
+        --db "$REND_BUILD/store-$(sed -n 's/^blood_version=//p' rend)" -o "$REND_BUILD/$name"
 )
 case $REND_PLAYER_KIND in
     blood|light)

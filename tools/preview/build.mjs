@@ -4,6 +4,7 @@ import { spawn } from "node:child_process"
 import { createHash } from "node:crypto"
 import { link, mkdir, mkdtemp, readFile, readdir, rm, stat, writeFile } from "node:fs/promises"
 import { basename, dirname, join } from "node:path"
+import { bloodCache } from "../lib/tools.mjs"
 import { gameProfile } from "./game-profile.mjs"
 
 const KiB = 1024
@@ -105,7 +106,7 @@ export function createBuilder({ root, dir, native, interpreter = false, game = "
           await run(rend, ["tools", target], { env }).catch(({ message }) => {
             throw new Error(message.replace(/^[^]*?\nrend: /, ""))
           })
-          await run(compiler, ["build", "--db", ".blood", profile.entry, ...flags, "--emit", "cdylib", "-o", file], { cwd, env })
+          await run(compiler, ["build", "--db", bloodCache, profile.entry, ...flags, "--emit", "cdylib", "-o", file], { cwd, env })
           await checkModule(file, target === "wasm" ? WASM_START : undefined)
           timing[target + 'CompileMs'] = Math.round(performance.now() - start)
         })
