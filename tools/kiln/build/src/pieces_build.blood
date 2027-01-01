@@ -151,7 +151,11 @@ priv fn player_pieces_files(root: str, project: std.json.Value, mut files: Map<s
     if player_pieces(project) { for name in ["src/policy", "src/session", "src/tiles"] { names.push(name.clone()) } }
     if pieces_cover(project) { names.push("src/covers") }
     if library_of(project) { names.push("src/library") }
-    for file in names { files.insert("$PIECES_HOME/$file.blood", kiln.host.read_text("$root/$PIECES_HOME/$file.blood")?) }
+    let round = !core_empty(kiln.base.field(kiln.base.field(project, "presentation"), "round"))
+    for file in names {
+        let text = kiln.host.read_text("$root/$PIECES_HOME/$file.blood")?
+        files.insert("$PIECES_HOME/$file.blood", if round { text } else { stage_unasked(text, "round") })
+    }
 }
 
 /// What a host calls for both.

@@ -104,13 +104,11 @@ float curved(float thick) {
     return cover * fill.x * fill.y;
 }
 
-// @ROUND@ // The part of a pixel that lies in a box with round corners, no deeper than its frame is thick.
+// @ROUND@ // The part of a pixel that lies in a box with round corners, no deeper than its frame is thick. Only the corners need a root.
 // @ROUND@ float rounded() {
-// @ROUND@     vec2 bend = abs(vAt.xy) - vSize.xy + vSheet.x;
-// @ROUND@     float depth = vSheet.x - length(max(bend, 0.0)) - min(max(bend.x, bend.y), 0.0);
-// @ROUND@     float cover = clamp(min(depth + 0.5, vSheet.y > 0.0 ? vSheet.y : 1e6) - max(depth - 0.5, 0.0), 0.0, 1.0);
-// @ROUND@     vec2 fill = min(2.0 * vSize.xy, 1.0);
-// @ROUND@     return cover * fill.x * fill.y;
+// @ROUND@     vec2 edge = vSize.xy - abs(vAt.xy);
+// @ROUND@     float depth = max(edge.x, edge.y) < vSheet.x ? vSheet.x - length(vSheet.x - edge) : min(edge.x, edge.y);
+// @ROUND@     return clamp(min(depth + 0.5, vSheet.y) - max(depth - 0.5, 0.0), 0.0, 1.0) * vSize.z;
 // @ROUND@ }
 // How much of a pixel a letter covers. Its source holds the distance to the nearest edge as alpha, 0.5 on the edge and
 // 8 texels from 0 to 1. The size on the screen says how much of that is one pixel.

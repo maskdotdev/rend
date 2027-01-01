@@ -397,6 +397,18 @@ export const facts = {
         near(pixel(data, w, x, y), [light, light, light], 1, `(${x}, ${y})`)
     },
   },
+  "a box far larger than the screen has no hole, and its corner stays round": {
+    // A million pixels across on this screen, as a camera very near to something makes it.
+    size: [1024, 512],
+    words: list({ width: 32, height: 16 }, [quad({ kind: ROUND, x: 8, y: 8, w: 65500, h: 65500, color: 0x804020ff }), quad({ kind: ROUND, x: 24, y: 8, w: 14, h: 6000, from: [0, 65535], color: 0x204080ff }),
+      quad({ kind: ROUND, x: 4000, y: 4000, w: 8000, h: 8000, from: [60000, 0] })]),
+    check(data, w) { for (const [x, y, color] of [[256, 256, [128, 64, 32]], [8, 500, [128, 64, 32]], [768, 256, [32, 64, 128]], [1000, 8, [128, 64, 32]]]) near(pixel(data, w, x, y), color, 1, `(${x}, ${y})`) },
+  },
+  "a soft solid whose middle is far outside still ends where it should": {
+    size: [1024, 512],
+    words: list({ width: 32, height: 16 }, [quad({ flags: FINE, x: 4016, y: 8, w: 8000, h: 4 })]),
+    check(data, w) { for (const [x, y, light] of [[511, 256, 0], [512, 256, 255], [1000, 256, 255], [1000, 100, 0]]) near(pixel(data, w, x, y), [light, light, light], 1, `(${x}, ${y})`) },
+  },
   "zero width or height draws nothing, even on a diagonal through pixel centers": {
     words: list(STAGE, [0, FINE].flatMap(flags => [2153, 8192].flatMap(turn => [
       quad({ x: 15.5, y: 10.5, w: 0, h: 14, turn, flags }), quad({ x: 38.5, y: 14.5, w: 9, h: 0, turn, flags }),

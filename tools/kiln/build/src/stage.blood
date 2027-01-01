@@ -247,11 +247,15 @@ priv fn stage_without(mut files: Map<str, str>, name: str) {
     for file in ["play", "canvas", "clips"] {
         let path = "engine/src/$file.blood"
         let .Some(text) = files.lookup(path) else { continue }
-        if !text.contains(" // with $name") { continue }
-        let kept: Vec<str> = []
-        for line in text.split("\n") { if !line.ends_with(" // with $name") { kept.push(line.clone()) } }
-        files.insert(path, std.text.join(kept, "\n"))
+        if text.contains(" // with $name") { files.insert(path, stage_unasked(text, name)) }
     }
+}
+
+/// A file without the lines for something that the game did not ask for.
+priv fn stage_unasked(text: str, name: str) -> str {
+    let kept: Vec<str> = []
+    for line in text.split("\n") { if !line.ends_with(" // with $name") { kept.push(line.clone()) } }
+    std.text.join(kept, "\n")
 }
 
 priv fn stage_entry(root: str, project: std.json.Value, name: str, typed: bool, room: u64) -> str

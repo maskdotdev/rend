@@ -36,28 +36,19 @@ test "a round box has no page of the atlas" {
     assert c.quads[0].effect == 0 && c.quads[0].part == 0
 }
 
-priv fn hidden(top: Area, radius: u32, color: u32, frame: u32, under: Area) -> bool {
-    let c = stage()
-    for i in 0..20i32 { c.solid(area(300, 170, 2, 2), 0xffffff80) }
-    c.solid(under, 0xff0000ff)
-    c.round(top, radius, color, frame)
-    let count = c.drawn()
-    assert c.finish_list()
-    c.drawn() < count
-}
-
-test "a large opaque box hides what lies inside, and nothing at its corners" {
-    let top = area(40, 40, 160, 100)
-    let inside = area(60, 60, 100, 60)
-    assert hidden(top, 12, 0x112233ff, 0, inside)
-    for (color, frame) in [(0x112233feu32, 0u32), (0x112233ff, 2)] { assert !hidden(top, 12, color, frame, inside) }
-    // The corner of this one reaches past the curve, by less than a pixel in the second.
-    assert !hidden(top, 40, 0x112233ff, 0, area(45, 45, 100, 60)) && !hidden(top, 40, 0x112233ff, 0, area(51, 51, 100, 60))
-    assert hidden(top, 40, 0x112233ff, 0, area(53, 53, 100, 60))
-    // A circle covers the square in it.
-    assert hidden(area(40, 20, 140, 140), 999, 0x112233ff, 0, area(62, 42, 96, 96)) && !hidden(area(40, 20, 140, 140), 999, 0x112233ff, 0, area(59, 39, 102, 102))
-    assert !hidden(area(40, 40, 12, 12), 2, 0x112233ff, 0, area(44, 44, 4, 4))
-    // A full cover takes away the boxes behind it.
+test "a round box leaves out nothing below it, and goes with what a full cover hides" {
+    // Its edge lets through what lies there, by a pixel of a screen that the list does not know. So nothing below may go, not even
+    // what lies well inside.
+    for (radius, under) in [(0u32, area(41, 41, 158, 98)), (3, area(41, 41, 158, 98)), (50, area(55, 55, 70, 70)), (12, area(100, 80, 10, 10))] {
+        let c = stage()
+        for i in 0..20i32 { c.solid(area(300, 170, 2, 2), 0xffffff80) }
+        c.solid(under, 0xff0000ff)
+        c.glow(under, 0xff0000ff)
+        c.round(area(40, 40, 160, 100), radius, 0x112233ff)
+        c.solid(area(210, 20, 60, 60), 0x112233ff)
+        assert c.finish_list() && c.drawn() == 24
+        for q in c.quads[..24] { assert q.kind & 255 != GLOW || q.from == 0 }
+    }
     let c = stage()
     for i in 0..20i32 { c.round(area(10 * i, 20, 9, 9), 3, 0xffffffff) }
     c.solid(area(0, 0, 320, 180), 0x000000ff)

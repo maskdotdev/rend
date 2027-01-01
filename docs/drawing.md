@@ -430,7 +430,7 @@ c.round(rend.area(20, 20, 280, 120), 12, 0xd0ab62ff, 2)         // its frame, 2 
 c.round(rend.area(40, 80, 96, 40), 20, 0x3a9d5dff)              // a button like a pill
 ```
 
-The radius is in units of the camera like the area, and half of the smaller side is the most that counts. Each box is one quad, with any color and alpha, so a translucent one has no seams. A frame is one more. A large opaque box hides what lies under it like a `solid` does, apart from its corners. Use `solid` where nothing is round, since it is cheaper still. Older packet players refuse these boxes.
+The radius is in units of the camera like the area, and half of the smaller side is the most that counts. Each box is one quad, with any color and alpha, so a translucent one has no seams. A frame is one more, and costs a graphics card as many pixels as the whole box, so do not put one around the whole screen. Use `solid` where nothing is round. A large opaque `solid` also lets the list leave out what it hides, which a round box never does, because its soft edge lets some of that through. Put one inside a large round panel if much is going on behind it. Older packet players refuse these boxes.
 
 A package asks for it with `"needs": ["round"]` in its `rend.json`, and its games have nothing to set.
 

@@ -9,7 +9,7 @@ const HIDES: u32 = 1 << 13
 const SPRITE: u32 = 1
 const RING: u32 = 4
 const ELLIPSE: u32 = 5
-const ROUND: u32 = 7
+const ROUND: u32 = 7 // with round
 const MATERIAL: u32 = 128
 const ADD: u32 = 0x100
 const FINE: u32 = 0x200
@@ -134,8 +134,9 @@ pub fn State.cover(s: State, mut list: [u32], across: u32, down: u32) -> u32 {
         if marks & STANDS_IN == 0 || n == 0 || list[at + 2] | (list[at] | list[at + 1]) >> 24 == 0 { continue }
         if !full {
             let kind = list[at + 7] & 255
+            if kind == ROUND { continue } // with round
             // A turned one or a soft edge can reach further than its sides.
-            if list[at + 7] >> 16 != 0 || kind == RING || kind == ELLIPSE || kind == ROUND || kind == 0 && list[at + 7] & FINE != 0 { continue }
+            if list[at + 7] >> 16 != 0 || kind == RING || kind == ELLIPSE || kind == 0 && list[at + 7] & FINE != 0 { continue }
             let p = pane(list[at..at + 8], 1, stage, screen)
             if p == all || !hides(panes[..n], p, mut looks) { continue }
         }

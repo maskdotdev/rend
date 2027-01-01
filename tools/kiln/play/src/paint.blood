@@ -2,7 +2,7 @@
 // what a graphics card pays for. A quad costs its whole rectangle, also where it is empty or something hides it later.
 namespace kiln.play
 
-priv const PAINT_KINDS: [str; 7] = ["solids", "sprites", "the backdrop", "glows", "rings", "ellipses", "letters"]
+priv const PAINT_KINDS: [str; 8] = ["solids", "sprites", "the backdrop", "glows", "rings", "ellipses", "letters", "round boxes"]
 priv const PAINT_MATERIALS: u64 = 128
 pub const PAINT_MOMENTS: u64 = 24 // the start among them, which nobody looks at for long
 /// Words of a list before its quads, and of each quad. docs/drawing.md has the places in them.
@@ -10,7 +10,7 @@ priv const PAINT_FIRST: u64 = 40
 priv const PAINT_WORDS: u64 = 8
 
 priv fn paint_name(kind: u64) -> str {
-    if kind < PAINT_MATERIALS { PAINT_KINDS[std.num.min(kind, 6)].clone() } else { "material ${kind - PAINT_MATERIALS}" }
+    if kind < PAINT_MATERIALS { PAINT_KINDS[std.num.min(kind, 7)].clone() } else { "material ${kind - PAINT_MATERIALS}" }
 }
 
 /// A place in 256ths of a pixel, from the lower 24 bits of a word.

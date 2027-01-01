@@ -57,8 +57,13 @@ void main() {
     vSheet = sheet();
     // @PIECES@ // The host has put above the layer how often the sides of what is there are halved.
     // @PIECES@ if (vPage == 14u) vSheet = vec2(textureSize(uPieces, 0).xy) * exp2(float(aPlace.w >> 16u & 15u));
-    // @ROUND@ // A box reads no page, so the radius of its corners and the thickness of its frame take that place.
-    // @ROUND@ if (kind == 7u) vSheet = min(halves(aPlace.w) / 16.0 * min(scale.x, scale.y), vec2(min(extent.x, extent.y), 65536.0));
+    // @ROUND@ // A box reads no page, so the radius of its corners and the thickness of its frame take that place. Without a frame it
+    // @ROUND@ // is thicker than it is deep.
+    // @ROUND@ if (kind == 7u) {
+    // @ROUND@     float least = min(extent.x, extent.y);
+    // @ROUND@     vec2 bend = halves(aPlace.w) / 16.0 * min(scale.x, scale.y);
+    // @ROUND@     vSheet = vec2(min(bend.x, least), bend.y > 0.0 ? bend.y : 2.0 * least + 1.0);
+    // @ROUND@ }
     vQuad = uvec4(aPlace.w, aStyle.x, aStyle.y, (aStyle.z & 1048575u) | (aStyle.w & 4095u) << 20u);
     // @LIBRARY@ // The host has put into `from` where a picture lies in squares of 8 texels, and above how often the sides of what is
     // @LIBRARY@ // there are halved. The pixels get a source on a sheet as large as if nothing were, counted from the last multiple of 256
@@ -140,6 +145,7 @@ void main() {
     vec2 shrink = part / (2.0 * extent);
     vSize = vec3(extent, fine ? clamp(log2(max(max(shrink.x, shrink.y), 1.0)), 0.0, LEVELS) : 0.0);
     // @LIBRARY@ vSize.z = max(vSize.z, float(halved));
+    // @ROUND@ if (kind == 7u) vSize.z = min(2.0 * extent.x, 1.0) * min(2.0 * extent.y, 1.0); // what is smaller than a pixel fills only that much
 
     vec2 place = (middle + shown) / uScreen;
     // @VALUES@ vValues = uBoxes[0];

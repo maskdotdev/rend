@@ -181,11 +181,11 @@ fn Canvas.finish_list(mut c: Canvas) -> bool {
 // Half sizes in the same 256ths of a stage pixel as the center. The top bytes of x
 // and y carry the high bits of sizes from 512 pixels up.
 @inline
-fn Quad.across(q: Quad) -> i32 { (q.size & 65535 | (q.x >> 24) << 16).to_i32() }
+priv fn Quad.across(q: Quad) -> i32 { (q.size & 65535 | (q.x >> 24) << 16).to_i32() }
 @inline
-fn Quad.down(q: Quad) -> i32 { (q.size >> 16 | (q.y >> 24) << 16).to_i32() }
+priv fn Quad.down(q: Quad) -> i32 { (q.size >> 16 | (q.y >> 24) << 16).to_i32() }
 @inline
-fn Quad.surface(q: Quad) -> u64 { q.across().to_u64() * q.down().to_u64() }
+priv fn Quad.surface(q: Quad) -> u64 { q.across().to_u64() * q.down().to_u64() }
 
 // Short lists rarely pay back a scan. All four edges use 256ths of a stage
 // pixel. Hold back 1/16 for rounding in the GPU's scaled centers and half sizes.
@@ -370,9 +370,6 @@ priv fn Canvas.occlude(mut c: Canvas) {
                 }
             }
         }
-        let bent = if !full && !hidden && i >= PANEL_PREFIX.to_u64() { q.bent(c.width, c.height) } else { 0 } // with round
-        if bent != 0 { mark_panel(q.bounds(bent), mut rows, shift) } // with round
-        if bent != 0 { n = remember_panel(mut panels, n, q.bounds(bent), mut separate, mut band) } // with round
         if hidden {
             if i < lit { c.lit -= 1 }
         } else {

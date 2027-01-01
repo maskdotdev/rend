@@ -3,7 +3,7 @@
 import { playtest } from "./agent.mjs"
 import { machine, outlined } from "./machine.mjs"
 
-const KINDS = ["solids", "sprites", "the backdrop", "glows", "rings", "ellipses", "letters"], MATERIALS = 128
+const KINDS = ["solids", "sprites", "the backdrop", "glows", "rings", "ellipses", "letters", "round boxes"], MATERIALS = 128
 const FIRST = 40, WORDS = 8, CLOCK = 1, COUNT = 32, LIGHTS = 33, WIDTH = 36, HEIGHT = 37 // in a list, as platform/web/quads.mjs has them
 const SMOOTH = 16 // the first word a session puts out has it when a picture between two ticks makes sense
 const MOMENTS = 24, WATCHED = 3600

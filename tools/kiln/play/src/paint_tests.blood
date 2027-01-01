@@ -40,3 +40,10 @@ test "paint: a clip box cuts, and what is turned counts whole" {
     assert sums[1] == 0.125
     assert sums[3] == 0.1
 }
+
+test "paint: letters and round boxes each have their own name" {
+    let sums = Vec.filled(256, 0.0)
+    for (kind, share) in [(0u64, 1.0), (6, 2.0), (7, 4.0), (128, 8.0)] { sums[kind] = share }
+    let told = paint_told(sums, 1).encode()
+    for name in ["solids", "letters", "round boxes", "material 0"] { assert told.split("\"$name\"").len() == 2 }
+}

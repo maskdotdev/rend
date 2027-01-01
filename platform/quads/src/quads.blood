@@ -689,6 +689,10 @@ fn depth(ratio: i64) -> u32 {
 fn Brush.start(b: Brush, p: Place, x: i64, y: i64) -> (i64, i64) {
     let dx = (x << 16) + 32768 - p.x
     let dy = (y << 16) + 32768 - p.y
+    // These two count in pixels, so the lower half of a step is 0. Without it even a middle far outside fits.
+    if b.kind == 0 || b.kind == ROUND {
+        return ((b.across_u >> 16) * dx + (b.down_u >> 16) * dy, (b.across_v >> 16) * dx + (b.down_v >> 16) * dy)
+    }
     (b.u + ((b.across_u * dx + b.down_u * dy) >> 16), b.v + ((b.across_v * dx + b.down_v * dy) >> 16))
 }
 
@@ -837,7 +841,10 @@ fn Brush.cover(b: Brush, u: i64, v: i64) -> u32 {
         let x = size(u >> 16) - b.half_width + b.bend
         let y = size(v >> 16) - b.half_height + b.bend
         let (over, aside) = (std.num.max(x, 0), std.num.max(y, 0))
-        let inside = b.bend - rend.root((over * over + aside * aside).to_u64()).to_i64() - std.num.min(std.num.max(x, y), 0)
+        // A corner can be larger than the picture many times over. Its squares fit with fewer bits behind the point.
+        let less: i64 = if (over | aside) >> 31 == 0 { 0 } else { 10 }
+        let (long, high) = (over >> less, aside >> less)
+        let inside = b.bend - (rend.root((long * long + high * high).to_u64()).to_i64() << less) - std.num.min(std.num.max(x, y), 0)
         let filled = (std.num.min(2 * b.half_width, 65536) * std.num.min(2 * b.half_height, 65536)) >> 16
         let outer = if b.frame == 0 { inside + 32768 } else { std.num.min(inside + 32768, b.frame) }
         return ((std.num.clamp(outer - std.num.max(inside - 32768, 0), 0, 65536) * filled) >> 16).to_u32()
