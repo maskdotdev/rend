@@ -1,0 +1,152 @@
+namespace map
+
+// Use only the public reader and views. The sketches are the hand-written tiles of map_tests.
+@derive(Copy)
+priv struct Missing {}
+
+priv fn check_points(points: [Point], expected: [i32]) {
+    assert 2 * points.len() == expected.len()
+    for i in 0..points.len() {
+        assert points[i].x == expected[2 * i] && points[i].y == expected[2 * i + 1]
+    }
+}
+
+test "inspection: rings, holes and separate lines stay in drawing order across layers" {
+    let bytes = town()
+    let t = tile()
+    let source = bytes.view_of()
+    t.read(source)?
+    assert t.layers() == 2 && t.features() == 5
+    let land = t.layer(source, 0) ?? fail Missing {}
+    let roads = t.layer(source, 1) ?? fail Missing {}
+    assert land.name == b"land" && land.extent == 4096 && land.features() == 3
+    assert roads.name == b"roads" && roads.features() == 2
+    let park = land.feature(1) ?? fail Missing {}
+    assert park.shape == AREAS && park.parts() == 2
+    assert park.left == 250 && park.top == 200 && park.right == 1900 && park.bottom == 3100
+    check_points(park.part(0), [300, 200, 1900, 900, 1700, 3100, 250, 2500])
+    check_points(park.part(1), [700, 900, 800, 1800, 1300, 1500])
+    let path = roads.feature(1) ?? fail Missing {}
+    assert path.shape == LINES && path.parts() == 2
+    assert path.left == 100 && path.top == -64 && path.right == 4160 && path.bottom == 3950
+    check_points(path.part(1), [100, 100, 3900, 3950])
+    check_points(path.part(0), [2048, -64, 2048, 2048, 4160, 2100])
+    let tag = path.tag(0) ?? fail Missing {}
+    assert tag.key == b"kind" && tag.value is .Text(text) && text == b"path"
+    let bare = land.feature(0) ?? fail Missing {}
+    assert bare.tags() == 0 && bare.tag(0).is_none()
+    for i in [2u64, std.u64.MAX] {
+        assert t.layer(bytes.view_of(), i).is_none() && roads.feature(i).is_none()
+        assert park.part(i).len() == 0 && path.tag(i).is_none()
+    }
+}
+
+test "inspection: points use the extent of their own layer and a move can place several" {
+    let pins = sketch("pins")
+    pins.extent = 65536
+    draw(mut pins, 1, [[-4194304, 4194304]], "n=1")
+    let bytes = one(pins)
+    // An empty drawing, then one MoveTo of two points in a layer with no explicit extent.
+    bytes.push_bytes([26, 18, 10, 1, 'p', 18, 2, 24, 1, 18, 9, 24, 1, 34, 5, 17, 1, 0, 8, 7])
+    let t = tile()
+    let source = bytes.view_of()
+    t.read(source, "p pins")?
+    assert t.layers() == 2 && t.features() == 2
+    let a = t.layer(source, 0) ?? fail Missing {}
+    let b = t.layer(source, 1) ?? fail Missing {}
+    assert a.extent == 65536 && a.features() == 1
+    assert b.extent == 4096 && b.features() == 1
+    let single = a.feature(0) ?? fail Missing {}
+    assert single.shape == POINTS && single.parts() == 1
+    assert single.left == single.right && single.top == single.bottom
+    check_points(single.part(0), [-4194304, 4194304])
+    let pair = b.feature(0) ?? fail Missing {}
+    assert pair.shape == POINTS && pair.parts() == 2
+    assert pair.left == -1 && pair.top == -4 && pair.right == 3 && pair.bottom == 0
+    check_points(pair.part(0), [-1, 0])
+    check_points(pair.part(1), [3, -4])
+}
+
+test "inspection: tag pairs stay local to a layer and distinguish missing, empty text and zero" {
+    let layer = std.bytes.Bytes.new()
+    layer.push_bytes([10, 1, 'a', 26, 1, 'k'])
+    // Two bad indices would reach into the next layer. Then the same key with ten values, in order.
+    layer.push_bytes([18, 33, 18, 24, 1, 0, 0, 10, 0, 0, 0, 1, 0, 2, 0, 3, 0, 4, 0, 5, 0, 6, 0, 7, 0, 8, 0, 9,
+        24, 1, 34, 3, 9, 0, 0])
+    layer.push_bytes([34, 4, 10, 2, 0xc3, 0xa9, 34, 2, 10, 0, 34, 2, 56, 0, 34, 2, 48, 13, // é, empty, false, zigzag
+        34, 9, 25, 0, 0, 0, 0, 0, 0, 2, 192, 34, 5, 21, 0, 0, 192, 63, // double and float
+        34, 2, 32, 23, 34, 3, 40, 172, 2, 34, 2, 56, 1, 34, 4, 10, 2, 255, 0]) // int, uint, true, raw bytes
+    let bytes = std.bytes.Bytes.new()
+    part(mut bytes, 3, layer)
+    bytes.push_bytes(town().view_of())
+    let t = tile()
+    let source = bytes.view_of()
+    t.read(source)?
+    let a = t.layer(source, 0) ?? fail Missing {}
+    let f = a.feature(0) ?? fail Missing {}
+    assert f.tags() == 12 && f.tag(0).is_none() && f.tag(1).is_none() && f.tag(12).is_none()
+    let expected = [0.0f64, -7.0, -2.25, 1.5, 23.0, 300.0, 1.0]
+    for i in 2..f.tags() {
+        let tag = f.tag(i) ?? fail Missing {}
+        assert tag.key == b"k"
+        if i == 2 { assert tag.value is .Text(s) && s.len() == 2 && s[0] == 0xc3 && s[1] == 0xa9 }
+        else if i == 3 { assert tag.value is .Text(s) && s.len() == 0 }
+        else if i == 11 { assert tag.value is .Text(s) && s.len() == 2 && s[0] == 255 && s[1] == 0 }
+        else { assert tag.value is .Number(n) && n == expected[i - 4] }
+    }
+    // Even if the caller passes too few bytes, a name, key or value cannot escape its slice.
+    assert t.layer(source[..4], 0).is_none()
+    for end in [5u64, 8] {
+        let short = t.layer(source[..end], 0) ?? fail Missing {}
+        let point = short.feature(0) ?? fail Missing {}
+        assert point.tag(2).is_none()
+    }
+}
+
+test "inspection: a failed read leaves no features, even from a complete first layer" {
+    let bytes = [26u8, 12, 10, 1, 'a', 18, 7, 24, 1, 34, 3, 9, 0, 0,
+        26, 11, 18, 7, 24, 1, 34, 3, 9, 4, 4, 18, 0] // a second layer with a point and a feature without a type
+    let t = tile()
+    t.read(bytes[..14])?
+    assert t.features() == 1
+    let failed = false
+    t.read(bytes) catch { Damaged { at } => {
+        assert at == bytes.len()
+        failed = true
+    } }
+    assert failed && t.layers() == 0 && t.features() == 0 && t.layer(bytes, 0).is_none()
+    t.read(bytes[..14])?
+    let good = t.layer(bytes[..14], 0) ?? fail Missing {}
+    let f = good.feature(0) ?? fail Missing {}
+    assert t.layers() == 1 && good.name == b"a" && good.features() == 1
+    check_points(f.part(0), [0, 0])
+}
+
+test "inspection: filtering and replacing the bytes reuse the same tile" {
+    let t = tile()
+    assert t.layers() == 0 && t.layer([], 0).is_none()
+    let bytes = town().into_vec()
+    t.read(bytes.view_of())?
+    t.read(bytes.view_of(), "road")?
+    assert t.layers() == 0 && t.features() == 0
+    t.read(bytes.view_of(), "roads")?
+    let roads = t.layer(bytes.view_of(), 0) ?? fail Missing {}
+    assert roads.name == b"roads" && t.layers() == 1 && roads.features() == 2
+    let f = roads.feature(0) ?? fail Missing {}
+    let tag = f.tag(0) ?? fail Missing {}
+    assert tag.value is .Text(s) && s == b"street"
+
+    bytes.clear()
+    for byte in [26u8, 3, 10, 1, 'a', 26, 14, 10, 1, 'b', 40, 8, 18, 7, 24, 1, 34, 3, 9, 8, 6] { bytes.push(byte) }
+    t.read(bytes.view_of())?
+    assert t.layers() == 2 && t.features() == 1
+    let empty = t.layer(bytes.view_of(), 0) ?? fail Missing {}
+    assert empty.name == b"a" && empty.features() == 0 && empty.feature(0).is_none()
+    let next = t.layer(bytes.view_of(), 1) ?? fail Missing {}
+    assert next.name == b"b" && next.extent == 8 && next.features() == 1
+    let point = next.feature(0) ?? fail Missing {}
+    assert point.shape == POINTS && point.tags() == 0 && point.parts() == 1
+    check_points(point.part(0), [4, 3])
+    t.read([])?
+    assert t.layers() == 0 && t.features() == 0
+}

@@ -20,8 +20,9 @@ struct Text { at: u32, len: u32 }
 @derive(Copy)
 struct Value { text: Text, number: f64, is_text: bool }
 
+/// In units of the layer, to the right and down from its upper left corner.
 @derive(Copy, Eq)
-struct Point { x: i32, y: i32 }
+pub struct Point { x: i32, y: i32 }
 
 /// Where the things, keys and values of a layer lie in those of the tile.
 @derive(Copy)
@@ -46,11 +47,11 @@ pub fn tile() -> Tile { Tile {} }
 
 pub fn Tile.features(t: Tile) -> u64 { t.features.len() }
 
-/// Reads the `layers`, names with a space between them, or all of them for an empty text.
+/// Reads the `layers`, names with a space between them, or all of them for an empty text. On failure the tile is empty.
 pub fn Tile.read(mut t: Tile, bytes: [u8], layers: str = "") fails { Damaged } { t.take(bytes, layers, [])? }
 
-/// With `rules` only the layers whose rims these follow.
-fn Tile.take(mut t: Tile, bytes: [u8], layers: str, rules: [Rule]) fails { Damaged } {
+@inline(never)
+priv fn Tile.clear(mut t: Tile) {
     t.layers.clear()
     t.keys.clear()
     t.values.clear()
@@ -58,6 +59,12 @@ fn Tile.take(mut t: Tile, bytes: [u8], layers: str, rules: [Rule]) fails { Damag
     t.tags.clear()
     t.ends.clear()
     t.points.clear()
+}
+
+/// With `rules` only the layers whose rims these follow.
+fn Tile.take(mut t: Tile, bytes: [u8], layers: str, rules: [Rule]) fails { Damaged } {
+    t.clear()
+    errdefer t.clear()
     if bytes.len() > 0xffffffff { fail Damaged { at: 0 } }
     let at = 0u64
     while at < bytes.len() {
@@ -67,12 +74,12 @@ fn Tile.take(mut t: Tile, bytes: [u8], layers: str, rules: [Rule]) fails { Damag
             continue
         }
         let end = span(bytes, mut at, bytes.len())?
-        t.layer(bytes, at, end, layers, rules)?
+        t.read_layer(bytes, at, end, layers, rules)?
         at = end
     }
 }
 
-fn Tile.layer(mut t: Tile, bytes: [u8], from: u64, end: u64, wanted: str, rules: [Rule]) fails { Damaged } {
+priv fn Tile.read_layer(mut t: Tile, bytes: [u8], from: u64, end: u64, wanted: str, rules: [Rule]) fails { Damaged } {
     let layer = Layer { name: Text { at: 0, len: 0 }, extent: 4096, first: t.features.len(), keys: t.keys.len(), values: t.values.len() }
     // The name can come after what it names, so look for it first.
     let at = from

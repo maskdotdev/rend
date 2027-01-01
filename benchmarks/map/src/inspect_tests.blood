@@ -1,0 +1,43 @@
+namespace map_bench
+
+// A caller outside the package can walk many features and many rings without a second copy of either.
+test "inspection: a grid of tagged points and a coast allocate nothing to visit" {
+    let grid = std.bytes.Bytes.new()
+    grid.push_bytes([10, 3, 'p', 't', 's', 26, 1, 'k', 26, 1, 'n', 34, 3, 10, 1, 'v', 34, 2, 40, 5])
+    for y in 0..64u8 { for x in 0..64u8 {
+        grid.push_bytes([18, 13, 18, 4, 0, 0, 1, 1, 24, 1, 34, 3, 9, 2 * x, 2 * y])
+    } }
+    let bytes = std.bytes.Bytes.new()
+    part(mut bytes, 3, grid)
+    bytes.push_bytes(coast(100, 200).view_of())
+    let tile = map.tile()
+    tile.read(bytes.view_of())?
+
+    let before = std.perf.heap_allocs()
+    let copies = std.perf.buffer_copies()
+    let total = 0i64
+    let names = 0u64
+    let islands = 0u64
+    for i in 0..tile.layers() {
+        let layer = tile.layer(bytes.view_of(), i) ?? continue
+        for j in 0..layer.features() {
+            let f = layer.feature(j) ?? continue
+            for k in 0..f.tags() {
+                let tag = f.tag(k) ?? continue
+                match tag.value {
+                    .Text(text) => if tag.key[0] == 'k' && text[0] == 'v' { names += 1 },
+                    .Number(n) => if tag.key[0] == 'n' { total += n.to_i64() },
+                }
+            }
+            for k in 0..f.parts() {
+                let line = f.part(k)
+                if f.shape == map.POINTS { for p in line { total += p.x.to_i64() + p.y.to_i64() } }
+                if f.shape == map.AREAS && line.len() == 48 { islands += 1 }
+            }
+        }
+    }
+    assert std.perf.heap_allocs() == before
+    assert std.perf.buffer_copies() == copies
+    assert names == 4096 && total == 4096 * (63 + 5)
+    assert islands >= 64
+}
