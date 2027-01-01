@@ -45,9 +45,10 @@ priv fn studio_packages(s: Studio, stamp: str) -> Vec<str>
     kiln.host.remove("$build/pkg")?
     for (hash, path) in locked { kiln.host.copy_folder("$cache/$hash", "$build/$path")? }
     if s.system == "linux" { studio_gpu(s)? }
-    // Patch only the staged Blood 0.0.26 hosts. Both smooth enlarged pictures, which blurs pixel art.
+    // Patch only the staged hosts of Blood. Both smooth enlarged pictures, which blurs pixel art.
     // The Linux backend also drops key releases.
-    studio_run(s.root, "git", ["apply", "--no-index", "--directory=.rend/studio/build/pkg/ui", studio_patch(s)])?
+    // Inside another checkout git would skip a patch without a word.
+    studio_run(s.root, "env", ["GIT_CEILING_DIRECTORIES=${std.path.parent(s.root) ?? "/"}", "git", "apply", "--no-index", "--directory=.rend/studio/build/pkg/ui", studio_patch(s)])?
     kiln.host.write_text(ready, "")?
     paths
 }
