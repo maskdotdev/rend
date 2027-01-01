@@ -459,7 +459,7 @@ static int SDLCALL loader(void *context) {
         if (started) feedback(s);
         if (s->dirty || (s->due && SDL_GetTicks() >= s->due)) {
             s->due = 0;
-            if (started) started = replan(s, &next);
+            if (started && !replan(s, &next)) started = decoder_ready(&s->decoder) && replan(s, &next);
             s->dirty = false;
         }
 #endif
@@ -525,6 +525,7 @@ static int SDLCALL loader(void *context) {
 #endif
         if ((!started || !load(s, b, in)) && room(s, &b)) push(s, b);
         if (in) SDL_CloseIO(in);
+        if (started) started = decoder_ready(&s->decoder);
         SDL_LockMutex(s->lock);
     }
     SDL_UnlockMutex(s->lock);

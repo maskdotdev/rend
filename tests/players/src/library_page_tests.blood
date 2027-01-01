@@ -451,6 +451,45 @@ priv fn album_late(root: str, mut c: kiln.host.Chrome) needs { std.sys.Fs, std.s
     if c.say(tab, "String(warnings)")? != "0" { fail kiln.base.Invalid { message: "A picture failed on the next card" } }
 }
 
+/// The first kernel of the page's decoder stops while it opens its second picture and then refuses every call, as the modules of
+/// Blood 0.0.27 and later do. The decoder before that went on with it.
+priv const ALBUM_STOP: str = """
+window.warnings = 0
+{
+  const warn = console.warn, Plain = Blob
+  console.warn = (...all) => { warnings++; warn(...all) }
+  window.Blob = class extends Plain {
+    constructor(parts, kind) { super(kind?.type === "text/javascript" ? [`{
+      const make = WebAssembly.instantiate
+      let kernels = 0, pictures = 0, stopped = false
+      WebAssembly.instantiate = async (...all) => {
+        const made = await make.call(WebAssembly, ...all)
+        if (!made.exports?.convert || kernels++) return made
+        const calls = Object.entries(made.exports).map(([name, call]) => [name, typeof call !== "function" ? call : (...given) => {
+          if (name === "convert" && ++pictures === 2) stopped = true
+          if (stopped) throw new WebAssembly.RuntimeError("unreachable")
+          return call(...given)
+        }])
+        return { exports: Object.fromEntries(calls) }
+      }
+    }`, ...parts] : parts, kind) }
+  }
+}
+"""
+
+/// A decoder that stopped costs one picture one more try. All of them come, also those after it.
+priv fn album_stop(root: str, mut c: kiln.host.Chrome) needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { kiln.base.Invalid } {
+    let g = album_game(root)?
+    let tab = c.open(PIECES_WIDE, "${kiln.fixtures.PAGE_CLOCK}\n$ALBUM_STOP")?
+    c.go(tab, "file://${g.url}?seed=5&test")?
+    c.until(tab, kiln.fixtures.PAGE_READY, "ready")?
+    let _ = c.ask(tab, "advance(1)")?
+    album_rest(mut c, tab, "a page whose decoder stopped")?
+    g.agrees(root, mut c, tab, "a page whose decoder stopped")?
+    let failed = c.say(tab, "String(warnings)")?
+    if failed != "1" { fail kiln.base.Invalid { message: "$failed pictures failed with the decoder instead of one" } }
+}
+
 priv fn album_in(kind: str, part: str) needs { std.sys.Fs, std.sys.Env, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Clock, std.sys.Stdio, std.tasks.Tasks } {
     let done = try {
         let root = std.sys.Fs.resolve(".") ?? "."
@@ -466,6 +505,7 @@ priv fn album_in(kind: str, part: str) needs { std.sys.Fs, std.sys.Env, std.sys.
             "narrow" => album_narrow(root, mut c)?,
             "short" => album_short(root, mut c)?,
             "late" => album_late(root, mut c)?,
+            "stop" => album_stop(root, mut c)?,
             _ => album_served(root, mut c)?,
         } }
         let thrown = kiln.host.chrome_close(move c)
@@ -503,6 +543,12 @@ test "album: a damaged file leaves only its own place empty until it is right" {
 
 @tag("browser") @timeout(ms: 90000)
 test "album: WebKit: a damaged file leaves only its own place empty until it is right" { provide { std.sys.Host, std.tasks.PoolTasks } { album_in("webkit", "fail") } }
+
+@tag("browser") @timeout(ms: 90000)
+test "album: a decoder that stopped gets a new kernel and loses no picture" { provide { std.sys.Host, std.tasks.PoolTasks } { album_in("chromium", "stop") } }
+
+@tag("browser") @timeout(ms: 90000)
+test "album: WebKit: a decoder that stopped gets a new kernel and loses no picture" { provide { std.sys.Host, std.tasks.PoolTasks } { album_in("webkit", "stop") } }
 
 @tag("browser") @timeout(ms: 90000)
 test "album: a page on a site fetches the pictures that it shows and asks again for one that failed" { provide { std.sys.Host, std.tasks.PoolTasks } { album_in("chromium", "site") } }

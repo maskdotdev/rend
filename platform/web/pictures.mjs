@@ -79,7 +79,7 @@ function masks() {
 }
 
 function colors(options, baked, base64) {
-  let onPage = false, boot, mip, at, capacity = 0
+  let onPage = false, boot
   async function compile() {
     const code = base64(options.strips)
     const stream = new Response(code).body.pipeThrough(new DecompressionStream("deflate"))
@@ -91,23 +91,22 @@ function colors(options, baked, base64) {
   if (prepared) prepared.catch(() => {})
   async function start() {
     const module = await WebAssembly.instantiate(await (prepared || compile()))
-    const api = module.exports
+    const kernel = module.exports
     // A prediction can arrive while the decoder is awaiting a bitmap copy.
     // Reserve its scratch before handing any views of memory to the browser.
-    if (options.early) mip = api.blood_alloc(70000 + 262144,16)
-    return api
+    return { kernel, mip: options.early && kernel.blood_alloc(70000 + 262144,16), at: 0, capacity: 0 }
   }
-  return async ({ place, ticket, bytes, bitmap, format, base = 0, refine }) => {
-    const kernel = await (boot ??= start())
-    if (place === -1) return baked(kernel,mip,place,ticket,bytes,format)
+  async function decode(room, { place, ticket, bytes, bitmap, format, base = 0, refine }) {
+    const { kernel } = room
+    if (place === -1) return baked(kernel,room.mip,place,ticket,bytes,format)
     if (baked && bytes && new DataView(bytes).getUint32(0,true) === 0x32495052) {
       const needed = 70000 + 262144
-      if (capacity < needed) {
-        if (capacity) kernel.blood_free(at,capacity)
-        at = kernel.blood_alloc(needed,16)
-        capacity = needed
+      if (room.capacity < needed) {
+        if (room.capacity) kernel.blood_free(room.at,room.capacity)
+        room.at = kernel.blood_alloc(needed,16)
+        room.capacity = needed
       }
-      return baked(kernel,at,place,ticket,bytes,format,base)
+      return baked(kernel,room.at,place,ticket,bytes,format,base)
     }
     if (bitmap) onPage = true
     else {
@@ -133,10 +132,10 @@ function colors(options, baked, base64) {
       const align = format ? 32 : 8
       const step = Math.min(height, Math.floor(262144 / width / align) * align)
       const needed = step * width / 64 * 85 * 4
-      if (needed > capacity) {
-        if (capacity) kernel.blood_free(at, capacity)
-        at = kernel.blood_alloc(needed, 16)
-        capacity = needed
+      if (needed > room.capacity) {
+        if (room.capacity) kernel.blood_free(room.at, room.capacity)
+        room.at = kernel.blood_alloc(needed, 16)
+        room.capacity = needed
       }
       // A native copy writes into Blood memory, avoiding one ImageData
       // allocation per strip. Keep small pictures on the cheaper canvas path.
@@ -177,7 +176,7 @@ function colors(options, baked, base64) {
         free--
         const rows = Math.min(step, height - y), n = width * rows
         const size = n / 64 * 85
-        const view = new Uint8Array(kernel.memory.buffer, at, size * 4)
+        const { at } = room, view = new Uint8Array(kernel.memory.buffer, at, size * 4)
         if (frame) {
           try {
             await frame.copyTo(view, { rect: { x: 0, y, width, height: rows }, layout: [{ offset: 0, stride: width * 4 }] })
@@ -223,6 +222,14 @@ function colors(options, baked, base64) {
       bitmap.close()
       if (canvas) canvas.width = 0
       channel?.port1.close()
+    }
+  }
+  return async job => {
+    const own = boot ??= start()
+    try { await decode(await own, job) } catch (error) {
+      // A kernel that stopped refuses every later call. The next picture gets a new one with its own memory.
+      if (boot === own && error instanceof WebAssembly.RuntimeError) boot = null
+      throw error
     }
   }
 }
