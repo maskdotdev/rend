@@ -281,6 +281,17 @@ static void show_buttons(void) {
 
 // Screen
 
+// Draws a picture and returns what names its layout for hits. That stands where a tick names the screen, which the text fields
+// compare, so the name of the screen comes back at once.
+static uint32_t draw_picture(uint32_t alpha, uint32_t *to) {
+    const uint32_t scene = out[ROUTE];
+    must("rend_draw", rend_draw(run, WORLD, history, HISTORY, previous, WORLD, art, art_words, wall, WALL,
+                                alpha, to, REND_FRAME_SPAN, out, OUTPUTS));
+    const uint32_t layout = out[ROUTE];
+    out[ROUTE] = scene;
+    return layout;
+}
+
 #ifdef REND_QUADS
 static void trim_surfaces(unsigned keep) { (void)keep; } // The layer has its own.
 
@@ -294,8 +305,7 @@ static bool present(uint32_t alpha, CFTimeInterval until) {
 #if defined(REND_DETAIL) && !defined(REND_QA)
     if (NSWorkspace.sharedWorkspace.accessibilityDisplayShouldReduceMotion) choice = 1u << 18;
 #endif
-    must("rend_draw", rend_draw(run, WORLD, history, HISTORY, previous, WORLD, art, art_words, wall, WALL,
-                                alpha | choice, list, REND_FRAME_SPAN, out, OUTPUTS));
+    const uint32_t layout = draw_picture(alpha | choice, list);
     char error[512];
 #ifdef REND_PIECES
     if (!pieces_settle(list, REND_FRAME_WORDS, error)) die(@(error));
@@ -327,7 +337,7 @@ static bool present(uint32_t alpha, CFTimeInterval until) {
     }
 #endif
     shown_alpha = alpha;
-    route = out[ROUTE];
+    route = layout;
     hovered = over_picture();
     dirty = false;
     return true;
@@ -420,13 +430,12 @@ static bool present(uint32_t alpha, CFTimeInterval target) {
 #else
     uint32_t *frame = pixels;
 #endif
-    must("rend_draw", rend_draw(run, WORLD, history, HISTORY, previous, WORLD, art, art_words, wall, WALL,
-                                alpha, frame, REND_FRAME_SPAN, out, OUTPUTS));
+    const uint32_t layout = draw_picture(alpha, frame);
 #ifdef REND_PACKED
     char error[512];
     if (!packet_present(frame, pixels, error)) die(@(error));
 #endif
-    route = out[ROUTE];
+    route = layout;
     hovered = over_picture();
     must("rend_window_draw", rend_window_draw(route, hovered, fullscreen, pixels, PIXELS));
     if (IOSurfaceUnlock(surface, 0, NULL)) die(@"could not unlock a surface");

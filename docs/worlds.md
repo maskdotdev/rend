@@ -428,6 +428,7 @@ fn bar(w: World, before: World, blend: u32) -> i32 { before.bar + (w.bar - befor
 - **Answer for every picture or for none.** `.None` passes the `id` on, which is what a game without `layout` does.
 - **A row above the stage has a place below zero.** Blood stops when that becomes a `u32`, so add a fixed distance and keep the sum at zero or more.
 - **On another screen draw the button where the world has it now.** The world before belongs to the other screen.
+- **In `read` put a control where the tick left it.** The page brings the picture there before such a press counts.
 - **Let `pad` give the same keys for every code of one screen.** A page asks again in each picture while a button of a controller is held.
 
 It changes no world and no recording. [The ferry](../tests/games/ferry/src/ferry.blood) has such a button, and `./tools/checks/run layout --browser` clicks it on its way.

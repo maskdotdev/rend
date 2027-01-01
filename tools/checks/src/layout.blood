@@ -28,10 +28,10 @@ priv fn layout(root: str, browser: bool)
     layout_guards(b)?
     say("Hits between two ticks, a held push, a change of the screen and a recording passed. Both detours and every missing safeguard were noticed.")
     if browser {
-        let page = b.page(game, "")?
-        layout_page(b, page, "chromium")?
-        layout_page(b, page, "webkit")?
-        say("The mouse, a controller and an open text field passed in Chromium and WebKit, also on a fast display.")
+        let (page, replay) = (b.page(game, "")?, b.page(game, with_tape(tape))?)
+        for name in ["chromium", "webkit"] { layout_pages(b, page, replay, name)? }
+        layout_reload(b, b.fixture("ferry")?)?
+        say("The mouse, keys, a controller, a screen reader and an open text field passed in Chromium and WebKit, also on a fast display and after a takeover, and new rules in Chromium.")
     }
 }
 
@@ -131,10 +131,17 @@ priv fn Browser.asks(mut c: Browser, x: u64, y: u64) -> u64 needs { std.sys.Cloc
     count(c.look("({n:testAsked})")?, "n")?
 }
 
-priv fn layout_page(b: Bench, page: str, name: str) needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Random } fails { Wrong } {
+priv fn layout_pages(b: Bench, page: str, replay: str, name: str) needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Random } fails { Wrong } {
     let c = stage_open(b, name, 640, 240)?
     defer browser_close(move c)
     c.first(LAYOUT_PAGE)?
+    layout_page(mut c, page, name)?
+    layout_between(mut c, page, name)?
+    layout_reader(mut c, page, name)?
+    layout_takeover(mut c, replay, name)?
+}
+
+priv fn layout_page(mut c: Browser, page: str, name: str) needs { std.sys.Clock } fails { Wrong } {
     c.play(page, "test&seed=7")?
     same(c.asks(32, 32)?, 1, "The button before the start in $name")?
     c.press("Space")?
@@ -178,23 +185,95 @@ priv fn layout_page(b: Bench, page: str, name: str) needs { std.sys.Fs, std.sys.
     same(picked(c.advance(20)?, [2, 4]), [0, 9], "A hold after the change of the screen in $name")?
     c.mouse("up", 300, 130, false)?
     let _ = c.advance(1)?
+}
 
-    // A fast display shows the ferry between two berths, and a click there counts.
+/// Lets a fast display go on to the picture right after the next tick, or after the next push. Returns the world.
+priv fn Browser.until_next(mut c: Browser, word: u64) -> Vec<u32> needs { std.sys.Clock } fails { Wrong } {
+    let before = c.words("rendTest.snapshot()")?
+    for _ in 0..80 {
+        let now = c.words("(advance(1,2),rendTest.snapshot())")?
+        if now[word] != before[word] { return now }
+    }
+    fail Wrong { message: "Word $word of the world never changed" }
+}
+
+/// Opens the page on a fast display, holds Space and stops halfway between two berths. Returns the left edge of the berth that the
+/// ferry comes from.
+priv fn Browser.sails(mut c: Browser, page: str) -> u64 needs { std.sys.Clock } fails { Wrong } {
     c.play(page, "test&seed=7")?
     c.press("Space")?
     let _ = c.words("(advance(2000,2),[])")?
-    c.mouse("move", 300, 130, false)?
-    c.mouse("down", 300, 130, true)?
-    let before = c.words("rendTest.snapshot()")?
-    let pictures = 0u64
-    while c.words("(advance(1,2),rendTest.snapshot())")?[4] == before[4] {
-        pictures += 1
-        need(pictures < 20, "The push in $name never came")?
-    }
+    let _ = c.look("(document.getElementById('game').focus(),0)")? // A control of the reader would keep Space to itself.
+    c.down("Space")?
+    let left = c.until_next(4)?[1].to_u64() - 60
     let _ = c.words("(advance(4,2),[])")?
-    c.mouse("up", 300, 130, false)?
-    let left = before[1].to_u64()
-    let asked = c.asks(left + 12, 32)?
-    same(c.asks(left + 72, 32)?, asked, "The next berth while the ferry in $name is on its way")?
-    same(c.asks(left + 42, 32)?, asked + 1, "The ferry on its way in $name")?
+    left
+}
+
+/// A fast display shows the ferry between two berths, and a press there counts.
+priv fn layout_between(mut c: Browser, page: str, name: str) needs { std.sys.Clock } fails { Wrong } {
+    let left = c.sails(page)?
+    same(c.asks(left + 42, 32)?, 1, "The ferry on its way in $name, while Space is down")?
+    let pushes = c.words("rendTest.snapshot()")?[4]
+    same(c.until_next(4)?[4], pushes + 1, "The push after that press in $name")?
+    c.up("Space")?
+    let left = c.sails(page)?
+    same(c.asks(left + 12, 32)?, 0, "The last berth while the ferry in $name is on its way")?
+    same(c.asks(left + 72, 32)?, 0, "The next berth while the ferry in $name is on its way")?
+    c.up("Space")?
+}
+
+/// Nobody who reads the screen aims at a picture. A control counts wherever the picture has it.
+priv fn layout_reader(mut c: Browser, page: str, name: str) needs { std.sys.Clock } fails { Wrong } {
+    let _ = c.sails(page)?
+    c.up("Space")?
+    let pushes = c.words("rendTest.snapshot()")?[4]
+    let _ = c.look("(document.getElementById('control-1').focus(),0)")?
+    c.press("Enter")?
+    same(count(c.look("({n:testAsked})")?, "n")?, 1, "A control that is on its way in $name")?
+    same(c.words("(advance(40,2),rendTest.snapshot())")?[4], pushes, "Pushes by the press of a control in $name")?
+
+    // The focus goes along with a control and to the first one of another screen.
+    need(c.holds("document.activeElement.id==='control-1'")?, "The press in $name lost the focus")?
+    let _ = c.look("(testPad=[0],0)")?
+    let _ = c.advance(20)?
+    need(c.holds("document.activeElement.id==='control-1'")?, "A move of the button in $name took the focus away")?
+    let _ = c.look("(testPad=[0,1],0)")?
+    let _ = c.advance(20)?
+    need(c.holds("document.activeElement.id==='control-2'")?, "Another screen in $name kept the focus")?
+}
+
+/// Whoever takes over a replay between two ticks finds a text field that stays.
+priv fn layout_takeover(mut c: Browser, page: str, name: str) needs { std.sys.Clock } fails { Wrong } {
+    c.play(page, "test&seed=7")?
+    for _ in 0..3 { let _ = c.until_next(0)? }
+    c.press("Space")?
+    let _ = c.words("(advance(1,2),[])")?
+    need(c.holds("!!(window.testField=document.querySelector('input'))")?, "The takeover in $name shows no text field")?
+    let _ = c.until_next(0)?
+    need(c.holds("testField.isConnected")?, "The first tick after a takeover in $name closed the text field")?
+}
+
+/// New rules go on with the screen, so neither the focus nor a text field notices them.
+priv fn layout_reload(b: Bench, place: str) needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Random } fails { Wrong } {
+    let c = stage_open(b, "chromium", 640, 240)?
+    defer browser_close(move c)
+    let s = b.serve(["dev", place.clone(), "--target", "web", "--seed", "7", "--no-open"])?
+    defer serving_leave(move s)
+    let url = s.starts("http://")?
+    c.first(LAYOUT_PAGE)?
+    c.reach(true)?
+    c.visit("$url&test")?
+    c.begun()?
+    c.press("Space")?
+    let _ = c.advance(2)?
+    let _ = c.look("(document.getElementById('control-1').focus(),0)")?
+    edited("$place/src/ferry.blood", "0xffbf62ff", "0xffbf63ff")?
+    let news = s.starts("web ")?
+    need(news.contains(" running"), news)?
+    let _ = c.words("(advance(1,2),[])")?
+    need(c.holds("!!(window.testField=document.querySelector('input'))")?, "New rules show no text field")?
+    let _ = c.until_next(0)?
+    need(c.holds("testField.isConnected")?, "The first tick of new rules closed the text field")?
+    need(c.holds("document.activeElement.id==='control-1'")?, "The first tick of new rules took the focus away")?
 }

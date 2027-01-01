@@ -482,8 +482,8 @@ pub fn prepare<W: Game>(rules: Rules, mut art: [u32], mut wall: [u32]) -> u32 {
     W.prepare(mut art[..count])
 }
 
-/// Hosts keep the token for hits right after a picture. What they compare after a tick still names the screen alone, so a control
-/// that moves takes neither the focus nor an open text field away. Refuses a code that has no room in the token.
+/// A host keeps the token for hits right after a picture. One that also compares it, for the focus or for text fields, puts the name
+/// of the screen back at once. So a control that moves takes neither away. Refuses a code that has no room in the token.
 @inline(always) // so that a native game without a layout has no call here
 priv fn name_layout<W: Game>(r: [W], p: [W], blend: u32, mut o: [u32]) -> bool {
     let layout = if p.len() == 0 { W.layout(r[0], r[0], WHOLE) } else { W.layout(r[0], p[0], blend) }
