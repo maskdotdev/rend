@@ -1,0 +1,9 @@
+/* The button to save stands in a row at the top of a stage that follows the window. Controls stay below like below a notch,
+   while the picture still fills the row. In a very low window the row takes a quarter at most. */
+#app { --save: max(5px, env(safe-area-inset-top)) }
+#safe { top: max(env(safe-area-inset-top), min(var(--save) + 32px, 25%)) }
+#save { position: absolute; top: var(--save); height: 32px; white-space: nowrap }
+/* The flag of a playtest shares the row. Only the bar of a practice in a narrow window still pushes the button down. */
+#app:has(#mark) #save { top: var(--save) }
+#app:has(#mark[style*=inset-left]) #save { left: calc(max(5px, env(safe-area-inset-left)) + 50px) }
+@media (min-width: 900px) { #app:has(#practice) #save { top: var(--save) } }

@@ -43,6 +43,19 @@ test "keys: only a page that needs them ships the button and the code" {
     }
 }
 
+@timeout(ms: 180000)
+test "keys: only a page that follows the screen and binds V keeps a row for the button" {
+    provide { std.sys.Host } {
+        let root = std.sys.Fs.resolve(".")?
+        assert !kiln.host.read_text(html_build(root, keys_game(root, r#"{"KeyV":1,"Space":2}"#)?, std.json.object().finish())?)?.contains("--save")
+        let compass = resolve_game(root, Found { name: "compass", home: "tests/games/compass" }, .None, false, true)?.project.clone()
+        for (bindings, row) in [(r#"{"Space":1}"#, false), (r#"{"Space":1,"KeyV":2}"#, true)] {
+            let page = kiln.host.read_text(html_build(root, kiln.base.with_field(compass, "bindings", kiln.fixtures.json(bindings)), std.json.object().finish())?)?
+            assert page.contains("#safe {top:max(env(safe-area-inset-top),min(var(--save) + 32px,25%))") == row && page.contains("--save") == row
+        }
+    }
+}
+
 /// Builds tests/pixels/keys.m with the view of the Mac player.
 priv fn keys_mac(root: str, bindings: str, dir: str) needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { kiln.base.Invalid } {
     let project = resolve_game(root, Found { name: "relay", home: "tests/games/relay" }, .None, false, true)?.project.clone()
