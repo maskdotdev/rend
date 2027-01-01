@@ -281,10 +281,13 @@ test "stage: one narrow moment does not make a sheet without an end" {
         write(mixed, turning([[0, 16, 4096], [1, 512, 512]], 24, 24))?
         write(small, turning([[0, 16, 128]], 24, 24))?
         // Six columns of 252 x 2016 and five of 192 x 1536, each with two lines below it. Both were 1568 x 33252.
-        for (tape, size) in [(mixed.clone(), [1568u64, 36u64 + 4 * (2016 + 56)]), (small, [1008, 36 + 5 * (1536 + 56)])] {
+        // The heading includes the process and clock in the game's name. At 12 pixels per letter it can wrap on the smaller sheet.
+        let heading = "${g.name} seed 7  still running after 24 inputs  0.4 s  ticks 24"
+        for (tape, width, rows) in [(mixed.clone(), 1568u64, 4u64 * (2016 + 56)), (small, 1008, 5 * (1536 + 56))] {
             let file = "$tape.png"
             let _ = report(root, ["replay", g.home.clone(), tape.clone(), "--count", "24", "--sheet", file.clone()])?
-            assert sides(file)? == size
+            let top: u64 = if heading.len() * 12 <= width - 16 { 36 } else { 56 }
+            assert sides(file)? == [width, top + rows]
         }
         // Close-ups of whole stages have the same cells. The narrow one is still as large as it was in a picture of its own.
         let near = "${g.dir}/near.png"
