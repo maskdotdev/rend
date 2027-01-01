@@ -202,10 +202,16 @@ priv fn sheet_fit(from: [u8], width: u64, height: u64, to: u64, high: u64) -> Ve
     out
 }
 
-/// Makes a picture as large as a cell allows without changing its shape, and puts it in the middle of one.
+/// How large a picture can be in a cell without changing its shape.
+priv fn sheet_box(width: u64, height: u64, cell: SheetGrid) -> (u64, u64) {
+    let high = sheet_side(cell.width, height, width)
+    if high <= cell.height { return (cell.width, high) }
+    (std.num.min(cell.width, sheet_side(cell.height, width, height)), cell.height)
+}
+
+/// Makes a picture as large as a cell allows and puts it in the middle of one.
 priv fn sheet_inside(from: [u8], width: u64, height: u64, cell: SheetGrid) -> Vec<u8> {
-    let (to, high) = (cell.width, sheet_side(cell.width, height, width))
-    if high > cell.height { high = cell.height; to = std.num.min(to, sheet_side(high, width, height)) }
+    let (to, high) = sheet_box(width, height, cell)
     let picture = sheet_fit(from, width, height, to, high)
     if to == cell.width && high == cell.height { return picture }
     let page = sheet_page(cell.width, cell.height)
@@ -272,8 +278,9 @@ priv struct SheetGrid { columns: u64, width: u64, height: u64 }
 /// The other side of a picture when this one becomes `side`, rounded.
 priv fn sheet_side(side: u64, other: u64, own: u64) -> u64 { std.num.max(1, (2 * other * side + own) / (2 * own)) }
 
-priv fn sheet_cells(w: u64, h: u64, count: u64) -> SheetGrid {
-    let scale = std.num.max(1, SHEET_CELL / w)
+/// Small stages are enlarged, but none beyond this height.
+priv fn sheet_cells(w: u64, h: u64, count: u64, highest: u64 = 0xffff_ffff) -> SheetGrid {
+    let scale = std.num.max(1, std.num.min(SHEET_CELL / w, highest / h))
     let square = 1u64
     while square * square < count { square += 1 }
     let columns = std.num.min(square, std.num.max(1, (SHEET_WIDE - SHEET_GAP) / (std.num.min(SHEET_CELL, w * scale) + SHEET_GAP)))

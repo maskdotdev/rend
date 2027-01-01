@@ -188,3 +188,67 @@ test "stage: a picture has the size that was recorded and a sheet keeps the shap
         }
     }
 }
+
+@timeout(ms: 600000)
+test "stage: parts, videos and long lists of a stage that changes" {
+    provide { std.sys.Host } {
+        let root = home()?
+        let g = window(root)?
+        defer { g.gone() }
+        let tape = "${g.dir}/run.win"
+        // The last turn comes at the end, long after the moments that are shown first.
+        write(tape, turning([TURNS[0], TURNS[1], [900, 390, 844]], 1000))?
+        let replay = ["replay", g.home.clone(), tape.clone()]
+
+        // Without --at it is the end of the run. Counting its paint changes nothing.
+        let file = "${g.dir}/end.png"
+        let told = report(root, joined(replay, ["--frame", file.clone(), "--paint"]))?
+        let end = seen_in(file)?
+        assert [end.width, end.height] == [390, 844] && shows(end, 0, 0, 390, 844, [390, 844], 2000, WALL)
+        assert text(told, "paint.moments") == "23"
+
+        // A crop counts pixels of the recorded stage. This is its lower right corner, which the usual size does not have.
+        let near = "${g.dir}/near.png"
+        let _ = report(root, joined(replay, ["--at", "11", "--crop", "712,722,40,30", "--zoom", "2", "--sheet", near.clone()]))?
+        let part = seen_in(near)?
+        for y in 0..60u64 { for x in 0..80u64 {
+            let inside = x >= 32 && y >= 12
+            assert part.pixels[(part.height - 116 + y) * part.width + 8 + x] == if inside { 0xff00ffff } else { 0xff403020 }
+        } }
+        assert refused(root, joined(replay, ["--at", "9", "--crop", "712,722,40,30", "--sheet", "${g.dir}/no.png"]))?.contains("which has 408 x 872 pixels here")
+
+        // A video keeps the size of the project, with labels around it. This encoder only keeps what it gets.
+        let bin = "${g.dir}/bin"
+        if run("/bin/mkdir", [bin.clone()])?.code != 0 { fail broken("cannot make $bin") }
+        write("$bin/ffmpeg", std.bytes.of_str("#!/bin/sh\nfor last; do :; done\ncat > \"$$last\"\n"))?
+        if run("/bin/chmod", ["755", "$bin/ffmpeg"])?.code != 0 { fail broken("cannot start $bin/ffmpeg") }
+        let film = "${g.dir}/film.mp4"
+        let args = joined(["-c", "PATH=\"$bin:$$PATH\" exec \"$@\"", "sh", "$root/rend"], joined(replay, ["--at", "10-12", "--sheet", film.clone()]))
+        let said = run("/bin/sh", args, root)?
+        if said.code != 0 { fail broken(said.err) }
+        let raw = bytes(film)?
+        assert raw.len() == 3 * 3 * 406 * 900
+        // 752 x 752 becomes 390 x 390 in the middle of 390 x 844. Above it is black, and then the red corner.
+        let picture = 3 * 406 * 900u64
+        for (y, color) in [(8u64, [0u8, 0, 0]), (8 + 226, [0, 0, 0]), (8 + 227, [255, 0, 0])] {
+            let at = picture + 3 * (y * 406 + 8)
+            assert raw[at..at + 3] == color
+        }
+
+        // Too many on the way to their ticks. How many there are is only known once they were played.
+        assert refused(root, joined(replay, ["--at", "1-7", "--between", "4", "--sheet", "${g.dir}/no.png"]))?.contains("these are 28")
+        assert !(std.sys.Fs.exists("${g.dir}/no.png") ?? true)
+
+        // 18 long lists for 9 moments. The sixteenth does not fit, half way to the eighth of them. Close-ups name the build, so only the pictures have to be the same.
+        let source = "${g.home}/src/window.blood"
+        let crop = ["--at", "11-18,950", "--between", "2", "--sheet"]
+        let (few, many) = ("${g.dir}/few.png", "${g.dir}/many.png")
+        let _ = report(root, joined(replay, joined(crop, [few.clone()])))?
+        edit(source, "CROWD: i32 = 0", "CROWD: i32 = 100000")?
+        let whole = report(root, joined(replay, joined(crop, [many.clone()])))?
+        assert count(whole, "moments") == 18 && text(whole, "moments.17.tick") == "950"
+        let (a, b) = (seen_in(few)?, seen_in(many)?)
+        assert a.width == b.width && a.height == b.height
+        for i in 100 * a.width..a.pixels.len() { if a.pixels[i] != b.pixels[i] { fail broken("pixel $i differs") } }
+    }
+}

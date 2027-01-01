@@ -135,12 +135,16 @@ pub fn easel_new(root: str, project: std.json.Value, view: Option<PicturePiece>)
 /// Whether the stage of a game can have another size than its project, as in games that fit the screen.
 priv fn picture_follows(project: std.json.Value) -> bool { kiln.build.single_quads(project) && !kiln.build.core_empty(kiln.base.field(project, "screen")) }
 
-/// The size of the stage in a list, or 0 x 0 if nobody can draw it. Ask here before any memory depends on it.
-priv fn picture_stage(list: [u8]) -> (u64, u64) {
-    if list.len() < 160 || kiln.build.module_word(list, 0, 0) != 5 { return (0, 0) }
+/// The size of the stage in a list. Ask here before any memory depends on it.
+priv fn picture_stage(list: [u8]) -> (u64, u64) fails { kiln.base.Invalid } {
+    if list.len() < 160 || kiln.build.module_word(list, 0, 0) != 5 { fail kiln.base.Invalid { message: "Incomplete quad list" } }
     let width = kiln.build.module_word(list, 0, 36)
     let height = kiln.build.module_word(list, 0, 37)
-    if width == 0 || height == 0 || std.num.max(width, height) > PAINT_DRAWN { (0, 0) } else { (width, height) }
+    if width == 0 || height == 0 { fail kiln.base.Invalid { message: "Incomplete quad list" } }
+    if std.num.max(width, height) > PAINT_DRAWN {
+        fail kiln.base.Invalid { message: "A stage of $width x $height pixels is too large for a picture. Both sides go up to $PAINT_DRAWN" }
+    }
+    (width, height)
 }
 
 /// One whose pictures have only the pixels where these columns and rows of the stage meet, row by row.
@@ -256,10 +260,7 @@ priv fn Easel.ask(e: Easel, frame: [u8], width: u64, height: u64) -> EaselAsk fa
         used = 4 * words
     }
     let .Some(v) = e.view else {
-        let size = if e.actual { picture_stage(frame) } else { (width, height) }
-        if e.actual && size.0 == 0 {
-            fail kiln.base.Invalid { message: "A stage of ${kiln.build.module_word(frame, 0, 36)} x ${kiln.build.module_word(frame, 0, 37)} pixels is too large for a picture. Both sides go up to $PAINT_DRAWN" }
-        }
+        let size = if e.actual { picture_stage(frame)? } else { (width, height) }
         return EaselAsk { width: size.0, height: size.1, x: 0, y: 0, w: size.0, h: size.1, used }
     }
     if !e.quads {
