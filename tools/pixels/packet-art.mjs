@@ -51,9 +51,9 @@ export function shaderParts(text, files) {
 // GLSL ES 3 needs a literal sampler at each read. Expand the marked lines of the two shared shaders
 // for just the pages, clips and outlines in this game. CLIPS, OUTLINES and PAGES are lines for all of them, PAGE one for
 // each page and PICK the one to run.
-export function quadShader(text, pages, clips = false, outlines = true, fontFirst = 0) {
+export function quadShader(text, pages, clips = false, outlines = true, fontFirst = 0, round = false) {
   // Only a build in Blood opens the lines for painted pieces and for the numbers of a picture.
-  return text.replace(/^ *\/\/ @(PIECES|BESIDE|LIBRARY|VALUES)@ .*\n/gm, "").replace(/^( *)\/\/ @(PAGES?|PICK|CLIPS|OUTLINES|FONTS)@ (.*)\n/gm, (_, indent, which, line) => {
+  return text.replace(/\/\/ @ROUND@ /g, round ? "" : "// @ROUND@ ").replace(/^ *\/\/ @(PIECES|BESIDE|LIBRARY|VALUES|ROUND)@ .*\n/gm, "").replace(/^( *)\/\/ @(PAGES?|PICK|CLIPS|OUTLINES|FONTS)@ (.*)\n/gm, (_, indent, which, line) => {
     if (which === "FONTS") return fontFirst ? indent + line.replaceAll("@N@", String(fontFirst)) + "\n" : ""
     if (which === "CLIPS" || which === "OUTLINES") return (which === "CLIPS" ? clips : outlines) ? indent + line + "\n" : ""
     if (pages <= 1) return ""

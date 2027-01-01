@@ -112,7 +112,7 @@ priv fn draw_shown(renderer: str, wanted: std.json.Value, pictures: bool, painte
     if !wanted.is_object() { fail draw_bad(config, "needs presentation settings") }
     let shaders = if quads { material_rows(packages, wanted, config, folder)? } else { std.json.Value.Null }
     let given = if quads { material_needs(packages, wanted) } else { wanted.clone() }
-    let allowed: Vec<str> = if quads { ["atlas", "background", "fragment", "quads", "clips", "outlines", "squares", "sharp", "blocks", "detail", "packages", "repeats", "values"] }
+    let allowed: Vec<str> = if quads { ["atlas", "background", "fragment", "quads", "clips", "outlines", "squares", "sharp", "blocks", "detail", "packages", "repeats", "values", "round"] }
         else if stage { ["atlas", "background", "vertex", "fragment", "material", "largeAtlas"] }
         else if renderer == "sprites" { ["atlas"] } else { [] }
     for name in kiln.base.keys(given) {
@@ -124,6 +124,7 @@ priv fn draw_shown(renderer: str, wanted: std.json.Value, pictures: bool, painte
     if squares && !pictures { fail draw_bad(config, "needs pictures for presentation.squares") }
     let clips = draw_switch(given, "clips", config, "clips")?
     let values = draw_switch(given, "values", config, "presentation.values")?
+    let round = draw_switch(given, "round", config, "presentation.round")?
     let outlines = given.get_view("outlines").is_none() || draw_switch(given, "outlines", config, "outlines")?
     let sharp = draw_switch(given, "sharp", config, "sharp")?
     if sharp && kiln.base.truthy(given.get("fragment") ?? .Null) {
@@ -209,6 +210,7 @@ priv fn draw_shown(renderer: str, wanted: std.json.Value, pictures: bool, painte
         if sharp { out.push("sharp", .Bool { value: true }) }
         if clips { out.push("clips", .Bool { value: true }) }
         if values { out.push("values", .Bool { value: true }) }
+        if round { out.push("round", .Bool { value: true }) }
         if !outlines { out.push("outlines", .Bool { value: false }) }
         if squares { out.push("squares", .Bool { value: true }) }
         if detail { out.push("detail", .Bool { value: true }) }

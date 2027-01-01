@@ -472,6 +472,33 @@ test "an ellipse has a soft edge and a ring a hole" {
     assert close(at(flat, 8, 12), 0xff808080, 1) && close(at(flat, 10, 8), 0xff808080, 1) && at(flat, 11, 8) == BLACK
 }
 
+test "a box has straight sides, round corners and a frame" {
+    // Eight pixels a side around the middle of the picture, with a radius of 2. The corner pixel is 2.121 from the middle of its
+    // circle, so 0.379 of it is covered, and the two beside it are 1.581 from there.
+    let base = Shape { kind: ROUND, w: 64, h: 64, left: 32 }
+    let p = drawn([base])
+    for (x, y) in [(4u64, 4u64), (11, 4), (4, 11), (11, 11)] { assert close(at(p, x, y), 0xff616161, 1) }
+    for (x, y) in [(5u64, 4u64), (4, 5), (10, 11), (11, 10)] { assert close(at(p, x, y), 0xffeaeaea, 1) }
+    for (x, y) in [(6u64, 4u64), (4, 6), (8, 8), (11, 7)] { assert at(p, x, y) == WHITE }
+    assert at(p, 3, 8) == BLACK && at(p, 12, 8) == BLACK && at(p, 8, 3) == BLACK && touched(p) == 64
+    // A frame one pixel thick goes around the same curve and leaves the rest.
+    let rim = drawn([Shape { top: 16, ..base }])
+    assert at(rim, 8, 4) == WHITE && at(rim, 4, 8) == WHITE && at(rim, 8, 5) == BLACK && at(rim, 8, 8) == BLACK && at(rim, 4, 4) == at(p, 4, 4)
+    // Without a radius it is a plain box. With more than half of a side it is a circle, and a long one a pill in both directions.
+    assert drawn([Shape { left: 0, ..base }]) == drawn([Shape { w: 64, h: 64 }])
+    let circle = drawn([Shape { kind: ELLIPSE, w: 64, h: 64 }])
+    let bent = drawn([Shape { left: 5000, ..base }])
+    for i in 0..circle.len() { assert close(circle[i], bent[i], 1) }
+    assert drawn([Shape { h: 32, turn: 0x4000, ..base }]) == drawn([Shape { w: 32, ..base }])
+    assert at(drawn([Shape { turn: 0x2000, ..base }]), 8, 8) == WHITE
+    // Half a pixel further on, the straight sides cover half of theirs.
+    let moved = drawn([Shape { x: 68, ..base }])
+    assert close(at(moved, 4, 8), 0xff808080, 1) && close(at(moved, 12, 8), 0xff808080, 1)
+    // Twice as large on a picture of twice the size, and not stretched where one side grows more.
+    let large = drawn_at(listed([base], 0, 0, 0), steps(), 32, 32)
+    assert at(large, 8 + 1, 8 + 1) != WHITE && large[32 * 8 + 12] == WHITE && large[32 * 12 + 8] == WHITE
+}
+
 test "what is smaller than a pixel is dimmed" {
     // Half a pixel wide and high around the middle of pixel 8. The depth is 0.25, so 0.75 of a quarter, or 47.8.
     let dot = drawn([Shape { kind: ELLIPSE, x: 68, y: 68, w: 4, h: 4 }])
@@ -612,7 +639,7 @@ test "a malformed list leaves the picture alone" {
     }
     assert refused(good[..good.len() - 1], back) && refused(good[..39], back) && refused([], back)
     // The same faults in a quad and in a light.
-    for bad in [Shape { kind: 7 }, Shape { kind: 128 }, Shape { kind: 255 }, Shape { kind: 0x800 }, Shape { kind: 0x8000 }, Shape { kind: 0x4000 }, Shape { kind: 0x2000 },
+    for bad in [Shape { kind: 8 }, Shape { kind: 128 }, Shape { kind: 255 }, Shape { kind: 0x800 }, Shape { kind: 0x8000 }, Shape { kind: 0x4000 }, Shape { kind: 0x2000 },
         Shape { effect: 1001 }, Shape { extra: 1001 }, Shape { extra: 1024 }, Shape { extra: 0x4000 },
         Shape { across: 8, ..sprite }, Shape { down: 7, ..sprite },
         Shape { across: 0, ..sprite }, Shape { down: 0, ..sprite }, Shape { kind: GLYPH, across: 8, ..sprite }] {

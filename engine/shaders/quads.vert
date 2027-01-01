@@ -52,10 +52,13 @@ void main() {
     uint kind = aStyle.w & 255u, turn = aStyle.w >> 16u;
     bool fine = (aStyle.w & 512u) != 0u, mirror = (aStyle.w & 1024u) != 0u;
     bool soft = kind == 4u || kind == 5u || kind == 0u && fine;
+    // @ROUND@ soft = soft || kind == 7u;
     // @PAGES@ vPage = aStyle.z >> 20u & 15u;
     vSheet = sheet();
     // @PIECES@ // The host has put above the layer how often the sides of what is there are halved.
     // @PIECES@ if (vPage == 14u) vSheet = vec2(textureSize(uPieces, 0).xy) * exp2(float(aPlace.w >> 16u & 15u));
+    // @ROUND@ // A box reads no page, so the radius of its corners and the thickness of its frame take that place.
+    // @ROUND@ if (kind == 7u) vSheet = min(halves(aPlace.w) / 16.0 * min(scale.x, scale.y), vec2(min(extent.x, extent.y), 65536.0));
     vQuad = uvec4(aPlace.w, aStyle.x, aStyle.y, (aStyle.z & 1048575u) | (aStyle.w & 4095u) << 20u);
     // @LIBRARY@ // The host has put into `from` where a picture lies in squares of 8 texels, and above how often the sides of what is
     // @LIBRARY@ // there are halved. The pixels get a source on a sheet as large as if nothing were, counted from the last multiple of 256

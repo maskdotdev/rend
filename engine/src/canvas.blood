@@ -181,11 +181,11 @@ fn Canvas.finish_list(mut c: Canvas) -> bool {
 // Half sizes in the same 256ths of a stage pixel as the center. The top bytes of x
 // and y carry the high bits of sizes from 512 pixels up.
 @inline
-priv fn Quad.across(q: Quad) -> i32 { (q.size & 65535 | (q.x >> 24) << 16).to_i32() }
+fn Quad.across(q: Quad) -> i32 { (q.size & 65535 | (q.x >> 24) << 16).to_i32() }
 @inline
-priv fn Quad.down(q: Quad) -> i32 { (q.size >> 16 | (q.y >> 24) << 16).to_i32() }
+fn Quad.down(q: Quad) -> i32 { (q.size >> 16 | (q.y >> 24) << 16).to_i32() }
 @inline
-priv fn Quad.surface(q: Quad) -> u64 { q.across().to_u64() * q.down().to_u64() }
+fn Quad.surface(q: Quad) -> u64 { q.across().to_u64() * q.down().to_u64() }
 
 // Short lists rarely pay back a scan. All four edges use 256ths of a stage
 // pixel. Hold back 1/16 for rounding in the GPU's scaled centers and half sizes.
@@ -315,6 +315,7 @@ priv fn Canvas.occlude(mut c: Canvas) {
         // Leave texture and material validation to the renderer. A soft edge can
         // reach outside its bounds, so only a full stage cover can hide it.
         let hidden = full && (kind == SOLID || kind == GLOW || kind == ELLIPSE || kind == RING)
+        if full && kind == ROUND { hidden = true } // with round
         let cut: u32 = 0
         if !full && (q.kind == SOLID || (q.kind & ~ADD) == GLOW) {
             let b = q.bounds(0)
@@ -369,6 +370,9 @@ priv fn Canvas.occlude(mut c: Canvas) {
                 }
             }
         }
+        let bent = if !full && !hidden && i >= PANEL_PREFIX.to_u64() { q.bent(c.width, c.height) } else { 0 } // with round
+        if bent != 0 { mark_panel(q.bounds(bent), mut rows, shift) } // with round
+        if bent != 0 { n = remember_panel(mut panels, n, q.bounds(bent), mut separate, mut band) } // with round
         if hidden {
             if i < lit { c.lit -= 1 }
         } else {

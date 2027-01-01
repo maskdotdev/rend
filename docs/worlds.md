@@ -796,7 +796,7 @@ fn typed(mut w: Self, field: u32, text: [u8], state: rend.Edit) {
 }
 ```
 
-In `draw`, call `w.line.draw` for the line and then `w.pad.draw` with a font from [`./rend font latin`](drawing.md#text). Its `keypad.Look` has the colors, and `keypad.plate` draws a box with the same round corners for what stands beside the keys. A game with artwork of its own goes through `w.pad.each` and draws every key itself.
+In `draw`, call `w.line.draw` for the line and then `w.pad.draw` with a font from [`./rend font latin`](drawing.md#text). Its `keypad.Look` has the colors. The package switches on [round corners](drawing.md#round-corners), so `c.round` draws what stands beside the keys. A game with artwork of its own goes through `w.pad.each` and draws every key itself.
 
 - **Say `keys: true` for a field that has keys of yours.** A touch on them is text, and a recording of touches can be read. A [playtest page](games.md#let-people-play) stops sending the run as soon as such a field is there, as it does before its first text message. Without it the page sends what people write to each other.
 - **Keep the line in `fields` while the keys show.** A tap on the line then opens the phone's keyboard, with paste, selection and every language, and `focused` tells you to make room. Somebody with a screen reader or a real keyboard finds the same field. Show a small keyboard at the end of the line, so that people know.

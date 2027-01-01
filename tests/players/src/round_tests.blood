@@ -1,0 +1,44 @@
+// Boxes with round corners, from the setting of a game or the need of a package to the files and shaders of its players.
+//
+//     ./rend blood test tests/players -k "round: "
+namespace kiln.players
+
+priv fn round_files(root: str, name: str, round: bool) -> Map<str, str> needs { std.sys.Fs, std.sys.Env, std.sys.Process } fails { kiln.base.Invalid } {
+    let found = kiln.build.Found { name: name.clone(), home: "tests/games/$name" }
+    let game = kiln.build.resolve_game(root, found, .None, false, true)?.project.clone()
+    let shown = kiln.base.field(game, "presentation").clone()
+    if round { shown = kiln.base.with_field(shown, "round", .Bool { value: true }) }
+    let out = Map.new<str, str>()
+    let _ = kiln.build.stage_game(root, kiln.base.with_field(game, "presentation", shown), kiln.build.source_plan(root, found, "game")?, false, mut out)?
+    out
+}
+
+test "round: a game without them has none of their file or lines" {
+    provide { std.sys.Host } {
+        let root = std.sys.Fs.resolve(".")?
+        let own = "engine/src/round.blood"
+        let plain = round_files(root, "guestbook", false)?
+        assert !plain.contains(own)
+        for path in plain.keys_view() { if path.starts_with("engine/") { assert !(plain.lookup(path) ?? "").contains("with round") && !(plain.lookup(path) ?? "").contains("const ROUND") } }
+        let asked = round_files(root, "guestbook", true)?
+        assert asked.contains(own) && (asked.lookup("engine/src/canvas.blood") ?? "").contains("with round") && (asked.lookup("engine/src/clips.blood") ?? "").contains("with round")
+    }
+}
+
+test "round: the shaders have them only when a game does" {
+    provide { std.sys.Host } {
+        let root = std.sys.Fs.resolve(".")?
+        for file in ["engine/shaders/quads.vert", "engine/shaders/quads.frag"] {
+            let text = kiln.host.read_text("$root/$file")?
+            let bare = std.text.join([line.clone() for line in text.split("\n") if !line.contains("@ROUND@")], "\n")
+            // Not even an empty line may be left behind, or every other game gets another package.
+            assert bare.len() < text.len() && !bare.contains("\n\n\n")
+            for (pages, clips) in [(1u64, false), (1, true), (14, true)] {
+                let plain = std.text.from_utf8_lossy(kiln.build.packet_code(root, file, pages, clips)?)
+                let round = std.text.from_utf8_lossy(kiln.build.packet_code(root, file, pages, clips, false, false, false, false, true)?)
+                assert !plain.contains("kind == 7u") && !plain.contains("rounded") && round.contains("kind == 7u") && !round.contains("ROUND")
+                assert round.len() > plain.len()
+            }
+        }
+    }
+}

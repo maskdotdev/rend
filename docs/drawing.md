@@ -403,6 +403,7 @@ fn draw(w: Self, before: Self, blend: u32, mut c: rend.Canvas) {
 | `sprite` | A piece of the atlas over an area, with optional `flash`, `outline` and horizontal `mirror` |
 | `solid`, `ellipse`, `ring`, `glow` | A shape over an area |
 | `bar`, `line`, `disc` | A shape around a point or between two, with soft edges |
+| `round` | A [box with round corners](#round-corners) or its frame, with soft edges |
 | `backdrop` | The background picture over an area |
 | `text`, `words`, `paragraph` | [Text](#text) |
 | `dusk`, `light` | [Darkness and lights](#light-and-dark) |
@@ -418,6 +419,20 @@ For a pixel art atlas, `"sharp": true` in the quads presentation sets `sharp` on
 Nothing outside a source is ever read, so neighbors in the atlas cannot bleed in. A picture that turns or moves needs a soft edge of its own. Leave one empty texel around it, inside the source. If it is ever drawn with fine filtering smaller than its painting, its source should also start and end at a multiple of 8.
 
 Use `sprite` and `solid` for tiles and floors. Areas that share an edge in the world share it on the screen, whatever the camera does. `put`, `bar` and `line` have soft edges, and two of those side by side let a little of the ground through.
+
+## Round corners
+
+Set `"round": true` beside `quads` in `presentation`. Leave it out to keep both the drawing loop and the shaders free of it.
+
+```blood
+c.round(rend.area(20, 20, 280, 120), 12, 0x131b31ff)            // a panel
+c.round(rend.area(20, 20, 280, 120), 12, 0xd0ab62ff, 2)         // its frame, 2 thick from the edge inwards
+c.round(rend.area(40, 80, 96, 40), 20, 0x3a9d5dff)              // a button like a pill
+```
+
+The radius is in units of the camera like the area, and half of the smaller side is the most that counts. Each box is one quad, with any color and alpha, so a translucent one has no seams. A frame is one more. A large opaque box hides what lies under it like a `solid` does, apart from its corners. Use `solid` where nothing is round, since it is cheaper still. Older packet players refuse these boxes.
+
+A package asks for it with `"needs": ["round"]` in its `rend.json`, and its games have nothing to set.
 
 ## Clip to a box
 
@@ -762,7 +777,7 @@ A package can bring materials that any game may use. A game names it in `package
 | --- | --- |
 | `shader` | A `.frag` file in the folder of the package |
 | `materials` | How many it draws, 1 to 32 |
-| `needs` | What it switches on in `presentation`. So far that is `detail` |
+| `needs` | What it switches on in `presentation`: `detail` or `round` |
 | `settings` | What a game may choose, with the usual values: true, false, a whole number up to 65535, or `""` for a [file of the game](#finish-the-shader-of-a-package) |
 
 The shader defines one function with the name of the package, so that cannot be a word that GLSL keeps for itself, such as `filter` or `patch`. `which` counts its own materials from 0.
@@ -1042,7 +1057,7 @@ The other words belong to the engine. A host must ignore them. A list without an
 | 0, 1 | 0 to 23 | The middle, x and y, signed, in 256ths of a stage pixel |
 | | 24 to 31 | The upper 8 bits of the width (word 0) and the height (word 1) |
 | 2 | 0 to 15, 16 to 31 | The lower 16 bits of the width and the height, in 128ths of a stage pixel |
-| 3 | 0 to 15, 16 to 31 | Left and top in the atlas, in texels. For a glow only, an optional hint about hidden edges |
+| 3 | 0 to 15, 16 to 31 | Left and top in the atlas, in texels. For a glow only, an optional hint about hidden edges. For a round box the radius of its corners and the thickness of its frame, in 16ths of a stage pixel |
 | 4 | 0 to 15, 16 to 31 | Width and height in the atlas |
 | 5 | | The color, `0xRRGGBBAA`, not premultiplied |
 | 6 | 0 to 9, 10 to 19 | Effect and extra, 0 to 1000 each |
@@ -1053,7 +1068,7 @@ The other words belong to the engine. A host must ignore them. A list without an
 | | 12, 13 | For a game with `covers`: the quad [only stands in](#what-only-stands-in), and the piece hides what is under it. A renderer ignores both. 11, 14 and 15 are 0 |
 | | 16 to 31 | The turn, in 65536ths of a circle |
 
-Kinds are 0 solid, 1 sprite, 2 backdrop, 3 glow, 4 ring, 5 ellipse and 6 glyph, and 128 to 255 are the game's materials. Fine means something only for kinds 0 and 1 and for a material with a source, and mirror only for kind 1. The engine writes nothing else, so a host need not look. A tool that takes lists from elsewhere should refuse other kinds and bits.
+Kinds are 0 solid, 1 sprite, 2 backdrop, 3 glow, 4 ring, 5 ellipse, 6 glyph and 7 round box, and 128 to 255 are the game's materials. Fine means something only for kinds 0 and 1 and for a material with a source, and mirror only for kind 1. The engine writes nothing else, so a host need not look. A tool that takes lists from elsewhere should refuse other kinds and bits.
 
 For a straight, unclipped glow, the low and high halves of word 3 are signed fractions of the full width and height in units of 1/32768. Zero leaves an axis alone. A positive fraction hides that much from the left or top, a negative one from the right or bottom. Only one axis can be nonzero. The session rounds toward zero after leaving 1/16 of a stage pixel inside the occluding solid. This is a drawing shortcut. A renderer can always ignore the hint and draw the entire glow, as the reference does.
 
@@ -1077,7 +1092,7 @@ Every renderer follows these rules. [quads.vert](../engine/shaders/quads.vert) a
 
 **Place.** The stage is shown as large as it fits, `w` by `h` whole pixels of the screen, rounded down, with black around it. What is left over goes to both sides, and an odd pixel to the right or below. One stage pixel is then `w / width` by `h / height` pixels. Everything below is in pixels of the screen. A quad is a rectangle around its middle. A turn moves its corners clockwise about the middle after that scaling. A zero width or height covers no pixels at any angle.
 
-**Edges.** Kinds 4 and 5, and kind 0 when it is fine, are soft. Their rectangle is larger by half a pixel on each side, which leaves room for the edge, and the formulas below say what a pixel gets. All others are hard, and draw a pixel completely or not at all.
+**Edges.** Kinds 4, 5 and 7, and kind 0 when it is fine, are soft. Their rectangle is larger by half a pixel on each side, which leaves room for the edge, and the formulas below say what a pixel gets. All others are hard, and draw a pixel completely or not at all.
 
 - A hard quad whose turn is 0 or a quarter, a half or three quarters of a circle has straight edges. It starts at column `ceil(left - 0.5 - 1/512)` and ends before column `ceil(right - 0.5 - 1/512)`. The same goes for its rows. So it has the pixels whose middle lies between its edges, and the last term settles an edge that lies right on a middle, where rounding would otherwise decide.
 - Any other turned quad draws the pixels whose middle lies in it. A graphics card may place its corners up to 1/16 of a pixel away.
@@ -1110,6 +1125,8 @@ Then hold the place inside the source, `0.5 * 2^ceil(L)` texels from each edge, 
 **Kinds 4 and 5, ring and ellipse.** With `u = (x / hw, y / hh)` and `r = |u|`, the depth inside is `d = (1 - r) r / |(x / hw², y / hh²)|`, or the smaller half size when `r` is under 0.001. The cover is the part of a pixel around that depth that lies in the band, `clamp(min(d + 0.5, b) - max(d - 0.5, 0), 0, 1)`. The band `b` of a ring is `effect / 1000` of the smaller half size, and that of an ellipse has no end. Multiply by `min(2 hw, 1) * min(2 hh, 1)`, because what is smaller than a pixel fills only that much of it.
 
 **Kind 6, glyph.** The place in the atlas is that of a sprite without mirror, held half a texel inside the source. `a` is the alpha of level 0 there, read with linear filtering. It holds the distance to the edge of the letter, 0.5 on it, more inside, with 8 texels from 0 to 1. Red, green and blue of the atlas mean nothing. With `n` the smaller of width / source width and height / source height, the edge is `s = min(max(1 / (8 n), extra / 1000), 1)` wide, which is one pixel without `extra`. It lies at `e = 1 - effect / 1000`, held between `s / 2` and `1 - s / 2`, so 500 is the letter as designed. The result is `color * clamp((a - e) / s + 0.5, 0, 1)`. A glyph is hard, so it has no extra half pixel around it, and the outermost texels of its source have alpha 0.
+
+**Kind 7, round box.** The radius `c` and the thickness `b` are the two halves of word 3 in stage pixels, times the smaller of `w / width` and `h / height`. `c` is at most the smaller half size. With `q = (|x| - hw + c, |y| - hh + c)` the depth inside is `d = c - |(max(q.x, 0), max(q.y, 0))| - min(max(q.x, q.y), 0)`. The cover is that of a ring with this depth and band, where a `b` of 0 is a band without an end, and what is smaller than a pixel fills only that much of it. Only a game with [`round`](#round-corners) has this kind.
 
 **Kinds 128 to 255, materials.** Whatever the game's shader returns for `uv = (x / (2 hw) + 0.5, y / (2 hh) + 0.5)`, taken as premultiplied. There `spot()` is the middle of the pixel in stage pixels from the top left, with y down, and `value(n)` word `n` of the first two boxes. By itself the CPU reference refuses them, since it knows no game. For `./rend replay --frame` and `--sheet` the game's shader is [compiled into it](../tools/kiln/build/src/shade_quads.blood).
 

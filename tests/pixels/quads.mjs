@@ -18,7 +18,7 @@ import { difference } from "../../tools/pixels/pictures.mjs"
 import { quadPainter } from "../../tools/pixels/quads.mjs"
 
 const root = fileURLToPath(new URL("../../", import.meta.url)), read = file => readFileSync(join(root, file))
-export const SOLID = 0, SPRITE = 1, BACKDROP = 2, GLOW = 3, RING = 4, ELLIPSE = 5, GLYPH = 6, ADD = 1, FINE = 2, MIRROR = 4
+export const SOLID = 0, SPRITE = 1, BACKDROP = 2, GLOW = 3, RING = 4, ELLIPSE = 5, GLYPH = 6, ROUND = 7, ADD = 1, FINE = 2, MIRROR = 4
 
 /** One quad in stage pixels around its middle, as the 8 words that docs/drawing.md describes. */
 export function quad({ kind = SOLID, flags = 0, x, y, w, h, turn = 0, color = 0xffffffff, effect = 0, extra = 0, page = 0, clip = 0, from = [0, 0], part = [0, 0] }) {
@@ -83,18 +83,20 @@ export function paint() {
 }
 const TILE = { from: [8, 8], part: [16, 16] }, NOISE = { from: [32, 8], part: [24, 24] }, LETTER = { from: [36, 38], part: [20, 20] }
 
-/** Every kind and flag at places, sizes and turns that a generator picks. */
-export function crowd(size, count, seed, clips) {
+/** Every kind and flag at places, sizes and turns that a generator picks. Another kind here would mix all of them anew, so round
+ *  boxes have crowds of their own. */
+const KINDS = [SOLID, SPRITE, SPRITE, SPRITE, GLOW, RING, ELLIPSE, GLYPH]
+export function crowd(size, count, seed, clips, kinds = KINDS) {
   const { width, height } = size
   const next = () => (seed = Math.imul(seed, 1664525) + 1013904223 >>> 0) / 2 ** 32
   const some = (...list) => list[Math.floor(next() * list.length)], color = () => (next() * 2 ** 32 >>> 0) | (next() < 0.5 ? 255 : 0)
   const quads = [quad({ kind: BACKDROP, x: width / 2, y: height / 2, w: width, h: height })]
   while (quads.length < count) {
-    const kind = some(SOLID, SPRITE, SPRITE, SPRITE, GLOW, RING, ELLIPSE, GLYPH), big = next() < 0.1 ? 150 : 24
+    const kind = some(...kinds), big = next() < 0.1 ? 150 : 24
     quads.push(quad({ kind, flags: (next() < 0.2 ? ADD : 0) | (kind < 2 && next() < 0.6 ? FINE : 0) | (kind === SPRITE && next() < 0.3 ? MIRROR : 0),
       x: next() * (width + 20) - 10, y: next() * (height + 20) - 10, w: 0.2 + next() * big, h: 0.2 + next() * big, turn: next() < 0.6 ? next() * 65536 : 0,
       color: color() >>> 0, effect: kind === GLYPH ? Math.floor(200 + next() * 700) : kind === RING || next() < 0.2 ? Math.floor(next() * 1001) : 0, extra: (kind === SPRITE || kind === GLYPH) && next() < 0.15 ? Math.floor(next() * 1001) : 0,
-      ...(kind === SPRITE ? some(TILE, NOISE, NOISE) : kind === GLYPH ? LETTER : {}) }))
+      ...(kind === SPRITE ? some(TILE, NOISE, NOISE) : kind === GLYPH ? LETTER : kind === ROUND ? { from: [Math.floor(next() * 200), next() < 0.4 ? Math.floor(1 + next() * 60) : 0] } : {}) }))
   }
   const lights = Array.from({ length: 12 }, () => { const w = 20 + next() * 200; return quad({ kind: GLOW, flags: ADD, x: next() * width, y: next() * height, w, h: w, color: color() >>> 0 }) })
   if (!clips) return list({ ...size, dusk: 0x4060a0ff, lit: count - 40 }, quads, lights)
@@ -110,6 +112,8 @@ export function crowd(size, count, seed, clips) {
 export function crowded(wide = [1280, 720]) {
   return [true, false].flatMap(clips => [[320, 180], [777, 437], wide, [500, 500]].map(([w, h], i) => ({
     what: `a crowd at ${w} x ${h}` + (clips ? "" : " without clips"), w, h, words: crowd({ width: 320, height: 180 }, 900, i + 1, clips),
+  }))).concat([[320, 180], [777, 437]].map(([w, h], i) => ({
+    what: `round boxes at ${w} x ${h}`, w, h, words: crowd({ width: 320, height: 180 }, 500, i + 1, true, [ROUND, ROUND, ROUND, SOLID]),
   })))
 }
 
@@ -212,7 +216,7 @@ const mesa = process.platform === "linux" ? ["--use-gl=angle", "--use-angle=gl-e
 /** Draws every job, { words, w, h }, in one visit of a browser and returns the RGBA of each and the name of the card. */
 export async function drawIn(browser, jobs, { pictures = paint(), vertex = "", fragment = "", flags = browser === "chromium" ? mesa : [] } = {}) {
   const pages = [pictures.atlas].flat()
-  const shader = (part, own) => quadShader(read(`engine/shaders/quads.${part}`).toString(), pages.length, jobs.some(job => job.words[38])) + own
+  const shader = (part, own) => quadShader(read(`engine/shaders/quads.${part}`).toString(), pages.length, jobs.some(job => job.words[38]), true, 0, true) + own
   const drawn = [], answer = {}
   answer.promise = new Promise((resolve, reject) => Object.assign(answer, { resolve, reject }))
   answer.promise.catch(() => {}) // it may fail before anyone waits for it
@@ -381,6 +385,18 @@ export const facts = {
       for (const [i, r] of [0.5, 0.25, 0.125, 0.0625].entries()) assert.ok(Math.abs(light[i] - Math.PI * r * r) < 0.25 * Math.min(1, 4 * r * r) + 1 / 255, `radius ${r} gives ${light[i].toFixed(3)}, its area is ${(Math.PI * r * r).toFixed(3)}`)
     },
   },
+  "a box has straight sides, round corners and as much area as it should": {
+    // 20 by 12 with a radius of 4, then its frame 2 thick, and one so round that it is a disc.
+    words: list(STAGE, [quad({ kind: ROUND, x: 14, y: 12, w: 20, h: 12, from: [64, 0] }), quad({ kind: ROUND, x: 38, y: 12, w: 20, h: 12, from: [64, 32] }),
+      quad({ kind: ROUND, x: 56, y: 12, w: 12, h: 12, from: [4000, 0] })]),
+    check(data, w) {
+      const sum = (left, right) => { let all = 0; for (let y = 0; y < 32; y++) for (let x = left; x < right; x++) all += pixel(data, w, x, y)[0] / 255; return all }
+      for (const [what, from, to, area] of [["the box", 2, 26, 240 - (4 - Math.PI) * 16], ["the frame", 26, 50, 240 - 16 * 8 - (4 - Math.PI) * (16 - 4)], ["the disc", 50, 64, Math.PI * 36]])
+        assert.ok(Math.abs(sum(from, to) - area) < 1, `${what} covers ${sum(from, to).toFixed(2)} of ${area.toFixed(2)}`)
+      for (const [x, y, light] of [[4, 12, 255], [3, 12, 0], [23, 12, 255], [24, 12, 0], [14, 6, 255], [14, 5, 0], [4, 6, 0], [28, 12, 255], [30, 12, 0], [38, 7, 255], [38, 9, 0]])
+        near(pixel(data, w, x, y), [light, light, light], 1, `(${x}, ${y})`)
+    },
+  },
   "zero width or height draws nothing, even on a diagonal through pixel centers": {
     words: list(STAGE, [0, FINE].flatMap(flags => [2153, 8192].flatMap(turn => [
       quad({ x: 15.5, y: 10.5, w: 0, h: 14, turn, flags }), quad({ x: 38.5, y: 14.5, w: 9, h: 0, turn, flags }),
@@ -524,6 +540,10 @@ export const faults = {
     "everything is half a pixel aside": words => { for (let i = 40; i < 40 + 8 * words[32]; i += 8) words[i] = (words[i] & 0xff000000 | words[i] + 128 & 0xffffff) >>> 0 },
     "one quad of nine hundred is missing": words => hide(words, 3),
   },
+  boxes: {
+    "every box has square corners": words => { for (let i = 40; i < 40 + 8 * words[32]; i += 8) if ((words[i + 7] & 255) === ROUND) words[i + 3] &= 0xffff0000 },
+    "every frame is filled": words => { for (let i = 40; i < 40 + 8 * words[32]; i += 8) if ((words[i + 7] & 255) === ROUND) words[i + 3] &= 0xffff },
+  },
   flock: {
     "one bird of a hundred thousand is missing": words => hide(words, 106),
     "one bird is two pixels aside": words => { const at = word(words, 106, 0); words[at] = (words[at] & 0xff000000 | words[at] + 512 & 0xffffff) >>> 0 },
@@ -574,6 +594,8 @@ async function main(browsers) {
   // A limit is only worth something if it stops what is wrong.
   const seen = (what, right, found, w) => { const result = difference(right, found, w); if (result.same) fail(`cpu: MISSED, ${what}. ${say(result)}`) }
   for (const [what, fault] of Object.entries(faults.crowd)) seen(what, expected[2], draw(hand, { ...crowds[2], words: spoil(crowds[2].words, fault, crowds[2].w) }), crowds[2].w)
+  const boxes = crowds.length - 1
+  for (const [what, fault] of Object.entries(faults.boxes)) seen(what, expected[boxes], draw(hand, { ...crowds[boxes], words: spoil(crowds[boxes].words, fault, crowds[boxes].w) }), crowds[boxes].w)
   for (const [what, fault] of Object.entries(faults.flock)) seen(what, expectedBirds, draw(wild, { ...birds, words: spoil(birds.words, fault) }), birds.w)
 
   seen("a wrong page", right[0], draw(book, { ...many[0], words: spoil(tiles, words => { words[46] |= 13 << 20 }) }), 64)

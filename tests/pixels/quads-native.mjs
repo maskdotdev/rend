@@ -34,7 +34,7 @@ function build(mobile) {
 /** The block of artwork that a package would hold for these pictures and a material of the game. */
 function pack({ atlas, back }, material = "") {
   const pages = [atlas].flat(), png = picture => encodePng({ ...picture, channels: 4 })
-  const shader = part => quadShader(readFileSync("engine/shaders/quads." + part, "utf8"), pages.length, true)
+  const shader = part => quadShader(readFileSync("engine/shaders/quads." + part, "utf8"), pages.length, true, true, 0, true)
   const fragment = (material && "#define REND_MATERIAL 1\n") + shader("frag") + material
   const parts = [Buffer.from(shader("vert")), Buffer.from(fragment), packAtlas(pages.map(png)), Array.isArray(back) ? backgroundBytes(back.map(png)) : png(back)]
   const size = parts.reduce((sum, part) => sum + part.length, 0), footer = Buffer.alloc(44)

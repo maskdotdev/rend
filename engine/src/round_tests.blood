@@ -1,0 +1,82 @@
+namespace rend
+
+priv fn stage() -> Canvas { let c = Canvas.open(); c.begin(320, 180, 0); c }
+
+test "a round box is one quad with its radius and its frame" {
+    let c = stage()
+    c.round(area(20, 10, 100, 40), 12, 0x112233ff)
+    c.round(area(20, 10, 100, 40), 12, 0x112233ff, 2)
+    assert c.drawn() == 2 && c.quads[0].kind == ROUND && c.quads[0].from == 192 && c.quads[1].from == 192 | 32 << 16
+    assert c.quads[0].size == 100 * 128 | (40 * 128) << 16 && c.quads[0].x == 70 * 256 && c.quads[0].y == 30 * 256
+    // In the units of a camera, all of it grows together. A frame never gets lost.
+    c.look(Camera { x: 0, y: 0, unit: 16, zoom: 512 })
+    c.round(area(-160, -160, 320, 320), 64, 0xffffffff, 1)
+    assert c.quads[2].size == 40 * 128 | (40 * 128) << 16 && c.quads[2].from == 128 | 2 << 16
+    c.look(Camera { x: 0, y: 0, unit: 4096 })
+    c.round(area(-40960, -40960, 81920, 81920), 4096, 0xffffffff, 1)
+    assert c.quads[3].from == 16 | 1 << 16
+    c.stage()
+    c.round(area(0, 0, 10, 10), 4294967295, 0xffffffff)
+    assert c.quads[4].from == 65535
+    // What does not show takes no room, and what is no area refuses the picture.
+    c.round(area(0, 0, 10, 0), 3, 0xffffffff)
+    c.round(area(0, 0, 10, 10), 3, 0xffffff00)
+    c.round(area(400, 0, 10, 10), 3, 0xffffffff)
+    assert c.drawn() == 5 && c.finish()
+    let packets: [u32; 1200] = [0; 1200]
+    assert c.write(mut packets) == 0
+    c.round(area(0, 0, -1, 10), 3, 0xffffffff)
+    assert !c.finish()
+}
+
+test "a round box has no page of the atlas" {
+    let c = stage()
+    c.page(3)
+    c.round(area(20, 10, 100, 40), 12, 0x112233ff, 2)
+    assert c.quads[0].effect == 0 && c.quads[0].part == 0
+}
+
+priv fn hidden(top: Area, radius: u32, color: u32, frame: u32, under: Area) -> bool {
+    let c = stage()
+    for i in 0..20i32 { c.solid(area(300, 170, 2, 2), 0xffffff80) }
+    c.solid(under, 0xff0000ff)
+    c.round(top, radius, color, frame)
+    let count = c.drawn()
+    assert c.finish_list()
+    c.drawn() < count
+}
+
+test "a large opaque box hides what lies inside, and nothing at its corners" {
+    let top = area(40, 40, 160, 100)
+    let inside = area(60, 60, 100, 60)
+    assert hidden(top, 12, 0x112233ff, 0, inside)
+    for (color, frame) in [(0x112233feu32, 0u32), (0x112233ff, 2)] { assert !hidden(top, 12, color, frame, inside) }
+    // The corner of this one reaches past the curve, by less than a pixel in the second.
+    assert !hidden(top, 40, 0x112233ff, 0, area(45, 45, 100, 60)) && !hidden(top, 40, 0x112233ff, 0, area(51, 51, 100, 60))
+    assert hidden(top, 40, 0x112233ff, 0, area(53, 53, 100, 60))
+    // A circle covers the square in it.
+    assert hidden(area(40, 20, 140, 140), 999, 0x112233ff, 0, area(62, 42, 96, 96)) && !hidden(area(40, 20, 140, 140), 999, 0x112233ff, 0, area(59, 39, 102, 102))
+    assert !hidden(area(40, 40, 12, 12), 2, 0x112233ff, 0, area(44, 44, 4, 4))
+    // A full cover takes away the boxes behind it.
+    let c = stage()
+    for i in 0..20i32 { c.round(area(10 * i, 20, 9, 9), 3, 0xffffffff) }
+    c.solid(area(0, 0, 320, 180), 0x000000ff)
+    assert c.finish_list() && c.drawn() == 1
+}
+
+test "a window cuts a round box like any soft shape" {
+    let c = stage()
+    c.clip(area(20, 20, 100, 100))
+    c.round(area(40, 40, 30, 30), 8, 0xffffffff)
+    c.round(area(10, 40, 30, 30), 8, 0xffffffff)
+    c.round(area(121, 40, 30, 30), 8, 0xffffffff)
+    c.unclip()
+    assert c.finish() && c.drawn() == 2 && c.quads[0].effect >> 24 == 0 && c.quads[1].effect >> 24 == 1
+    // Half a pixel of its soft edge reaches into the window, and that much is kept.
+    c.begin(320, 180, 0)
+    c.clip(area(20, 20, 100, 100))
+    c.look(Camera { x: 0, y: 0, unit: 4 })
+    c.stage(4)
+    c.round(area(481, 160, 120, 120), 32, 0xffffffff)
+    assert c.drawn() == 1
+}

@@ -199,9 +199,10 @@ pub fn stage_sizes(mut files: Map<str, str>, project: std.json.Value) fails { ki
         stage_set(mut files, path, "PLACES: u64 = ", "0", places)?
         stage_set(mut files, path, "FILES: u32 = ", "0", count)?
     }
-    // Without detail, pieces or values neither their files nor their lines are there, so such a game compiles byte for byte as if nobody
+    // Without detail, round corners, pieces or values neither their files nor their lines are there, so such a game compiles byte for byte as if nobody
     // had written them.
     if core_empty(kiln.base.field(presentation, "detail")) { stage_without(mut files, "detail") }
+    if core_empty(kiln.base.field(presentation, "round")) { stage_without(mut files, "round") }
     let painted = !core_empty(kiln.base.field(project, "pieces"))
     if !painted { stage_without(mut files, "pieces") }
     if !pieces_cover(project) { stage_without(mut files, "covers") }

@@ -89,6 +89,7 @@ fn Canvas.trim(c: Canvas, x: i64, y: i64, w: i64, h: i64, style: u32) -> u32 {
     if x + reach <= left || y + reach <= top || x - reach >= right || y - reach >= bottom { return 256 }
     let kind = style & 255
     let soft = kind == RING || kind == ELLIPSE || kind == SOLID && style & FINE != 0
+    let soft = soft || kind == ROUND // with round
     let rim: i64 = if soft { 128 } else { 0 }
     let across = w + rim
     let down = h + rim

@@ -49,7 +49,7 @@ fn Pad.presses(p: Pad, code: u32) -> bool {
 pub fn Pad.draw(p: Pad, mut c: rend.Canvas, plan: Plan, face: rend.Font, look: Look, words: [str]) {
     let high = plan.area.h / ROWS
     let gap = std.num.max(high / 15, 1)
-    let round = high / 8
+    let round = (high / 8).to_u32()
     c.solid(plan.area, look.bed)
     let last = if words.len() > 3 { words[3] } else { "" }
     p.each(plan) { k =>
@@ -57,7 +57,7 @@ pub fn Pad.draw(p: Pad, mut c: rend.Canvas, plan: Plan, face: rend.Font, look: L
         let strong = k.pressed || k.face == .Send
         let plain = k.face is .Letter(_) | .Space | .Zeros || plan.kind == .Words
         let paper = if strong { look.strong } else if plain { look.key } else { look.side }
-        plate(mut c, a, round, paper)
+        c.round(a, round, paper)
         let ink = if strong { look.strong_ink } else if k.lit { look.strong } else if plain { look.ink } else { look.quiet }
         let (x, y) = (a.x + a.w / 2, a.y + a.h / 2)
         match k.face {
@@ -76,29 +76,18 @@ pub fn Pad.draw(p: Pad, mut c: rend.Canvas, plan: Plan, face: rend.Font, look: L
     for t in p.touches { if is_letter(t.code) && plan.kind == .Letters { p.over(mut c, plan, face, look, t) } }
 }
 
-/// A box with round corners in one color, which has to be opaque, since its parts lie over each other. It takes six quads and has
-/// no outline, so lay a smaller one over it for a frame.
-pub fn plate(mut c: rend.Canvas, a: rend.Area, round: i32, color: u32) {
-    if a.w <= 0 || a.h <= 0 { return }
-    let r = std.num.clamp(round, 0, std.num.min(a.w, a.h) / 2)
-    c.solid(rend.area(a.x + r, a.y, a.w - 2 * r, a.h), color)
-    if r == 0 { return }
-    c.solid(rend.area(a.x, a.y + r, a.w, a.h - 2 * r), color)
-    for x in [a.x, a.x + a.w - 2 * r] { for y in [a.y, a.y + a.h - 2 * r] { c.ellipse(rend.area(x, y, 2 * r, 2 * r), color) } }
-}
-
 // The finger hides its key, so the letter stands over it once more.
 fn Pad.over(p: Pad, mut c: rend.Canvas, plan: Plan, face: rend.Font, look: Look, t: Touch) {
     let m = if t.menu == 0 { plan.alone(p.signs != 0, t.code) } else { plan.menu(p.signs != 0, t.code) }
     let (wide, count) = (m.step.abs(), m.more.count.to_i32())
-    let (round, first) = (m.high / 6, m.x - wide / 2 + (if m.step < 0 { m.step * (count - 1) } else { 0 }))
-    plate(mut c, rend.area(first, m.y - m.high / 12, wide * count, m.high), round, look.over)
+    let (round, first) = ((m.high / 6).to_u32(), m.x - wide / 2 + (if m.step < 0 { m.step * (count - 1) } else { 0 }))
+    c.round(rend.area(first, m.y - m.high / 12, wide * count, m.high), round, look.over)
     for i in 0..m.more.count {
         let x = m.x + m.step * i.to_i32()
         let chosen = t.menu == i.to_u32() + 1
         let code = m.more.codes[i]
         let y = m.y + m.high / 2 - m.high / 12
-        if chosen { plate(mut c, rend.area(x - wide / 2 + 3, y - m.high / 2 + 3, wide - 6, m.high - 6), round - 2, look.strong) }
+        if chosen { c.round(rend.area(x - wide / 2 + 3, y - m.high / 2 + 3, wide - 6, m.high - 6), round, look.strong) }
         letter(mut c, face, if p.shift != 0 { capital(code) } else { code }, x, y, m.high * 26 / 46, if chosen { look.strong_ink } else { look.ink })
     }
 }

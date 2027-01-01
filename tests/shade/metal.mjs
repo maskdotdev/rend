@@ -44,7 +44,7 @@ test("every shader compiles for Metal", { skip: process.platform !== "darwin" &&
 
 test("fourteen atlas pages leave room for the background in Metal", async () => {
   const vertex = "engine/shaders/quads.vert"
-  const text = await metal({ atlas: Array(14).fill(null), vertex: quadShader(read(vertex), 14), fragment: quadShader(read(names[0]), 14) },
+  const text = await metal({ atlas: Array(14).fill(null), vertex: quadShader(read(vertex), 14, false, true, 0, true), fragment: quadShader(read(names[0]), 14, false, true, 0, true) },
     { vertex, fragment: names })
   assert.match(text, /texture14, sampler14/)
   assert.match(text, /texture1, sampler1/)
@@ -54,7 +54,7 @@ test("fourteen atlas pages leave room for the background in Metal", async () => 
 
 test("a clip table stays in its vertex buffer, including the last of 255 boxes", async () => {
   const vertex = "engine/shaders/quads.vert", files = { vertex, fragment: names }
-  const pair = { vertex: quadShader(read(vertex), 1, true), fragment: quadShader(read(names[0]), 1, true) }
+  const pair = { vertex: quadShader(read(vertex), 1, true, true, 0, true), fragment: quadShader(read(names[0]), 1, true, true, 0, true) }
   assert.ok(pair.vertex.includes(clipBlock))
   const text = await metal(pair, files)
   assert.match(text, /device const uint4 \*records \[\[buffer\(2\)\]\]/)

@@ -111,6 +111,7 @@ priv fn packet_block(folder: str, project: std.json.Value, prefix: [u8], prepare
     let quads = kiln.base.truthy(kiln.base.field(p, "quads"))
     let clips = kiln.base.truthy(kiln.base.field(p, "clips"))
     let values = quads && kiln.base.truthy(kiln.base.field(p, "values"))
+    let round = quads && kiln.base.truthy(kiln.base.field(p, "round"))
     let large = kiln.base.truthy(kiln.base.field(p, "largeAtlas"))
     let material = packet_material(root, p, files.material, sprites || quads)?
 
@@ -147,7 +148,7 @@ priv fn packet_block(folder: str, project: std.json.Value, prefix: [u8], prepare
     let variants = adaptive && !clips && !library && !kiln.base.has(project, "pieces") && !kiln.base.truthy(kiln.base.field(p, "vertex")) && !kiln.base.truthy(kiln.base.field(p, "fragment"))
     let pieces = quads && kiln.base.has(project, "pieces")
     let beside = pieces && kiln.base.truthy(kiln.base.field(kiln.base.field(project, "pieces"), "beside"))
-    let code = packet_code(root, files.vertex, count, clips, pieces, beside, values, library)?
+    let code = packet_code(root, files.vertex, count, clips, pieces, beside, values, library, round)?
     // The vertex shader asks for the size before the pixel reads the atlas. Only skip
     // the empty texture when neither stage has any other use for it.
     if variants && black_atlas {
@@ -165,7 +166,7 @@ priv fn packet_block(folder: str, project: std.json.Value, prefix: [u8], prepare
         PacketVariants {
             enabled: variants,
             black_atlas, black_back: files.lake.is_empty()
-        }, kiln.base.field(p, "packages"), files.repeats.len() > 0, pieces, beside, values, library)?)
+        }, kiln.base.field(p, "packages"), files.repeats.len() > 0, pieces, beside, values, library, round)?)
     for code in [vertex.view_of(), fragment.view_of()] {
         let valid = code.len() > 0 && code.len() <= PACKET_SHADER_LIMIT
         if valid { for byte in code { if byte == 0 { valid = false } } }

@@ -30,6 +30,9 @@ pub fn packet_values(text: str, values: bool, clips: bool) -> str {
     if clips { out } else { out.replace("// @CLIPS@ layout(", "layout(") }
 }
 
+/// Opens the lines for boxes with round corners.
+priv fn packet_round(text: str, round: bool) -> str { if round { text.replace("// @ROUND@ ", "") } else { text.clone() } }
+
 pub fn packet_pages(text: str, pages: u64, clips: bool, outlines: bool, font_first: u64, repeats: bool) -> str {
     let bytes: [u8] = text
     let out = std.bytes.Bytes.with_capacity(bytes.len())
@@ -51,11 +54,11 @@ priv fn packet_marked(line: str, pages: u64, clips: bool, outlines: bool, font_f
     while spaces < line.len() && line.byte(spaces) == 32 { spaces += 1 }
     let indent = line[0..spaces]
     let rest = line[spaces..line.len()]
-    for name in ["PAGES", "PAGE", "PICK", "CLIPS", "OUTLINES", "FONTS", "REPEATS", "PIECES", "BESIDE", "LIBRARY", "VALUES"] {
+    for name in ["PAGES", "PAGE", "PICK", "CLIPS", "OUTLINES", "FONTS", "REPEATS", "PIECES", "BESIDE", "LIBRARY", "VALUES", "ROUND"] {
         let mark = "// @${name}@ "
         if !rest.starts_with(mark) { continue }
-        // packet_pieces and packet_values have opened these where a game asks for them.
-        if name == "PIECES" || name == "BESIDE" || name == "LIBRARY" || name == "VALUES" { return true }
+        // packet_pieces, packet_values and packet_round have opened these where a game asks for them.
+        if name == "PIECES" || name == "BESIDE" || name == "LIBRARY" || name == "VALUES" || name == "ROUND" { return true }
         let code = rest[mark.len()..rest.len()]
         if name == "FONTS" {
             if font_first > 0 { packet_own(indent,code,font_first,mut out) }
@@ -123,8 +126,8 @@ priv fn packet_break(bytes: [u8], at: u64) -> u64 {
 }
 
 /// Reads a shader. Damaged UTF-8 becomes U+FFFD, as it does in Node. `pages` is 0 for a shader without marks.
-pub fn packet_code(root: str, file: str, pages: u64, clips: bool, pieces: bool = false, beside: bool = false, values: bool = false, library: bool = false) -> Vec<u8> needs { std.sys.Fs } fails { kiln.base.Invalid } {
-    let text = std.text.from_utf8_lossy(packet_read(root, file)?)
+pub fn packet_code(root: str, file: str, pages: u64, clips: bool, pieces: bool = false, beside: bool = false, values: bool = false, library: bool = false, round: bool = false) -> Vec<u8> needs { std.sys.Fs } fails { kiln.base.Invalid } {
+    let text = packet_round(std.text.from_utf8_lossy(packet_read(root, file)?), round)
     if pages == 0 { packet_lean(text) } else { packet_lean(packet_quads(packet_values(packet_pieces(text, pages, pieces, beside, library), values, clips), pages, clips)) }
 }
 
@@ -159,7 +162,7 @@ priv fn packet_variants(shader: str, stock: PacketVariants) -> str {
 
 /// The web renderer adds three lines of its own and counts errors from the line after them. With `numbered` a compiler
 /// also says which file of the game it means, counted from one.
-priv fn packet_fragment(root: str, files: [str], pages: u64, clips: bool, outlines: bool, font_first: u64, adaptive_first: u64, numbered: bool, stock: PacketVariants, packages: std.json.Value, repeats: bool, pieces: bool = false, beside: bool = false, values: bool = false, library: bool = false) -> Vec<u8> needs { std.sys.Fs } fails { kiln.base.Invalid } {
+priv fn packet_fragment(root: str, files: [str], pages: u64, clips: bool, outlines: bool, font_first: u64, adaptive_first: u64, numbered: bool, stock: PacketVariants, packages: std.json.Value, repeats: bool, pieces: bool = false, beside: bool = false, values: bool = false, library: bool = false, round: bool = false) -> Vec<u8> needs { std.sys.Fs } fails { kiln.base.Invalid } {
     let out = std.bytes.Bytes.new()
     let parted = false
     if packages.len() > 0 { for file in files[1..] { parted = parted || std.text.from_utf8_lossy(packet_read(root, file)?).contains("#define REND_SPLIT ") } }
@@ -169,7 +172,7 @@ priv fn packet_fragment(root: str, files: [str], pages: u64, clips: bool, outlin
         if i > 0 { out.push_str(if numbered { "\n#line 4 $i\n" } else { "\n${PACKET_NEXT}" }) }
         // Only the first file is shared and has marks.
         if i == 0 && pages > 0 {
-            let text = std.text.from_utf8_lossy(packet_read(root,files[i])?)
+            let text = packet_round(std.text.from_utf8_lossy(packet_read(root,files[i])?), round)
             let shader = packet_pages(packet_values(packet_pieces(text, pages, pieces, beside, library), values, clips), pages, clips, outlines, font_first, repeats)
             // Defaults (0,0) keep a full texture and the ordinary preview.
             // Only streamed samplers pay for the rebased physical texture.

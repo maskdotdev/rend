@@ -104,6 +104,14 @@ float curved(float thick) {
     return cover * fill.x * fill.y;
 }
 
+// @ROUND@ // The part of a pixel that lies in a box with round corners, no deeper than its frame is thick.
+// @ROUND@ float rounded() {
+// @ROUND@     vec2 bend = abs(vAt.xy) - vSize.xy + vSheet.x;
+// @ROUND@     float depth = vSheet.x - length(max(bend, 0.0)) - min(max(bend.x, bend.y), 0.0);
+// @ROUND@     float cover = clamp(min(depth + 0.5, vSheet.y > 0.0 ? vSheet.y : 1e6) - max(depth - 0.5, 0.0), 0.0, 1.0);
+// @ROUND@     vec2 fill = min(2.0 * vSize.xy, 1.0);
+// @ROUND@     return cover * fill.x * fill.y;
+// @ROUND@ }
 // How much of a pixel a letter covers. Its source holds the distance to the nearest edge as alpha, 0.5 on the edge and
 // 8 texels from 0 to 1. The size on the screen says how much of that is one pixel.
 float letter(float weight, float blur) {
@@ -147,6 +155,7 @@ void main() {
         float fall = max(1.0 - dot(vAt.zw, vAt.zw), 0.0);
         oColor = color * (fall * fall * fall);
     } else if (kind == 6u) oColor = color * letter(effect, extra);
+    // @ROUND@ else if (kind == 7u) oColor = color * rounded();
     else oColor = color * curved(kind == 4u ? effect : 1e6);
     // @END_FULL@
     if ((vQuad.w & ADD) != 0u) oColor.a = 0.0;

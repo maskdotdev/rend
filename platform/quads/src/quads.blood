@@ -26,6 +26,7 @@ const GLOW: u32 = 3
 const RING: u32 = 4
 const ELLIPSE: u32 = 5
 const GLYPH: u32 = 6
+const ROUND: u32 = 7
 const MATERIAL: u32 = 128 // and all above
 const ADD: u32 = 0x100
 const FINE: u32 = 0x200
@@ -324,7 +325,7 @@ fn Quad.known(q: Quad, art: Art) -> bool {
         if q.across == 0 && q.down == 0 { return q.page == 0 && q.flags & ~STANDS_IN == 0 }
         return q.across != 0 && q.down != 0 && q.left + q.across <= art.width && q.top + q.down <= art.height
     }
-    if q.kind > GLYPH { return false }
+    if q.kind > ROUND { return false }
     if q.page != 0 && q.kind != SPRITE && q.kind != GLYPH { return false }
     if q.kind == BACKDROP { return art.back.len() != 0 }
     if q.kind != SPRITE && q.kind != GLYPH { return true }
@@ -333,7 +334,7 @@ fn Quad.known(q: Quad, art: Art) -> bool {
 
 /// Whether it reaches half a pixel further, which leaves room for a soft edge.
 @inline
-fn Quad.soft(q: Quad) -> bool { q.kind == RING || q.kind == ELLIPSE || q.kind == 0 && q.flags & FINE != 0 }
+fn Quad.soft(q: Quad) -> bool { q.kind == RING || q.kind == ELLIPSE || q.kind == ROUND || q.kind == 0 && q.flags & FINE != 0 }
 
 /// Where a quad lies on the picture.
 struct Place {
@@ -514,7 +515,9 @@ struct Brush {
     // How many pixels a texel is wide and high, for `sharpen`.
     stretch_x: i64, stretch_y: i64,
     // How wide the edge of a glyph is and where it lies, from 0 to 2^32.
-    soft: i64, middle: i64
+    soft: i64, middle: i64,
+    // The radius of round corners and how thick a frame is, in pixels with 16 bits behind the point. 0 is no frame.
+    bend: i64, frame: i64
 }
 
 fn paint(q: Quad, boxes: [u32], pages: [Art], pieces: [Piece], named: [Named], view: View, mask: [u32], mut dst: [u32]) {
@@ -593,9 +596,18 @@ fn brush(q: Quad, art: Art, view: View, p: Place) -> Brush {
         flash: factor(q.effect, 1000), extra: factor(q.extra, 1000),
         half_width: p.half_width >> 16, half_height: p.half_height >> 16,
         left: 0, top: 0, right: 0, bottom: 0, near: NOTHING, far: NOTHING,
-        depth: 0, share: 0, hold: HALF, stretch_x: 0, stretch_y: 0, soft: 0, middle: 0
+        depth: 0, share: 0, hold: HALF, stretch_x: 0, stretch_y: 0, soft: 0, middle: 0, bend: 0, frame: 0
     }
-    if kind == 0 { return b }
+    if kind == ROUND {
+        // 16ths of a stage pixel, on the side where the stage grows less.
+        let across = q.left.to_i64() * view.width.to_i64() * 4096 / view.stage_width.to_i64()
+        let down = q.left.to_i64() * view.height.to_i64() * 4096 / view.stage_height.to_i64()
+        b.bend = std.num.min(std.num.min(across, down), std.num.min(b.half_width, b.half_height))
+        b.frame = std.num.min(q.top.to_i64() * view.width.to_i64() * 4096 / view.stage_width.to_i64(),
+            q.top.to_i64() * view.height.to_i64() * 4096 / view.stage_height.to_i64())
+    }
+    // The places on these two are pixels.
+    if kind == 0 || kind == ROUND { return b }
     // Whole sides. A quad thinner than a thousandth of a pixel is read as if it were that wide.
     let wide = std.num.max(b.half_width * 2, 64)
     let high = std.num.max(b.half_height * 2, 64)
@@ -819,6 +831,16 @@ fn Brush.cover(b: Brush, u: i64, v: i64) -> u32 {
         let y = v >> 12
         let left = std.num.max((1 << 40) - x * x - y * y, 0).to_u64() >> 20
         return ((((left * left) >> 20) * left) >> 24).to_u32()
+    }
+    if b.kind == ROUND {
+        // Past the straight part of both sides the way to the edge is that to the circle in the corner.
+        let x = size(u >> 16) - b.half_width + b.bend
+        let y = size(v >> 16) - b.half_height + b.bend
+        let (over, aside) = (std.num.max(x, 0), std.num.max(y, 0))
+        let inside = b.bend - rend.root((over * over + aside * aside).to_u64()).to_i64() - std.num.min(std.num.max(x, y), 0)
+        let filled = (std.num.min(2 * b.half_width, 65536) * std.num.min(2 * b.half_height, 65536)) >> 16
+        let outer = if b.frame == 0 { inside + 32768 } else { std.num.min(inside + 32768, b.frame) }
+        return ((std.num.clamp(outer - std.num.max(inside - 32768, 0), 0, 65536) * filled) >> 16).to_u32()
     }
     // Both roots have 24 bits behind the point. The second is the slope of the first, times the smaller half side.
     let least = std.num.max(std.num.min(b.half_width, b.half_height), 1)

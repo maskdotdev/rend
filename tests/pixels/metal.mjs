@@ -28,7 +28,7 @@ const wanted = part => asked.includes(part) || !asked.some(word => parts.include
 const dir = mkdtempSync(join(tmpdir(), "rend-metal-")), kept = join(root, ".rend/qa/metal")
 process.on("exit", () => rmSync(dir, { recursive: true, force: true }))
 
-const shader = (part, pages = 1) => Buffer.from(quadShader(readFileSync(join(root, "engine/shaders/quads." + part), "utf8"), pages, true))
+const shader = (part, pages = 1) => Buffer.from(quadShader(readFileSync(join(root, "engine/shaders/quads." + part), "utf8"), pages, true, true, 0, true))
 const vertex = shader("vert"), fragment = shader("frag"), plain = { vertex, fragment }
 const watery = { vertex, fragment: Buffer.concat([Buffer.from("#define REND_MATERIAL 1\n#line 4\n"), fragment, Buffer.from("\n#line 4\n" + water)]) }
 

@@ -34,7 +34,7 @@ priv fn material_read(root: str, own: str, name: str, home: str) -> MaterialPack
     }
     let needs = kiln.base.strings(kiln.base.field(raw, "needs"))
     if kiln.base.has(raw, "needs") && !core_different(kiln.base.field(raw, "needs"), 8, CORE_LOWER, CORE_LETTER, 1) { fail draw_bad(config, "needs a list of names for needs") }
-    for need in needs { if need != "detail" { fail draw_bad(config, "asks for '$need'. A package can need detail") } }
+    for need in needs { if need != "detail" && need != "round" { fail draw_bad(config, "asks for '$need'. A package can need detail and round") } }
     let settings = if kiln.base.has(raw, "settings") { kiln.base.field(raw, "settings").clone() } else { std.json.object().finish() }
     if !settings.is_object() { fail draw_bad(config, "needs an object for settings") }
     for key in kiln.base.keys(settings) {

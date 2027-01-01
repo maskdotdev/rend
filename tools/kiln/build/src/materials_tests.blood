@@ -102,7 +102,7 @@ test "materials: a package that is wrong itself is refused" {
         (r#"{"materials":3}"#, MATERIAL_RUG, "$rug has materials but no shader"),
         (r#"{"shader":"@packages/fog/fog.frag","materials":1}"#, MATERIAL_RUG, "$rug needs the name of a .frag file in its folder for shader"),
         (r#"{"shader":"../own.frag","materials":1}"#, MATERIAL_RUG, "$rug needs the name of a .frag file in its folder for shader"),
-        (r#"{"needs":["sun"]}"#, MATERIAL_RUG, "$rug asks for 'sun'. A package can need detail"),
+        (r#"{"needs":["sun"]}"#, MATERIAL_RUG, "$rug asks for 'sun'. A package can need detail and round"),
         (r#"{"settings":{"Big":1}}"#, MATERIAL_RUG, "$rug needs a lowercase name and true, false, a whole number up to 65535 or \"\" for each setting, unlike 'Big'"),
         (r#"{"settings":{"material":1}}"#, MATERIAL_RUG, "$rug needs a lowercase name and true, false, a whole number up to 65535 or \"\" for each setting, unlike 'material'"),
         (r#"{"shader":"rug.frag","materials":1}"#, "float rugs;\n", "examples/loom/rug/rug.frag:1: 'rugs' needs a name that begins with rug and a capital, or with RUG_, since all shaders of a game share their names"),

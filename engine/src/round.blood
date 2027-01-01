@@ -1,0 +1,32 @@
+namespace rend
+
+// Boxes with round corners for buttons, panels and their frames. Each is one quad with soft edges. Only a game with `round` in its
+// presentation is built with this file and with the lines of canvas.blood and clips.blood that end in "with round".
+
+const ROUND: u32 = 7
+const GRAIN: i64 = 8 // 128ths of a pixel, as a length has them, in one 16th
+
+/// A box over an area with round corners. `radius` is in units of the camera, and half of the smaller side is the most that counts,
+/// which makes a pill or a circle. With a `frame` only the rim shows, so thick, from the edge inwards.
+pub fn Canvas.round(mut c: Canvas, to: Area, radius: u32, color: u32, frame: u32 = 0) {
+    let at = c.count
+    let bend = std.num.clamp((c.length(radius) + GRAIN / 2) / GRAIN, 0, 65535).to_u32()
+    let rim = if frame == 0 { 0u32 } else { std.num.clamp((c.length(frame) + GRAIN / 2) / GRAIN, 1, 65535).to_u32() }
+    c.area(to, Quad { kind: ROUND, color, from: bend | rim << 16 }, 0, 0)
+    if at == c.count { return }
+    c.free = 1 // no packet can say this
+    if at >= PANEL_PREFIX && c.width != 0 && c.quads[at.to_u64()].bent(c.width, c.height) != 0 { c.cover = at }
+}
+
+/// How far the rectangle whose corners touch the curve lies inside the box, in 256ths of a stage pixel, with the same margin as
+/// that of a plain panel. 0 for a box that hides nothing: a frame, a turned, clipped or translucent one and a small one.
+@inline
+@overflow(wrap)
+fn Quad.bent(q: Quad, width: u32, height: u32) -> i32 {
+    if q.kind != ROUND || q.effect != 0 || q.color & 255 != 255 || q.from >> 16 != 0 ||
+        q.surface() >> 8 < width.to_u64() * height.to_u64() { return 0 }
+    let least = std.num.min(q.across(), q.down())
+    // 1 - sqrt(1/2) of the radius, which has 16 of these to a 16th of a pixel, and a little more.
+    let inset = INSET + (std.num.min((q.from & 0xffff).to_i32(), least / 16 + 1) * 19 + 3) / 4
+    if inset < least { inset } else { 0 }
+}

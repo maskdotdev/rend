@@ -294,7 +294,7 @@ impl rend.play.Game for World {
             let _ = c.words(FACE, "Ten messages with each. Letters a minute:", rend.Words { x: left, y: top + 42, size: 16, color: QUIET })
             for i in 0..3i32 {
                 let a = w.choice(i)
-                keypad.plate(mut c, a, 10, if i == 2 { LOOK.side } else { LOOK.key })
+                c.round(a, 10, if i == 2 { LOOK.side } else { LOOK.key })
                 c.centered(FACE, w.named(i), a.x + a.w / 2, a.y + 18, 18, if i == 2 { QUIET } else { INK })
             }
             // Two results stand under each other, or beside each other where a screen is short.
@@ -312,8 +312,8 @@ impl rend.play.Game for World {
         let (at, size) = w.prompt()
         if at.y - 24 >= w.stage.top { let _ = c.words(FACE, "${w.at + 1} of ${WIRES.len()}", rend.Words { x: left, y: at.y - 24, size: 14, color: QUIET }) }
         let _ = c.paragraph(FACE, wire.wanted(), at.w, rend.Words { x: left, y: at.y, size, color: GOLD })
-        keypad.plate(mut c, b, 8, FRAME)
-        keypad.plate(mut c, rend.area(b.x + 1, b.y + 1, b.w - 2, b.h - 2), 7, PAPER)
+        c.round(b, 8, PAPER)
+        c.round(b, 8, FRAME, 1)
         let blink = w.open() && w.tick % 64 < 36
         let words = w.line
         if w.priced() { words = keypad.Line {}; if w.price.value != 0 { words.set("${w.price.value}") } }
@@ -323,7 +323,7 @@ impl rend.play.Game for World {
         if !w.priced() {
             for i in 0..3i32 {
                 let a = w.chip(i)
-                keypad.plate(mut c, a, 16, LOOK.side)
+                c.round(a, 16, LOOK.side)
                 c.centered(FACE, w.chipped(i), a.x + a.w / 2, a.y + 10, 14, if i == 0 { GOLD } else { LOOK.quiet })
             }
         }
@@ -340,7 +340,7 @@ fn World.chipped(w: World, i: i32) -> str { if i == 0 { if w.phrases != 0 { "Let
 fn result(mut c: rend.Canvas, s: Score, keys: bool, x: i32, y: i32, wide: i32) {
     let speed = s.letters.to_u64() * 3600 / std.num.max(s.ticks, 1).to_u64()
     let size: i32 = if wide < 300 { 14 } else { 18 }
-    keypad.plate(mut c, rend.area(x, y, wide, 64), 10, LOOK.side)
+    c.round(rend.area(x, y, wide, 64), 10, LOOK.side)
     let _ = c.words(FACE, if keys { "The game's keys" } else { "Your phone" }, rend.Words { x: x + 12, y: y + 9, size: 14, color: QUIET })
     let _ = c.words(FACE, "${s.counted} of ${s.sent} count", rend.Words { x: x + wide - 12, y: y + 9, size: 14, side: .Right, color: QUIET })
     let _ = c.words(FACE, "$speed a minute", rend.Words { x: x + 12, y: y + 31, size, color: INK })

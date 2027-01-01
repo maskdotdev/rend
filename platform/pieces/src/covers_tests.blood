@@ -166,7 +166,7 @@ test "covers: each one that stands in goes by itself unless it can reach beyond 
     assert gone(mut all[0], [a, Tile { right: b.right + 1280, ..b }, left, right]) == 1
     // Both sides of a gap do not hide what lies across it.
     assert gone(mut all[0], [Tile { right: b.right, ..a }, left, right]) == 0
-    for kind in [FINE, RING, ELLIPSE, 1 | 0x2000 << 16, 1 | 0x4000 << 16] { assert gone(mut all[0], [Tile { kind: kind | STANDS_IN, ..a }, b, left, right]) == 1 }
+    for kind in [FINE, RING, ELLIPSE, ROUND, 1 | 0x2000 << 16, 1 | 0x4000 << 16] { assert gone(mut all[0], [Tile { kind: kind | STANDS_IN, ..a }, b, left, right]) == 1 }
     // Off the stage there is nothing to hide.
     assert gone(mut all[0], [Tile { left: -5120, right: -1280, ..a }, left]) == 1
 }
