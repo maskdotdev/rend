@@ -44,8 +44,8 @@ priv fn likeness_line(it: Likeness) -> str { "${it.mean} on average, ${it.worst}
 
 /// The bytes of a picture that ./rend replay wrote.
 priv fn picture_bytes(file: str) -> Vec<u8> needs { std.sys.Fs } fails { Wrong } {
-    let picture = try { projects.texture_png(bytes_of(file)?, file)? } catch {
-        projects.Invalid { message } => fail Wrong { message },
+    let picture = try { kiln.art.texture_png(bytes_of(file)?, file)? } catch {
+        kiln.base.Invalid { message } => fail Wrong { message },
         Wrong { message } => fail Wrong { message },
     }
     bytes_from(picture.pixels)

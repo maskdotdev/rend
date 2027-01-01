@@ -1,0 +1,381 @@
+// Packs a session with the portable player for Windows, Linux, phones and Macs: the game as a module with its artwork,
+// the same game in machine code where this computer can make it, and what the C code of the player includes. The scripts
+// in tools/export compile and sign the player. export_inside.blood opens the finished package again.
+namespace kiln.deliver
+
+priv const PORTABLE_LIMIT: u64 = 16777216
+priv const PORTABLE_NATIVE: str = "./tools/export/native"
+/// SDL's names for the keys whose own name does not say it.
+priv const PORTABLE_KEYS: [(str, str); 18] = [("ShiftLeft", "LSHIFT"), ("ShiftRight", "RSHIFT"),
+    ("Backquote", "GRAVE"), ("BracketLeft", "LEFTBRACKET"), ("BracketRight", "RIGHTBRACKET"),
+    ("Quote", "APOSTROPHE"), ("Enter", "RETURN"), ("IntlBackslash", "NONUSBACKSLASH"), ("IntlYen", "INTERNATIONAL3"), ("IntlRo", "INTERNATIONAL1"),
+    ("NumpadMultiply", "KP_MULTIPLY"), ("NumpadDivide", "KP_DIVIDE"), ("NumpadEnter", "KP_ENTER"), ("NumpadAdd", "KP_PLUS"),
+    ("NumpadSubtract", "KP_MINUS"), ("NumpadDecimal", "KP_PERIOD"), ("NumpadEqual", "KP_EQUALS"), ("NumLock", "NUMLOCKCLEAR")]
+
+/// The files that a package gets, as they are on this computer. `code` names the target of its machine code or is empty.
+priv struct Portable { module: Vec<u8>, art: Vec<u8>, pieces: Vec<u8>, library: Vec<u8>, pages: Vec<ExportFile>, atlases: Vec<ExportFile>, code: str, stream: bool }
+
+/// Writes a package to `temp`, opens it again and returns its measurements. `stage` is a private folder. Only a package
+/// that times itself has `pace`, from export_stopwatch.
+priv fn export_portable(job: ExportJob, target: ExportTarget, pace: Option<std.json.Value>, stage: str, temp: str) -> std.json.Value
+    needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Process, std.sys.Clock } fails { kiln.base.Invalid } {
+    let bundle = "$stage/session"
+    let made = portable_bundle(job, target, pace, bundle)?
+    portable_player(job, target, bundle, "$stage/app", temp, [])?
+    let opened = export_inside(job.project, target, temp, "", made.code != "", made.stream, true)?
+    let files: Vec<ExportFile> = [export_file("game.wasm", made.module)]
+    if !made.art.is_empty() { files.push(export_file("game.bin", made.art)) }
+    if !made.pieces.is_empty() { files.push(export_file("pieces.bin", made.pieces)) }
+    if !made.library.is_empty() { files.push(export_file("library.bin", made.library)) }
+    for page in made.pages { files.push(page.clone()) }
+    for page in made.atlases { files.push(page.clone()) }
+    let found: Vec<std.json.Value> = []
+    let listed = kiln.base.field(opened.sizes, "files")
+    for i in 0..listed.len() {
+        let one = std.json.object()
+        for name in ["name", "bytes", "sha256"] { one.push(name, kiln.base.field(kiln.base.item(listed, i), name)) }
+        found.push((move one).finish())
+    }
+    export_need(export_same(kiln.base.list_value(move found), export_files(files)), "${target.key} changed the game files during packaging")?
+    let more = std.json.object()
+    more.push("compiled", .Bool { value: made.code != "" })
+    let out = std.json.object()
+    for name in kiln.base.keys(opened.sizes) { out.push(name, kiln.base.field(opened.sizes, name)) }
+    export_joined(move out, (move more).finish())
+}
+
+/// Fills `bundle` with the game and with everything that its player is compiled from.
+pub fn portable_bundle(job: ExportJob, target: ExportTarget, pace: Option<std.json.Value>, bundle: str) -> Portable
+    needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Process, std.sys.Clock } fails { kiln.base.Invalid } {
+    let root = job.root
+    if kiln.base.truthy(kiln.base.field(kiln.base.field(job.project, "save"), "words")) { fail kiln.base.Invalid { message: "Bounded saves need the web or native Apple silicon player." } }
+    if kiln.base.truthy(kiln.base.field(job.project, "typing")) { fail kiln.base.Invalid { message: "The SDL player has no text fields yet. Use --target web." } }
+    let folder = kiln.build.player_checked(root, job.project, "portable", "")?
+    let project = kiln.build.html_sized(job.project, folder)?
+    let module = kiln.host.read_bytes("$folder/game.wasm")?
+    kiln.host.make_folder("$bundle/game")?
+    kiln.host.write_new("$bundle/game/game.wasm", module)?
+
+    let packed = kiln.build.art_build(root, project)?
+    let art = portable_art(project, if packed == "" { [] } else { kiln.build.packet_prefix(kiln.host.read_bytes(packed)?)? })?
+    if !art.is_empty() { kiln.host.write_new("$bundle/game/game.bin", art)? }
+    let pictures = kiln.base.field(project, "pictures")
+    let streams = kiln.base.truthy(pictures)
+    let store = kiln.build.pages_open(root)?
+    let format: u32 = if inside_phone(target.name) { 3 } else { 1 }
+    let atlases: Vec<ExportFile> = []
+    if kiln.base.truthy(kiln.base.field(kiln.base.field(project, "presentation"), "blocks")) {
+        let pages = kiln.build.pages_baked(store, art, format)?
+        for i in 0..pages.len() {
+            if pages[i].is_empty() { continue }
+            kiln.host.write_new("$bundle/game/a${i + 1}.rgt", pages[i])?
+            atlases.push(export_file("a${i + 1}.rgt", pages[i]))
+        }
+    }
+    let pages: Vec<ExportFile> = []
+    let areas: Vec<u64> = []
+    if streams {
+        let kind = if kiln.base.truthy(kiln.base.field(pictures, "bake")) {
+            kiln.build.PageKind.Gpu { format, layout: if kiln.base.text(pictures, "bake") == "smaller" { 3 } else { 1 }, early: kiln.base.truthy(kiln.base.field(pictures, "mipFirst")) }
+        } else { kiln.build.PageKind.Native { mask: kiln.base.truthy(kiln.base.field(pictures, "fonts")) } }
+        let files = kiln.base.field(pictures, "files")
+        for i in 0..files.len() {
+            let source = kiln.base.item(files, i).as_str() ?? ""
+            let bytes = kiln.build.pages_picture(root, source)?
+            areas.push(kiln.build.pages_area(kiln.build.pages_sides(source, bytes)?))
+            let page = kiln.build.pages_get(store, kind, bytes)?
+            kiln.host.write_new("$bundle/game/p${i + 1}.rpi", page)?
+            pages.push(export_file("p${i + 1}.rpi", page))
+        }
+    }
+
+    // The module goes along with its machine code, for `./rend export check` and for the day an update replaces it.
+    let code = portable_code(target, job.options.interpret)
+    let library = if code == "" { "" } else { kiln.build.player_checked(root, project, code, "")? }
+    let blocks = kiln.base.truthy(kiln.base.field(pictures, "blocks"))
+    let baked = kiln.base.truthy(kiln.base.field(pictures, "bake"))
+    let adaptive = kiln.base.truthy(kiln.base.field(pictures, "residencyMiB"))
+    let host = "${target.name}-${target.arch}"
+    let stream = streams && code == "" && !job.options.interpret && kiln.base.among(["macos-x64", "windows-arm64"], host)
+    if stream {
+        let decoder = kiln.build.kernel_built(root, kiln.build.kernel_stream(root, host, blocks, baked, adaptive)?)?
+        kiln.host.copy_file(decoder, "$bundle/${kiln.build.player_base(decoder)}")?
+        kiln.host.copy_file("${kiln.base.path_folder(decoder)}/game.h", "$bundle/stream_game.h")?
+    } else if streams && code == "" {
+        let decoder = kiln.build.kernel_built(root, kiln.build.kernel_stream(root, "scalar", blocks, baked, adaptive)?)?
+        kiln.host.write_text("$bundle/stream_code.h", portable_bytes(kiln.host.read_bytes(decoder)?))?
+    }
+    let pieces: Vec<u8> = if kiln.build.player_pieces(project) { kiln.build.pieces_packed(root, project)? } else { [] }
+    if !pieces.is_empty() { kiln.host.write_new("$bundle/game/pieces.bin", pieces)? }
+    let painted = if pieces.is_empty() { "" } else { portable_pieces(root, project, target)? }
+    let pictured: Vec<u8> = if kiln.build.library_of(project) { kiln.build.library_packed(root, project)? } else { [] }
+    if !pictured.is_empty() { kiln.host.write_new("$bundle/game/library.bin", pictured)? }
+    let named = if pictured.is_empty() { "" } else { portable_library(root, project, target)? }
+    // An edit between the two builds would pair a module with other rules.
+    if kiln.build.player_checked(root, job.project, "portable", "")? != folder {
+        fail kiln.base.Invalid { message: "${kiln.base.text(project, "title")} changed during the export. Run it again." }
+    }
+    let timed = portable_timed(pace)
+    kiln.host.write_text("$bundle/cartridge.h", "${portable_header(project, areas)?}${portable_identity(module)}${timed.0}")?
+    kiln.host.write_text("$bundle/pixel_tape_format.h", kiln.build.app_tape(project))?
+    let config = portable_cmake(project, !atlases.is_empty(), library, kiln.build.player_output(code))
+    if target.name == "android" {
+        let stencil = portable_stencil(project, std.os.env("REND_ANDROID_STENCIL") ?? "OFF")?
+        config = "${config}set(REND_QUAD_STENCIL $stencil)\n"
+    }
+    kiln.host.write_text("$bundle/session.cmake", "$config$painted$named${timed.1}")?
+    if !kiln.base.among(["windows", "linux"], target.name) { portable_icon(root, project, "$bundle/icon.png")? }
+    Portable { module, art, pieces, library: pictured, pages, atlases, code, stream }
+}
+
+/// What a player of painted pieces is compiled with. Their painter is always machine code, also beside a game that is interpreted.
+priv fn portable_pieces(root: str, project: std.json.Value, target: ExportTarget) -> str
+    needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Process, std.sys.Clock } fails { kiln.base.Invalid } {
+    let code = portable_code(target, false)
+    if code == "" { fail kiln.base.Invalid { message: "This computer cannot compile the painter of a game for ${target.name} ${target.arch}. Use --target web." } }
+    let painter = kiln.build.kernel_built(root, kiln.build.kernel_pieces(root, project, code)?)?
+    let blocks = portable_on(kiln.base.truthy(kiln.base.field(kiln.base.field(project, "pieces"), "blocks")))
+    "set(REND_PIECES ON)\nset(REND_PIECES_BLOCKS $blocks)\n${if kiln.build.pieces_tiled(project) { "set(REND_PIECES_TILES ON)\n" } else { "" }}${if kiln.build.pieces_cover(project) { "set(REND_PIECES_COVERS ON)\n" } else { "" }}set(REND_PAINTER \"${kiln.base.path_folder(painter)}\")\nset(REND_PAINTER_FILE ${kiln.build.player_base(painter)})\n"
+}
+
+/// And what one with a library is.
+priv fn portable_library(root: str, project: std.json.Value, target: ExportTarget) -> str
+    needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Process, std.sys.Clock } fails { kiln.base.Invalid } {
+    let code = portable_code(target, false)
+    if code == "" { fail kiln.base.Invalid { message: "This computer cannot compile what opens the pictures of a library for ${target.name} ${target.arch}. Use --target web." } }
+    let blocks = kiln.base.truthy(kiln.base.field(kiln.base.field(project, "library"), "blocks"))
+    let opener = kiln.build.kernel_built(root, kiln.build.kernel_opener(root, code, blocks)?)?
+    "set(REND_LIBRARY ON)\nset(REND_LIBRARY_BLOCKS ${portable_on(blocks)})\nset(REND_OPENER \"${kiln.base.path_folder(opener)}\")\nset(REND_OPENER_FILE ${kiln.build.player_base(opener)})\n"
+}
+
+/// What a stopwatch adds to cartridge.h and to session.cmake. An ordinary package gets nothing, so its player stays the same.
+priv fn portable_timed(pace: Option<std.json.Value>) -> (str, str) {
+    if pace is .Some(known) {
+        let id = kiln.build.app_quoted(kiln.base.text(known, "id"))
+        let content = kiln.build.app_quoted(kiln.base.text(known, "content"))
+        return ("#define PACE_ID $id\n#define PACE_CONTENT $content\n#define PACE_SECONDS ${kiln.base.whole(known, "seconds")}.0\n", "set(REND_PACE ON)\n")
+    }
+    ("", "")
+}
+
+/// The target of the machine code that this computer can make for a package, or "". Blood builds a library only for the
+/// processor it runs on, besides the devices in player_device.
+priv fn portable_code(target: ExportTarget, interpret: bool) -> str needs { std.sys.Env } {
+    let name = "${target.name}-${target.arch}"
+    let here = export_here()
+    let own = "${if here.system == "darwin" { "macos" } else { here.system }}-${here.arch}"
+    if interpret { return "" }
+    if name == own && kiln.base.among(["macos-arm64", "linux-x64", "linux-arm64"], name) { return "native" }
+    if kiln.build.player_device(name) is .Some(_) { name } else { "" }
+}
+
+/// Compiles the player around a bundle and packs it to `temp`. `more` holds what only one kind of player reads.
+priv fn portable_player(job: ExportJob, target: ExportTarget, bundle: str, app: str, temp: str, more: [str])
+    needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Process } fails { kiln.base.Invalid } {
+    let build = "${job.root}/.rend/export/build/${target.key}"
+    kiln.host.make_folder(app)?
+    kiln.host.make_folder(build)?
+    let project = job.project
+    let title = kiln.base.text(project, "title")
+    let jobs = std.num.min(8u64, std.num.max(1u64, kiln.base.loose_number(std.os.env("REND_PROCESSORS") ?? "1")))
+    let tall = kiln.base.whole(project, "height") > kiln.base.whole(project, "width")
+    let env: Vec<str> = ["REND_ID=${kiln.base.text(project, "id")}", "REND_TITLE=$title", "REND_ARCH=${target.arch}", "REND_TARGET=${target.name}",
+        "REND_PLAYER_KIND=${if kiln.base.among(["blood", "light"], target.player) { target.player.clone() } else { "sdl" }}", "REND_PORTRAIT=${portable_on(tall)}", "REND_VERSION=${job.options.version}",
+        "REND_SPRITES=${portable_on(kiln.base.text(project, "renderer") == "sprites")}", "REND_BUNDLE=$bundle", "REND_BUILD=$build", "REND_OUT=$app", "REND_JOBS=$jobs"]
+    for one in more { env.push(one.clone()) }
+    let done = export_ran(PORTABLE_NATIVE, [], job.root, env)?
+    if job.options.verbose { let _ = try std.sys.Stdio.write_err_bytes("${done.out}${done.err}") }
+    if target.name == "android" {
+        if !kiln.host.rename("$app/$title.apk", temp)? { fail kiln.base.Invalid { message: "The Android build wrote no $title.apk" } }
+        return
+    }
+    // Neither the user's options nor the attributes of a Mac file belong in the package.
+    let _ = export_tool("zip", ["-q", "-9", "-X", "-r", temp.clone(), "."], app, ["ZIPOPT=", "COPYFILE_DISABLE=1"])?
+}
+
+priv fn portable_on(yes: bool) -> str { if yes { "ON" } else { "OFF" } }
+
+/// An Android window can reserve a depth/stencil buffer for its whole lifetime.
+/// Ask only on explicit request, and only if the list can reach QUAD_MASK_AT.
+priv fn portable_stencil(project: std.json.Value, request: str) -> str fails { kiln.base.Invalid } {
+    if request != "ON" && request != "OFF" { fail kiln.base.Invalid { message: "Set REND_ANDROID_STENCIL to ON or OFF" } }
+    portable_on(request == "ON" && kiln.base.whole(kiln.base.field(project, "presentation"), "quads") >= 1024)
+}
+
+/// Which parts of the player the build needs.
+priv fn portable_cmake(project: std.json.Value, atlases: bool, library: str, file: str) -> str {
+    let presentation = kiln.base.field(project, "presentation")
+    let pictures = kiln.base.field(project, "pictures")
+    let rows: Vec<(str, bool)> = [("SESSION", true), ("PACKED", kiln.base.truthy(presentation)), ("QUADS", kiln.base.truthy(kiln.base.field(presentation, "quads"))),
+        ("STREAM", kiln.base.truthy(pictures)), ("OPENING", kiln.base.truthy(kiln.base.field(pictures, "residencyMiB"))), ("BLOCKS", kiln.base.truthy(kiln.base.field(pictures, "blocks"))),
+        ("ATLAS_BLOCKS", atlases), ("BAKED", kiln.base.truthy(kiln.base.field(pictures, "bake"))), ("AUDIO", kiln.base.truthy(kiln.base.field(project, "audio"))),
+        ("LARGE_ATLAS", kiln.base.truthy(kiln.base.field(presentation, "largeAtlas")))]
+    let text = ""
+    for row in rows { text = "${text}set(REND_${row.0} ${portable_on(row.1)})\n" }
+    if kiln.base.field(portable_server(project), "facts").len() > 0 { text = "${text}set(REND_FACTS ON)\n" }
+    if kiln.base.field(presentation, "repeats").len() > 0 { text = "${text}set(REND_REPEATS ON)\n" }
+    if library != "" { text = "${text}set(REND_COMPILED \"$library\")\nset(REND_COMPILED_FILE $file)\n" }
+    text
+}
+
+priv fn portable_server(project: std.json.Value) -> std.json.Value { kiln.base.field(kiln.base.field(project, "messages"), "server") }
+
+/// cartridge.h: the names, sizes and keys of the game. `areas` holds the size of each streamed picture.
+priv fn portable_header(project: std.json.Value, areas: [u64]) -> str fails { kiln.base.Invalid } {
+    let bindings = kiln.base.field(project, "bindings")
+    let keys: Vec<str> = []
+    for code in kiln.base.keys(bindings) { keys.push("[${portable_key(code)?}] = ${kiln.build.app_number(bindings, code, 0)}u") }
+    // The SDL preview ABI also defines REND_WORDS, so these have a name of their own.
+    let text = kiln.build.app_defines(project, "SESSION", keys)
+    let out: Vec<(str, str)> = []
+    let pictures = kiln.base.field(project, "pictures")
+    if kiln.base.truthy(pictures) {
+        out.push(("PLACES", "${kiln.build.app_number(pictures, "places", 0)}u"))
+        out.push(("FIRST", "${kiln.build.app_number(pictures, "first", 0)}u"))
+        out.push(("PICTURES", "${kiln.base.field(pictures, "files").len()}u"))
+        out.push(("CHANNELS", if kiln.base.truthy(kiln.base.field(pictures, "fonts")) { "1u" } else { "4u" }))
+        out.push(("ARRIVAL", "${kiln.build.app_number(pictures, "kind", 0)}u"))
+        if kiln.base.truthy(kiln.base.field(pictures, "mipFirst")) { out.push(("MIP_FIRST", "1")) }
+        if kiln.base.truthy(kiln.base.field(pictures, "residencyMiB")) {
+            out.push(("RESIDENCY", "${kiln.build.app_number(pictures, "residencyMiB", 0)}u"))
+            out.push(("AREAS", "{0,${std.text.join(["$area" for area in areas], ",")}}"))
+        }
+        let forecast = kiln.base.field(pictures, "forecast")
+        if kiln.base.truthy(forecast) { out.push(("FORECAST", "{${kiln.build.portable_list(forecast, "", ",")}}")) }
+    }
+    for one in kiln.build.app_server(project) { out.push((one.0.clone(), one.1.clone())) }
+    out.push(("TOUCH", kiln.build.app_flag(kiln.base.truthy(kiln.base.field(project, "touch")))))
+    out.push(("ID", kiln.build.app_quoted(kiln.base.text(project, "id"))))
+    for one in out { text = "$text#define SESSION_${one.0} ${one.1}\n" }
+    "$text${kiln.build.app_pieces(project, "SESSION")}${kiln.build.app_library(project, "SESSION")}"
+}
+
+/// The same for a project, with the sizes from its picture files.
+pub fn portable_headed(root: str, project: std.json.Value) -> str needs { std.sys.Fs, std.sys.Process } fails { kiln.base.Invalid } {
+    let areas: Vec<u64> = []
+    let pictures = kiln.base.field(project, "pictures")
+    if kiln.base.truthy(kiln.base.field(pictures, "residencyMiB")) {
+        let files = kiln.base.field(pictures, "files")
+        for i in 0..files.len() {
+            let file = kiln.base.item(files, i).as_str() ?? ""
+            areas.push(kiln.build.pages_area(kiln.build.pages_sides(file, kiln.build.pages_picture(root, file)?)?))
+        }
+    }
+    portable_header(project, areas)?
+}
+
+/// The name of a key in SDL. The Mac's own names decide which keys there are.
+priv fn portable_key(code: str) -> str fails { kiln.base.Invalid } {
+    let _ = kiln.build.core_key_code(code)?
+    for key in PORTABLE_KEYS { if key.0 == code { return "SDL_SCANCODE_${key.1}" } }
+    let name = code.clone()
+    for start in ["Key", "Digit", "Arrow"] { if code.starts_with(start) { name = code[start.len()..].clone(); break } }
+    if code.starts_with("Numpad") { name = "KP_${code["Numpad".len()..]}" }
+    "SDL_SCANCODE_${std.text.ascii_upper_str(name)}"
+}
+
+/// What either.c knows a module by, FNV-1a with 64 bits.
+priv fn portable_identity(module: [u8]) -> str {
+    let hash = 14695981039346656037u64
+    for byte in module { hash = (hash ^ byte.to_u64()).wrapping_mul(1099511628211) }
+    "#define SESSION_MODULE_BYTES ${module.len()}u\n#define SESSION_MODULE_HASH ${hash}u\n"
+}
+
+/// The decoder of pictures as C, for a player that interprets it.
+priv fn portable_bytes(module: [u8]) -> str {
+    let out = std.bytes.Bytes.with_capacity(module.len() * 6 + 64)
+    out.push_str("static const unsigned char stream_code[] = {\n")
+    for i in 0..module.len() {
+        out.push_str("0x")
+        out.push_byte(portable_digit(module[i] >> 4))
+        out.push_byte(portable_digit(module[i] & 15))
+        out.push_byte(',')
+        if i % 20 == 19 { out.push_byte('\n') }
+    }
+    out.push_str("\n};\n")
+    (move out).into_str_lossy()
+}
+
+priv fn portable_digit(n: u8) -> u8 { if n < 10 { 48 + n } else { 87 + n } }
+
+/// The artwork with every backdrop as PNG, which SDL's player can read. The atlas and every word of the game's own art
+/// stay as they are.
+pub fn portable_art(project: std.json.Value, move block: Vec<u8>) -> Vec<u8> fails { kiln.base.Invalid } {
+    if block.is_empty() || !kiln.base.truthy(kiln.base.field(project, "presentation")) { return block }
+    if block.len() < 44 || !kiln.base.has_text(block, block.len() - 44, "RPA1") { fail kiln.base.invalid("Invalid packet artwork") }
+    let tail = block.len() - 44
+    let at = 0u64
+    for word in [4u64, 12, 16, 20] { at += kiln.base.u32_at(block, tail + word) }
+    let end = at + kiln.base.u32_at(block, tail + 24)
+    if end > tail || tail - end > 3 { fail kiln.base.invalid("Truncated packet artwork") }
+    let start = at
+    at += kiln.build.packet_repeats(block[at..end])?.end
+    if at == end || block[at] != 82 { return block }
+    let pages: Vec<Vec<u8>> = []
+    let size = at + 44
+    for page in kiln.play.library_backdrops(block[at..end])? {
+        // Expand only the current page. A bank of 64 rooms must never mean 64 decoded canvases at once.
+        let picture = if page[0] == 137 { page.clone() } else { portable_backdrop(page)? }
+        size += picture.len()
+        if size > PORTABLE_LIMIT { fail kiln.base.invalid("Portable artwork exceeds 16 MiB") }
+        pages.push(picture)
+    }
+    let back = if kiln.base.has_text(block, at, "RBG1") { kiln.build.packet_backgrounds(pages)? } else { pages[0].clone() }
+    let out = std.bytes.Bytes.with_capacity(at + back.len() + 48)
+    out.push_bytes(block[0..at])
+    out.push_bytes(back)
+    while out.len() % 4 != 0 { out.push_byte(0) }
+    out.push_bytes(block[tail..tail + 24])
+    out.push_u32_le((at - start + back.len()).to_u32())
+    out.push_bytes(block[tail + 28..])
+    if out.len() > PORTABLE_LIMIT { fail kiln.base.invalid("Portable artwork exceeds 16 MiB") }
+    (move out).into_vec()
+}
+
+priv fn portable_backdrop(page: [u8]) -> Vec<u8> fails { kiln.base.Invalid } {
+    if page.len() < 30 || !kiln.base.has_text(page, 0, "RIFF") || !kiln.base.has_text(page, 8, "WEBPVP8 ") || kiln.host.zip_u16(page, 26) & 16383 > 4096 || kiln.host.zip_u16(page, 28) & 16383 > 4096 {
+        fail kiln.base.invalid("Invalid portable backdrop")
+    }
+    // This kind of WebP has no alpha. A painted room needs a filter for each row to become small.
+    let picture = kiln.art.recipe_webp("The backdrop", page)?
+    let data = std.bytes.Bytes.with_capacity(8 + picture.pixels.len() * 3)
+    data.push_u32_le(picture.width.to_u32())
+    data.push_u32_le(picture.height.to_u32())
+    for pixel in picture.pixels {
+        data.push_byte((pixel & 255).to_u8())
+        data.push_byte((pixel >> 8 & 255).to_u8())
+        data.push_byte((pixel >> 16 & 255).to_u8())
+    }
+    kiln.art.sheet_rows(picture.width, picture.height, kiln.art.png_rows(data.view_of())?, 3)
+}
+
+/// Writes the icon of an app: the picture in the game's folder, the largest one in its Mac icon or one with its first letter.
+/// The other packagers take one opaque square.
+priv fn portable_icon(root: str, project: std.json.Value, to: str)
+    needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Process, std.sys.Clock } fails { kiln.base.Invalid } {
+    let own = "${kiln.base.path_resolve(root, kiln.base.text(project, "home"))}/assets/icon.png"
+    if kiln.host.exists(own) { kiln.host.copy_file(own, to)?; return }
+    let png: Vec<u8> = if kiln.base.truthy(kiln.base.field(project, "icon")) { portable_largest(kiln.host.read_bytes(kiln.build.art_icon(root, project)?)?) } else { [] }
+    kiln.host.write_new(to, kiln.play.sheet_png(1024, 1024, kiln.art.icon_rgb(png)?, 3))?
+}
+
+/// The largest square PNG of up to 1024 pixels in a Mac icon, or nothing.
+priv fn portable_largest(icns: [u8]) -> Vec<u8> {
+    let best = 0u64
+    let png: Vec<u8> = []
+    if icns.len() < 8 || !kiln.base.has_text(icns, 0, "icns") || kiln.build.packet_side(icns, 4) != icns.len() { return png }
+    let at = 8u64
+    while at + 8 <= icns.len() {
+        let size = kiln.build.packet_side(icns, at + 4)
+        if size < 8 || at + size > icns.len() { break }
+        if size > 32 && kiln.build.packet_side(icns, at + 8) == 0x89504e47 {
+            let width = kiln.build.packet_side(icns, at + 24)
+            if width > best && width <= 1024 && width == kiln.build.packet_side(icns, at + 28) {
+                best = width
+                png = icns[at + 8..at + size].to_vec()
+            }
+        }
+        at += size
+    }
+    png
+}

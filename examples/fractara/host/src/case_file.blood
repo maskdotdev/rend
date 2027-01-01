@@ -7,14 +7,14 @@ priv const CASE_IMAGE: u64 = 67108864
 priv const CASE_SIZE: u64 = 16777216
 priv const CASE_SUFFIX: str = ".rendcase"
 
-priv fn case_absolute(file: str) -> str needs { std.sys.Fs } fails { projects.Invalid } {
+priv fn case_absolute(file: str) -> str needs { std.sys.Fs } fails { kiln.base.Invalid } {
     if std.path.is_abs(file) { return std.path.normalize(file) }
     let cwd = std.sys.Fs.resolve(".") ?? fail invalid("Cannot resolve the current folder")
     std.path.normalize("$cwd/$file")
 }
 
 // ReadNonBlock, fstat and the bounded read all use the same descriptor.
-priv fn case_read(file: str, limit: u64, optional: bool = false) -> Vec<u8> needs { std.sys.Fs } fails { projects.Invalid } {
+priv fn case_read(file: str, limit: u64, optional: bool = false) -> Vec<u8> needs { std.sys.Fs } fails { kiln.base.Invalid } {
     let name = std.path.file_name(file) ?? file
     let content = try { std.sys.Fs.read_regular_bounded(file, limit)? } catch {
         std.sys.IoError { kind: .NotFound, .. } if optional => return []
@@ -32,7 +32,7 @@ priv fn case_read(file: str, limit: u64, optional: bool = false) -> Vec<u8> need
     content.view_of().to_vec()
 }
 
-priv fn case_document(path: str, limit: u64) -> std.json.Value needs { std.sys.Fs } fails { projects.Invalid } {
+priv fn case_document(path: str, limit: u64) -> std.json.Value needs { std.sys.Fs } fails { kiln.base.Invalid } {
     std.json.Value.parse_bytes(case_read(path, limit)?) ?? fail invalid("the recording is not valid JSON")
 }
 
@@ -44,7 +44,7 @@ priv fn case_module(bytes: [u8]) -> std.json.Value {
     obj([("sha256", string_value(case_sha(bytes))), ("base64", string_value(std.enc.base64_str(bytes, .Standard)))])
 }
 
-priv fn case_decode(module: std.json.Value) -> Vec<u8> fails { projects.Invalid } {
+priv fn case_decode(module: std.json.Value) -> Vec<u8> fails { kiln.base.Invalid } {
     let text = field(module, "base64").as_str() ?? fail invalid("the case has no module")
     let bytes = std.enc.base64_decode_vec(std.bytes.of_str(text), .Standard) ?? fail invalid("the module is not base64")
     if bytes.len() == 0 || bytes.len() > CASE_MODULE { fail invalid("the module is ${bytes.len()} bytes, expected 1 to $CASE_MODULE") }
@@ -52,7 +52,7 @@ priv fn case_decode(module: std.json.Value) -> Vec<u8> fails { projects.Invalid 
     bytes
 }
 
-priv fn case_manifest(manifest: std.json.Value) -> std.json.Value fails { projects.Invalid } {
+priv fn case_manifest(manifest: std.json.Value) -> std.json.Value fails { kiln.base.Invalid } {
     let names: Vec<str> = []
     let out = std.json.object()
     out.push("revision", field(manifest, "revision"))
@@ -71,7 +71,7 @@ priv fn case_manifest(manifest: std.json.Value) -> std.json.Value fails { projec
 }
 
 // Publish the complete file with a link, never replacing an earlier recording.
-priv fn case_publish(file: str, value: std.json.Value, limit: u64) needs { std.sys.Fs, std.sys.Random } fails { projects.Invalid } {
+priv fn case_publish(file: str, value: std.json.Value, limit: u64) needs { std.sys.Fs, std.sys.Random } fails { kiln.base.Invalid } {
     let text = "${value.encode()}\n"
     if text.len() > limit { fail invalid("the case is over $limit bytes") }
     let nonce = std.enc.hex_str(std.sys.Random.bytes(6) ?? fail invalid("Cannot generate a temporary name"))
@@ -89,7 +89,7 @@ priv fn case_publish(file: str, value: std.json.Value, limit: u64) needs { std.s
 }
 
 priv fn case_write(dir: str, manifest: std.json.Value, image: str, tape: std.json.Value, report: std.json.Value) -> str
-    needs { std.sys.Fs, std.sys.Random } fails { projects.Invalid } {
+    needs { std.sys.Fs, std.sys.Random } fails { kiln.base.Invalid } {
     let revision = case_manifest(manifest)?
     let pixels = case_read(image, CASE_IMAGE)?
     let wasm = case_read("$dir/${txt(revision, "game")}.wasm", CASE_MODULE)?
@@ -117,20 +117,20 @@ priv fn case_without(v: std.json.Value, omitted: str) -> std.json.Value {
     (move out).finish()
 }
 
-fn replay_case(path: str) -> std.json.Value needs { std.sys.Fs, std.sys.Clock } fails { projects.Invalid } {
+fn replay_case(path: str) -> std.json.Value needs { std.sys.Fs, std.sys.Clock } fails { kiln.base.Invalid } {
     replay_case_options(path, .Null)?
 }
 
-fn replay_case_options(path: str, options: std.json.Value) -> std.json.Value needs { std.sys.Fs, std.sys.Clock } fails { projects.Invalid } {
+fn replay_case_options(path: str, options: std.json.Value) -> std.json.Value needs { std.sys.Fs, std.sys.Clock } fails { kiln.base.Invalid } {
     let file = case_absolute(path)?
     let module = txt(options, "retryModule")
     let run = if module == "" { options.clone() } else { put(options, "retryModule", string_value(case_absolute(module)?)) }
     try { case_replay(file, run)? } catch {
-        projects.Invalid { message } => fail invalid("Could not replay $file: $message")
+        kiln.base.Invalid { message } => fail invalid("Could not replay $file: $message")
     }
 }
 
-priv fn case_replay(file: str, options: std.json.Value) -> std.json.Value needs { std.sys.Fs, std.sys.Clock } fails { projects.Invalid } {
+priv fn case_replay(file: str, options: std.json.Value) -> std.json.Value needs { std.sys.Fs, std.sys.Clock } fails { kiln.base.Invalid } {
     if !file.ends_with(CASE_SUFFIX) { fail invalid("expected a .rendcase file") }
     let v = case_document(file, CASE_SIZE)?
     if txt(v, "format") != "rend-live-case" || num(v, "version") != 1 { fail invalid("the file is not a rend-live-case version 1") }

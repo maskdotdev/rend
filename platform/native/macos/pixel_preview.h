@@ -1,6 +1,6 @@
 // Developer preview only. Moves a running session into a newly built game library. Include after
 // game.h and before the first use of the game, since the entry names become calls through a table.
-// tools/export/projects/src/dev_mac.blood names the exchange folder in REND_PREVIEW. Main thread only.
+// tools/kiln/deliver/src/dev_mac.blood names the exchange folder in REND_PREVIEW. Main thread only.
 #pragma once
 #include <dlfcn.h>
 #include <limits.h>

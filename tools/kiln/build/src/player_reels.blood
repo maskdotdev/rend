@@ -1,0 +1,54 @@
+// The part of a player's module that records in pieces, for a game with the setting tape.pieces. The host owns the
+// memory and keeps the finished pieces. engine/reels does the rest, and no other game is built with it.
+namespace kiln.build
+
+pub const REELS_HOME: str = "engine/reels"
+/// Words of memory for each tick of a piece, about 11 KiB a second. Somebody who hears more gets shorter pieces.
+priv const REELS_TICK: u64 = 48
+
+pub fn reels_seconds(project: std.json.Value) -> u64 { kiln.base.whole(kiln.base.field(project, "tape"), "pieces") }
+
+/// Words of memory for the inputs of a piece.
+pub fn reels_room(project: std.json.Value) -> u64 { REELS_TICK * 60 * reels_seconds(project) }
+
+/// A finished recording needs none of this, and practice is on no recording. The build of the Mac app says that it writes pieces,
+/// because the other players with machine code write ordinary recordings.
+priv fn player_reels(job: PlayerJob) -> bool {
+    job.developer == "" && reels_seconds(job.project) > 0 && (job.target == "web" || job.target == "native" && player_asks(job.project, "reels"))
+}
+
+/// Puts the package beside the game.
+pub fn reels_files(root: str, names: [str], mut files: Map<str, str>) needs { std.sys.Fs } fails { kiln.base.Invalid } {
+    if kiln.base.among(names, "reels") { fail kiln.base.Invalid { message: "The package name reels belongs to the recordings of a game with tape.pieces" } }
+    for file in ["package.blood", "src/reels.blood"] {
+        let path = kiln.base.path_join(REELS_HOME, file)
+        files.insert(path.clone(), kiln.host.read_text(kiln.base.path_join(root, path))?)
+    }
+}
+
+/// What a game decides about its pieces, as the package takes it.
+pub fn reels_shape(project: std.json.Value) -> str {
+    let messages = kiln.base.field(project, "messages")
+    let most = kiln.base.whole(messages, "queue") * (2 + kiln.base.whole(messages, "words")) + kiln.base.whole(messages, "engineWords")
+    let format = tape_format(project)
+    "reels.Shape { magic: ${format.magics[format.magics.len() - 1]}, down: ${format.down}, run: ${format.run}, ticks: ${60 * reels_seconds(project)}, most: $most }"
+}
+
+/// Words at the end of the history that a run goes on from: what a server was asked and where pictures are.
+pub fn reels_rest(project: std.json.Value) -> u64 {
+    kiln.base.whole(kiln.base.field(kiln.base.field(project, "messages"), "server"), "part") + kiln.base.whole(kiln.base.field(project, "pictures"), "places")
+}
+
+/// The functions of the module. The world comes as words here, because that is what a recording keeps of it.
+priv fn reels_text(project: std.json.Value) -> str {
+    let rest = reels_rest(project)
+    let state = "r, h[h.len - $rest..], o"
+    let size = "REND_REELS.least(std.mem.size_of<World>() / 4 + $rest + rend.play.OUTPUT) + ${reels_room(project)}"
+    let begin = "if number == 0 { reels.begin(mut m, REND_REELS, seed, profile, $state) } else { reels.next(mut m, REND_REELS, $state) }"
+    let out = "\nconst REND_REELS: reels.Shape = ${reels_shape(project)}\n"
+    out.push(player_export("rend_reel_size", "() -> u32 { ($size).to_u32() }"))
+    out.push(player_export("rend_reel", "(number: u32, seed: u32, profile: u32, r: [u32], h: [u32], o: [u32], mut m: [u32]) -> u32 {\n    if $begin { 1 } else { 0 }\n}"))
+    out.push(player_export("rend_reel_note", "(keys: u32, x: u32, y: u32, batch: [u32], mut m: [u32]) -> u32 { if reels.note(mut m, REND_REELS, keys, x, y, batch) { 1 } else { 0 } }"))
+    out.push(player_export("rend_reel_cut", "(r: [u32], mut m: [u32]) -> u32 { reels.cut(mut m, r).to_u32() }"))
+    out
+}

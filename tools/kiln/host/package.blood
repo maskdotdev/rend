@@ -1,0 +1,1 @@
+Package { name: "kiln.host", caps: [], test_caps: [.Fs, .Net, .Process, .Clock, .Env, .Stdio, .Random, .Scheduler], deps: [Dep { name: "kiln.base" }] }

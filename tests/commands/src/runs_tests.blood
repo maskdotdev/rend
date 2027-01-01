@@ -11,7 +11,7 @@ const TICKS: u64 = 0
 const CHANGES: u64 = 2
 
 /// A run of the counter fixture, or only its first ticks.
-fn counted_run(mut w: projects.Witness, seed: u32, policy: u32, limit: u64 = 1000000000) -> Run fails { projects.Invalid } {
+fn counted_run(mut w: kiln.play.Witness, seed: u32, policy: u32, limit: u64 = 1000000000) -> Run fails { kiln.base.Invalid } {
     let all = played(mut w, "CNT1", seed, [], policy, true)?
     if limit >= all.keys.len() { return all }
     let (keys, last) = (all.keys[..limit].to_vec(), all.worlds[limit].clone())
@@ -29,7 +29,7 @@ test "runs: a page cannot make the computer keep something else" {
         let root = home()?
         let kept = scratch(root, "runs")?
         defer { remove([kept.clone()]) }
-        let w = projects.witness(root, COUNTER)?
+        let w = kiln.play.witness(root, COUNTER)?
         let (rules, first) = (w.rules(), counted_run(mut w, 2, 0)?)
         let s = shared(root, kept, [COUNTER])?
         defer share_end(move s)
@@ -63,7 +63,7 @@ test "runs: a run grows with its copies and an old copy changes nothing" {
         let root = home()?
         let kept = scratch(root, "runs")?
         defer { remove([kept.clone()]) }
-        let w = projects.witness(root, COUNTER)?
+        let w = kiln.play.witness(root, COUNTER)?
         let (rules, first, half) = (w.rules(), counted_run(mut w, 2, 0)?, counted_run(mut w, 2, 0, 40)?)
         assert first.keys.len() > 40
         let s = shared(root, kept, [COUNTER])?
@@ -96,10 +96,10 @@ test "runs: the report says what happened, under the rules of each run" {
         let game = counter_copy(root)?
         defer { game.gone() }
         write(game.source, std.bytes.of_str(doubled(game)?))?
-        let before = projects.witness(root, game.home)?
+        let before = kiln.play.witness(root, game.home)?
         let (earlier, old) = (before.rules(), counted_run(mut before, 3, 1)?)
         write(game.source, std.bytes.of_str(game.original))?
-        let w = projects.witness(root, game.home)?
+        let w = kiln.play.witness(root, game.home)?
         let (rules, first, short) = (w.rules(), counted_run(mut w, 2, 0)?, counted_run(mut w, 4, 0, 30)?)
         assert earlier != rules && old.hash != counted_run(mut w, 3, 1)?.hash // the edit must change this run
 
@@ -143,7 +143,7 @@ test "runs: opening the page again is another run and not the end" {
         let root = home()?
         let kept = scratch(root, "runs")?
         defer { remove([kept.clone()]) }
-        let w = projects.witness(root, "foxfire")?
+        let w = kiln.play.witness(root, "foxfire")?
         let run = fields(sent(w.rules(), played(mut w, "FOX2", 2, [], 1, false)?.bytes), [("left", "true"), ("began", "2000"), ("last", "12000")])
         let s = shared(root, kept, ["foxfire"])?
         defer share_end(move s)
@@ -174,7 +174,7 @@ test "runs: earlier rules may have measured something else, or be gone" {
         let root = home()?
         let kept = scratch(root, "runs")?
         defer { remove([kept.clone()]) }
-        let w = projects.witness(root, COUNTER)?
+        let w = kiln.play.witness(root, COUNTER)?
         let (rules, first) = (w.rules(), counted_run(mut w, 2, 0)?)
         let s = shared(root, kept, [COUNTER])?
         defer share_end(move s)
@@ -204,7 +204,7 @@ test "runs: the server answers its own pages and nobody else" {
         let (game, bad) = (counter_copy(root)?, counter_copy(root, "fletcher")?)
         defer { game.gone(); bad.gone() }
         write(bad.source, std.bytes.of_str("namespace ${bad.name}\n\nfn nothing( {\n"))?
-        let w = projects.witness(root, game.home)?
+        let w = kiln.play.witness(root, game.home)?
         let first = counted_run(mut w, 2, 0)?
         let s = shared(root, kept, [game.home.clone(), bad.home.clone()])?
         defer share_end(move s)

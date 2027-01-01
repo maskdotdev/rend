@@ -1,0 +1,41 @@
+namespace kiln.host
+
+priv fn plist_told(body: str) -> str {
+    try { plist_read("<?xml version=\"1.0\"?>\n<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\">\n<plist version=\"1.0\">$body</plist>\n")?.encode() } catch {
+        kiln.base.Invalid { message } => message
+    }
+}
+
+test "plist: every kind of value, letters by name and by number" {
+    assert plist_told(r#"<dict>
+        <!-- <key>not this</key> -->
+        <key>Name</key> <string>Moth &amp; &quot;Lamp&quot; &#x1F98B;&#228;&lt;</string>
+        <key>On</key><true/><key>Off</key><false />
+        <key>Size</key><integer> 12 </integer><key>When</key><date>2026-12-29T00:00:00Z</date>
+        <key>List</key><array><string>a</string><string/><array/><dict/></array>
+    </dict>"#) == "{\"Name\":\"Moth & \\\"Lamp\\\" 🦋ä<\",\"On\":true,\"Off\":false,\"Size\":12,\"When\":null,\"List\":[\"a\",\"\",[],{}]}"
+    assert plist_told("<string>  kept  </string>") == "\"  kept  \""
+    assert plist_told("<integer>twelve</integer>") == "null"
+}
+
+test "plist: what is not one says why" {
+    let cases: Vec<(str, str)> = [
+        ("", "it has an unknown </plist>"), ("<dict>", "it has </plist> where a key belongs"), ("<dict><string>a</string></dict>", "it has <string> where a key belongs"),
+        ("<dict><key>a</key></dict>", "it has an unknown </dict>"), ("<dict><key>a</key><true/><key>a</key><true/></dict>", "it repeats a"),
+        ("<string>a", "<string> has no end"), ("<string>&amp</string>", "it has a broken character"), ("<string>&what;</string>", "it has a broken character"),
+        ("<string>&#0;</string>", "it has a broken character"), ("<string>&#xd800;</string>", "it has a broken character"),
+        ("<string>&#x110000;</string>", "it has a broken character"), ("<string>&#99999999999999999999999999;</string>", "it has a broken character"),
+        ("<string>&#1a;</string>", "it has a broken character"), ("word<true/>", "it has text between its elements"), ("<>", "it has an empty tag"),
+        ("<true/><true/>", "it goes on after its end"), ("<data>AAAA</data", "<data> has no end"), ("<dict/><!-- open", "it ends too early"),
+        ("${"<array>".repeat(40)}${"</array>".repeat(40)}", "it is too deep"),
+    ]
+    for one in cases {
+        let said = plist_told(one.0)
+        if said != one.1 { dbg((one.0.clone(), said.clone())) }
+        assert said == one.1
+    }
+    for text in ["", "bplist00", "<dict/>", "<plist>"] {
+        let said = try { let _ = plist_read(text)?; "" } catch { kiln.base.Invalid { message } => message }
+        assert said != ""
+    }
+}

@@ -1,8 +1,8 @@
 namespace siege_check
 
-priv fn bad(message: str) -> projects.Invalid { projects.Invalid { message: message.clone() } }
+priv fn bad(message: str) -> kiln.base.Invalid { kiln.base.Invalid { message: message.clone() } }
 
-priv fn raw(packed: [u8], tag: u32) -> Vec<u32> fails { projects.Invalid } {
+priv fn raw(packed: [u8], tag: u32) -> Vec<u32> fails { kiln.base.Invalid } {
     if packed.len() < 8 { fail bad("Truncated siege field") }
     let data = std.compress.deflate.inflate_zlib(packed[4..], std.compress.deflate.Options { max_out: 2 << 20 })
         ?? fail bad("Invalid compressed field")
@@ -14,7 +14,7 @@ priv fn raw(packed: [u8], tag: u32) -> Vec<u32> fails { projects.Invalid } {
 }
 
 // What the player of this computer makes of a field, or nothing if it refuses it.
-priv fn opened(words: [u32], order: u32) -> Option<Vec<u32>> fails { projects.Invalid } {
+priv fn opened(words: [u32], order: u32) -> Option<Vec<u32>> fails { kiln.base.Invalid } {
     let field = words.to_vec()
     if siege.prepare(mut field, order) == 1 { return .Some(field) }
     if field != words { fail bad("The player changed a field that it refused") }
@@ -22,20 +22,20 @@ priv fn opened(words: [u32], order: u32) -> Option<Vec<u32>> fails { projects.In
 }
 
 // The browser's player runs the same rules after another code generator. Its module is played here, without a browser.
-priv struct Player { module: projects.WasmModule, machine: projects.WasmMachine, at: u64 }
+priv struct Player { module: kiln.wasm.Module, machine: kiln.wasm.Machine, at: u64 }
 
-priv fn browser(bytes: [u8], words: u64) -> Player fails { projects.Invalid } {
-    let module = projects.wasm_read(bytes)?
-    let machine = projects.wasm_open(module, bytes)?
-    let _ = projects.wasm_call(module, mut machine, "__wasm_call_ctors", [])?
-    let at = projects.wasm_call(module, mut machine, "blood_alloc", [4*words, 16])? & 0xffffffff
+priv fn browser(bytes: [u8], words: u64) -> Player fails { kiln.base.Invalid } {
+    let module = kiln.wasm.read(bytes)?
+    let machine = kiln.wasm.open(module, bytes)?
+    let _ = kiln.wasm.call(module, mut machine, "__wasm_call_ctors", [])?
+    let at = kiln.wasm.call(module, mut machine, "blood_alloc", [4*words, 16])? & 0xffffffff
     if at == 0 || at+4*words > machine.memory.len() { fail bad("The browser's player has no room for the field") }
     Player { module, machine, at }
 }
 
-priv fn Player.opened(mut player: Player, words: [u32], order: u32) -> Option<Vec<u32>> fails { projects.Invalid } {
+priv fn Player.opened(mut player: Player, words: [u32], order: u32) -> Option<Vec<u32>> fails { kiln.base.Invalid } {
     for i in 0..words.len() { std.bytes.store_u32_le_slice(mut player.machine.memory, player.at+4*i, words[i]) }
-    let taken = projects.wasm_call(player.module, mut player.machine, "siege_prepare", [player.at, words.len(), order.to_u64()])? & 0xffffffff
+    let taken = kiln.wasm.call(player.module, mut player.machine, "siege_prepare", [player.at, words.len(), order.to_u64()])? & 0xffffffff
     let field = [std.bytes.load_u32_le(player.machine.memory, player.at+4*i) for i in 0..words.len()]
     if taken == 1 { return .Some(field) }
     if field != words { fail bad("The browser's player changed a field that it refused") }
@@ -44,7 +44,7 @@ priv fn Player.opened(mut player: Player, words: [u32], order: u32) -> Option<Ve
 
 // Both players have to open the coded field to the same words as the plain one, in both orders of
 // the colors, and have to refuse an overlapping stream, missing data and a broken distribution.
-priv fn compare(coded: [u32], plain: [u32], wasm: [u8]) fails { projects.Invalid } {
+priv fn compare(coded: [u32], plain: [u32], wasm: [u8]) fails { kiln.base.Invalid } {
     if coded.len() != plain.len() { fail bad("The coded field has another length than the plain one") }
     let web = browser(wasm, coded.len())?
     for order in [0u32, 1] {
@@ -61,11 +61,11 @@ priv fn compare(coded: [u32], plain: [u32], wasm: [u8]) fails { projects.Invalid
     }
 }
 
-priv fn read_json(path: str) -> std.json.Value needs { std.sys.Fs } fails { projects.Invalid, std.sys.IoError } {
+priv fn read_json(path: str) -> std.json.Value needs { std.sys.Fs } fails { kiln.base.Invalid, std.sys.IoError } {
     std.json.Value.parse(std.text.from_utf8_lossy(std.sys.Fs.read(path)?)) ?? fail bad("Invalid JSON in $path")
 }
 
-priv fn with_key(obj: std.json.Value, key: str, value: std.json.Value) -> std.json.Value fails { projects.Invalid } {
+priv fn with_key(obj: std.json.Value, key: str, value: std.json.Value) -> std.json.Value fails { kiln.base.Invalid } {
     let out = std.json.object()
     let .Object { keys, values } = obj else { fail bad("Missing object for $key") }
     for i in 0..keys.len() { if keys.get(i) != key { out.push(keys.get(i), values.get(i)) } }
@@ -73,7 +73,7 @@ priv fn with_key(obj: std.json.Value, key: str, value: std.json.Value) -> std.js
     out.finish()
 }
 
-priv fn finish(dir: str, roster: str) needs { std.sys.Fs } fails { projects.Invalid, std.sys.IoError } {
+priv fn finish(dir: str, roster: str) needs { std.sys.Fs } fails { kiln.base.Invalid, std.sys.IoError } {
     let report = read_json("$dir/summary.json")?
     let art = read_json("$dir/art.json")?
     if roster == "siege" {
@@ -93,7 +93,7 @@ priv fn finish(dir: str, roster: str) needs { std.sys.Fs } fails { projects.Inva
 // Read the released file separately from the fresh recipe. Emberfall's
 // session wrapper stores a byte count, while the field uses a word count.
 priv fn inspect(dir: str, roster: str, prepared: str, build: str)
-    needs { std.sys.Fs, std.sys.Env, std.sys.Stdio } fails { projects.Invalid, std.sys.IoError } {
+    needs { std.sys.Fs, std.sys.Env, std.sys.Stdio } fails { kiln.base.Invalid, std.sys.IoError } {
     let legion = roster != "siege"
     let players = read_json(build)?
     let native = (players.get("native") ?? .Null).as_str() ?? fail bad("Missing Mac app")
@@ -145,7 +145,7 @@ pub fn main() -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio } {
         else { fail bad("Expected RUN ROSTER [RECIPE_DIR NATIVE_BUILD_JSON]") }
         0
     } catch {
-        projects.Invalid { message } => { std.sys.Stdio.eprintln(message); 1 },
+        kiln.base.Invalid { message } => { std.sys.Stdio.eprintln(message); 1 },
         std.sys.IoError { path, kind } => { std.sys.Stdio.eprintln("$path: ${kind.message()}"); 2 }
     }
 }

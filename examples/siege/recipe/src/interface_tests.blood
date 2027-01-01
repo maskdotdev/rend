@@ -6,7 +6,7 @@ test "Emberfall and the shared recipe select the same original field" {
     assert legion_field("legions")?
     assert legion_field("grand_siege")?
     assert try { let _ = legion_field("unknown")?; false } catch {
-        projects.Invalid { message } => message.contains("Unknown siege roster")
+        kiln.base.Invalid { message } => message.contains("Unknown siege roster")
     }
 }
 

@@ -1,0 +1,103 @@
+// Imports the stopwatch of platform/export/pace.h. Only the receipt of the measured package
+// supplies the required duration and the digest of the player. A device can veto a hardware claim.
+namespace kiln.deliver
+
+priv const PACE_INCOMPLETE: str = "The measurement is incomplete"
+
+priv fn pace_measured(folder: str, id: str) -> std.json.Value needs { std.sys.Fs } fails { kiln.base.Invalid } {
+    let folders: Vec<str> = []
+    if kiln.host.is_folder(folder) { folders.push(folder.clone()) }
+    while !folders.is_empty() {
+        let place = folders.pop() ?? break
+        for entry in kiln.host.list(place)? {
+            let path = "$place/${entry.name}"
+            if entry.kind is .Dir { folders.push(path); continue }
+            if entry.name != "receipt.json" { continue }
+            let receipt = kiln.base.parse_settings(kiln.host.read_text(path)?)?
+            if kiln.base.text(kiln.base.field(receipt, "pace"), "id") == id { return receipt }
+        }
+    }
+    fail kiln.base.Invalid { message: "No package here wrote this measurement. Export it again with --pace, or run this where it was exported" }
+}
+
+/// A row has exactly these many cells. The first `required` must be present and nonnegative.
+priv fn pace_values(row: std.json.Value, length: u64, required: u64) -> bool {
+    if !row.is_array() || row.len() != length { return false }
+    for i in 0..length {
+        let .Some(cell) = row.at_view(i) else { return false }
+        if i >= required && cell.is_null() { continue }
+        let n = cell.as_f64() ?? return false
+        if !n.is_finite() || n < 0.0 { return false }
+    }
+    true
+}
+
+priv fn pace_duration(data: std.json.Value, columns: u64) -> f64 fails { kiln.base.Invalid } {
+    let bad = kiln.base.Invalid { message: PACE_INCOMPLETE }
+    let .Some(rows) = data.get_view("rows") else { fail bad }
+    if !rows.is_array() || rows.len() == 0 || !pace_values(kiln.base.field(data, "size"), 2, 2) ||
+        kiln.build.core_integer(kiln.base.field(data, "ticks")).is_none() || kiln.base.field(data, "refresh").as_f64().is_none() ||
+        kiln.base.field(data, "hidden").as_bool().is_none() { fail bad }
+    let total = 0.0
+    for i in 0..rows.len() {
+        let .Some(row) = rows.at_view(i) else { fail bad }
+        if !pace_values(row, columns, columns) { fail bad }
+        total += pace_cell(row, 0)
+    }
+    if !total.is_finite() { fail bad }
+    total / 1000.0
+}
+
+/// Last and peak memory are separate. An empty sample list reports zero for both.
+priv fn pace_memory(data: std.json.Value) -> (f64, f64) fails { kiln.base.Invalid } {
+    let bad = kiln.base.Invalid { message: PACE_INCOMPLETE }
+    let .Some(samples) = data.get_view("samples") else { fail bad }
+    if !samples.is_array() { fail bad }
+    let last = 0.0
+    let peak = 0.0
+    for i in 0..samples.len() {
+        let .Some(row) = samples.at_view(i) else { fail bad }
+        if !pace_values(row, 5, 3) { fail bad }
+        last = pace_cell(row, 2)
+        peak = std.num.max(peak, last)
+    }
+    (last, peak)
+}
+
+priv fn pace_stopwatch(bytes: [u8], folder: str, ask: PaceOptions) -> std.json.Value needs { std.sys.Fs } fails { kiln.base.Invalid } {
+    let data = std.json.Value.parse_bytes(bytes) ?? fail kiln.base.Invalid { message: "The measurement is cut off or no JSON" }
+    let id = kiln.base.text(data, "id")
+    let content = kiln.base.text(data, "content")
+    if kiln.base.text(data, "format") != "rend.stopwatch.1" || !kiln.base.is_hex(id, 32) || !kiln.base.is_hex(content, 64) {
+        fail kiln.base.Invalid { message: "This is no measurement of a package made with --pace" }
+    }
+    let duration = pace_duration(data, 6)?
+    let (last, peak) = pace_memory(data)?
+    let simulated = kiln.base.field(data, "simulated").as_bool() ?? fail kiln.base.Invalid { message: PACE_INCOMPLETE }
+    let loads = data.get("loads") ?? kiln.base.list_value([])
+    if !pace_values(loads, loads.len(), loads.len()) { fail kiln.base.Invalid { message: PACE_INCOMPLETE } }
+    let receipt = pace_measured(folder, id)?
+    if kiln.base.text(receipt, "content") != content { fail kiln.base.Invalid { message: "The measurement and its package name different content" } }
+    let seconds = kiln.build.core_integer(kiln.base.field(kiln.base.field(receipt, "pace"), "seconds")) ?? 0
+    let target = kiln.base.text(receipt, "target")
+    if seconds == 0 || target == "" || !proof_digest(kiln.base.text(receipt, "sha256")) { fail kiln.base.Invalid { message: "The package receipt is incomplete" } }
+    if duration < seconds.to_f64() * 0.99 { fail kiln.base.Invalid { message: "It lasted ${kiln.play.report_fixed(duration, 1)} of $seconds seconds" } }
+    if ask.hardware == "" { fail kiln.base.Invalid { message: "Say with --hardware physical or simulator what it ran on" } }
+    if ask.hardware == "physical" && (simulated || target == "ios-simulator") { fail kiln.base.Invalid { message: "The device says that it is an emulator or a simulator" } }
+    let host = std.json.object()
+    host.push("local", .Bool { value: false })
+    host.push("model", kiln.base.string_value(if ask.device != "" { ask.device.clone() } else { kiln.base.text(data, "model") }))
+    host.push("os", kiln.base.string_value(if ask.os != "" { ask.os.clone() } else { kiln.base.text(data, "os") }))
+    kiln.build.copy_field(mut host, data, "cores")
+    host.push("physical", .Bool { value: ask.hardware == "physical" })
+    let out = std.json.object()
+    kiln.build.copy_field(mut out, receipt, "target")
+    out.push("build", kiln.base.field(receipt, "sha256"))
+    for key in ["content", "size", "refresh", "ticks", "hidden", "gpu", "startup", "rows", "samples"] { kiln.build.copy_field(mut out, data, key) }
+    out.push("loads", loads)
+    out.push("footprint", kiln.base.number_value(last))
+    out.push("peak", kiln.base.number_value(peak))
+    out.push("host", host.finish())
+    out.push("power", pace_power(ask.power))
+    out.finish()
+}

@@ -1,5 +1,5 @@
 // Reads the layout of a typed world from the header that the compiler wrote. The build has its own reader in
-// tools/export/projects/src/typed.blood, and the checks compare the two.
+// tools/kiln/build/src/typed.blood, and the checks compare the two.
 
 /** Reads the structs in a header the compiler wrote. A type it does not know gets no layout. */
 export function layouts(header) {

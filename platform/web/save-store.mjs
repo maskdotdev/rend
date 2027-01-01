@@ -1,5 +1,5 @@
 // Keeps one game's save in IndexedDB. The first word is the game's own schema and nothing else is interpreted here.
-// The rules are those of tools/export/projects/src/saves.blood. Each generation is a record under its number, and one transaction
+// The rules are those of tools/kiln/deliver/src/saves.blood. Each generation is a record under its number, and one transaction
 // checks the head, adds the next generation and removes the surplus. So a save counts completely or not at all.
 //
 // Errors to tell apart have a name. StaleSave: another tab saved first. DamagedSave: no generation can be used.

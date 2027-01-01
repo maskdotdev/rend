@@ -1,7 +1,7 @@
 namespace image_stream
 
 // Opens the pictures of a library for a player without a browser, a strip at a time. platform/pieces/src/library.blood says how many rows
-// that is, docs/drawing.md what a side is filled up to, and tools/export/projects/src/library_native.blood packs the files. What it gives is
+// that is, docs/drawing.md what a side is filled up to, and tools/kiln/build/src/library_native.blood packs the files. What it gives is
 // what a page's worker makes of the same file: premultiplied, filled, with three smaller copies, and in blocks if the card wants those.
 
 const OPENED: u64 = 262144 // the pixels of a strip
@@ -57,7 +57,7 @@ fn Opener.strip(mut o: Opener, data: [u8], first: bool, format: u32, mut out: [u
     o.held -= real
     for i in 0..o.held * w { o.rows[i] = o.rows[real * w + i] }
     o.given += rows
-    mipmaps(mut out, wide, rows)
+    kiln.codec.mipmaps(mut out, wide, rows)
     // @BLOCKS@ if format != 0 && library_blocks(mut out[0..wide * rows / 64 * 85], wide.to_u32(), rows.to_u32(), 0, format) == 0 { fail vp_bad() }
     o.at = at
     rows.to_u32()
@@ -87,7 +87,7 @@ fn Opener.more(mut o: Opener, data: [u8], w: u64, h: u64, codec: u32, mut at: u6
         let end = record_end(data, at)?
         let raw = inflate(data[at + 8..end], pitch * rows)?
         for y in 0..rows { if raw[y * pitch] > 4 { fail vp_bad() } }
-        texture_rows(raw, mut o.rows[to..to + w * rows], w, rows, 4, 0)
+        kiln.codec.texture_rows(raw, mut o.rows[to..to + w * rows], w, rows, 4, 0)
         at = end
         o.held += rows
     } else {

@@ -148,6 +148,14 @@ priv fn copied(from: str, to: str) needs { std.sys.Process } fails { Wrong } {
     need(done.code == 0, "Cannot copy $from: ${done.err}")?
 }
 
+/// The packages in tools/kiln and what their tests share, as members of a workspace.
+fn kiln_members(root: str) -> str needs { std.sys.Fs } fails { Wrong } {
+    let homes: Vec<str> = ["\"tests/kiln\""]
+    for one in (try { std.sys.Fs.list("$root/tools/kiln")? } catch { e => fail file_trouble(e) }) { homes.push("\"tools/kiln/${one.name}\"") }
+    homes.sort()
+    std.text.join(homes, ", ")
+}
+
 /// One new game and where the check keeps what it makes. `made` are the names of its games, which own folders in .rend, and
 /// `env` holds NAME=VALUE for every ./rend.
 pub struct Bench { root: str, outside: str, home: str, name: str, browser: bool, made: Vec<str>, env: Vec<str> = [],
@@ -219,7 +227,7 @@ priv fn bench_open(root: str, prefix: str, browser: bool) -> Bench needs { std.s
     let outside = try { std.sys.Fs.create_dir_mode(made, 448)?; std.sys.Fs.resolve(made)? } catch { e => fail file_trouble(e) }
     let name = "$prefix$mark"
     Bench { root: root.clone(), home: "$outside/my game", outside, browser, made: [name.clone()], name,
-        darwin: std.sys.Env.var("REND_OS") == .Some("darwin"), chromium: projects.installed_browser() ?? "", webkit: webkit_program() }
+        darwin: std.sys.Env.var("REND_OS") == .Some("darwin"), chromium: kiln.host.installed_browser() ?? "", webkit: webkit_program() }
 }
 
 /// A private copy of these files and folders, for a check that changes the tools or their catalog. Its commands run in it, with the
@@ -228,13 +236,18 @@ pub fn Bench.checkout(b: Bench, name: str, paths: [str], members: str) -> Bench 
     let place = b.kept(name)
     let tool = b.rend(["projects-path"])?.trim().clone()
     let own = "$place/${std.path.parent(tool[b.root.len() + 1..]) ?? "."}"
-    for path in paths {
+    // Whoever wants the tools gets every package of the program behind them.
+    let own_program = std.slice.any(paths, { path => path == "tools/export" || path == "tools/kiln" })
+    let wanted: Vec<str> = [path.clone() for path in paths if path != "tools/kiln"]
+    if own_program { wanted.push("tools/kiln"); wanted.push("tests/kiln") }
+    for path in wanted {
         try { std.sys.Fs.make_dir_all(std.path.parent("$place/$path") ?? ".")? } catch { e => fail file_trouble(e) }
         copied("${b.root}/$path", "$place/$path")?
     }
     try { std.sys.Fs.make_dir_all(std.path.parent(own) ?? ".")? } catch { e => fail file_trouble(e) }
     copied(std.path.parent(tool) ?? ".", own)?
-    write("$place/workspace.blood", "Workspace { members: [$members] }\n")?
+    let more = if own_program { kiln_members(b.root)? } else { "" }
+    write("$place/workspace.blood", "Workspace { members: [$members${if members != "" && more != "" { ", " } else { "" }}$more] }\n")?
     let env: Vec<str> = ["BLOOD=${b.rend(["blood-path"])?.trim()}"]
     if there("${b.root}/.rend/llvm/bin/wasm-ld") { env.push("BLOOD_WASM_LD=${b.root}/.rend/llvm/bin/wasm-ld") }
     Bench { root: place.clone(), outside: b.outside.clone(), home: place, name: b.name.clone(), browser: b.browser, made: [], env }
@@ -254,9 +267,9 @@ priv fn bench_close(b: Bench) needs { std.sys.Fs } {
 // ---- Pictures ----
 
 /// A picture that shows more than an empty stage.
-priv fn pictured(file: str) -> projects.Texture needs { std.sys.Fs } fails { Wrong } {
-    let picture = try { projects.texture_png(bytes_of(file)?, file)? } catch {
-        projects.Invalid { message } => fail Wrong { message },
+priv fn pictured(file: str) -> kiln.art.Texture needs { std.sys.Fs } fails { Wrong } {
+    let picture = try { kiln.art.texture_png(bytes_of(file)?, file)? } catch {
+        kiln.base.Invalid { message } => fail Wrong { message },
         Wrong { message } => fail Wrong { message },
     }
     let seen = Vec.filled(262144, 0u64)

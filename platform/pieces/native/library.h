@@ -6,7 +6,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
-// `size` is the length of the file that library_packed in tools/export/projects/src/library_native.blood wrote. False if it is no such file.
+// `size` is the length of the file that library_packed in tools/kiln/build/src/library_native.blood wrote. False if it is no such file.
 bool library_open(size_t size);
 const uint32_t *library_table(size_t *words);
 // A card that is new. What was opened for the one before is dropped. `format` is the encoder's number for blocks or 0 for pixels.

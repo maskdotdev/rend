@@ -1,0 +1,203 @@
+namespace kiln.play
+
+// Whether what a run saves for the next one changes the odds without export.json saying so. The same players play
+// the same seeds under every profile, so any difference comes from the profile.
+
+priv const CHECK_PROFILING: f64 = 6000.0 // milliseconds of processor time for one player under all profiles, which decides how many seeds fit
+priv const CHECK_LEAST: u64 = 24 // seeds that one player plays under every profile
+priv const CHECK_MOST: u64 = 64
+
+priv struct CheckPlayer { policy: str, runs: u64 }
+/// All rows under one profile, one player after another. Nothing if a run stopped or was refused.
+priv struct CheckUnder { value: u64, rows: Option<Vec<CheckRow>> }
+/// Results under `value` against those under `base`. `flipped` lists the runs that ended another way.
+priv struct CheckAgainst { value: u64, base: u64, flipped: Vec<u64>, before: u64, after: u64, longer: u64 }
+
+/// The profiles to play. A small mask has few enough for all of them. Otherwise each bit alone, each bit missing and
+/// all of them together.
+priv fn check_values(mask: u64) -> Vec<u64> {
+    let values: Vec<u64> = []
+    if mask < 16 {
+        for value in 1..mask + 1 { values.push(value) }
+        return values
+    }
+    for bit in 0u64..32 { if (mask >> bit) & 1 == 1 { values.push(1u64 << bit) } }
+    let single = values.len()
+    for i in 0..single {
+        let value = mask - values[i]
+        if !values.contains(value) { values.push(value) }
+    }
+    if !values.contains(mask) { values.push(mask) }
+    values
+}
+
+/// Every bit that export.json describes.
+priv fn check_declared(odds: std.json.Value) -> u64 {
+    let all = 0u64
+    for bits in kiln.base.keys(odds) { all = all | (std.num.parse_u64(bits) ?? 0) }
+    all
+}
+
+/// Up to two players and how many seeds each has time for.
+priv fn check_players(runs: [CheckRun], slow: f64, profiles: u64) -> Vec<CheckPlayer> {
+    let ready: Vec<(f64, u64)> = []
+    let costs: Vec<(f64, u64)> = []
+    let fits: Vec<f64> = []
+    for i in 0..runs.len() {
+        let cost = runs[i].cost
+        let fit = std.f64.floor(slow * CHECK_PROFILING / profiles.to_f64() / (if cost > 0.01 { cost } else { 0.01 }))
+        fits.push(fit)
+        costs.push((cost, i))
+        // Rules that change the odds show best where a player wins about half of the time.
+        let count = check_count(runs[i].rows)
+        let doubt = (count.wins.to_f64() / count.runs.to_f64() - 0.5).abs()
+        if fit >= CHECK_LEAST.to_f64() { ready.push((doubt, i)) }
+    }
+    ready.sort_by({ (a: (f64, u64), b: (f64, u64)) -> Ordering => check_order(a, b) })
+    costs.sort_by({ (a: (f64, u64), b: (f64, u64)) -> Ordering => check_order(a, b) })
+    let mixed: Vec<(f64, u64)> = []
+    for one in ready { if one.0 < 0.5 { mixed.push(one) } }
+    let chosen = if !mixed.is_empty() { mixed } else if !ready.is_empty() { ready } else { costs }
+    let players: Vec<CheckPlayer> = []
+    for i in 0..std.num.min(2u64, chosen.len()) {
+        let at = chosen[i].1
+        let seeds = if fits[at] >= CHECK_MOST.to_f64() { CHECK_MOST } else { std.num.max(CHECK_LEAST, fits[at].to_u64()) }
+        players.push(CheckPlayer { policy: runs[at].policy.clone(), runs: seeds })
+    }
+    players
+}
+
+priv fn check_order(a: (f64, u64), b: (f64, u64)) -> Ordering {
+    if a.0 < b.0 { .Less } else if a.0 > b.0 { .Greater } else { a.1.cmp(b.1) }
+}
+
+priv fn check_against(value: u64, base: u64, rows: [CheckRow], usual: [CheckRow]) -> CheckAgainst {
+    let out = CheckAgainst { value, base, flipped: [], before: 0, after: 0, longer: 0 }
+    for i in 0..rows.len() {
+        if rows[i].outcome != usual[i].outcome { out.flipped.push(i) }
+        if rows[i].inputs != usual[i].inputs { out.longer += 1 }
+        if usual[i].outcome == "win" { out.before += 1 }
+        if rows[i].outcome == "win" { out.after += 1 }
+    }
+    out
+}
+
+/// Plays a profile once and returns its place in `results`.
+priv fn check_under(mut s: CheckState, mut results: Vec<CheckUnder>, players: [CheckPlayer], value: u64) -> u64
+    needs { std.sys.Fs, std.sys.Process, std.sys.Env } fails { kiln.base.Invalid } {
+    for i in 0..results.len() { if results[i].value == value { return i } }
+    let rows: Vec<CheckRow> = []
+    let whole = for player in players {
+        let .Some(run) = check_play(mut s, player.policy, player.runs, CHECK_LONG, .Some(value), .None)? else {
+            break false
+        }
+        for row in run.rows { rows.push(row.clone()) }
+    } else { true }
+    results.push(CheckUnder { value, rows: if whole { .Some(rows) } else { .None } })
+    results.len() - 1
+}
+
+priv fn check_profiles(mut s: CheckState, runs: [CheckRun])
+    needs { std.sys.Fs, std.sys.Process, std.sys.Env } fails { kiln.base.Invalid } {
+    let mask = kiln.base.whole(kiln.base.field(s.project, "tape"), "profile")
+    let odds = kiln.base.field(s.project, "odds")
+    if s.typed { s.parts[CHECK_ODDS].tried.push("The build played four seconds of every policy in memory filled with ones and with zeros, and no old byte reached the world.") }
+    else { s.parts[CHECK_ODDS].unchecked.push("What a game of this kind carries into its next run inside its own world was not judged.") }
+    s.parts[CHECK_ODDS].unchecked.push("The host picks the seeds, so this cannot tell whether it picks them fairly.")
+    if mask == 0 {
+        s.parts[CHECK_ODDS].tried.push("The only profile is 0, so reset learns nothing about earlier runs.")
+        return
+    }
+    let values = check_values(mask)
+    let players = check_players(runs, s.slow, values.len())
+    if players.is_empty() {
+        s.parts[CHECK_ODDS].unchecked.push("No policy finished a batch to compare with.")
+        return
+    }
+    let results: Vec<CheckUnder> = []
+    let first = check_under(mut s, mut results, players, 0)?
+    let .Some(usual) = results[first].rows.clone() else {
+        s.parts[CHECK_ODDS].unchecked.push("A run stopped working under profile 0.")
+        return
+    }
+    let declared = check_declared(odds)
+    let secret: Vec<CheckAgainst> = []
+    let known: Vec<CheckAgainst> = []
+    let still = 0u64
+    for value in values {
+        let visible = value & declared
+        let at = check_under(mut s, mut results, players, value)?
+        let beside = check_under(mut s, mut results, players, visible)?
+        let .Some(rows) = results[at].rows.clone() else { continue }
+        let .Some(base) = results[beside].rows.clone() else { continue }
+        let all = check_against(value, 0, rows, usual)
+        let hidden = check_against(value, visible, rows, base)
+        if !hidden.flipped.is_empty() { secret.push(hidden) }
+        else if !all.flipped.is_empty() || all.longer > 0 { known.push(all) }
+        else { still += 1 }
+    }
+    if !s.refused.is_empty() {
+        s.parts[CHECK_ODDS].unchecked.push("reset refuses ${check_plural(s.refused.len(), "profile")} within tape.profile, such as ${check_seeds(s.refused)}. A player with one would get an error in place of a run.")
+    }
+    let alike = true
+    for row in usual { if row.outcome != usual[0].outcome { alike = false } }
+    if alike { s.parts[CHECK_ODDS].unchecked.push("These players always end the same way, so a small change could hide.") }
+    let each: Vec<str> = []
+    for player in players { each.push("${player.policy} played ${check_plural(player.runs, "seed")}") }
+    s.parts[CHECK_ODDS].tried.push("${std.text.join(each, " and ")} under ${values.len() + 1 - s.refused.len()} of ${kiln.build.typed_commas(mask + 1)} profiles, always the same seeds.")
+    if still > 0 { s.parts[CHECK_ODDS].tried.push("${check_plural(still, "profile")} changed no result and no length.") }
+    for bits in kiln.base.keys(odds) { s.parts[CHECK_ODDS].notes.push("export.json describes bits $bits. \"${kiln.base.text(odds, bits)}\"") }
+    // Profiles are played in the order of `values`, which settles a tie.
+    known = check_ranked(known, false)
+    let n = usual.len()
+    for i in 0..std.num.min(8u64, known.len()) { s.parts[CHECK_ODDS].notes.push(check_changed(known[i], n)) }
+    if known.len() > 8 { s.parts[CHECK_ODDS].notes.push("${known.len() - 8} more changed no more than that.") }
+    s.profiles = check_compared(known, secret, n)
+    if secret.is_empty() { return }
+
+    let plainest = check_ranked(secret, true)
+    let worst = plainest[0].clone()
+    let others: Vec<u64> = []
+    for i in 1..plainest.len() { others.push(plainest[i].value) }
+    let row = worst.flipped[0]
+    let seed = usual[row].seed
+    let player = if row < players[0].runs { players[0].policy.clone() } else { players[1].policy.clone() }
+    let commands: Vec<str> = []
+    for profile in [worst.base, worst.value] { commands.push(check_show(mut s, "profile-$profile", player, CHECK_LONG, .Some(profile), seed)?) }
+    let same = if others.is_empty() { "" } else { " So do ${check_seeds(others)}." }
+    check_find(mut s, CHECK_ODDS,
+        "Profile ${worst.value} changes the odds and export.json does not say so. Against profile ${worst.base} it changed ${worst.flipped.len()} of $n results, from ${worst.before} to ${worst.after} wins.$same Describe the bits under \"odds\".",
+        "certain, since seeds and players were the same", commands)
+}
+
+/// Sorted by how many results changed, or first by how few bits a profile has. Ties keep their order.
+priv fn check_ranked(list: [CheckAgainst], plain: bool) -> Vec<CheckAgainst> {
+    let keys: Vec<(u64, u64, u64)> = []
+    for i in 0..list.len() { keys.push((if plain { std.u64.popcount(list[i].value) } else { 0 }, list[i].flipped.len(), i)) }
+    keys.sort_by({ (a: (u64, u64, u64), b: (u64, u64, u64)) -> Ordering =>
+        if a.0 != b.0 { a.0.cmp(b.0) } else if a.1 != b.1 { b.1.cmp(a.1) } else { a.2.cmp(b.2) }
+    })
+    let out: Vec<CheckAgainst> = []
+    for key in keys { out.push(list[key.2].clone()) }
+    out
+}
+
+priv fn check_changed(one: CheckAgainst, n: u64) -> str {
+    "Profile ${one.value} changed ${one.flipped.len()} of $n results, from ${one.before} to ${one.after} wins, and the length of ${one.longer} runs."
+}
+
+priv fn check_compared(known: [CheckAgainst], secret: [CheckAgainst], n: u64) -> std.json.Value {
+    let items = std.buf.new<std.json.Value>()
+    for list in [known, secret] {
+        for one in list {
+            let out = std.json.object()
+            out.push("value", std.json.Value.from_u64(one.value))
+            out.push("wins", kiln.build.draw_list([std.json.Value.from_u64(one.before), std.json.Value.from_u64(one.after)]))
+            out.push("changed", std.json.Value.from_u64(one.flipped.len()))
+            out.push("longer", std.json.Value.from_u64(one.longer))
+            out.push("of", std.json.Value.from_u64(n))
+            items.push(out.finish())
+        }
+    }
+    .List { items }
+}

@@ -248,7 +248,7 @@ In `export.json`, set the resolution, world size and controls. `keys` is the uni
 
 Pick a unique four-character recording header in `tape.magic` so the player can refuse another game’s recordings. Run `./tools/check-games` to catch duplicate headers and app IDs.
 
-Use physical key codes such as `KeyA`, `ArrowLeft`, `Space`, `Enter`, `Escape`, `Digit1` and `Numpad1`. The [key table](../tools/export/projects/src/core.blood) lists the codes all players understand. **V** saves a recording unless the game [binds it](#use-shift-and-v).
+Use physical key codes such as `KeyA`, `ArrowLeft`, `Space`, `Enter`, `Escape`, `Digit1` and `Numpad1`. The [key table](../tools/kiln/build/src/core.blood) lists the codes all players understand. **V** saves a recording unless the game [binds it](#use-shift-and-v).
 
 `KeyF` toggles full screen unless the game binds it. A bound F reaches `tick` like any other key. Full screen then stays on Control-Command-F on the Mac. To offer it with the mouse in both players, define `pub fn pointer(screen: u32, x: u32, y: u32) -> u32` and return `rend.pixels.FULLSCREEN` over your own button. The Mac also has [window buttons](#window-buttons). In a typed world `rend.pixels.SETTINGS` opens the [settings](worlds.md#show-the-settings-from-your-own-button).
 
@@ -289,7 +289,7 @@ What the platforms do not allow:
 - A game that binds **Tab** takes it from the button. The button then needs a mouse or a finger.
 - Android and iOS show no way to save in the SDL player. V needed a keyboard there too.
 
-`./tools/checks/run keys --browser --portable` presses these keys in Chromium, WebKit and SDL, and imitates what other systems report. On a Mac, `./rend blood test tools/export/projects -k "keys: "` presses the keys in its view.
+`./tools/checks/run keys --browser --portable` presses these keys in Chromium, WebKit and SDL, and imitates what other systems report. On a Mac, `./rend blood test tools/kiln -k "keys: "` presses the keys in its view.
 
 ### Write the rules
 
@@ -366,14 +366,14 @@ pub fn window(screen: u32, hover: u32, full: bool, mut pixels: [u32]) -> u32 {
 - **Policies** use names in `policies` array order. Supply `pub fn agent(s: [u32], policy: u32) -> u32` for the next key mask, `pub fn start_profile(policy: u32) -> u32` for the disposable starting profile and `pub fn outcome(s: [u32]) -> u32` for running (0), won (1) or lost (2). The single-run tool and the batch worker use these same functions.
 - **Observations** use `metrics` in declaration order. Each value selects `sum`, `max` or `last`. Supply `pub fn observe(version: u32, s: [u32], mut fields: [u32]) -> u32`. Return the number written, or zero on an unsupported version or capacity. The `observations` version defaults to 1. Change it when the meaning or order of fields changes.
 - **Recordings** store the seed, initial profile, input runs, final world hash and checksum. Without `tape`, the format is `RND1`, the file extension is `.tape` and the profile mask is zero. Without `metrics`, a playtest reports an empty metrics object. To version the rules, set `tape` as in [Foxfire's project](../examples/foxfire/export.json). List four-character identifiers oldest first. The position plus one selects the rule version. Add `tick_version` to support older rules. New recordings use the last version. The duration limit is one hour. A game that hears much from outside can record [in pieces](pixel-tape.md#recordings-in-pieces), each of which plays alone.
-- **Sprites and sound** use `art: true` and [an asset list](../examples/riftfall/assets/pack.json). The [packer](../tools/export/projects/src/packet_parts.blood) reads the listed files. The [atlas](../engine/src/atlas.blood) prepares them in Blood. `audio` supplies the sample rate. Return a bit per requested clip from `sound`, in the order of the sound list. The player delivers cues on a tick, independently of drawing.
+- **Sprites and sound** use `art: true` and [an asset list](../examples/riftfall/assets/pack.json). The [packer](../tools/kiln/art/src/parts.blood) reads the listed files. The [atlas](../engine/src/atlas.blood) prepares them in Blood. `audio` supplies the sample rate. Return a bit per requested clip from `sound`, in the order of the sound list. The player delivers cues on a tick, independently of drawing.
 - **Custom art** can use a single prepared block in place of the asset list. For example, put `{"prepared":{"from":"field","art":"scene.rpk","icon":"Scene.icns"}}` in `assets/pack.json`. The builder compiles `examples/field/recipe/package.blood` and calls `field_recipe.main` with the checkout root, output directory, renderer and requested name. The recipe writes the named files there plus `inputs.json`, a nonempty array of absolute paths to every file it read. The cache follows both the source code and those inputs. A variant can share the [Siege recipe](../examples/siege/recipe/src) with a [recipe.json](../examples/legions/recipe.json) in its own folder. The block starts with a little-endian 32-bit length in bytes or words, followed by one zlib stream of whole words. Blood receives the inflated words in `prepare`. The icon is optional and requires `icon: true`.
 - **Demos** use the first policy and restart on a win or loss by default. A game can supply `spectator(s)` to choose other inputs or return `rend.pixels.AGAIN`. With no policies, set `"demo": true` to use that callback. Set `"demo": false` to opt out.
 - **Saves** require a pair of storage keys in `save`, a profile mask in `tape.profile`, and a `profile` function. Only live play can offer a write. A failed write is retried. Seeded runs, demos, replays and practice stay disposable.
 - **Screens and controls** can supply `describe`, `pointer`, `touch` and `pad`. A screen change releases held keys. Pointer hits use the last presented screen. A pad receives its device layout explicitly. See [Riftfall's input rules](../examples/riftfall/src/session.blood).
 - **Practice** in a [typed world](worlds.md#take-over-a-loss-in-a-player) works from a recording with no extra game hooks. A game with numbered words reserves `history` words. Implement `open_history`, `live` and `practice` to keep a branch distinct from the genuine run. A jump changes its stamp and resets interpolation. [Last Light](../examples/riftfall/src/last_light.blood) uses this to replay a defeat.
 
-[The session](../engine/src/pixels.blood) defines the shared behavior. [The bindings](../tools/export/projects/src/player_text.blood) show how optional art, backdrop and history slices extend the three functions. Keep the game's namespace free of foreign exports.
+[The session](../engine/src/pixels.blood) defines the shared behavior. [The bindings](../tools/kiln/build/src/player_text.blood) show how optional art, backdrop and history slices extend the three functions. Keep the game's namespace free of foreign exports.
 
 ## Build and verify
 

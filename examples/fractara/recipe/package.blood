@@ -2,7 +2,8 @@ Package {
     name: "fractara_recipe", entry: "fractara_recipe.main",
     caps: [.Fs, .Stdio, .Env, .Clock, .Process, .Scheduler, .Net, .Random],
     deps: [
+        Dep { name: "kiln.art" }
+        Dep { name: "kiln.base" }
         Dep { name: "brush", caps: [.Fs, .Stdio, .Env, .Clock, .Process, .Scheduler, .Net, .Random] },
-        Dep { name: "projects", caps: [.Fs, .Stdio, .Env, .Clock, .Process, .Scheduler, .Net, .Random] },
     ]
 }

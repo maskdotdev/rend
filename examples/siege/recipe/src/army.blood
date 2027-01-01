@@ -2,7 +2,7 @@ namespace siege_recipe
 
 priv const FIELD_PI: f64 = 3.141592653589793
 
-priv fn marked_pose(mut c: projects.Texture, pose: projects.Texture, x: i64, style: u64, guard: bool) {
+priv fn marked_pose(mut c: kiln.art.Texture, pose: kiln.art.Texture, x: i64, style: u64, guard: bool) {
     let y = 864 + 32*style.to_i64()
     let ring = brush.solid(brush.rgb(if guard { 0x58f5fa } else { 0xff7650 }))
     let cx = x.to_f64()+16.0
@@ -23,8 +23,8 @@ priv fn marked_pose(mut c: projects.Texture, pose: projects.Texture, x: i64, sty
 }
 
 // Legions reuses just the first row. The next three rows hold the ranks.
-priv fn army(mut c: projects.Texture, mut inputs: Vec<str>, source: str, legion: bool)
-    -> (projects.Texture, projects.Texture) needs { std.sys.Fs } fails { projects.Invalid } {
+priv fn army(mut c: kiln.art.Texture, mut inputs: Vec<str>, source: str, legion: bool)
+    -> (kiln.art.Texture, kiln.art.Texture) needs { std.sys.Fs } fails { kiln.base.Invalid } {
     let defenders = ["breaker", "ranger", "cinder"]
     let invaders = ["phase_skitterer", "goblin-archer-v1", "hobgoblin-v1"]
     let unit = "$source/structures/citadel-units"
@@ -46,7 +46,7 @@ priv fn army(mut c: projects.Texture, mut inputs: Vec<str>, source: str, legion:
             let file = "$unit/${defenders[kind]}-frame-attack-v3.webp"
             attack = brush.load(tracked(mut inputs, file))?
             if attack.width != 1120 || attack.height != 1120 {
-                fail projects.Invalid { message: "Expected a 1120 x 1120 Frame attack sheet in $file" }
+                fail kiln.base.Invalid { message: "Expected a 1120 x 1120 Frame attack sheet in $file" }
             }
         }
         for pose in 0..5 {
@@ -66,7 +66,7 @@ priv fn army(mut c: projects.Texture, mut inputs: Vec<str>, source: str, legion:
     (guards, beasts)
 }
 
-priv fn projectile(id: u64, tint: u32) -> projects.Texture {
+priv fn projectile(id: u64, tint: u32) -> kiln.art.Texture {
     let c = brush.sheet(32, 32)
     if id == 6 || id == 7 {
         let slash = brush.sheet(32, 32)
@@ -97,7 +97,7 @@ priv fn projectile(id: u64, tint: u32) -> projects.Texture {
     c
 }
 
-priv fn projectiles(mut c: projects.Texture) {
+priv fn projectiles(mut c: kiln.art.Texture) {
     let colors = [0xff9f35u32, 0x41eaff, 0xed5dff, 0xfff5bc, 0x79eaff, 0xff5d21,
         0xffcf6a, 0xa4eeff, 0x67ffa0, 0xff781c, 0x43bfff, 0x312014]
     for id in 0..colors.len() { brush.draw(mut c, projectile(id, colors[id]), 32*id.to_i64(), 992) }
@@ -105,7 +105,7 @@ priv fn projectiles(mut c: projects.Texture) {
     for id in 0..ink.len() { c.pixels[992*c.width+400+id] = brush.rgb(ink[id]) }
 }
 
-priv fn aura(mut c: projects.Texture, x: f64, r: f64, color: u32, shade: u32) {
+priv fn aura(mut c: kiln.art.Texture, x: f64, r: f64, color: u32, shade: u32) {
     let y = 1176.0f64
     let halo = brush.radial(x, y, r, [
         (2.0/r, brush.rgba(shade, 0x46)), (0.67+0.66/r, brush.rgba(shade, 0x27)),

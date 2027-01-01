@@ -1,0 +1,1 @@
+Package { name: "kiln.course", caps: [], deps: [Dep { name: "kiln.base" }] }

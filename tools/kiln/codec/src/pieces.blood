@@ -1,0 +1,55 @@
+namespace kiln.codec
+
+// Packs the rows of a painted piece right after they were painted, see docs/drawing.md. A draft can have any width and height.
+// The last pixels go on as far as its last block does.
+
+/// The colors, over the pixels that they come from. Returns the bytes, or 0 for anything that does not fit.
+@overflow(wrap)
+pub fn piece_blocks(mut pixels: [u32], width: u32, rows: u32, format: u32) -> u32 {
+    let wide = width + 3 & ~3
+    let high = rows + 3 & ~3
+    if width == 0 || rows == 0 || width > 4096 || rows > 4096 || pixels.len() < wide.to_u64() * high.to_u64() { return 0 }
+    if wide != width || high != rows {
+        // From the last one, so none is written over before it was read.
+        for i in 0..wide * high {
+            let to = wide * high - 1 - i
+            pixels[to.to_u64()] = pixels[(std.num.min(to / wide, rows - 1) * width + std.num.min(to % wide, width - 1)).to_u64()]
+        }
+    }
+    painted_blocks(mut pixels, wide, high, format)
+}
+
+/// What lies beside them, a byte for each pixel, as BC4 for 5 and EAC R11 for 6. A pixel of 255 stays above 254.4.
+@overflow(wrap)
+pub fn beside_blocks(bytes: [u8], width: u32, rows: u32, format: u32, mut out: [u32]) -> u32 {
+    let w = width.to_u64()
+    let h = rows.to_u64()
+    let wide = (w + 3) / 4
+    let high = (h + 3) / 4
+    if w == 0 || h == 0 || w > 4096 || h > 4096 || format != 5 && format != 6 || bytes.len() < w * h || out.len() < 2 * wide * high { return 0 }
+    for y in 0..high {
+        for x in 0..wide {
+            let block: [u32; 16] = [0; 16]
+            let low = 255u32
+            let top = 0u32
+            for i in 0..16u64 {
+                let v = bytes[std.num.min(4 * y + i / 4, h - 1) * w + std.num.min(4 * x + i % 4, w - 1)].to_u32()
+                block[i] = v << 24
+                low = std.num.min(low, v)
+                top = std.num.max(top, v)
+            }
+            let to = 2 * (y * wide + x)
+            if format == 5 {
+                let made = bc_alpha(block, low, top)
+                out[to] = made.to_u32()
+                out[to + 1] = (made >> 32).to_u32()
+            } else {
+                // One value has no step in table 13.
+                let made = if low == top { low.to_u64() << 56 | 13u64 << 48 | 0x924924924924 } else { etc_alpha(block, low, top) }
+                out[to] = gpu_swap((made >> 32).to_u32())
+                out[to + 1] = gpu_swap(made.to_u32())
+            }
+        }
+    }
+    (8 * wide * high).to_u32()
+}

@@ -118,8 +118,8 @@ priv fn easel_cache(b: Bench, one: str, two: str) needs { std.sys.Fs, std.sys.En
     moved.env.push("PATH=${b.root}:${std.sys.Env.var("PATH") ?? ""}")
     easel_packed(moved, two, "8 bytes.")?
     same(easel_runs(b)?, before, "Two games and a changed launcher path reuse the same art")?
-    let unrelated = "${b.root}/tools/export/projects/src/other_command.blood"
-    write(unrelated, "namespace projects\n// A change outside the packer.\n")?
+    let unrelated = "${b.root}/tools/kiln/deliver/src/other_command.blood"
+    write(unrelated, "namespace kiln.deliver\n// A change outside the packer.\n")?
     easel_packed(b, one, "8 bytes.")?
     same(easel_runs(b)?, before, "Changing an unrelated command leaves the painter cached")?
 
@@ -230,7 +230,7 @@ priv fn prepared(root: str) needs { std.sys.Fs, std.sys.Env, std.sys.Process, st
     let whole = bench_open(root, "prepared", false)?
     defer bench_close(whole)
     whole.home = root.clone()
-    let b = whole.checkout("checkout", ["rend", "package.lock", "tools/export/projects"], "\"tools/export/projects\"")?
+    let b = whole.checkout("checkout", ["rend", "package.lock", "tools/kiln"], "")?
     b.env.push("FRACTARA_ROOT=${b.root}/paints")
     let recipe = "${b.root}/examples/easel/recipe"
     write("$recipe/package.blood", r#"Package { name: "easel_recipe", entry: "easel_recipe.main", caps: [.Env, .Fs, .Stdio] }"#)?

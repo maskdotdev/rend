@@ -1,0 +1,43 @@
+// Silent H.264 videos through an installed ffmpeg. Rend itself never needs one.
+namespace kiln.play
+
+/// An encoder that waits for pictures. Its file grows in a folder of its own.
+priv struct Film { child: std.sys.IoChild, dir: str }
+
+/// Starts a video of pictures with even sides in red, green and blue. `rate` is the pictures a second as a fraction such as 120/4.
+priv fn film_open(rate: str, width: u64, height: u64) -> Film
+    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock } fails { kiln.base.Invalid } {
+    let tool = std.sys.which("ffmpeg", .BinaryOnly) ?? fail kiln.base.Invalid { message: "Install ffmpeg to write a video, or give --sheet a name that ends in .png" }
+    let dir = std.path.join(std.sys.temp_dir(), "rend-film-${std.sys.Process.pid()}-${std.sys.Clock.now()}")
+    try { std.sys.Fs.create_dir_mode(dir, 448)? } catch { std.sys.IoError { kind, .. } => fail kiln.base.path_failure(kind, "mkdir", dir) }
+    errdefer { let _ = try kiln.host.remove(dir) }
+    let cmd = std.sys.command(tool)
+    for arg in ["-v", "error", "-nostdin", "-f", "rawvideo", "-pix_fmt", "rgb24", "-s", "${width}x$height", "-framerate", rate.clone(), "-i", "-",
+        // Without these names a player has to guess how the colors were stored.
+        "-vf", "scale=out_color_matrix=bt709:out_range=tv,format=yuv420p", "-colorspace", "bt709", "-color_primaries", "bt709", "-color_trc", "bt709",
+        "-an", "-c:v", "libx264", "-crf", "16", "-movflags", "+faststart", "$dir/film.mp4"] { std.sys.arg(mut cmd, arg) }
+    let options = std.sys.SpawnOptions { stdin: .Pipe, stdout: .Null, stderr: .Capture, own_group: false, reset_sigpipe: true }
+    let child = std.sys.spawn_io(cmd, options) ?? fail kiln.base.Invalid { message: "Cannot start ffmpeg" }
+    Film { child: move child, dir }
+}
+
+/// Adds a picture. When the encoder no longer reads, `film_close` says why.
+priv fn film_add(mut f: Film, sheet: Sheet) { let _ = try f.child.write_all(sheet.data) }
+
+/// Ends the video and gives its bytes.
+priv fn film_close(move f: Film) -> Vec<u8> needs { std.sys.Fs, std.sys.Process } fails { kiln.base.Invalid } {
+    let Film { child, dir } = move f
+    defer { let _ = try kiln.host.remove(dir) }
+    child.close_stdin()
+    let output = child.close() ?? fail kiln.base.Invalid { message: "Could not write the video. Check ffmpeg with libx264. It did not end." }
+    let how = match output.status { .Code { code } => if code == 0 { return kiln.host.read_bytes("$dir/film.mp4")? } else { "$code" }, .Signal { number } => "signal $number", _ => "an error" }
+    let said = output.stderr.trim()
+    fail kiln.base.Invalid { message: "Could not write the video. Check ffmpeg with libx264. ${if said == "" { "It ended with $how." } else { said }}" }
+}
+
+/// Leaves nothing behind.
+priv fn film_drop(move f: Film) needs { std.sys.Fs, std.sys.Process } {
+    let Film { child, dir } = move f
+    child.abort()
+    let _ = try kiln.host.remove(dir)
+}

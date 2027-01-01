@@ -40,7 +40,7 @@ A prototype with 1,024 typed actors came out as one 24,592-byte block and rewoun
 
 **3. Games return a draw list.** [It exists](drawing.md). A game fills one flat list of 32-byte quads, and the host draws all of them with one call at the full resolution of the screen. In Wasm a flock of 100,000 birds takes 0.5 ms a tick and 1.3 ms to write as quads (measured). The CPU rasterizer stays, both as the reference that checks the GPU and as the smallest thing to ship. It already draws 100,000 fighters in 1.7 ms (documented). The [reference for quads](../platform/quads) was written from the document alone, by someone who had not seen the shaders. That found two places where the two disagreed.
 
-Tools draw [a game's own material on the processor](games.md#see-it-without-a-window). [The reader of its GLSL](../tools/export/projects/src/shade_read.blood) writes Blood for `./rend` and [Metal](../tools/export/projects/src/metal.blood) for the Mac app, so GLSL ES 3.00 stays the one language for shaders.
+Tools draw [a game's own material on the processor](games.md#see-it-without-a-window). [The reader of its GLSL](../tools/kiln/shade/src/read.blood) writes Blood for `./rend` and [Metal](../tools/kiln/shade/src/metal.blood) for the Mac app, so GLSL ES 3.00 stays the one language for shaders.
 
 **4. We write thin GPU backends.** Blood's `gpu` package is a contract and a simulator with no drivers. WebGL 2, OpenGL with OpenGL ES, and Metal are here, at 200 to 360 lines each. Add Vulkan for Android, Linux and Windows only if a phone shows that OpenGL ES costs pictures, then WebGPU when something needs compute. `sokol_gfx` is acceptable as Windows scaffolding. Bundling Dawn or wgpu would dwarf a 25 KB game.
 

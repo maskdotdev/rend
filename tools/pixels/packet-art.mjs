@@ -1,4 +1,4 @@
-// Opens the block that tools/export/projects/src/packet.blood packs, names the files that go into it and joins a
+// Opens the block that tools/kiln/build/src/packet.blood packs, names the files that go into it and joins a
 // game's own shader to the shared one. The game's own atlas and sound table start at zero, and a footer names the
 // blobs behind them by size.
 import { readFileSync, realpathSync } from "node:fs"

@@ -8,7 +8,7 @@ test "replay: a missing ffmpeg names the alternative and leaves no video" {
         // Prepare the launcher and the recorded build before hiding the compiler and the encoder.
         let _ = told(root, ["projects-path"])?
         let blood = told(root, ["blood-path"])?.trim().clone()
-        let w = projects.witness(root, COUNTER)?
+        let w = kiln.play.witness(root, COUNTER)?
         write("$dir/run", played(mut w, "CNT1", 2, [], 0, false)?.bytes)?
 
         // On Linux ffmpeg can share /usr/bin with uname. Give the launcher just its own tools.

@@ -2,7 +2,7 @@ namespace brush
 
 /// Tint a blurred copy of the alpha mask. Use two one-dimensional passes
 /// with transparent edges, including the area outside the source image.
-pub fn shadow(mut dst: projects.Texture, src: projects.Texture, x: i64, y: i64, radius: f64, p: u32) {
+pub fn shadow(mut dst: kiln.art.Texture, src: kiln.art.Texture, x: i64, y: i64, radius: f64, p: u32) {
     let sigma = std.f64.max(0.0,radius)*0.5
     let pad = (sigma*3.0).ceil().to_u64()
     let kernel: Vec<f64> = []

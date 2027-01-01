@@ -1,0 +1,256 @@
+namespace kiln.course
+
+// A course: the same presses on every device, and digests of what became of them. platform/course/course.c does this on a
+// device that runs machine code, and must stay the same step for step. A browser gets this package as WebAssembly, with
+// platform/course/page.blood around it.
+
+priv const COURSE_MAGIC: u32 = 0x32524352
+priv const COURSE_HEAD: u64 = 5 // words before the first leg: magic, ticks, legs, ticks between two reports, words of a world
+priv const COURSE_LEG: u64 = 7 // seed, profile, version, every, and how many runs, words of the opening and words of messages follow
+pub const FRESH: u32 = 2166136261
+priv const COURSE_WHOLE: u32 = 256
+pub const DIRTY: u32 = 8 // the bit of the first output word that waits for a picture. Only drawing clears it
+pub const ANSWER: u64 = 16 // words
+pub const NOTES: u32 = 32 // the notes of a bot. The lengths of the messages to a world and of its request follow
+priv const COURSE_REPLAY: u32 = 2 // where the input comes from, as in the session
+
+/// The functions of a game that a course calls.
+priv const COURSE_PREPARE: u32 = 0
+pub const OPEN: u32 = 1
+pub const ADVANCE: u32 = 2
+pub const DRAW: u32 = 3
+pub const CALLS: [str; 4] = ["rend_prepare", "rend_open", "rend_advance", "rend_draw"]
+
+/// A game and its memory, wherever they are.
+pub service Game {
+    /// Calls one of the four functions above.
+    fn call(what: u32, given: [u32]) -> u32 fails { kiln.base.Invalid }
+    /// The address of as many new words, filled with zeros.
+    fn room(words: u32) -> u32 fails { kiln.base.Invalid }
+    fn read(at: u32, mut to: [u32])
+    fn write(at: u32, from: [u32])
+    /// Milliseconds since any moment, or always 0 where the time means nothing.
+    fn now() -> f64
+    /// Called after every tick with its world. The course stops when this returns false.
+    fn after(tick: u32, world: [u32]) -> bool
+}
+
+/// The sizes of a game, in words. `frame` is room for a picture and `list` says that a picture is a list of quads, which can be
+/// shorter. `inbox` is where the messages to a world begin in its history, or 0, and `batch` how many words of them fit.
+@derive(Copy) pub struct Stage { world: u32, span: u32, history: u32, wall: u32, frame: u32, list: u32, inbox: u32, batch: u32 }
+
+@derive(Copy) pub struct Run { keys: u32, x: u32, y: u32, ticks: u32 }
+/// The messages of one tick of a leg.
+pub struct Mail { tick: u32, words: Vec<u32> }
+/// One run of the game from its start. It draws after each `every` ticks, or never if that is 0.
+pub struct Leg {
+    seed: u32, profile: u32, version: u32, every: u32, runs: Vec<Run> = [],
+    /// The message that the run starts with.
+    opening: Vec<u32> = [], mail: Vec<Mail> = [],
+}
+/// `report` ticks lie between two digests, and `words` is the size of the world it was made for.
+pub struct Plan { ticks: u32, report: u32, words: u32, legs: Vec<Leg> }
+
+/// The digests of everything up to a tick.
+@derive(Copy, std.Eq) pub struct Mark { tick: u32, worlds: u32, pictures: u32, screens: u32 }
+/// How a leg ended: the hash of its last world, as in a recording, and the digests of all its worlds and sessions. The last leaves
+/// out COURSE_DIRTY, so none of the three depends on how often the leg drew. The marks have every bit.
+@derive(Copy, std.Eq) pub struct End { hash: u32, worlds: u32, screens: u32 }
+/// `ticking` and `drawing` are the milliseconds of a mean tick and picture.
+pub struct Found {
+    marks: Vec<Mark> = [], ends: Vec<End> = [], ticks: u32 = 0, frames: u32 = 0,
+    ticking: f64 = 0.0, slowest: f64 = 0.0, drawing: f64 = 0.0,
+}
+
+pub fn wrong(message: str) -> kiln.base.Invalid { kiln.base.Invalid { message: message.clone() } }
+
+/// The words that every device reads.
+pub fn to_words(plan: Plan) -> Vec<u32> {
+    let all: Vec<u32> = [COURSE_MAGIC, plan.ticks, plan.legs.len().to_u32(), plan.report, plan.words]
+    for leg in plan.legs {
+        let sent = 0u64
+        for mail in leg.mail { sent += 2 + mail.words.len() }
+        for word in [leg.seed, leg.profile, leg.version, leg.every, leg.runs.len().to_u32(), leg.opening.len().to_u32(), sent.to_u32()] { all.push(word) }
+        for run in leg.runs { all.push(run.keys); all.push(run.x | run.y << 16); all.push(run.ticks) }
+        for word in leg.opening { all.push(word) }
+        for mail in leg.mail {
+            all.push(mail.tick)
+            all.push(mail.words.len().to_u32())
+            for word in mail.words { all.push(word) }
+        }
+    }
+    all
+}
+
+pub fn read(words: [u32]) -> Plan fails { kiln.base.Invalid } {
+    if words.len() < COURSE_HEAD || words[0] != COURSE_MAGIC { fail wrong("cannot read the course") }
+    let short = wrong("the course ends early")
+    let plan = Plan { ticks: words[1], report: words[3], words: words[4], legs: [] }
+    if plan.report == 0 { fail wrong("cannot read the course") }
+    let at = COURSE_HEAD
+    for _ in 0..words[2] {
+        if at + COURSE_LEG > words.len() { fail short }
+        let leg = Leg { seed: words[at], profile: words[at + 1], version: words[at + 2], every: words[at + 3] }
+        let (runs, opened, sent) = (words[at + 4].to_u64(), words[at + 5].to_u64(), words[at + 6].to_u64())
+        at += COURSE_LEG
+        if words.len() - at < 3 * runs + opened + sent { fail short }
+        for _ in 0..runs {
+            leg.runs.push(Run { keys: words[at], x: words[at + 1] & 0xffff, y: words[at + 1] >> 16, ticks: words[at + 2] })
+            at += 3
+        }
+        leg.opening = words[at..at + opened].to_vec()
+        at += opened
+        let end = at + sent
+        while at < end {
+            if end - at < 2 || (end - at - 2) < words[at + 1].to_u64() { fail wrong("the course ends inside a message") }
+            let from = at + 2
+            at = from + words[at + 1].to_u64()
+            leg.mail.push(Mail { tick: words[from - 2], words: words[from..at].to_vec() })
+        }
+        plan.legs.push(leg)
+    }
+    plan
+}
+
+@inline(always) priv fn course_mix(hash: u32, word: u32) -> u32 {
+    let h = (hash ^ word).wrapping_mul(16777619)
+    h ^ h >> 15
+}
+
+@inline(always) pub fn digest(hash: u32, words: [u32]) -> u32 {
+    let h = hash
+    for word in words { h = course_mix(h, word) }
+    h
+}
+
+/// The hash that a recording keeps of its last world.
+priv fn course_hash(words: [u32]) -> u32 {
+    let h = FRESH
+    for word in words { h = (h ^ word).wrapping_mul(16777619) }
+    h
+}
+
+/// Where the parts of a run are in the memory of the game.
+@derive(Copy) priv struct CourseRoom { world: u32, past: u32, before: u32, answer: u32, wall: u32, frame: u32, art: u32 }
+
+priv fn course_deliver(s: Stage, r: CourseRoom, batch: [u32]) needs { Game } fails { kiln.base.Invalid } {
+    if batch.len() > s.batch.to_u64() { fail wrong("the course has too many message words") }
+    if s.batch == 0 { return }
+    if !batch.is_empty() { Game.write(r.past + 4 * s.inbox, batch) }
+    Game.write(r.past + 4 * NOTES, [batch.len().to_u32()])
+}
+
+/// Plays a course from its first tick to its last.
+pub fn play(s: Stage, plan: Plan, art: [u32]) -> Found needs { Game } fails { kiln.base.Invalid } {
+    if plan.words != s.world { fail wrong("the course belongs to another build") }
+    let r = CourseRoom {
+        world: Game.room(s.world)?, past: Game.room(s.history)?, before: Game.room(s.world)?, answer: Game.room(ANSWER.to_u32())?,
+        wall: Game.room(s.wall)?, frame: Game.room(s.frame)?, art: Game.room(art.len().to_u32())?,
+    }
+    if !art.is_empty() { Game.write(r.art, art) }
+    if Game.call(COURSE_PREPARE, [r.art, art.len().to_u32(), r.wall, s.wall])? != 1 { fail wrong("rend_prepare refused the artwork") }
+    let found = Found {}
+    let world = Vec.filled(s.world.to_u64(), 0u32)
+    let answer = Vec.filled(ANSWER, 0u32)
+    let shown = Vec.filled(s.frame.to_u64(), 0u32)
+    let asked = Vec.filled(if s.batch == 0 { 0 } else { (s.inbox - NOTES).to_u64() }, 0u32)
+    let pictures = FRESH
+    let (past_worlds, past_screens) = (FRESH, FRESH)
+    let (ticking, drawing) = (0.0f64, 0.0f64)
+    for leg in plan.legs {
+        let (worlds, screens, quiet) = (FRESH, FRESH, FRESH)
+        course_deliver(s, r, leg.opening)?
+        if Game.call(OPEN, [leg.seed, leg.profile, leg.version, 0, r.world, s.span, r.past, s.history, r.before, s.span, r.answer, ANSWER.to_u32()])? != 1 {
+            fail wrong("rend_open refused a leg")
+        }
+        let step = 0u32
+        let post = 0u64
+        for run in leg.runs {
+            for _ in 0..run.ticks {
+                if post < leg.mail.len() && leg.mail[post].tick == step {
+                    course_deliver(s, r, leg.mail[post].words)?
+                    post += 1
+                } else { course_deliver(s, r, [])? }
+                let from = Game.now()
+                if Game.call(ADVANCE, [run.keys, run.x, run.y, COURSE_REPLAY, r.world, s.span, r.past, s.history, r.before, s.span, r.answer, ANSWER.to_u32()])? != 1 {
+                    fail wrong("rend_advance refused an input")
+                }
+                let took = Game.now() - from
+                ticking += took
+                if took > found.slowest { found.slowest = took }
+                found.ticks += 1
+                step += 1
+                Game.read(r.world, mut world)
+                Game.read(r.answer, mut answer)
+                worlds = digest(worlds, world)
+                screens = digest(screens, answer)
+                quiet = digest(course_mix(quiet, answer[0] & (DIRTY ^ 0xffffffff)), answer[1..])
+                if s.batch > 0 { // what it asks the world outside
+                    Game.read(r.past + 4 * NOTES, mut asked)
+                    let words = asked[1].to_u64()
+                    if words > asked.len() - 2 { fail wrong("the game wrote a request that is too long") }
+                    screens = digest(screens, asked[2..2 + words])
+                    quiet = digest(quiet, asked[2..2 + words])
+                }
+                if !Game.after(found.ticks, world) { return found }
+                if leg.every > 0 && step % leg.every == 0 {
+                    let start = Game.now()
+                    // A new blend for every frame, as on a screen that refreshes at its own pace.
+                    let size = if s.list == 1 { 1 } else { s.frame }
+                    if Game.call(DRAW, [r.world, s.span, r.past, s.history, r.before, s.span, r.art, art.len().to_u32(), r.wall, s.wall,
+                        step / leg.every * 37 % (COURSE_WHOLE + 1), r.frame, size, r.answer, ANSWER.to_u32()])? != 1 {
+                        fail wrong("rend_draw refused a frame")
+                    }
+                    drawing += Game.now() - start
+                    found.frames += 1
+                    pictures = digest(pictures, course_picture(s, r, mut shown)?)
+                }
+                if found.ticks % plan.report == 0 || found.ticks == plan.ticks {
+                    found.marks.push(Mark { tick: found.ticks, worlds: course_mix(past_worlds, worlds), pictures, screens: course_mix(past_screens, screens) })
+                }
+            }
+        }
+        if post != leg.mail.len() { fail wrong("the course has messages after its last tick") }
+        found.ends.push(End { hash: course_hash(world), worlds, screens: quiet })
+        past_worlds = course_mix(past_worlds, worlds)
+        past_screens = course_mix(past_screens, screens)
+    }
+    if found.ticks != plan.ticks { fail wrong("the course has another length") }
+    found.ticking = ticking / std.num.max(found.ticks, 1).to_f64()
+    found.drawing = drawing / std.num.max(found.frames, 1).to_f64()
+    found
+}
+
+/// The words of a picture that mean something. Behind a list lies what earlier ones left.
+priv fn course_picture(s: Stage, r: CourseRoom, mut shown: [u32]) -> [u32] needs { Game } fails { kiln.base.Invalid } {
+    if s.list == 0 { Game.read(r.frame, mut shown); return shown }
+    Game.read(r.frame, mut shown[..40])
+    let used = 40 + 8 * (shown[32].to_u64() + shown[33].to_u64()) + 4 * shown[38].to_u64()
+    if used > shown.len() { fail wrong("the game wrote a picture that is too long") }
+    Game.read(r.frame + 160, mut shown[40..used])
+    shown[..used]
+}
+
+pub fn hex(word: u32) -> str {
+    let digits = "0123456789abcdef"
+    let out = ""
+    for i in 0..8u32 { let at = ((word >> (28 - 4 * i)) & 15).to_u64(); out.push(digits[at..at + 1]) }
+    out
+}
+
+/// Milliseconds with six digits behind the point.
+priv fn course_ms(ms: f64) -> str {
+    let n = if ms > 0.0 { (ms * 1000000.0 + 0.5).to_u64() } else { 0u64 }
+    let rest = "${n % 1000000}"
+    while rest.len() < 6 { rest = "0$rest" }
+    "${n / 1000000}.$rest"
+}
+
+/// The line that a device prints or sends.
+pub fn to_text(found: Found) -> str {
+    let marks: Vec<str> = [mark(one) for one in found.marks]
+    let ends: Vec<str> = ["[${end.hash},\"${hex(end.worlds)}\",\"${hex(end.screens)}\"]" for end in found.ends]
+    "{\"checkpoints\":[${std.text.join(marks, ",")}],\"ends\":[${std.text.join(ends, ",")}],\"ticks\":${found.ticks},\"frames\":${found.frames},\"tickMs\":${course_ms(found.ticking)},\"slowestMs\":${course_ms(found.slowest)},\"drawMs\":${course_ms(found.drawing)}}"
+}
+
+pub fn mark(mark: Mark) -> str { "[${mark.tick},\"${hex(mark.worlds)}\",\"${hex(mark.pictures)}\",\"${hex(mark.screens)}\"]" }

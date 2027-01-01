@@ -1,10 +1,10 @@
-// Starts the measurements in tools/export/projects/src/opening_*.blood, which explain themselves.
+// Starts the measurements beside this file, which explain themselves.
 namespace opening
 
 pub fn main() -> u8 {
     provide { std.sys.Host, std.tasks.PoolTasks } {
-        try { projects.opening(std.os.args())?; 0 } catch {
-            projects.Invalid { message } => { std.sys.Stdio.eprintln(message); 1 },
+        try { measure(std.os.args())?; 0 } catch {
+            kiln.base.Invalid { message } => { std.sys.Stdio.eprintln(message); 1 },
             std.sys.IoError { .. } => { std.sys.Stdio.eprintln("Cannot read this folder"); 1 },
         }
     }

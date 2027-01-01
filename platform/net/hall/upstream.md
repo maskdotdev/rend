@@ -1,6 +1,6 @@
 # What `http.h3` needs for WebTransport
 
-`webtransport.patch` turns the locked `http.h3` into one that can serve WebTransport. `room_hall.blood` in `tools/export/projects/src/` applies it to a copy when a room, a lab or a check puts its sources together. The package in the cache stays as it was. Nothing of it has been sent upstream. Once a release of the package can do what this page lists, the patch can go.
+`webtransport.patch` turns the locked `http.h3` into one that can serve WebTransport. `room_hall.blood` in `tools/kiln/deliver/src/` applies it to a copy when a room, a lab or a check puts its sources together. The package in the cache stays as it was. Nothing of it has been sent upstream. Once a release of the package can do what this page lists, the patch can go.
 
 ## What the patch adds
 

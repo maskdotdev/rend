@@ -1,0 +1,450 @@
+// Pictures that repeat, from the files to the pixels, with tests/games/quilt. That game also has a package of its own with a
+// shader beside one from the engine, so it stands for every game that puts several together.
+//
+//     ./rend blood test tests/players -k "repeats: "
+namespace kiln.players
+
+/// The two pictures of the quilt. They start over without a seam and hold numbers in alpha that nobody may multiply with.
+priv fn quilt_picture(which: u64) -> kiln.art.Texture {
+    let pixels: Vec<u32> = []
+    for y in 0..64u64 {
+        for x in 0..64u64 {
+            let word = 0u32
+            for channel in 0..4u64 {
+                // Bumps between points 8 texels apart, or bands across.
+                let value = if which == 0 { quilt_bump(x, y, channel) } else { let at = (x * (channel + 1) + y * 2) % 64; if at < 32 { at * 8 } else { (63 - at) * 8 } }
+                word |= value.to_u32() << (8 * channel.to_u32())
+            }
+            pixels.push(word)
+        }
+    }
+    kiln.art.Texture { width: 64, height: 64, pixels }
+}
+
+@overflow(wrap)
+priv fn quilt_point(x: u64, y: u64, channel: u64) -> u64 {
+    let n = ((x % 8) * 73 + (y % 8) * 179 + channel * 283 + 11).to_u32() * 2654435761u32
+    (n >> 24).to_u64()
+}
+
+priv fn quilt_bump(x: u64, y: u64, channel: u64) -> u64 {
+    let (i, j, a, b) = (x / 8, y / 8, x % 8, y % 8)
+    let top = quilt_point(i, j, channel) * (8 - a) + quilt_point(i + 1, j, channel) * a
+    let low = quilt_point(i, j + 1, channel) * (8 - a) + quilt_point(i + 1, j + 1, channel) * a
+    (top * (8 - b) + low * b) / 64
+}
+
+test "repeats: the pictures of the quilt are what this file makes" {
+    provide { std.sys.Host } {
+        let root = std.sys.Fs.resolve(".")?
+        for (name, which) in [("grain", 0u64), ("weave", 1)] {
+            let path = "$root/tests/games/quilt/$name.png"
+            assert kiln.art.texture_png(kiln.host.read_bytes(path)?, name)?.pixels == quilt_picture(which).pixels
+        }
+    }
+}
+
+// ---- Files and settings ----
+
+/// A picture whose head says this. Nothing here reads further.
+priv fn quilt_png(side: u64, kind: u8 = 6) -> Vec<u8> { let out = kiln.art.empty(side, side); out[25] = kind; out }
+
+priv fn quilt_told(images: [Vec<u8>]) -> str {
+    try { let _ = kiln.build.packet_repeated(images, [])?; "" } catch { kiln.base.Invalid { message } => message }
+}
+
+test "repeats: they stand before the backgrounds, which stay as they are" {
+    let back = std.bytes.of_str("RBG1 and more")
+    let packed = kiln.build.packet_repeated([quilt_png(64), quilt_png(64)], back)?
+    let found = kiln.build.packet_repeats(packed)?
+    assert found.images == [quilt_png(64), quilt_png(64)]
+    assert packed[found.end..] == back
+    // A game without any keeps every byte.
+    for plain in [back.clone(), kiln.art.empty(1, 1), []] { assert kiln.build.packet_repeats(plain)?.end == 0 }
+    let bad: Vec<Vec<u8>> = [packed[0..11].to_vec(), packed[0..found.end - 1].to_vec(), packed.clone(), packed.clone(), packed.clone()]
+    bad[2][4] = 0
+    bad[3][4] = 9
+    bad[4][11] = 255
+    for one in bad { assert kiln.fixtures.said(try { let _ = kiln.build.packet_repeats(one)? }) == "Invalid list of pictures that repeat" }
+}
+
+test "repeats: only squares of one size with four plain channels are taken" {
+    let sides = "Pictures that repeat are squares of 64, 128, 256, 512 or 1024 pixels a side"
+    assert quilt_told([quilt_png(64)]) == ""
+    assert quilt_told([quilt_png(1024)]) == ""
+    for side in [32u64, 96, 2048] { assert quilt_told([quilt_png(side)]) == sides }
+    let wide = kiln.art.empty(128, 64)
+    wide[25] = 6
+    assert quilt_told([wide]) == sides
+    assert quilt_told([quilt_png(64), quilt_png(128)]) == "Pictures that repeat need the same size"
+    assert quilt_told([quilt_png(64, 2)]) == "Pictures that repeat are PNG files with 8 bits for red, green, blue and alpha"
+    // Every part before the last one is whole, so no checksum says that something is missing.
+    let whole = quilt_png(64)
+    let end = whole[whole.len() - 12..].to_vec()
+    let note = std.bytes.Bytes.new()
+    kiln.art.chunk("tEXt", [], mut note)
+    note.push_bytes(end)
+    for more in [end, [0u8], std.bytes.Bytes.into_vec(move note)] {
+        let long = whole.clone()
+        long.append_copy(more)
+        assert quilt_told([long]) == "A picture that repeats has data after its end. Save it again."
+    }
+    let full = std.bytes.Bytes.new()
+    full.push_bytes(whole[..whole.len() - 12])
+    kiln.art.chunk("IEND", [1, 2, 3, 4], mut full)
+    assert quilt_told([std.bytes.Bytes.into_vec(move full)]) == "A picture that repeats has data in its last part, which has to be empty. Save it again."
+    for cut in [12u64, 11, 1] { assert quilt_told([quilt_png(64), whole[..whole.len() - cut].to_vec()]) == "A picture that repeats is cut short. Save it again." }
+}
+
+test "repeats: the shader has them only when a game does" {
+    let text = "a\n// @REPEATS@ stack\nb\n"
+    assert kiln.build.packet_pages(text, 1, false, false, 0, false) == "a\nb\n"
+    assert kiln.build.packet_pages(text, 1, false, false, 0, true) == "a\nstack\nb\n"
+}
+
+test "repeats: a damaged file ends the build and never reaches a page" {
+    provide { std.sys.Host } {
+        let root = std.sys.Fs.resolve(".")?
+        let project = kiln.build.resolve_game(root, kiln.build.Found { name: "quilt", home: "tests/games/quilt" }, .None, false, true)?.project.clone()
+        let dir = "$root/.rend/qa/quilt-damaged-${std.sys.Process.pid()}"
+        kiln.host.make_folder(dir)?
+        let whole = kiln.host.read_bytes("$root/tests/games/quilt/grain.png")?
+        let bent = whole.clone()
+        bent[bent.len() / 2] ^= 255
+        let pictures: Vec<std.json.Value> = [kiln.base.string_value("@${kiln.base.path_relative(root, "$dir/grain.png")}")]
+        let broken = kiln.base.with_field(project, "presentation", kiln.base.with_field(kiln.base.field(project, "presentation"), "repeats", kiln.base.list_value(pictures)))
+        let said: Vec<str> = []
+        for bytes in [bent, whole[..whole.len() - 12].to_vec(), whole] {
+            kiln.host.publish("$dir/grain.png", bytes)?
+            said.push(kiln.fixtures.said(try { let _ = kiln.build.art_build(root, broken)? }))
+        }
+        kiln.host.remove(dir)?
+        assert said[0].ends_with("grain.png is damaged")
+        assert said[1] == "A picture that repeats is cut short. Save it again."
+        assert said[2] == ""
+    }
+}
+
+// ---- Pixels ----
+
+priv fn quilt_build(root: str) -> Pond needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { kiln.base.Invalid } {
+    let project = kiln.build.resolve_game(root, kiln.build.Found { name: "quilt", home: "tests/games/quilt" }, .None, false, true)?.project.clone()
+    let dir = kiln.build.player_checked(root, project, "web", "press")?
+    let bytes = kiln.host.read_bytes("$dir/game.wasm")?
+    Pond { root: root.clone(), project: kiln.build.html_sized(project, dir)?, bytes, module: kiln.wasm.read(bytes)? }
+}
+
+/// What the patient bot has sewn after this many ticks.
+priv fn quilt_list(p: Pond, ticks: u64) -> Vec<u8> fails { kiln.base.Invalid } {
+    let reel = p.reel([])?
+    for _ in 0..ticks { let keys = p.press(mut reel)?; p.tick(mut reel, keys)? }
+    kiln.play.picture_drawn(p.module, mut reel.seat, reel.view, 256)?
+}
+
+/// One picture with its smaller copies, from 0 to 1, worked out apart from every renderer.
+priv struct QuiltStack { copies: Vec<Vec<[f64; 4]>> }
+
+priv fn quilt_four(word: u32) -> [f64; 4] { [(word & 255).to_f64(), ((word >> 8) & 255).to_f64(), ((word >> 16) & 255).to_f64(), (word >> 24).to_f64()] }
+
+priv fn quilt_stack(from: kiln.art.Texture) -> QuiltStack {
+    let copies: Vec<Vec<[f64; 4]>> = [[quilt_four(word) for word in from.pixels]]
+    let side = 32u64
+    while side > 0 {
+        let last = copies[copies.len() - 1].clone()
+        let next: Vec<[f64; 4]> = []
+        for y in 0..side { for x in 0..side {
+            let sum = [0.0f64; 4]
+            for (i, j) in [(0u64, 0u64), (1, 0), (0, 1), (1, 1)] { for c in 0..4u64 { sum[c] += last[(2 * y + j) * 2 * side + 2 * x + i][c] } }
+            // A copy keeps 8 bits like the first one.
+            for c in 0..4u64 { sum[c] = std.f64.floor(sum[c] / 4.0 + 0.5) }
+            next.push(sum)
+        } }
+        copies.push(next)
+        side /= 2
+    }
+    QuiltStack { copies }
+}
+
+priv fn QuiltStack.smaller(s: QuiltStack, level: u64, x: f64, y: f64) -> [f64; 4] {
+    let side = (64u64 >> level).to_f64()
+    let (u, v) = (x * side - 0.5, y * side - 0.5)
+    let (i, j) = (std.f64.floor(u), std.f64.floor(v))
+    let out = [0.0f64; 4]
+    for (a, b) in [(0.0f64, 0.0f64), (1.0, 0.0), (0.0, 1.0), (1.0, 1.0)] {
+        let share = (if a == 0.0 { 1.0 - (u - i) } else { u - i }) * (if b == 0.0 { 1.0 - (v - j) } else { v - j })
+        let (column, row) = (i + a - side * std.f64.floor((i + a) / side), j + b - side * std.f64.floor((j + b) / side))
+        let texel = s.copies[level][(row * side + column).to_u64()]
+        for c in 0..4u64 { out[c] += texel[c] / 255.0 * share }
+    }
+    out
+}
+
+priv fn QuiltStack.at(s: QuiltStack, x: f64, y: f64, level: f64) -> [f64; 4] {
+    let near = std.f64.floor(level).to_u64()
+    let a = s.smaller(near, x, y)
+    let b = s.smaller(near + 1, x, y)
+    let share = level - near.to_f64()
+    for c in 0..4u64 { a[c] = a[c] * (1.0 - share) + b[c] * share }
+    a
+}
+
+/// What felt.frag says for a place of its area, from 0 to 255.
+priv fn quilt_felt(stacks: [QuiltStack], which: u64, x: f64, y: f64, level: f64, slid: (f64, f64)) -> [f64; 3] {
+    let grain = stacks[0].at(x * 5.0 - 1.5 + slid.0, y * 3.0 - 1.5 + slid.1, level)
+    let weave = stacks[which].at(y * 2.0 + grain[0] * 0.125, x * 2.0 + grain[1] * 0.125, 0.0)
+    let (dark, light, blue) = ([0.16f64, 0.3, 0.26], [0.5f64, 0.42, 0.3], [0.0f64, 0.1, 0.2])
+    let out = [0.0f64; 3]
+    for c in 0..3u64 { out[c] = std.num.clamp((dark[c] + (light[c] - dark[c]) * grain[2]) * (0.6 + 0.4 * weave[0]) + blue[c] * weave[1] + 0.15 * (grain[3] - weave[3]), 0.0, 1.0) * 255.0 }
+    out
+}
+
+/// The most that one of these places differs from what the shader says, in levels. Nothing else is drawn there.
+priv fn quilt_apart(picture: [u8], stacks: [QuiltStack], ticks: u64, level: f64) -> f64 {
+    let most = 0.0f64
+    for x in 0..460u64 {
+        // The strip above the pieces moves and reads smaller copies. The one below them stands still.
+        for y in [0u64, 7, 23, 217, 233, 249] {
+            let across = (x.to_f64() + 0.5) / 480.0
+            let want = if y < 200 { quilt_felt(stacks, 1, across, (y.to_f64() + 0.5) / 200.0, level, (ticks.to_f64() / 1000.0, 0.25)) }
+                else { quilt_felt(stacks, 0, across, (y.to_f64() - 199.5) / 120.0, 0.0, (0.0, 0.0)) }
+            for c in 0..3u64 { most = std.num.max(most, (want[c] - picture[4 * (480 * y + x) + c].to_f64()).abs()) }
+        }
+    }
+    most
+}
+
+test "repeats: the painter draws what the shader says of every texel, channel and copy" {
+    provide { std.sys.Host } {
+        let p = quilt_build(std.sys.Fs.resolve(".")?)?
+        let stacks = [quilt_stack(quilt_picture(0)), quilt_stack(quilt_picture(1))]
+        let pictures = p.paint([quilt_list(p, 40)?, quilt_list(p, 100)?], .None)?
+        for (i, ticks) in [(0u64, 40u64), (1, 100)] {
+            let level = (ticks * 5 % 1536).to_f64() / 256.0
+            let most = quilt_apart(pictures[i], stacks, ticks, level)
+            std.sys.Stdio.eprintln("quilt at tick $ticks: at most $most levels apart")
+            assert most <= 1.0
+            // Another copy is another picture.
+            assert quilt_apart(pictures[i], stacks, ticks, level + 0.25) > 2.0
+        }
+    }
+}
+
+priv fn quilt_compare(p: Pond, dir: str, mut c: kiln.host.Chrome)
+    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { kiln.base.Invalid } {
+    let (tape, length) = p.played(0, [])?
+    let options = std.json.object()
+    options.push("tape", kiln.base.string_value(kiln.base.base64(tape)))
+    let page = kiln.build.html_build(p.root, p.project, options.finish())?
+    let tab = kiln.fixtures.visit(mut c, "file://$page?test", [480, 320], true)?
+    let at = 0u64
+    let stacks = [quilt_stack(quilt_picture(0)), quilt_stack(quilt_picture(1))]
+    let far = 0.0f64
+    let lists: Vec<Vec<u8>> = []
+    let shown: Vec<Vec<u8>> = []
+    for i in 0..4u64 {
+        let tick = (2 * i + 1) * length / 8
+        let _ = c.ask(tab, "advance(${tick - at})")?
+        at = tick
+        lists.push(chrome_words(mut c, tab, "rendTest.packets()")?)
+        shown.push(kiln.fixtures.look(mut c, tab)?)
+        far = std.num.max(far, quilt_apart(shown[i], stacks, tick, (tick * 5 % 1536).to_f64() / 256.0))
+    }
+    std.sys.Stdio.eprintln("quilt in a page: at most $far levels apart")
+    // A card mixes texels in steps of its own, so it gets one level more than the painter.
+    if far > 2.0 { fail kiln.base.Invalid { message: "The page shows other numbers than the files" } }
+    // The page let go of the opened pictures, so every new card needs them from their files.
+    if dir == "" { for card in 1..3u64 {
+        chrome_lose(mut c, tab)?
+        let tries = 0u64
+        loop {
+            // It draws again without letting time pass for the game.
+            let _ = c.ask(tab, "advance(1, 0)")?
+            if kiln.fixtures.look(mut c, tab)? == shown[3] { break }
+            tries += 1
+            if tries > 100 { fail kiln.base.Invalid { message: "Card $card shows another picture than the first one" } }
+            std.sys.Clock.sleep(std.time.millis(50))
+        }
+    } }
+    // The page of a test counts in the pixels of the game, so only Metal draws larger here.
+    for zoom in 1..(if dir == "" { 2u64 } else { 3 }) {
+        let painted = p.paint(lists.clone(), pond_view([480, 320], zoom))?
+        for i in 0..4u64 {
+            if zoom == 1 { pond_agrees("quilt, moment $i", painted[i], shown[i], 480)? }
+            if dir != "" { pond_agrees("quilt with Metal, moment $i at $zoom", painted[i], pond_mac(p.root, dir, lists[i], [480, 320], zoom)?, 480 * zoom)? }
+        }
+        if zoom == 1 && pond_apart(painted[0], shown[3], 480).same { fail kiln.base.Invalid { message: "The limits missed another moment" } }
+    }
+}
+
+priv fn quilt_page(kind: str) -> (str, str) needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { kiln.base.Invalid } {
+    let root = std.sys.Fs.resolve(".") catch { _ => fail kiln.base.Invalid { message: "There is no folder" } }
+    let p = quilt_build(root)?
+    let c = kiln.host.chrome_open(kind)?
+    let done = try { quilt_compare(p, "", mut c)? }
+    let thrown = kiln.host.chrome_close(move c)
+    (kiln.fixtures.said(done), thrown)
+}
+
+@tag("browser") @timeout(ms: 180000)
+test "repeats: a page draws a recorded run like the painter" { provide { std.sys.Host } { assert quilt_page("chromium")? == ("", "") } }
+
+@tag("browser") @timeout(ms: 180000)
+test "repeats: WebKit: a page draws a recorded run like the painter" { provide { std.sys.Host } { assert quilt_page("webkit")? == ("", "") } }
+
+// What stands in the page before its own program. `held` are the opened pictures that nobody closed.
+priv const QUILT_HELD: str = r#"{ const own = createImageBitmap, shut = ImageBitmap.prototype.close, add = one => { held.add(one); seen++; return one }; window.held = new Set; window.seen = window.elements = 0; window.createImageBitmap = async (from, how) => { await window.wait?.(how); if (window.refuse?.(from, how)) throw Error("refused on purpose"); const one = await own(from, how); return how.premultiplyAlpha === "none" ? add(one) : one }; ImageBitmap.prototype.close = function () { held.delete(this); shut.call(this) }; window.Image = class extends Image { constructor() { super(); add(this); elements++ } removeAttribute(name) { held.delete(this); super.removeAttribute(name) } }; const open = HTMLCanvasElement.prototype.getContext; HTMLCanvasElement.prototype.getContext = function (...all) { const got = open.apply(this, all); if (this.id === "game" && !window.card) { window.card = got; window.dirty?.() } return got } }"#
+priv const QUILT_BREAK: str = r#"{ const p = WebGL2RenderingContext.prototype, own = p.texSubImage3D; p.texSubImage3D = function (...all) { if (window.broken) throw Error("broken on purpose"); return own.apply(this, all) } }"#
+// The card goes as the page is about to ask how to open its pictures. With AT_ONCE it comes back after
+// that and before the other files are open.
+priv const QUILT_GONE: str = r#"{ let gone, back = new Promise(done => addEventListener("webglcontextrestored", () => setTimeout(done), true)); window.bring = () => gone.restoreContext(); window.refuse = (from, how) => { if (gone || how.premultiplyAlpha !== "none") return; gone = card.getExtension("WEBGL_lose_context"); gone.loseContext() }; if (AT_ONCE) { const p = ImageBitmap.prototype, own = p.close; p.close = function () { own.call(this); p.close = own; setTimeout(bring, 50) }; window.wait = how => how.premultiplyAlpha === "none" ? undefined : back } }"#
+// Nobody may read those two pixels.
+priv const QUILT_MUTE: str = r#"{ const p = WebGL2RenderingContext.prototype, own = p.readPixels; p.readPixels = function (...all) { if (all[2] !== 2 || all[3] !== 1) return own.apply(this, all); window.left = [this.getParameter(this.TEXTURE_BINDING_2D), this.getParameter(this.FRAMEBUFFER_BINDING)]; throw Error("muted on purpose") } }"#
+priv const QUILT_ANON: str = r#"Object.defineProperty(Navigator.prototype, "vendor", { get: () => "" });"#
+priv const QUILT_STOPPED: str = r#"document.getElementById("failure").hidden ? "" : document.getElementById("failure").textContent"#
+
+priv fn quilt_opened(mut c: kiln.host.Chrome, url: str, starts: str) -> str needs { std.sys.Process, std.sys.Clock } fails { kiln.base.Invalid } {
+    let tab = c.open([480, 320], "${kiln.fixtures.PAGE_CLOCK};$QUILT_HELD;$QUILT_BREAK;$starts")?
+    c.go(tab, url)?
+    tab
+}
+
+/// Waits until the page says why it had to stop. By then it holds no opened picture.
+priv fn quilt_stops(mut c: kiln.host.Chrome, tab: str, why: str) needs { std.sys.Process, std.sys.Clock } fails { kiln.base.Invalid } {
+    c.until(tab, "String(($QUILT_STOPPED).includes(${kiln.host.page_quoted(why)}))", "true")?
+    c.until(tab, "String(held.size)", "0")?
+}
+
+/// Waits until the page shows the numbers of the files, without letting time pass for the game.
+priv fn quilt_shows(mut c: kiln.host.Chrome, tab: str, stacks: [QuiltStack], name: str) needs { std.sys.Process, std.sys.Clock } fails { kiln.base.Invalid } {
+    let tries = 0u64
+    loop {
+        let _ = c.ask(tab, "advance(1, 0)")?
+        let far = quilt_apart(kiln.fixtures.look(mut c, tab)?, stacks, 40, 200.0 / 256.0)
+        if far <= 2.0 { break }
+        tries += 1
+        if tries > 100 { fail kiln.base.Invalid { message: "$name: $far levels apart" } }
+        std.sys.Clock.sleep(std.time.millis(50))
+    }
+    c.until(tab, "String(held.size)", "0")?
+}
+
+priv fn quilt_troubles(p: Pond, mut c: kiln.host.Chrome) needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { kiln.base.Invalid } {
+    let options = std.json.object()
+    options.push("tape", kiln.base.string_value(kiln.base.base64(p.played(0, [])?.0)))
+    let url = "file://${kiln.build.html_build(p.root, p.project, options.finish())?}?test"
+    let stacks = [quilt_stack(quilt_picture(0)), quilt_stack(quilt_picture(1))]
+    // Without a name and without the options the numbers stay the same, also on a new card.
+    for starts in [QUILT_ANON.clone(), r#"window.refuse = (from, how) => how.premultiplyAlpha === "none"; window.dirty = () => card.pixelStorei(card.UNPACK_PREMULTIPLY_ALPHA_WEBGL, true)"#] {
+        let tab = quilt_opened(mut c, url, starts)?
+        c.until(tab, kiln.fixtures.PAGE_READY, "ready")?
+        let _ = c.ask(tab, "advance(40)")?
+        let first = kiln.fixtures.look(mut c, tab)?
+        let far = quilt_apart(first, stacks, 40, 200.0 / 256.0)
+        if far > 2.0 { fail kiln.base.Invalid { message: "$starts: $far levels apart" } }
+        c.until(tab, "[held.size, seen > 1].join()", "0,true")?
+        chrome_lose(mut c, tab)?
+        c.until(tab, "advance(1, 0); [held.size, seen > 3].join()", "0,true")?
+        let tries = 0u64
+        while kiln.fixtures.look(mut c, tab)? != first {
+            tries += 1
+            if tries > 100 { fail kiln.base.Invalid { message: "$starts: a new card shows another picture" } }
+            let _ = c.ask(tab, "advance(1, 0)")?
+            std.sys.Clock.sleep(std.time.millis(50))
+        }
+        // The card fails while the page fills it again.
+        let _ = c.ask(tab, "window.broken = true")?
+        chrome_lose(mut c, tab)?
+        quilt_stops(mut c, tab, "broken on purpose")?
+        c.close_tab(tab)?
+    }
+    // A card that is gone when the page asks says nothing about the browser, so Chromium still needs no element.
+    for soon in ["false", "true"] {
+        let tab = quilt_opened(mut c, url, QUILT_GONE.replace("AT_ONCE", soon))?
+        c.until(tab, kiln.fixtures.PAGE_READY, "ready")?
+        let _ = c.ask(tab, "advance(40)")?
+        if soon == "false" { let _ = c.ask(tab, "bring()")? }
+        quilt_shows(mut c, tab, stacks, "a card that went at the start, $soon")?
+        c.until(tab, "String(elements > 0)", if c.kit { "true" } else { "false" })?
+        c.close_tab(tab)?
+    }
+    let tab = quilt_opened(mut c, url, QUILT_MUTE)?
+    c.until(tab, kiln.fixtures.PAGE_READY, "ready")?
+    let _ = c.ask(tab, "advance(40)")?
+    quilt_shows(mut c, tab, stacks, "a card that nobody may read")?
+    c.until(tab, "[elements > 0, card.isTexture(left[0]), card.isFramebuffer(left[1])].join()", "true,false,false")?
+    c.close_tab(tab)?
+    // An element that does not open is let go as well.
+    let tab = quilt_opened(mut c, url, r#"window.refuse = (from, how) => how.premultiplyAlpha === "none"; URL.createObjectURL = () => "blob:nothing""#)?
+    quilt_stops(mut c, tab, "does not open")?
+    c.close_tab(tab)?
+    // The first card fails.
+    let tab = quilt_opened(mut c, url, "window.broken = true")?
+    quilt_stops(mut c, tab, "broken on purpose")?
+    c.close_tab(tab)?
+    if c.kit { return }
+    // Only a file is refused and not the question before it. An element would show whatever is left of such a file.
+    let tab = quilt_opened(mut c, url, r#"window.refuse = (from, how) => how.premultiplyAlpha === "none" && from.size === @SIZE@"#.replace("@SIZE@", "${kiln.build.player_size("${p.root}/tests/games/quilt/weave.png")}"))?
+    quilt_stops(mut c, tab, "refused on purpose")?
+}
+
+priv fn quilt_trouble(kind: str) -> str needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { kiln.base.Invalid } {
+    let root = std.sys.Fs.resolve(".") catch { _ => fail kiln.base.Invalid { message: "There is no folder" } }
+    let p = quilt_build(root)?
+    let c = kiln.host.chrome_open(kind)?
+    let done = try { quilt_troubles(p, mut c)? }
+    let _ = kiln.host.chrome_close(move c)
+    let said = kiln.fixtures.said(done)
+    if said != "" { std.sys.Stdio.eprintln(said) }
+    said
+}
+
+@tag("browser") @timeout(ms: 180000)
+test "repeats: a page keeps every number and no opened picture when a browser or its card fails" { provide { std.sys.Host } { assert quilt_trouble("chromium")? == "" } }
+
+@tag("browser") @timeout(ms: 180000)
+test "repeats: WebKit: a page keeps every number and no opened picture when a browser or its card fails" { provide { std.sys.Host } { assert quilt_trouble("webkit")? == "" } }
+
+@tag("metal") @timeout(ms: 180000)
+test "repeats: the renderer of the Mac player draws a recorded run like the painter" {
+    provide { std.sys.Host } {
+        let root = std.sys.Fs.resolve(".")?
+        let p = quilt_build(root)?
+        let dir = "$root/.rend/qa/quilt-metal-${std.sys.Process.pid()}"
+        kiln.host.make_folder(dir)?
+        let c = kiln.host.chrome_open()?
+        let done = try { pond_metal(p, dir)?; quilt_compare(p, dir, mut c)? }
+        let thrown = kiln.host.chrome_close(move c)
+        kiln.host.remove(dir)?
+        assert kiln.fixtures.said(done) == ""
+        assert thrown == ""
+    }
+}
+
+@tag("opengl") @timeout(ms: 600000)
+test "repeats: the renderer of the portable player draws the lists of a run like the painter" {
+    provide { std.sys.Host } {
+        let root = std.sys.Fs.resolve(".")?
+        let p = quilt_build(root)?
+        let build = "$root/.rend/quads/repeats"
+        let sdl = kiln.build.app_run("/bin/sh", ["-c", ". ./tools/lib/portable.sh; rend_sdl_source"], root)?.trim()
+        let _ = kiln.build.app_run("cmake", ["-S", "$root/tests/native-quads", "-B", build.clone(), "-DCMAKE_BUILD_TYPE=Release", "-DREND_REPEATS=ON", "-DSDL_SOURCE=$sdl"], root)?
+        let _ = kiln.build.app_run("cmake", ["--build", build.clone(), "--target", "quads", "--parallel", "4"], root)?
+        let dir = "$root/.rend/qa/quilt-opengl-${std.sys.Process.pid()}"
+        kiln.host.make_folder(dir)?
+        let done = try {
+            kiln.host.publish("$dir/art", kiln.build.packet_prefix(kiln.host.read_bytes(kiln.build.art_build(root, p.project)?)?)?)?
+            for ticks in [40u64, 100, 300] {
+                let list = quilt_list(p, ticks)?
+                kiln.host.publish("$dir/list", list)?
+                for zoom in [1u64, 2] {
+                    // The program also loses its context once before this picture.
+                    let _ = kiln.build.app_run("$build/quads", ["$dir/art", "0", "$dir/list", "${480 * zoom}", "${320 * zoom}", "$dir/rgba"], root)?
+                    let painted = p.paint([list.clone()], pond_view([480, 320], zoom))?
+                    pond_agrees("quilt with OpenGL, tick $ticks at $zoom", painted[0], kiln.host.read_bytes("$dir/rgba")?, 480 * zoom)?
+                }
+            }
+        }
+        kiln.host.remove(dir)?
+        assert kiln.fixtures.said(done) == ""
+    }
+}

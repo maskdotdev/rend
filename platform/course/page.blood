@@ -2,8 +2,6 @@
 // everything between the two goes through the one function that play.js brings.
 namespace coursepage
 
-pub struct Invalid { pub message: str }
-
 extern service Page {
     /// `which` below 4 calls a function of the game. The others are the constants below. `at` is an address or a number.
     fn ask(which: u32, at: u32, given: [u32], mut out: [u32]) -> u32 = "course_call"
@@ -15,7 +13,7 @@ priv const PAGE_NOW: u32 = 7
 priv const PAGE_PROGRESS: u32 = 8
 
 /// The game that play.js loaded. `ticks` is the length of the course.
-priv layer PageGame(ticks: view u32): CourseGame needs { Page } {
+priv layer PageGame(ticks: view u32): kiln.course.Game needs { Page } {
     fn call(what: u32, given: [u32]) -> u32 { page_ask(what, 0, given) }
     fn room(words: u32) -> u32 { page_ask(PAGE_ROOM, words, []) }
     fn read(at: u32, mut to: [u32]) { let _ = Page.ask(PAGE_READ, at, [], mut to) }
@@ -56,14 +54,14 @@ pub fn course_run(given: [u32], mut out: [u32]) -> u32 {
 }
 
 priv fn page_said(given: [u32]) -> str needs { Page } {
-    try { page_play(given)? } catch { Invalid { message } => "{\"error\":${std.json.Value.Str { value: message }.encode()}}" }
+    try { page_play(given)? } catch { kiln.base.Invalid { message } => "{\"error\":${std.json.Value.Str { value: message }.encode()}}" }
 }
 
-priv fn page_play(given: [u32]) -> str needs { Page } fails { Invalid } {
-    if given.len() < 9 || given.len() - 9 < given[8].to_u64() { fail course_wrong("the course ends early") }
-    let stage = CourseStage { world: given[0], span: given[1], history: given[2], wall: given[3], frame: given[4], list: given[5], inbox: given[6], batch: given[7] }
+priv fn page_play(given: [u32]) -> str needs { Page } fails { kiln.base.Invalid } {
+    if given.len() < 9 || given.len() - 9 < given[8].to_u64() { fail kiln.course.wrong("the course ends early") }
+    let stage = kiln.course.Stage { world: given[0], span: given[1], history: given[2], wall: given[3], frame: given[4], list: given[5], inbox: given[6], batch: given[7] }
     let rest = 9 + given[8].to_u64()
-    let plan = course_read(given[rest..])?
+    let plan = kiln.course.read(given[rest..])?
     let ticks = plan.ticks
-    course_text(provide { PageGame(ticks) } { course_play(stage, plan, given[9..rest])? })
+    kiln.course.to_text(provide { PageGame(ticks) } { kiln.course.play(stage, plan, given[9..rest])? })
 }

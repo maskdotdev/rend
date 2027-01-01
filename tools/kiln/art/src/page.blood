@@ -1,0 +1,243 @@
+namespace kiln.art
+
+// The browser accepts both PNG and lossless WebP. Use a single entropy
+// group and only two copy distances (left and above), with bounded work
+// and no dictionary proportional to the number of pixels.
+priv struct PageCodes { lengths: Vec<u64>, values: Vec<u64> }
+
+priv fn page_lengths(freq: [u64], limit: u64) -> Vec<u64> {
+    let counts = freq.to_vec()
+    let floor = 1u64
+    while true {
+        let depths = lengths(counts)
+        let longest = 0u64
+        for d in depths { longest = std.num.max(longest,d) }
+        if longest <= limit { return depths }
+        floor *= 2
+        for i in 0..counts.len() { if counts[i] > 0 { counts[i] = std.num.max(counts[i],floor) } }
+    }
+    []
+}
+
+priv fn page_simple(mut b: Bits, value: u64) {
+    put(mut b,1,2)
+    put(mut b,if value > 1 { 1 } else { 0 },1)
+    put(mut b,value,if value > 1 { 8 } else { 1 })
+}
+
+priv fn page_table(mut b: Bits, counts: [u64]) -> PageCodes {
+    let used = 0u64
+    let last = 0u64
+    for i in 0..counts.len() {
+        if counts[i] != 0 { used += 1; last = i }
+    }
+    if used <= 1 && last < 256 {
+        page_simple(mut b,last)
+        return PageCodes { lengths: zero_counts(counts.len()), values: zero_counts(counts.len()) }
+    }
+    let lens = page_lengths(counts,15)
+    let runs: Vec<Length> = []
+    pack_lengths(lens,mut runs)
+    let histogram = zero_counts(19)
+    for item in runs { histogram[item.symbol] += 1 }
+    let meta = page_lengths(histogram,7)
+    let n = 19u64
+    while n > 4 && meta[WEB_ORDER[n-1]] == 0 { n -= 1 }
+    put(mut b,0,1)
+    put(mut b,n-4,4)
+    for k in 0..n { put(mut b,meta[WEB_ORDER[k]],3) }
+    // The shorter header counts run tokens, not their expanded lengths.
+    let bits = 2u64
+    while (1u64<<bits)+1 < runs.len() { bits += 2 }
+    put(mut b,1,1)
+    put(mut b,bits/2-1,3)
+    put(mut b,runs.len()-2,bits)
+    for item in runs {
+        write_code(mut b,meta,item.symbol)
+        put(mut b,item.value,item.size)
+    }
+    let values = zero_counts(counts.len())
+    for i in 0..lens.len() {
+        if lens[i] == 0 { continue }
+        let code = canonical(lens,i)
+        for k in 0..lens[i] { values[i] = (values[i]<<1) | ((code>>k)&1) }
+    }
+    PageCodes { lengths: move lens, values: move values }
+}
+
+priv fn page_symbol(mut b: Bits, codes: PageCodes, i: u64) {
+    put(mut b,codes.values[i],codes.lengths[i])
+}
+
+priv fn page_run<T: std.Eq>(pixels: [T], i: u64, w: u64) -> (u64,u64) {
+    let end = std.num.min(pixels.len()-i,4096u64)
+    for d in [1u64,w] {
+        if i < d || end < 3 || pixels[i] != pixels[i-d] || pixels[i+1] != pixels[i+1-d] { continue }
+        let len = 2u64
+        while len < end && pixels[i+len] == pixels[i+len-d] { len += 1 }
+        if len >= 3 { return (len, if d == 1 { 1u64 } else { 0u64 }) }
+    }
+    (1u64,0u64)
+}
+
+priv fn page_prefix(len: u64) -> (u64,u64,u64) {
+    let n = len-1
+    let bits = 0u64
+    while n>>bits >= 4 { bits += 1 }
+    (2*bits+(n>>bits),bits,n&((1u64<<bits)-1))
+}
+
+// Preserve a small palette as one channel instead of coding four correlated
+// components. The fixed hash table is at most one quarter full.
+priv fn page_palette(image: Texture, mut table: Vec<u32>) -> Vec<u32> {
+    let slots = Vec.filled(1024,0u64)
+    let indices: Vec<u32> = []
+    for p in image.pixels {
+        let at = (p.wrapping_mul(0x1e35a7bd)>>22).to_u64()
+        while slots[at] != 0 && table[slots[at]-1] != p { at = (at+1)&1023 }
+        if slots[at] == 0 {
+            if table.len() == 256 { return [] }
+            table.push(p)
+            slots[at] = table.len()
+        }
+        indices.push((slots[at]-1).to_u32()<<8)
+    }
+    // Small palettes pack multiple indices per pixel. Leave these to the
+    // direct encoder, which already handles flat runs efficiently.
+    if table.len() <= 16 { return [] }
+    indices
+}
+
+priv fn page_diff(p: u32, prev: u32) -> u32 {
+    let mask = 0x00ff00ffu32
+    let lo = ((p&mask)+0x01000100-(prev&mask))&mask
+    let hi = (((p>>8)&mask)+0x01000100-((prev>>8)&mask))&mask
+    lo | hi<<8
+}
+
+priv fn page_stream<T: std.Eq>(mut b: Bits, pixels: [T], width: u64, rgba: |T| -> u32) {
+    let freq = [zero_counts(280),zero_counts(256),zero_counts(256),zero_counts(256),zero_counts(40)]
+    let shifts = [8u32,0,16,24]
+    let i = 0u64
+    while i < pixels.len() {
+        let (len,d) = page_run(pixels,i,width)
+        if len == 1 {
+            for k in 0..4 { freq[k][((rgba(pixels[i])>>shifts[k])&255).to_u64()] += 1 }
+        } else {
+            let (code,_,_) = page_prefix(len)
+            freq[0][256+code] += 1
+            freq[4][d] += 1
+        }
+        i += len
+    }
+    let tables: Vec<PageCodes> = []
+    for f in freq { tables.push(page_table(mut b,f)) }
+    i = 0
+    while i < pixels.len() {
+        let (len,d) = page_run(pixels,i,width)
+        if len == 1 {
+            for k in 0..4 { page_symbol(mut b,tables[k],((rgba(pixels[i])>>shifts[k])&255).to_u64()) }
+        } else {
+            let (code,bits,value) = page_prefix(len)
+            page_symbol(mut b,tables[0],256+code)
+            put(mut b,value,bits)
+            page_symbol(mut b,tables[4],d)
+        }
+        i += len
+    }
+}
+
+priv fn web_gradient(left: u32, top: u32, corner: u32) -> u32 {
+    let result = 0u32
+    for k in [0u32,8,16,24] {
+        let sum = ((left>>k)&255) + ((top>>k)&255)
+        result |= std.num.min(255u32,sum.saturating_sub((corner>>k)&255))<<k
+    }
+    result
+}
+
+priv fn page_pixels(mut b: Bits, pixels: [u32], width: u64) {
+    page_stream(mut b,pixels,width,|p| p)
+}
+
+priv fn page_begin(width: u64, height: u64) -> Bits {
+    let b = Bits { out: std.bytes.Bytes.new() }
+    put(mut b,47,8)
+    put(mut b,width-1,14)
+    put(mut b,height-1,14)
+    put(mut b,1,4)
+    move b
+}
+
+priv fn page_colors(mut b: Bits, mut table: Vec<u32>) {
+    put(mut b,7,3)
+    put(mut b,table.len()-1,8)
+    let prev = 0u32
+    for i in 0..table.len() {
+        let p = table[i]
+        table[i] = page_diff(p,prev)
+        prev = p
+    }
+    put(mut b,0,1)
+    page_pixels(mut b,table,table.len())
+}
+
+priv fn page_predictor(mut b: Bits, mode: u32) {
+    put(mut b,1,3)
+    put(mut b,7,3)
+    put(mut b,0,1)
+    for v in [mode.to_u64(),0,0,255,0] { page_simple(mut b,v) }
+}
+
+pub fn page_encode(image: Texture, mode: u32) -> Vec<u8> {
+    let b = page_begin(image.width,image.height)
+    let pixels: Vec<u32> = []
+    if mode == 0 {
+        let table: Vec<u32> = []
+        pixels = page_palette(image,mut table)
+        if !pixels.is_empty() {
+            page_colors(mut b,mut table)
+        }
+    } else {
+        pixels = Vec.filled(image.pixels.len(),0u32)
+        // Constant predictor. The first column uses the pixel above.
+        page_predictor(mut b,mode)
+        for i in 0..pixels.len() {
+            let prev = if i == 0 { 0xff000000u32 } else if i%image.width == 0 { image.pixels[i-image.width] } else { image.pixels[i-1] }
+            if mode == 12 && i > image.width && i%image.width != 0 {
+                prev = web_gradient(prev,image.pixels[i-image.width],image.pixels[i-image.width-1])
+            }
+            pixels[i] = page_diff(image.pixels[i],prev)
+        }
+    }
+    put(mut b,0,3)
+    if pixels.is_empty() { page_pixels(mut b,image.pixels,image.width) }
+    else { page_pixels(mut b,pixels,image.width) }
+    page_finish(mut b)
+}
+
+priv fn page_finish(mut b: Bits) -> Vec<u8> {
+    if b.count > 0 { put(mut b,0,8-b.count) }
+    let out = std.bytes.Bytes.new()
+    let n = b.out.len()
+    out.push_str("RIFF")
+    out.push_u32_le((12+n+n%2).to_u32())
+    out.push_str("WEBPVP8L")
+    out.push_u32_le(n.to_u32())
+    out.push_bytes(b.out.view_of())
+    if n%2 == 1 { out.push_byte(0) }
+    std.bytes.Bytes.into_vec(move out)
+}
+
+pub fn page_smaller(png: [u8]) -> Vec<u8> fails { kiln.base.Invalid } {
+    let image = texture_png(png,"Atlas page")?
+    let web = page_encode(image,12)
+    let raw = page_encode(image,0)
+    if raw.len() < web.len() { web = move raw }
+    if web.len() >= png.len() { return png.to_vec() }
+    let decoded = recipe_webp("Atlas page",web)?
+    if decoded.width != image.width || decoded.height != image.height || decoded.pixels != image.pixels {
+        fail kiln.base.invalid("WebP page did not round-trip")
+    }
+    web
+}

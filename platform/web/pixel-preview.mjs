@@ -1,5 +1,5 @@
 // Developer preview only. Moves a running session into a newly built game without a page load.
-// tools/export/projects/src/dev.blood serves this file and every revision from the page's own origin.
+// tools/kiln/deliver/src/dev.blood serves this file and every revision from the page's own origin.
 const POLL = 250; // ms
 const TRIAL = 60; // ticks a revision must survive on a copy of the session
 const OUTPUT = 16, SHARED = 8; // output words, of which the first are public

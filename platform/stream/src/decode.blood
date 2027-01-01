@@ -3,12 +3,12 @@ namespace image_stream
 // State is local to one loader, never to the game. The first 4100 bytes
 // hold the length and bytes of the page's VP8 probability header. Each
 // column needs 13 context bytes, 448 YUV bytes and 256 alpha bytes.
-priv fn resume(data: [u8], at: u64, partition: [u8]) -> VPBits fails { Invalid } {
+priv fn resume(data: [u8], at: u64, partition: [u8]) -> kiln.codec.VPBits fails { Invalid } {
     let range = data[at].to_u64()
     let extra = data[at+1].to_u64()
     let window = std.bytes.load_u64_le(data,at+2)
     if range < 128 || extra > 39 || window >= 1u64<<extra || window<<8 >= range<<extra { fail vp_bad() }
-    VPBits { bytes:partition.to_vec(),range,extra,window }
+    kiln.codec.VPBits { bytes:partition.to_vec(),range,extra,window }
 }
 
 // Keep the previous filtered row, its unfiltered bottom line (prediction)
@@ -35,8 +35,8 @@ priv fn vp_row(data: [u8], mut state: [u8], mut out: [u32], w: u64, h: u64, row:
             pos += stride*(size+2)
         }
     }
-    let filters: Vec<VPFilter> = []
-    let header = VPHeader {}
+    let filters: Vec<kiln.codec.VPFilter> = []
+    let header = kiln.codec.VPHeader {}
     let a = 0u64
     if !flush {
         if data.len() < 28 { fail vp_bad() }
@@ -46,19 +46,19 @@ priv fn vp_row(data: [u8], mut state: [u8], mut out: [u32], w: u64, h: u64, row:
         let split = a+28+std.bytes.load_u32_le(data,start+20).to_u64()
         let n = std.bytes.load_u32_le(state,0).to_u64()
         if n > 4096 || split > data.len() { fail vp_bad() }
-        let prefix = VPBits { bytes:state[4..4+n].to_vec() }
-        header = vp_header(mut prefix)?
+        let prefix = kiln.codec.VPBits { bytes:state[4..4+n].to_vec() }
+        header = kiln.codec.vp_header(mut prefix) ?? fail vp_bad()
         let b = resume(data,start,data[start+24..split])?
         let tokens = resume(data,start+10,data[split..])?
-        let left = VPContext {}
+        let left = kiln.codec.VPContext {}
         for x in 0..blocks {
-            let above = VPContext {}
+            let above = kiln.codec.VPContext {}
             let k = 4100+13*x
             if row > 0 {
                 for i in 0..4 { above.modes[i] = state[k+i].to_u64() }
                 for i in 0..9 { above.nz[i] = state[k+4+i].to_u64() }
             }
-            filters.push(vp_block(mut b,mut tokens,header,mut above,mut left,mut planes,x,my,blocks)?)
+            filters.push(kiln.codec.vp_block(mut b,mut tokens,header,mut above,mut left,mut planes,x,my,blocks) ?? fail vp_bad())
             for i in 0..4 { state[k+i] = above.modes[i].to_u8() }
             for i in 0..9 { state[k+4+i] = above.nz[i].to_u8() }
         }
@@ -77,7 +77,7 @@ priv fn vp_row(data: [u8], mut state: [u8], mut out: [u32], w: u64, h: u64, row:
         }
         if !flush {
             let _ = std.slice.copy_from(mut state[pos+span+stride..pos+span+stride*2],planes[c].view_of()[end+span-stride..end+span])
-            vp_filter(mut planes[c],stride,blocks,size,filters,header,my)
+            kiln.codec.vp_filter(mut planes[c],stride,blocks,size,filters,header,my)
             let count = if row == 0 { span } else { span+stride }
             let _ = std.slice.copy_from(mut state[pos+span+stride-count..pos+span+stride],planes[c].view_of()[end+span-count..end+span])
         }
@@ -87,11 +87,11 @@ priv fn vp_row(data: [u8], mut state: [u8], mut out: [u32], w: u64, h: u64, row:
         let first = (my-1)*16
         let height = std.num.min(16u64,h-(row-1)*16)
         let end = first+height
-        vp_colors(planes,blocks*16,w,if flush { end } else { end+1 },first,end,mut out)
+        kiln.codec.vp_colors(planes,blocks*16,w,if flush { end } else { end+1 },first,end,mut out)
         for i in 0..w*height {
-            if state[alpha+i] != 255 { out[i] = multiply((out[i]&0xffffff)|(state[alpha+i].to_u32()<<24)) }
+            if state[alpha+i] != 255 { out[i] = kiln.codec.multiply((out[i]&0xffffff)|(state[alpha+i].to_u32()<<24)) }
         }
-        mipmaps(mut out,w,height)
+        kiln.codec.mipmaps(mut out,w,height)
     }
     if !flush {
         let n = w*std.num.min(16u64,h-row*16)
@@ -129,8 +129,8 @@ pub fn unpack(data: [u8], mut state: [u8], mut out: [u32], width: u32, height: u
         let pitch = words*4+1
         let raw = inflate(data,pitch*h) ?? return 0
         for y in 0..h { if raw[y*pitch] > 4 { return 0 } }
-        texture_rows(raw,mut out,words,h,4,0)
-        if codec == 4 { mipmaps(mut out,w,h) }
+        kiln.codec.texture_rows(raw,mut out,words,h,4,0)
+        if codec == 4 { kiln.codec.mipmaps(mut out,w,h) }
     }
     1
 }

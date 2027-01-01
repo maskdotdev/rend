@@ -7,7 +7,7 @@ test "item cells keep their whole grid, including the last row and column" {
     assert motes.width == 2 && motes.height == 2 && motes.pixels == [18, 19, 26, 27]
     assert cell(items, 4, 2, 3, 1)?.pixels == [22, 23, 30, 31]
     for wrong in [brush.sheet(9, 4), brush.sheet(8, 5)] {
-        let refused = try { let _ = cell(wrong, 4, 2, 1, 1)?; false } catch { projects.Invalid { .. } => true }
+        let refused = try { let _ = cell(wrong, 4, 2, 1, 1)?; false } catch { kiln.base.Invalid { .. } => true }
         assert refused
     }
 }

@@ -1,0 +1,353 @@
+namespace kiln.host
+
+/// What a reader makes of `sent` when it arrives in parts of `step` bytes: every request in one line, then what went wrong.
+fn serve_heard(sent: str, step: u64, most: u64) -> Vec<str> {
+    let lines: Vec<str> = []
+    let r = ServeReader { most }
+    let at = 0u64
+    while at < sent.len() {
+        let to = std.num.min(at + step, sent.len())
+        for i in at..to { r.held.push_byte(sent.byte(i)) }
+        at = to
+        try {
+            while serve_read(mut r)? is .Some(q) {
+                lines.push("${q.method} ${q.path} [${q.query}] ${q.host} ${q.origin ?? "-"} ${q.kind} (${q.body.to_str() ?? "?"})${if r.last { " last" } else { "" }}")
+            }
+        } catch { ServeBad { status, reason } => { lines.push("${status} ${reason}"); return lines } }
+    }
+    if serve_begun(r) { lines.push("more") }
+    lines
+}
+
+fn serve_same(sent: str, wants: [str]) {
+    for step in [1u64, 2, 3, 5, 64, 100000] {
+        let heard = serve_heard(sent, step, 40)
+        if heard != wants { let _ = std.dbg("by ${step}: ${std.text.join(heard, " | ")}", std.dbg_site()) }
+        assert heard == wants
+    }
+}
+
+test "serve: requests are read however they arrive" {
+    serve_same("GET / HTTP/1.1\r\nHost: a:1\r\n\r\n", ["GET / [] a:1 -  ()"])
+    serve_same("GET /x/?a=1?b HTTP/1.1\r\nhOsT:a:1  \r\nCookie: \t\r\nOrigin:\t http://a:1\r\nConnection: Keep-Alive, Close\r\n\r\n",
+        ["GET /x/ [a=1?b] a:1 http://a:1  () last"])
+    // One connection carries one request after another, with a stray empty line between them.
+    serve_same("POST /run HTTP/1.1\r\nHost: a\r\nContent-Type: application/json\r\nContent-Length: 5\r\n\r\nhello\r\nGET /b HTTP/1.1\r\nHost: b\r\n\r\nGET",
+        ["POST /run [] a - application/json (hello)", "GET /b [] b -  ()", "more"])
+    serve_same("POST / HTTP/1.1\r\nHost: a\r\nTransfer-Encoding: Chunked\r\n\r\n3;x=\"y\"\r\nabc\r\n0A \r\n0123456789\r\n000\r\nTrail: er\r\n\r\nHEAD / HTTP/1.0\r\nHost: a\r\n\r\n",
+        ["POST / [] a -  (abc0123456789)", "HEAD / [] a -  () last"])
+    serve_same("POST / HTTP/1.1\r\nHost: a\r\nExpect: 100-continue\r\nContent-Length: 0\r\n\r\n", ["POST / [] a -  ()"])
+    // Another server on this computer may have left a cookie with any bytes in it.
+    let r = ServeReader { most: 0 }
+    r.held.push_str("GET / HTTP/1.1\r\nHost: a\r\nCookie: ")
+    r.held.push_bytes([0xe9u8, 0xff])
+    r.held.push_str("\r\n\r\n")
+    assert serve_read(mut r)?.is_some()
+}
+
+test "serve: a request with two readings is refused" {
+    let line = "The first line is no request."
+    serve_same("GET /\r\n\r\n", ["400 ${line}"])
+    serve_same("GET  / HTTP/1.1\r\n", ["400 ${line}"])
+    serve_same("\r\n\r\n\r\n\r\n\r\n", ["400 ${line}"])
+    serve_same("get / HTTP/1.1\r\n", ["400 The first line has no method."])
+    serve_same("GET http://a/ HTTP/1.1\r\n", ["400 The address has to begin with a slash."])
+    serve_same("GET /é HTTP/1.1\r\n", ["400 A header has letters outside ASCII."])
+    serve_same("GET / HTTP/2.0\r\n", ["505 This server speaks HTTP/1.1."])
+    serve_same("GET / FTP/1.1\r\n", ["400 This server speaks HTTP/1.1."])
+    serve_same("GET / HTTP/1.1\nHost: a\n\n", ["400 A line ends without a carriage return."])
+    serve_same("GET / HTTP/1.1\r\nHost: a\rb\r\n", ["400 A line has a control character."])
+    for (head, reason) in [
+        ("", "A request needs one host."), ("Host: \r\n", "A request needs one host."), ("Host: a\r\nHost: a\r\n", "A request needs one host."),
+        ("Host: a\r\n folded\r\n", "A header has no name."), ("Host : a\r\n", "A header has no name."), (": a\r\n", "A header has no name."), ("Host\r\n", "A header has no name."),
+        ("Host: a\r\nOrigin: b\r\nOrigin: b\r\n", "A request has one origin."), ("Content-Type: b\r\nContent-Type: b\r\n", "A body has one type."),
+        ("Host: a\r\nContent-Length: 1\r\nContent-Length: 1\r\n", "A body has one length."), ("Content-Length: \r\n", "A body has one length."),
+        ("Content-Length: 1234567890123456789\r\n", "A body has one length."),
+        ("Content-Length: +1\r\n", "A length is a whole number."), ("Content-Length: 1, 1\r\n", "A length is a whole number."),
+        ("Host: a\r\nContent-Length: 1\r\nTransfer-Encoding: chunked\r\n", "A body is sent in one way."),
+        ("Transfer-Encoding: chunked\r\nTransfer-Encoding: chunked\r\n", "A body is sent in one way.")
+    ] { serve_same("POST / HTTP/1.1\r\n${head}\r\n", ["400 ${reason}"]) }
+    serve_same("POST / HTTP/1.0\r\nHost: a\r\nTransfer-Encoding: chunked\r\n\r\n", ["400 A body is sent in one way."])
+    serve_same("POST / HTTP/1.1\r\nTransfer-Encoding: gzip, chunked\r\n", ["501 A body comes whole or in chunks."])
+    serve_same("POST / HTTP/1.1\r\nExpect: more\r\n", ["417 Only a permission to go on can be expected."])
+}
+
+test "serve: a request has limits" {
+    let head = "POST / HTTP/1.1\r\nHost: a\r\n"
+    serve_same("${head}Content-Length: 41\r\n\r\n", ["413 Too large."])
+    let forty = std.text.repeat("x", 40)
+    serve_same("${head}Content-Length: 40\r\n\r\n${forty}", ["POST / [] a -  (${forty})"])
+    let chunked = "${head}Transfer-Encoding: chunked\r\n\r\n"
+    serve_same("${chunked}28\r\n${forty}\r\n0\r\n\r\n", ["POST / [] a -  (${forty})"])
+    serve_same("${chunked}28\r\n${forty}\r\n1\r\n", ["413 Too large."])
+    serve_same("${chunked}ffffffffffffffff\r\n", ["413 Too large."])
+    serve_same("${chunked}000000000000001\r\nx\r\n0\r\n\r\n", ["POST / [] a -  (x)"])
+    for size in ["", "x", "1 1", "-1", "0x1"] { serve_same("${chunked}${size}\r\n", ["400 A chunk has no length."]) }
+    serve_same("${chunked}1\r\nab\r\n", ["400 A chunk is longer than it says."])
+    // The start, the headers and what follows the last chunk are each short, also without the end of a line.
+    let long = std.text.repeat("y", 17000)
+    for text in ["GET /${long}", "GET / HTTP/1.1\r\nHost: ${long}", "GET / HTTP/1.1\r\n${std.text.repeat("a: b\r\n", 3000)}", "${chunked}0\r\n${std.text.repeat("a: b\r\n", 3000)}"] {
+        for step in [1u64, 100, 100000] { assert serve_heard(text, step, 40) == ["431 Too much before the body."] }
+    }
+    assert serve_heard("${chunked}1;${long}", 100, 40) == ["400 Too much before the body."]
+}
+
+/// Another program that talks to a server under test, over a real socket of this computer.
+fn serve_dial(s: Serve) -> std.os.Fd needs { std.sys.Net } fails { std.sys.IoError } {
+    let fd = std.sys.Net.connect(std.sys.SocketAddr.localhost(std.sys.Net.local_port(s.door)?), .None)?
+    errdefer std.sys.Net.close_quiet(move fd)
+    std.sys.Net.set_nonblocking(fd, true)?
+    fd
+}
+
+fn serve_tell(fd: std.os.Fd, text: str) needs { std.sys.Net } fails { std.sys.IoError } {
+    let bytes = std.bytes.Bytes.new()
+    bytes.push_str(text)
+    std.sys.Net.send(fd, bytes.view_of())?
+}
+
+/// All that has arrived at the other program, and how the connection stands.
+fn serve_got(fd: std.os.Fd) -> str needs { std.sys.Net } {
+    let bytes = std.bytes.Bytes.new()
+    while true {
+        let count = try { std.sys.Net.recv_upto(fd, mut bytes, 1 << 20)? } catch {
+            std.sys.IoError { kind, .. } => { return "${bytes.to_str() ?? "?"}${if kind == .WouldBlock { "" } else { "(broken)" }}" }
+        }
+        if count == 0 { return "${bytes.to_str() ?? "?"}(end)" }
+    }
+    ""
+}
+
+/// Lets a server do what is due. Answers what it gets unless told to keep it.
+fn serve_run(mut s: Serve, keeps: bool) -> Vec<str> needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { std.sys.IoError } {
+    let seen: Vec<str> = []
+    for _ in 0..12 {
+        for q in serve_turn(mut s, .Some(2000000))? {
+            seen.push("${q.method} ${q.path} ${q.body.len()}")
+            if !keeps { serve_answer(mut s, q.link, serve_text_reply(200, "to ${q.path}")) }
+        }
+    }
+    seen
+}
+
+fn serve_said(text: str, more: str) -> str {
+    "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: ${text.len()}\r\n${more}\r\n${text}"
+}
+
+test "serve: connections carry requests and their answers" {
+    provide { std.sys.Host } {
+        let s = serve_open(std.sys.SocketAddr.localhost(0), 1 << 20)?
+        defer serve_shut(move s)
+        let a = serve_dial(s)?
+        defer std.sys.Net.close_quiet(move a)
+        let b = serve_dial(s)?
+        defer std.sys.Net.close_quiet(move b)
+        // Two at once on one connection keep their order, and half a request holds nobody up.
+        serve_tell(b, "POST /half HTTP/1.1\r\nHost: x\r\nContent-Length: 3\r\n\r\nab")?
+        serve_tell(a, "GET /1 HTTP/1.1\r\nHost: x\r\n\r\nGET /2 HTTP/1.1\r\nHost: x\r\n\r\n")?
+        assert serve_run(mut s, false)? == ["GET /1 0", "GET /2 0"]
+        assert serve_got(a) == "${serve_said("to /1", "")}${serve_said("to /2", "")}" && serve_got(b) == ""
+        serve_tell(b, "c")?
+        assert serve_run(mut s, false)? == ["POST /half 3"] && serve_got(b) == serve_said("to /half", "")
+        // An answer can take its time. Nothing else is read before it.
+        serve_tell(a, "GET /3 HTTP/1.1\r\nHost: x\r\n\r\nGET /4 HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n")?
+        let waiting: Vec<ServeRequest> = []
+        for _ in 0..6 { for q in serve_turn(mut s, .Some(2000000))? { waiting.push(q.clone()) } }
+        assert waiting.len() == 1 && waiting[0].path == "/3" && serve_got(a) == ""
+        serve_tell(b, "HEAD /5 HTTP/1.1\r\nHost: x\r\n\r\n")?
+        assert serve_run(mut s, false)? == ["HEAD /5 0"]
+        assert serve_got(b) == "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: 5\r\n\r\n"
+        serve_answer(mut s, waiting[0].link, ServeReply { status: 503, headers: [("X", "y")] })
+        serve_answer(mut s, waiting[0].link, serve_text_reply(200, "twice"))
+        serve_answer(mut s, 99, serve_text_reply(200, "nobody"))
+        assert serve_run(mut s, false)? == ["GET /4 0"]
+        assert serve_got(a) == "HTTP/1.1 503 Service Unavailable\r\nContent-Type: text/plain\r\nContent-Length: 0\r\nX: y\r\n\r\n${serve_said("to /4", "Connection: close\r\n")}(end)"
+        // Someone who asks for permission gets it once.
+        serve_tell(b, "POST /6 HTTP/1.1\r\nHost: x\r\nExpect: 100-continue\r\nContent-Length: 2\r\n\r\n")?
+        assert serve_run(mut s, false)?.len() == 0 && serve_got(b) == "HTTP/1.1 100 Continue\r\n\r\n"
+        serve_tell(b, "ok")?
+        assert serve_run(mut s, false)? == ["POST /6 2"] && serve_got(b) == serve_said("to /6", "")
+    }
+}
+
+/// Says something, lets the server work and hangs up. Gives what the server handed out and has not answered.
+fn serve_visit(mut s: Serve, text: str) -> Vec<str> needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { std.sys.IoError } {
+    let fd = serve_dial(s)?
+    defer std.sys.Net.close_quiet(move fd)
+    serve_tell(fd, text)?
+    serve_run(mut s, true)?
+}
+
+test "serve: whoever hangs up leaves nothing behind" {
+    provide { std.sys.Host } {
+        let s = serve_open(std.sys.SocketAddr.localhost(0), 100)?
+        defer serve_shut(move s)
+        for part in ["", "GE", "GET / HTTP/1.1\r\nHo", "POST / HTTP/1.1\r\nHost: x\r\nContent-Length: 9\r\n\r\nx"] {
+            assert serve_visit(mut s, part)?.len() == 0
+            assert serve_run(mut s, false)?.len() == 0 && s.links.len() == 0
+        }
+        // The answer to someone who has left goes nowhere.
+        assert serve_visit(mut s, "GET /8 HTTP/1.1\r\nHost: x\r\n\r\n")? == ["GET /8 0"]
+        assert serve_run(mut s, false)?.len() == 0 && s.links.len() == 1
+        let last = s.links[0].id
+        serve_answer(mut s, last, serve_text_reply(200, "late"))
+        assert serve_run(mut s, false)?.len() == 0 && s.links.len() == 0
+    }
+}
+
+test "serve: a refusal arrives even while the sender is busy" {
+    provide { std.sys.Host } {
+        let s = serve_open(std.sys.SocketAddr.localhost(0), 100)?
+        defer serve_shut(move s)
+        let a = serve_dial(s)?
+        defer std.sys.Net.close_quiet(move a)
+        serve_tell(a, "POST / HTTP/1.1\r\nHost: x\r\nContent-Length: 400000\r\n\r\n")?
+        let part = std.text.repeat("z", 100000)
+        for _ in 0..4 {
+            assert serve_run(mut s, false)?.len() == 0
+            serve_tell(a, part)?
+        }
+        assert serve_run(mut s, false)?.len() == 0
+        assert serve_got(a) == "HTTP/1.1 413 Content Too Large\r\nContent-Type: text/plain\r\nContent-Length: 10\r\nConnection: close\r\n\r\nToo large.(end)"
+    }
+}
+
+test "serve: a large answer waits for a slow reader" {
+    provide { std.sys.Host } {
+        let s = serve_open(std.sys.SocketAddr.localhost(0), 100)?
+        defer serve_shut(move s)
+        let a = serve_dial(s)?
+        defer std.sys.Net.close_quiet(move a)
+        serve_tell(a, "GET / HTTP/1.1\r\nHost: x\r\n\r\n")?
+        let body = std.text.repeat("0123456789abcdef", 1 << 18)
+        for _ in 0..4 { for q in serve_turn(mut s, .Some(2000000))? { serve_answer(mut s, q.link, serve_text_reply(200, body)) } }
+        assert s.links[0].full && s.links[0].sent < s.links[0].out.len()
+        let got = std.bytes.Bytes.new()
+        let wants = serve_said(body, "")
+        for _ in 0..10000 {
+            if got.len() >= wants.len() { break }
+            let _ = std.sys.Net.recv_upto(a, mut got, 1 << 20) ?? 0
+            assert serve_turn(mut s, .Some(1000000))?.len() == 0
+        }
+        assert got.len() == wants.len() && got.to_str()? == wants
+    }
+}
+
+fn serve_later(mut s: Serve, seconds: i64) -> u64 needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Clock.TestControl } fails { std.sys.IoError } {
+    std.sys.Clock.Test.advance(std.time.seconds(seconds))
+    let _ = serve_run(mut s, true)?
+    s.links.len()
+}
+
+test "serve: patience ends, and a full house opens again" {
+    provide { std.sys.Host } {
+        provide { std.sys.Clock.Test } {
+            let s = serve_open(std.sys.SocketAddr.localhost(0), 100)?
+            defer serve_shut(move s)
+            s.room = 2
+            let a = serve_dial(s)?
+            defer std.sys.Net.close_quiet(move a)
+            let b = serve_dial(s)?
+            defer std.sys.Net.close_quiet(move b)
+            let c = serve_dial(s)?
+            defer std.sys.Net.close_quiet(move c)
+            serve_tell(c, "GET /c HTTP/1.1\r\nHost: x\r\n\r\n")?
+            // Drops of a head do not buy more time. The third waits outside until the first has gone.
+            serve_tell(a, "GET / HT")?
+            assert serve_run(mut s, false)?.len() == 0 && s.links.len() == 2
+            serve_tell(a, "TP/1.1\r\n")?
+            assert serve_later(mut s, 14)? == 2
+            serve_tell(a, "Host: x")?
+            let _ = serve_later(mut s, 0)?
+            std.sys.Clock.Test.advance(std.time.seconds(1))
+            assert serve_run(mut s, false)? == ["GET /c 0"]
+            assert serve_got(a) == "(end)" && serve_got(c) == serve_said("to /c", "") && serve_got(b) == ""
+            // The second has said nothing for 15 seconds and may stay for 45 more.
+            assert serve_later(mut s, 44)? == 2
+            assert serve_later(mut s, 1)? == 1
+            assert serve_got(b) == "(end)"
+            // A body may take its time as long as it moves.
+            serve_tell(c, "POST /slow HTTP/1.1\r\nHost: x\r\nContent-Length: 3\r\n\r\n")?
+            for part in ["a", "b"] {
+                assert serve_later(mut s, 0)? == 1 && serve_later(mut s, 29)? == 1
+                serve_tell(c, part)?
+            }
+            assert serve_later(mut s, 0)? == 1 && serve_later(mut s, 30)? == 0
+            assert serve_got(c) == "(end)"
+        }
+    }
+}
+
+test "serve: authorization belongs to one request" {
+    let r = ServeReader { most: 0 }
+    r.held.push_str("POST / HTTP/1.1\r\nHost: a\r\nAuThORiZation: Bearer test\r\n\r\nGET / HTTP/1.1\r\nHost: a\r\n\r\n")
+    assert (serve_read(mut r)? ?? ServeRequest {}).authorization == .Some("Bearer test")
+    assert (serve_read(mut r)? ?? ServeRequest {}).authorization.is_none()
+    serve_same("POST / HTTP/1.1\r\nHost: a\r\nAuthorization:\r\nAuthorization: a\r\n\r\n", ["400 A request has one authorization."])
+}
+
+fn serve_subscribe(mut s: Serve, fd: std.os.Fd) -> u64 needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { std.sys.IoError } {
+    serve_tell(fd, "GET /events HTTP/1.1\r\nHost: a\r\n\r\n")?
+    for _ in 0..12 {
+        for q in serve_turn(mut s, .Some(2000000))? {
+            serve_events(mut s, q.link, [("Cache-Control", "no-cache")])
+            return q.link
+        }
+    }
+    0
+}
+
+test "serve: an idle event stream stays open, sends complete chunks and closes after its last event" {
+    provide { std.sys.Host } { provide { std.sys.Clock.Test } {
+        let s = serve_open(std.sys.SocketAddr.localhost(0), 100)?
+        defer serve_shut(move s)
+        let a = serve_dial(s)?
+        defer std.sys.Net.close_quiet(move a)
+        let id = serve_subscribe(mut s, a)?
+        assert serve_listening(s, id)
+        serve_event(mut s, id, "data: αβγδ\n\n", false)
+        assert serve_sending(s) && serve_later(mut s, 0)? == 1
+        let head = serve_got(a)
+        assert head.starts_with("HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nTransfer-Encoding: chunked\r\n")
+        assert head.ends_with("Cache-Control: no-cache\r\n\r\n10\r\ndata: αβγδ\n\n\r\n")
+        assert !serve_sending(s) && serve_later(mut s, 65)? == 1
+        serve_event(mut s, id, ": keepalive\n\n", false)
+        serve_event(mut s, id, "data: last\n\n", true)
+        serve_event(mut s, id, "too late", false)
+        assert !serve_listening(s, id)
+        let _ = serve_later(mut s, 0)?
+        assert serve_got(a) == "d\r\n: keepalive\n\n\r\nc\r\ndata: last\n\n\r\n0\r\n\r\n(end)"
+    } }
+}
+
+test "serve: a departed or backlogged event reader releases its connection" {
+    provide { std.sys.Host } {
+        let s = serve_open(std.sys.SocketAddr.localhost(0), 100)?
+        defer serve_shut(move s)
+        for backlogged in [false, true] {
+            let a = serve_dial(s)?
+            defer std.sys.Net.close_quiet(move a)
+            let id = serve_subscribe(mut s, a)?
+            assert serve_run(mut s, false)?.is_empty() && serve_listening(s, id)
+            if backlogged {
+                serve_event(mut s, id, std.text.repeat("z", SERVE_BACKLOG), false)
+                serve_event(mut s, id, "next", false)
+                assert !serve_listening(s, id)
+            }
+            std.sys.Net.shutdown_write(a)?
+            assert serve_run(mut s, false)?.is_empty() && !serve_listening(s, id) && s.links.len() == 0
+        }
+    }
+}
+
+test "serve: the upload allowance stays on its path even across requests and chunks" {
+    for next in ["POST /other", "GET /large/path", "POST /large"] {
+        for body in ["Content-Length: 3\r\n\r\n", "Transfer-Encoding: chunked\r\n\r\n2\r\nab\r\n1\r\n"] {
+            let r = ServeReader { most: 2, upload: ServeUpload { prefix: "/large/", most: 4 } }
+            r.held.push_str("POST /large/path HTTP/1.1\r\nHost: a\r\nContent-Length: 4\r\n\r\n1234$next HTTP/1.1\r\nHost: a\r\n$body")
+            assert (serve_read(mut r)? ?? ServeRequest {}).body.len() == 4
+            let status = try { let _ = serve_read(mut r)?; 0u64 } catch { ServeBad { status, .. } => status }
+            assert status == 413
+        }
+    }
+}

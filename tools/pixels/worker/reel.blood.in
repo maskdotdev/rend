@@ -8,9 +8,9 @@ const REEL_WORDS: u64 = @REELWORDS@ // of memory for the inputs of one piece
 
 /// `bytes` is the branch as one ordinary recording and `reel` what it was made from. It plays once more, because every
 /// piece needs the state with which it begins.
-fn reel_write(bytes: [u8], reel: TapeReel) -> Vec<u8> needs { Session } fails { Refused } {
-    let t = tape_read(decode_format(), bytes, TAPE_LONGEST) catch { Invalid { message } => fail Refused { message } }
-    t.reel = TapeReel { number: reel.number, count: 1, before: reel.before, world: reel.world, rest: reel.rest, state: reel.state.clone() }
+fn reel_write(bytes: [u8], reel: kiln.base.TapeReel) -> Vec<u8> needs { Session } fails { Refused } {
+    let t = kiln.base.tape_read(decode_format(), bytes, kiln.base.TAPE_LONGEST) catch { kiln.base.Invalid { message } => fail Refused { message } }
+    t.reel = kiln.base.TapeReel { number: reel.number, count: 1, before: reel.before, world: reel.world, rest: reel.rest, state: reel.state.clone() }
     let run = RendRun.new()
     replay_open(mut run, t)?
     let kept = run.notes.len() - REPLAY_REST

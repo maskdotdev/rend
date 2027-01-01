@@ -8,7 +8,7 @@ priv struct CasePlay {
     mode: str, deadline: u64,
 }
 
-priv fn case_options(v: std.json.Value, count: u64) -> CaseRun fails { projects.Invalid } {
+priv fn case_options(v: std.json.Value, count: u64) -> CaseRun fails { kiln.base.Invalid } {
     let module = txt(v, "retryModule")
     if !field(v, "retryModule").is_null() && !std.path.is_abs(module) { fail invalid("retryModule must be an absolute path") }
     let change = field(v, "change")
@@ -139,15 +139,15 @@ priv fn case_buffer(frame: CaseFrame, call: [u32; 6], expected: u32 = CASE_ANY) 
     input
 }
 
-priv fn case_call(mut game: projects.Cartridge, frame: CaseFrame, call: [u32; 6], stepping: bool, expected: u32 = CASE_ANY)
-    -> CaseFrame fails { projects.Invalid } {
+priv fn case_call(mut game: kiln.deliver.Cartridge, frame: CaseFrame, call: [u32; 6], stepping: bool, expected: u32 = CASE_ANY)
+    -> CaseFrame fails { kiln.base.Invalid } {
     let (header, hash) = game.play(case_buffer(frame, call, expected), stepping)?
     if header[35] != 0 { fail invalid("the game asked for a pause") }
     CaseFrame { header, paused: call[5] != 0, hash }
 }
 
-priv fn case_idle(mut game: projects.Cartridge, before: CaseFrame, idle: u64, deadline: u64)
-    -> CaseFrame needs { std.sys.Clock } fails { projects.Invalid } {
+priv fn case_idle(mut game: kiln.deliver.Cartridge, before: CaseFrame, idle: u64, deadline: u64)
+    -> CaseFrame needs { std.sys.Clock } fails { kiln.base.Invalid } {
     let frame = before
     let left = idle
     while left > 0 {
@@ -165,19 +165,19 @@ priv fn case_take(mut p: CasePlay, next: CaseFrame) {
 }
 
 priv fn case_run(move module: Vec<u8>, initial: CaseFrame, steps: [CaseStep], expect: std.json.Value, run: CaseRun)
-    -> std.json.Value needs { std.sys.Clock } fails { projects.Invalid } {
+    -> std.json.Value needs { std.sys.Clock } fails { kiln.base.Invalid } {
     if run.change < steps.len() && case_players(steps[run.change].calls) != 1 {
         fail invalid("step ${run.change} must have exactly one player call to change")
     }
     let deadline = std.sys.Clock.now() + std.num.min(10000 + run.runs * 100, 600000) * 1000000
     let p = CasePlay { frame: initial, mode: if run.retry { "retry" } else { "replay" }, deadline }
-    let game = projects.cartridge_open(move module)?
+    let game = kiln.deliver.cartridge_open(move module)?
     let recorded = initial
     for i in 0..steps.len() {
         let step = steps[i]
         if step.idle > 0 {
             let next = try { case_idle(mut game, p.frame, step.idle, deadline)? } catch {
-                projects.Invalid { message } => fail invalid("step $i idle was refused: $message")
+                kiln.base.Invalid { message } => fail invalid("step $i idle was refused: $message")
             }
             case_take(mut p, next)
         }
@@ -196,7 +196,7 @@ priv fn case_run(move module: Vec<u8>, initial: CaseFrame, steps: [CaseStep], ex
             }
             if i == run.change && call[1] != 8 { call = [call[0], 10, run.key, 0, 0, call[5]] }
             let next = try { case_call(mut game, p.frame, call, false)? } catch {
-                projects.Invalid { message } => fail invalid("step $i call $j was refused: $message")
+                kiln.base.Invalid { message } => fail invalid("step $i call $j was refused: $message")
             }
             case_take(mut p, next)
         }
@@ -217,8 +217,8 @@ priv fn case_run(move module: Vec<u8>, initial: CaseFrame, steps: [CaseStep], ex
 
 priv fn case_ms(ns: u64) -> std.json.Value { std.json.Value.from_f64(ns.to_f64() / 1000000.0) }
 
-priv fn case_benchmark(mut game: projects.Cartridge, initial: CaseFrame, steps: [CaseStep], runs: u64, deadline: u64)
-    -> std.json.Value needs { std.sys.Clock } fails { projects.Invalid } {
+priv fn case_benchmark(mut game: kiln.deliver.Cartridge, initial: CaseFrame, steps: [CaseStep], runs: u64, deadline: u64)
+    -> std.json.Value needs { std.sys.Clock } fails { kiln.base.Invalid } {
     let ticks = 0u64
     for step in steps { ticks += case_duration(step) }
     let times = Vec.filled(runs, 0u64)

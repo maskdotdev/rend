@@ -85,7 +85,7 @@ export async function withEncounter({ browser: name, pace, evidence, duo = false
       out = await mkdtemp(join(resolve(evidence), duo ? 'duo-' : 'fractara-'))
       console.log('Evidence', out)
     }
-    for (const path of ['rend', 'package.lock', 'tools/preview', 'tools/art', 'tools/pixels', 'tools/lib', 'tools/export', 'platform/web', 'platform/desktop', 'engine', game]) {
+    for (const path of ['rend', 'package.lock', 'tools/preview', 'tools/art', 'tools/pixels', 'tools/lib', 'tools/export', 'tools/kiln', 'platform/web', 'platform/desktop', 'engine', game]) {
       await cp(join(root, path), here(path), { recursive: true, filter: src => basename(src) !== 'node_modules' })
     }
     await writeFile(here('workspace.blood'), gameProfile('fractara').workspace)

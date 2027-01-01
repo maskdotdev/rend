@@ -12,7 +12,7 @@ priv fn play_order(seat: std.json.Value, serial: std.json.Value) -> std.json.Val
     .Null
 }
 
-priv fn play_ready(run: PlayRun, seat: std.json.Value, sent: std.json.Value, what: str) -> bool fails { projects.Invalid } {
+priv fn play_ready(run: PlayRun, seat: std.json.Value, sent: std.json.Value, what: str) -> bool fails { kiln.base.Invalid } {
     let name = txt(seat, "name")
     let serial = field(sent, name)
     let request = play_order(seat, serial)
@@ -46,7 +46,7 @@ priv fn play_ready(run: PlayRun, seat: std.json.Value, sent: std.json.Value, wha
         !field(seat, "stored").is_null() && txt(ids, "hero") != ""
 }
 
-priv fn play_shared(seats: [std.json.Value], sent: std.json.Value, mut witnesses: Set<str>, what: str) -> str fails { projects.Invalid } {
+priv fn play_shared(seats: [std.json.Value], sent: std.json.Value, mut witnesses: Set<str>, what: str) -> str fails { kiln.base.Invalid } {
     let one = field(seats[0], "ids")
     let two = field(seats[1], "ids")
     let both = "${txt(seats[0], "name")} and ${txt(seats[1], "name")}"
@@ -82,7 +82,7 @@ priv fn play_shared(seats: [std.json.Value], sent: std.json.Value, mut witnesses
 
 /// Consider actors before their teammates. A reset may leave the teammate in
 /// the old world and even offline until the first player has entered the new one.
-priv fn play_late(run: PlayRun, sent: std.json.Value, mut witnesses: Set<str>, what: str) -> str fails { projects.Invalid } {
+priv fn play_late(run: PlayRun, sent: std.json.Value, mut witnesses: Set<str>, what: str) -> str fails { kiln.base.Invalid } {
     let actor: std.json.Value = .Null
     let late = ""
     for others in [false, true] {
@@ -101,7 +101,7 @@ priv fn play_late(run: PlayRun, sent: std.json.Value, mut witnesses: Set<str>, w
     if run.duo { play_shared(run.encounters, sent, mut witnesses, what)? } else { "" }
 }
 
-priv fn play_settle(mut h: Host, mut run: PlayRun, what: str, sent: std.json.Value, wait: u64) needs { HostIo } fails { projects.Invalid } {
+priv fn play_settle(mut h: Host, mut run: PlayRun, what: str, sent: std.json.Value, wait: u64) needs { HostIo } fails { kiln.base.Invalid } {
     let deadline = std.sys.Clock.now() + wait * 1000000
     let delay = 20u64
     let cap = if wait == PLAY_WAIT { 80u64 } else { 200u64 }

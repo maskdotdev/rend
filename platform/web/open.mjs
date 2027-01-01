@@ -1,4 +1,4 @@
-/** The start of a page: the bytes behind the text that html_embed in tools/export/projects/src/html_text.blood wrote, with
+/** The start of a page: the bytes behind the text that html_embed in tools/kiln/build/src/html_text.blood wrote, with
  *  a few zeros after them. Every page repeats this function as it is, so it is short. It checks nothing, because the
  *  program that it opens ends in a checksum of its own. */
 export const open = text=>{const d=[],b=[]

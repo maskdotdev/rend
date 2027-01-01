@@ -136,7 +136,7 @@ pub fn Bench.player_parts(b: Bench, game: std.json.Value) -> (str, str) needs { 
         b.ask(["session-header"], project.encode())?,
         b.artwork(project)?
     }
-    write("$dir/pixel_tape_format.h", projects.app_tape(project))?
+    write("$dir/pixel_tape_format.h", kiln.build.app_tape(project))?
     write("$dir/cartridge.h", header)?
     try {
         std.sys.Fs.make_dir_all("$dir/game")?

@@ -1,0 +1,314 @@
+// Reads a WebAssembly module, so a game's module can be played without a browser or Node. Only what a game may
+// contain is accepted. Everything else is refused by its name or number, never skipped.
+//
+// decode.blood turns the functions into register code, run.blood runs it.
+namespace kiln.wasm
+
+priv const PAGE: u64 = 65536
+// One gigabyte, more than any game may use.
+priv const PAGES: u64 = 16384
+
+// The types of values, as the format numbers them.
+priv const I32: u8 = 0x7f
+priv const I64: u8 = 0x7e
+priv const F32: u8 = 0x7d
+priv const F64: u8 = 0x7c
+priv const V128: u8 = 0x7b
+priv const NOTHING: u8 = 0
+
+priv struct Kind { takes: Vec<u8>, gives: u8 }
+
+/// One instruction of the register code. What the fields mean depends on `op`, see decode.blood.
+@derive(Copy) priv struct Op { op: u32, a: u32, b: u32, c: u32 }
+
+/// A function as the machine calls it. Its frame holds the parameters, the other locals, its constants and then
+/// what it is working on. Every value takes one slot of 64 bits and a vector two.
+@derive(Copy) priv struct Function {
+    kind: u32 = 0,
+    start: u32 = 0,
+    params: u32 = 0,
+    locals: u32 = 0,
+    pool: u32 = 0,
+    constants: u32 = 0,
+    frame: u32 = 0,
+    gives: u32 = 0,
+}
+
+@derive(Copy) priv struct Global { kind: u8, changes: bool, value: u64 }
+priv struct Export { name: str, kind: u8, index: u64 }
+@derive(Copy) priv struct Data { at: u64, from: u64, to: u64 }
+@derive(Copy) priv struct Body { from: u64, to: u64 }
+
+pub struct Module {
+    kinds: Vec<Kind> = [],
+    functions: Vec<Function> = [],
+    ops: Vec<Op> = [],
+    pool: Vec<u64> = [],
+    // The number of a function plus one, or 0 for an empty place.
+    table: Vec<u32> = [],
+    globals: Vec<Global> = [],
+    exports: Vec<Export> = [],
+    data: Vec<Data> = [],
+    tables: u64 = 0,
+    memories: u64 = 0,
+    pages: u64 = 0,
+    most: u64 = 0,
+    begin: Option<u64> = .None,
+}
+
+priv fn wrong(what: str) -> kiln.base.Invalid { kiln.base.Invalid { message: "This is not a WebAssembly module that Rend can play: $what" } }
+
+@inline priv fn byte(bytes: [u8], mut at: u64) -> u8 fails { kiln.base.Invalid } {
+    if at >= bytes.len() { fail wrong("it ends too early") }
+    let one = bytes[at]
+    at = at + 1
+    one
+}
+
+/// A whole number without a sign, at most 32 bits of it.
+@inline priv fn unsigned(bytes: [u8], mut at: u64) -> u64 fails { kiln.base.Invalid } {
+    let value: u64 = 0
+    let shift: u64 = 0
+    loop {
+        let one = byte(bytes, mut at)?.to_u64()
+        value = value | (one & 127) << shift
+        if one < 128 { break }
+        shift = shift + 7
+        if shift > 28 { fail wrong("a number is too long") }
+    }
+    if value > 0xffff_ffff { fail wrong("a number is too large") }
+    value
+}
+
+/// A whole number with a sign, spread to 64 bits.
+priv fn signed(bytes: [u8], mut at: u64, bits: u64) -> u64 fails { kiln.base.Invalid } {
+    let value: u64 = 0
+    let shift: u64 = 0
+    loop {
+        let one = byte(bytes, mut at)?.to_u64()
+        value = value | (one & 127) << shift
+        shift = shift + 7
+        if one < 128 {
+            // Of the tenth byte only one bit is left, and the others must repeat it.
+            if shift == 70 && one != 0 && one != 127 { fail wrong("a number is too large") }
+            // The last byte carries the sign in its bit 6.
+            if shift < 64 && one & 64 != 0 { value = value | 0xffff_ffff_ffff_ffff << shift }
+            break
+        }
+        if shift >= bits { fail wrong("a number is too long") }
+    }
+    if bits == 32 {
+        let top = value >> 31
+        if top != 0 && top != 0x1_ffff_ffff { fail wrong("a number is too large") }
+    }
+    value
+}
+
+priv fn fixed(bytes: [u8], mut at: u64, size: u64) -> u64 fails { kiln.base.Invalid } {
+    let value: u64 = 0
+    for i in 0..size { value = value | byte(bytes, mut at)?.to_u64() << (8 * i) }
+    value
+}
+
+/// How many things follow. Each takes at least one byte, so a count beyond the end is refused before any room is made.
+priv fn count(bytes: [u8], mut at: u64) -> u64 fails { kiln.base.Invalid } {
+    let count = unsigned(bytes, mut at)?
+    if count > bytes.len() - at { fail wrong("it counts more than it holds") }
+    count
+}
+
+priv fn type(kind: u8) -> u8 fails { kiln.base.Invalid } {
+    if kind < V128 || kind > I32 { fail wrong("it uses a value of the unknown type $kind") }
+    kind
+}
+
+/// How many slots a value takes in a frame.
+@inline priv fn width(kind: u8) -> u32 { if kind == V128 { 2 } else if kind == NOTHING { 0 } else { 1 } }
+
+/// Reads and checks a whole module, and prepares its functions to be played.
+pub fn read(bytes: [u8]) -> Module fails { kiln.base.Invalid } {
+    if bytes.len() < 8 || std.bytes.load_u32_le(bytes, 0) != 0x6d73_6100 { fail wrong("it does not begin like one") }
+    if std.bytes.load_u32_le(bytes, 4) != 1 { fail wrong("it has another version") }
+    let m = Module {}
+    let bodies: Vec<Body> = []
+    let counted: Option<u64> = .None
+    let last: u8 = 0
+    let at: u64 = 8
+    while at < bytes.len() {
+        let id = byte(bytes, mut at)?
+        let size = unsigned(bytes, mut at)?
+        if size > bytes.len() - at { fail wrong("section $id ends too early") }
+        let end = at + size
+        let part = bytes[0..end]
+        // The names and notes of a compiler. They say nothing about how a module behaves.
+        if id == 0 { let _ = count(part, mut at)?; at = end; continue }
+        if id > 12 { fail wrong("it has the unknown section $id") }
+        // The number of data segments stands before the code, although its number is higher.
+        let place = if id == 12 { 19u8 } else { id * 2 }
+        if place <= last { fail wrong("section $id is in the wrong place") }
+        last = place
+        match id {
+            1 => kinds(part, mut at, mut m)?,
+            2 => { if count(part, mut at)? > 0 { fail wrong("it imports something, and a game must not") } }
+            3 => {
+                for _ in 0..count(part, mut at)? {
+                    let kind = unsigned(part, mut at)?
+                    if kind >= m.kinds.len() { fail wrong("a function has an unknown type") }
+                    m.functions.push(Function { kind: kind.to_u32() })
+                }
+            }
+            4 => table(part, mut at, mut m)?,
+            5 => memory(part, mut at, mut m)?,
+            6 => globals(part, mut at, mut m)?,
+            7 => exports(part, mut at, mut m)?,
+            8 => { m.begin = .Some(unsigned(part, mut at)?) }
+            9 => elements(part, mut at, mut m)?,
+            10 => {
+                let count = count(part, mut at)?
+                for _ in 0..count {
+                    let length = unsigned(part, mut at)?
+                    if length > end - at { fail wrong("a function ends too early") }
+                    bodies.push(Body { from: at, to: at + length })
+                    at = at + length
+                }
+            }
+            11 => data(part, mut at, mut m)?,
+            _ => { counted = .Some(unsigned(part, mut at)?) }
+        }
+        if at != end { fail wrong("section $id has the wrong length") }
+    }
+    if bodies.len() != m.functions.len() { fail wrong("it has ${m.functions.len()} functions and ${bodies.len()} bodies") }
+    if counted is .Some(count) && count != m.data.len() { fail wrong("it counts its data wrongly") }
+    for one in m.exports {
+        let known = match one.kind { 0 => m.functions.len(), 1 => m.tables, 2 => m.memories, _ => m.globals.len() }
+        if one.index >= known { fail wrong("it exports ${one.name}, which does not exist") }
+    }
+    if m.begin is .Some(index) {
+        if index >= m.functions.len() { fail wrong("it starts with an unknown function") }
+        let kind = m.kinds[m.functions[index].kind.to_u64()]
+        if kind.takes.len() > 0 || kind.gives != NOTHING { fail wrong("it starts with a function that wants something") }
+    }
+    for i in 0..bodies.len() { decode(bytes, bodies[i].from, bodies[i].to, i, mut m)? }
+    m
+}
+
+priv fn kinds(bytes: [u8], mut at: u64, mut m: Module) fails { kiln.base.Invalid } {
+    for _ in 0..count(bytes, mut at)? {
+        if byte(bytes, mut at)? != 0x60 { fail wrong("it has a type that is not a function") }
+        let takes: Vec<u8> = []
+        for _ in 0..count(bytes, mut at)? { takes.push(type(byte(bytes, mut at)?)?) }
+        let gives = NOTHING
+        let results = count(bytes, mut at)?
+        if results > 1 { fail wrong("a function gives back more than one value") }
+        if results == 1 { gives = type(byte(bytes, mut at)?)? }
+        m.kinds.push(Kind { takes, gives })
+    }
+}
+
+/// The least and the greatest size of a table or memory.
+priv fn limits(bytes: [u8], mut at: u64) -> (u64, Option<u64>) fails { kiln.base.Invalid } {
+    let flags = byte(bytes, mut at)?
+    if flags > 1 { fail wrong("it wants a shared or a 64-bit memory") }
+    let least = unsigned(bytes, mut at)?
+    if flags == 0 { return (least, .None) }
+    let most = unsigned(bytes, mut at)?
+    if most < least { fail wrong("its greatest size is below its least") }
+    (least, .Some(most))
+}
+
+priv fn table(bytes: [u8], mut at: u64, mut m: Module) fails { kiln.base.Invalid } {
+    let count = count(bytes, mut at)?
+    if count > 1 { fail wrong("it has more than one table") }
+    if count == 0 { return }
+    if byte(bytes, mut at)? != 0x70 { fail wrong("its table holds something other than functions") }
+    let (least, _) = limits(bytes, mut at)?
+    if least > 100000 { fail wrong("its table is too large") }
+    m.tables = 1
+    m.table = Vec.filled(least, 0u32)
+}
+
+priv fn memory(bytes: [u8], mut at: u64, mut m: Module) fails { kiln.base.Invalid } {
+    let count = count(bytes, mut at)?
+    if count > 1 { fail wrong("it has more than one memory") }
+    if count == 0 { return }
+    let (least, most) = limits(bytes, mut at)?
+    if least > PAGES { fail wrong("it needs more than a gigabyte of memory") }
+    if (most ?? least) > 65536 { fail wrong("its memory may grow beyond its addresses") }
+    m.memories = 1
+    m.pages = least
+    m.most = std.num.min(most ?? PAGES, PAGES)
+}
+
+/// The value that a global or a place begins with. Only a plain constant is possible without imports.
+priv fn beginning(bytes: [u8], mut at: u64, kind: u8) -> u64 fails { kiln.base.Invalid } {
+    let op = byte(bytes, mut at)?
+    let value: u64 = 0
+    let given = NOTHING
+    match op {
+        0x41 => { given = I32; value = signed(bytes, mut at, 32)? & 0xffff_ffff }
+        0x42 => { given = I64; value = signed(bytes, mut at, 64)? }
+        0x43 => { given = F32; value = fixed(bytes, mut at, 4)? }
+        0x44 => { given = F64; value = fixed(bytes, mut at, 8)? }
+        _ => fail wrong("a value begins with instruction $op, not with a constant"),
+    }
+    if given != kind { fail wrong("a value begins with another type") }
+    if byte(bytes, mut at)? != 0x0b { fail wrong("a value begins with more than a constant") }
+    value
+}
+
+priv fn globals(bytes: [u8], mut at: u64, mut m: Module) fails { kiln.base.Invalid } {
+    for _ in 0..count(bytes, mut at)? {
+        let kind = type(byte(bytes, mut at)?)?
+        if kind == V128 { fail wrong("a global holds a vector") }
+        let changes = byte(bytes, mut at)?
+        if changes > 1 { fail wrong("a global is neither constant nor variable") }
+        let value = beginning(bytes, mut at, kind)?
+        m.globals.push(Global { kind, changes: changes == 1, value })
+    }
+}
+
+priv fn exports(bytes: [u8], mut at: u64, mut m: Module) fails { kiln.base.Invalid } {
+    for _ in 0..count(bytes, mut at)? {
+        let length = count(bytes, mut at)?
+        let name = std.text.from_utf8_slice(bytes[at..at + length]) catch {
+            std.Malformed { .. } => fail wrong("the name of an export is not text")
+        }
+        at = at + length
+        let kind = byte(bytes, mut at)?
+        if kind > 3 { fail wrong("it exports $name, which is of an unknown kind") }
+        let index = unsigned(bytes, mut at)?
+        if find(m, name) is .Some(_) { fail wrong("it exports $name twice") }
+        m.exports.push(Export { name, kind, index })
+    }
+}
+
+/// The place of an export in the list of a module.
+pub fn find(m: Module, name: str) -> Option<u64> {
+    for i in 0..m.exports.len() { if m.exports[i].name == name { return .Some(i) } }
+    .None
+}
+
+priv fn elements(bytes: [u8], mut at: u64, mut m: Module) fails { kiln.base.Invalid } {
+    for _ in 0..count(bytes, mut at)? {
+        if unsigned(bytes, mut at)? != 0 { fail wrong("it fills its table in an unknown way") }
+        let place = beginning(bytes, mut at, I32)?
+        let count = count(bytes, mut at)?
+        if place + count > m.table.len() { fail wrong("it fills its table beyond the end") }
+        for i in 0..count {
+            let index = unsigned(bytes, mut at)?
+            if index >= m.functions.len() { fail wrong("its table names an unknown function") }
+            m.table[place + i] = index.to_u32() + 1
+        }
+    }
+}
+
+priv fn data(bytes: [u8], mut at: u64, mut m: Module) fails { kiln.base.Invalid } {
+    for _ in 0..count(bytes, mut at)? {
+        if unsigned(bytes, mut at)? != 0 { fail wrong("it fills its memory in an unknown way") }
+        let place = beginning(bytes, mut at, I32)?
+        let count = count(bytes, mut at)?
+        if place + count > m.pages * PAGE { fail wrong("it fills its memory beyond the end") }
+        m.data.push(Data { at: place, from: at, to: at + count })
+        at = at + count
+    }
+}

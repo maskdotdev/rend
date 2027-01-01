@@ -18,20 +18,20 @@ priv fn spell_ramp(s: Spell, start: (f64,f64), end: (f64,f64), colors: [u32]) ->
         [(i.to_f64()/(colors.len()-1).to_f64(), brush.rgb(colors[i])) for i in 0..colors.len()])
 }
 
-priv fn spell_glow(mut c: projects.Texture, s: Spell, y: f64, sy: f64, tint: u32) {
+priv fn spell_glow(mut c: kiln.art.Texture, s: Spell, y: f64, sy: f64, tint: u32) {
     let (_, cy) = spell_point(s, (16.0, y))
     let halo = brush.oval(16.0, cy, 15.0*s.sx.abs(), 15.0*s.sy*sy,
         [(0.0, brush.rgba(tint, 0xd0)), (0.4, brush.rgba(tint, 0x74)), (1.0, brush.rgba(tint, 0))])
     brush.fill(mut c, 0, 0, 32, 32, halo)
 }
 
-priv fn facet(mut c: projects.Texture, s: Spell, points: [(f64,f64)], fill: brush.Paint, edge: u32 = 0, width: f64 = 1.0) {
+priv fn facet(mut c: kiln.art.Texture, s: Spell, points: [(f64,f64)], fill: brush.Paint, edge: u32 = 0, width: f64 = 1.0) {
     let shape = [spell_point(s, p) for p in points]
     if edge != 0 { brush.stroke(mut c, shape, width*std.f64.sqrt(s.sx.abs()*s.sy), true, brush.solid(brush.rgb(edge))) }
     brush.polygon(mut c, shape, fill)
 }
 
-priv fn tongue(mut c: projects.Texture, s: Spell, paint: brush.Paint, start: (f64,f64), arcs: [(f64,f64,f64,f64,f64,f64)]) {
+priv fn tongue(mut c: kiln.art.Texture, s: Spell, paint: brush.Paint, start: (f64,f64), arcs: [(f64,f64,f64,f64,f64,f64)]) {
     let path = [spell_point(s, start)].to_vec()
     for a in arcs {
         brush.cubic(mut path, spell_point(s, (a.0, a.1)), spell_point(s, (a.2, a.3)), spell_point(s, (a.4, a.5)))
@@ -39,7 +39,7 @@ priv fn tongue(mut c: projects.Texture, s: Spell, paint: brush.Paint, start: (f6
     brush.polygon(mut c, path, paint)
 }
 
-priv fn flame(mut c: projects.Texture, s: Spell) {
+priv fn flame(mut c: kiln.art.Texture, s: Spell) {
     spell_glow(mut c, s, 17.0, 1.0, 0xff3c03)
     spell_glow(mut c, s, 26.0, 0.38, 0xff9312)
     facet(mut c, s, [(5.0,28.0), (10.0,25.0), (21.0,25.0), (27.0,28.0), (20.0,30.0), (11.0,30.0)],
@@ -58,7 +58,7 @@ priv fn flame(mut c: projects.Texture, s: Spell) {
     }
 }
 
-priv fn spike(mut c: projects.Texture, s: Spell, bx: f64, by: f64, x: f64, y: f64, w: f64, a: f64, b: f64) {
+priv fn spike(mut c: kiln.art.Texture, s: Spell, bx: f64, by: f64, x: f64, y: f64, w: f64, a: f64, b: f64) {
     let dx = x-bx
     let dy = y-by
     let scale = w/std.f64.hypot(dx, dy)
@@ -76,7 +76,7 @@ priv fn spike(mut c: projects.Texture, s: Spell, bx: f64, by: f64, x: f64, y: f6
     facet(mut c, s, [base,ridge,right,p[4]], spell_ramp(s, base, tip, [0x091756,0x1258c2,0x3fb4ee]))
 }
 
-priv fn crystal(mut c: projects.Texture, s: Spell) {
+priv fn crystal(mut c: kiln.art.Texture, s: Spell) {
     spell_glow(mut c, s, 16.0, 1.0, 0x07baff)
     spell_glow(mut c, s, 26.0, 0.38, 0x56fbff)
     facet(mut c, s, [(4.0,27.0), (9.0,25.0), (15.0,24.0), (25.0,25.0), (28.0,27.0), (21.0,30.0), (12.0,31.0)],
@@ -91,7 +91,7 @@ priv fn crystal(mut c: projects.Texture, s: Spell) {
     facet(mut c, s, [(14.0,30.0), (15.0,27.0), (17.0,29.0)], brush.solid(brush.rgb(0x8feaff)))
 }
 
-priv fn spell_art(mut c: projects.Texture) {
+priv fn spell_art(mut c: kiln.art.Texture) {
     for (id, sx, sy) in [(0u64,-0.61f64,0.53f64), (1,-0.58,0.48), (2,0.63,0.77), (9,1.0,1.0), (10,1.0,1.0)] {
         let cell = brush.sheet(32, 32)
         let s = Spell { sx, sy }

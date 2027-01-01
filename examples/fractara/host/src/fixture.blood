@@ -2,7 +2,7 @@
 // to the pinned database client. Compiling the game never requires that grant.
 namespace encounter_host
 
-fn host_dir(path: str) needs { std.sys.Fs } fails { projects.Invalid } {
+fn host_dir(path: str) needs { std.sys.Fs } fails { kiln.base.Invalid } {
     try { std.sys.Fs.create_dir_mode(path, 448)? } catch {
         std.sys.IoError { kind: .Exists, .. } => {
             let info = std.sys.Fs.lstat(path) ?? fail invalid("Cannot inspect $path.")
@@ -12,7 +12,7 @@ fn host_dir(path: str) needs { std.sys.Fs } fails { projects.Invalid } {
     }
 }
 
-priv fn host_worker(root: str, work: str) -> str needs { HostIo } fails { projects.Invalid } {
+priv fn host_worker(root: str, work: str) -> str needs { HostIo } fails { kiln.base.Invalid } {
     let compiler = std.sys.Env.var("REND_BLOOD") ?? fail invalid("Start the preview with ./rend to select Blood.")
     let dir = "$root/examples/fractara/server"
     let files: Vec<str> = ["package.blood", "package.lock"]
@@ -49,7 +49,7 @@ priv fn host_worker(root: str, work: str) -> str needs { HostIo } fails { projec
 
 /// Only the local tools, local source checkout and a private cache are in
 /// scope. Do not inherit any live credentials, SQL settings or account data.
-fn start_fixture(root: str, duo: bool) -> HostPipe needs { HostIo } fails { projects.Invalid } {
+fn start_fixture(root: str, duo: bool) -> HostPipe needs { HostIo } fails { kiln.base.Invalid } {
     let work = "$root/.rend/fractara"
     host_dir(work)?
     let cache = "$work/cache"

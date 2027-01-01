@@ -67,7 +67,7 @@ fn close(was: [u32], now: [u32], samples: u64) -> bool {
 }
 
 /// A picture with soft slopes, noise and holes.
-fn painting(mut d: Dice, width: u64, height: u64) -> projects.Texture {
+fn painting(mut d: Dice, width: u64, height: u64) -> kiln.art.Texture {
     let pixels: Vec<u32> = []
     for y in 0..height {
         for x in 0..width {
@@ -76,7 +76,7 @@ fn painting(mut d: Dice, width: u64, height: u64) -> projects.Texture {
             pixels.push(((light ^ d.roll(1 << 24) & 0x1f1f1f) | alpha << 24).to_u32())
         }
     }
-    projects.Texture { width, height, pixels }
+    kiln.art.Texture { width, height, pixels }
 }
 
 @timeout(ms: 120000)
@@ -89,10 +89,10 @@ test "a game finds every pixel, letter, sound and backdrop of its recipe" {
         std.sys.Fs.make_dir_all("$home/assets")?
         let dice = Dice { state: 2027 }
         let picture = painting(mut dice, 96, 64)
-        std.sys.Fs.write("$home/assets/a.png", projects.png_file(picture)?)?
+        std.sys.Fs.write("$home/assets/a.png", kiln.art.png_file(picture)?)?
         let clips = [sound(mut dice, 3001, false), sound(mut dice, 400, true), sound(mut dice, 1, false), sound(mut dice, 2500, false)]
         for i in 0..clips.len() { std.sys.Fs.write("$home/assets/s$i.wav", wav(clips[i], 11025))? }
-        let sky = projects.painting_words((picture, false), 320, 180, 60.0)?
+        let sky = kiln.art.painting_words((picture, false), 320, 180, 60.0)?
         let packed: Vec<u8> = []
         std.compress.deflate.deflate_zlib_level_into(sky, 9, mut packed)
         std.sys.Fs.write("$home/assets/sky.mrl", packed)?
@@ -101,8 +101,8 @@ test "a game finds every pixel, letter, sound and backdrop of its recipe" {
                 {"file":"a.png","width":32,"height":32,"count":4,"diamond":{"frame":2,"radius":13}},{"file":"a.png","width":96,"height":64,"smooth":true,"scaled":[40,30]}],
             "fonts":[{"family":"fira-sans","size":11},{"family":"cinzel","size":30}],"sounds":["s0.wav","s1.wav","s2.wav","s3.wav"]}"#))?
         let game = std.json.Value.parse(r#"{"width":320,"height":180,"audio":{"count":4,"table":24,"rate":11025}}"#)?
-        let block = projects.recipe_pack(root, home, game, false)?
-        let cells = projects.recipe_pack(root, home, game, true)?
+        let block = kiln.art.recipe_pack(root, home, game, false)?
+        let cells = kiln.art.recipe_pack(root, home, game, true)?
         let a = words(std.compress.deflate.inflate_zlib(block[36..], std.compress.deflate.Options { max_out: 6291456 })?)
         assert a.len() * 4 == word(block, 32)
 
@@ -165,8 +165,8 @@ test "a game finds every pixel, letter, sound and backdrop of its recipe" {
 }
 
 /// Sprites of any size with runs, slopes, noise and clear pixels.
-fn sprites(mut d: Dice) -> Vec<projects.ArtTile> {
-    let tiles: Vec<projects.ArtTile> = []
+fn sprites(mut d: Dice) -> Vec<kiln.art.ArtTile> {
+    let tiles: Vec<kiln.art.ArtTile> = []
     for _ in 0..1 + d.roll(9) {
         let (width, height, kind) = (1 + d.roll(40), 1 + d.roll(24), d.roll(4))
         let rgba: Vec<u8> = []
@@ -181,7 +181,7 @@ fn sprites(mut d: Dice) -> Vec<projects.ArtTile> {
             }
             if clear { rgba[4 * i + 3] = 0 }
         }
-        tiles.push(projects.ArtTile { width, height, rgba })
+        tiles.push(kiln.art.ArtTile { width, height, rgba })
     }
     tiles
 }
@@ -195,7 +195,7 @@ test "sprites of any size come back to the bit" (seed: u64) {
         for i in 0..tile.width * tile.height { expected.push(drawn(tile.rgba[4 * i..4 * i + 4])) }
     }
     let got: Vec<u32> = [1 for _ in 0..expected.len()]
-    let stream = words(projects.packet_tiles(tiles)?)
+    let stream = words(kiln.art.packed_tiles(tiles)?)
     assert rend.unpack_tiles(stream, entries, mut got) && got == expected
     // Nothing in the stream is spare.
     assert !rend.unpack_tiles(stream[..stream.len() - 1], entries, mut got)
@@ -206,7 +206,7 @@ test "a sound of any length stays close" (seed: u64) {
     let samples = 1 + dice.roll(1500)
     let clicks = dice.roll(4) == 0
     let clip = sound(mut dice, samples, clicks)
-    let (stream, width) = projects.packet_cue(clip)
+    let (stream, width) = kiln.art.cue(clip)
     if samples > 200 { assert (width == 0) == clicks }
     while clip.len() % 4 != 0 { clip.push(0) }
     if width == 0 { assert stream.view_of() == clip[..2 * samples]; return }
@@ -220,8 +220,8 @@ test "a sound of any length stays close" (seed: u64) {
 test "a backdrop of any size shows the painting that it was made from" (seed: u64) {
     let dice = Dice { state: seed }
     let (width, height) = (1 + dice.roll(90), 1 + dice.roll(70))
-    let sky = projects.painting_words((painting(mut dice, 1 + dice.roll(50), 1 + dice.roll(50)), false), width, height, (10 + dice.roll(90)).to_f64())?
-    let plate = words(projects.packet_plate(sky, width, height)?)
+    let sky = kiln.art.painting_words((painting(mut dice, 1 + dice.roll(50), 1 + dice.roll(50)), false), width, height, (10 + dice.roll(90)).to_f64())?
+    let plate = words(kiln.art.plate(sky, width, height)?)
     let (one, two): (Vec<u32>, Vec<u32>) = ([0 for _ in 0..width * height], [1 for _ in 0..width * height])
     assert rend.unpack_mural(words(sky), width.to_u32(), height.to_u32(), mut one)
     assert rend.unpack_plate(plate, width.to_u32(), height.to_u32(), mut two)

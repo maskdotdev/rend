@@ -31,7 +31,7 @@ test "return: prune protects both manifests until the original is no longer park
     } }
 }
 
-priv fn return_host() -> Host needs { HostIo } fails { projects.Invalid } {
+priv fn return_host() -> Host needs { HostIo } fails { kiln.base.Invalid } {
     let door = door_open("/r", "/objects", "control", 0, true)?
     errdefer door_shut(move door)
     let driver = pipe_standin("cat >/dev/null")?
@@ -110,7 +110,7 @@ test "return: a failed edit stays visible after loading the original and retryin
             let sent = door_read(stream)
             assert sent.contains("/art/$revision.wasm") && sent.contains("/art/0123456789abcdef.png")
             if i == 2 {
-                assert result is .Err(projects.Invalid { message }) && message.contains("restart required")
+                assert result is .Err(kiln.base.Invalid { message }) && message.contains("restart required")
                 assert !sent.contains(notice)
             } else {
                 assert result.is_ok()

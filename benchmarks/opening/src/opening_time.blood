@@ -1,0 +1,331 @@
+// Compares pages with one stopwatch. All pages of a round follow each other and every second round goes backwards. Failures count
+// as misses and stay in the raw file. "GPU" means a passed fence. The moment a display shows the picture needs other evidence.
+namespace opening
+
+priv const OPENING_METRICS: [str; 11] = ["contextStart", "titleGpu", "attached", "inputLate", "requestToSprite", "requestToPair", "requestToDetail",
+    "navigationToSprite", "navigationToPair", "navigationToDetail", "painted"]
+
+priv struct OpeningOptions {
+    pages: Vec<OpeningPage> = [], rounds: u64 = 12, browsers: Vec<str> = ["chromium", "webkit"], from: Vec<str> = ["file", "http"],
+    delay: u64 = 0, idle: u64 = 50, raw: str = "", reload: bool = false, memory: bool = false,
+}
+
+/// One visit. `idle` is how much of the processor rested before the launch.
+priv struct OpeningRow { page: u64, round: u64, again: bool, idle: f64, times: std.json.Value }
+
+/// The options and the samples so far.
+priv struct OpeningRun { o: OpeningOptions, log: str = "" }
+
+priv fn opening_options(cwd: str, args: [str]) -> OpeningOptions fails { kiln.base.Invalid } {
+    let o = OpeningOptions {}
+    let browsers = ""
+    let i = 0u64
+    while i < args.len() {
+        let next = if i + 1 < args.len() { args[i + 1].clone() } else { "" }
+        i += 2
+        match args[i - 2] {
+            "--rounds" => { o.rounds = opening_number(next, "--rounds")?; if o.rounds == 0 { fail opening_wrong("--rounds needs a number from 1") } },
+            "--delay" => o.delay = opening_number(next, "--delay")?,
+            "--idle" => o.idle = opening_number(next, "--idle")?,
+            "--browsers" => browsers = next,
+            "--from" => o.from = next.split(","),
+            "--raw" => { if next == "" { fail opening_wrong("--raw needs a file") }; o.raw = kiln.base.path_resolve(cwd, next) },
+            "--reload" => { o.reload = true; i -= 1 },
+            "--memory" => { o.memory = true; i -= 1 },
+            other => { if other.starts_with("--") { fail opening_wrong("Unknown option $other") }; o.pages.push(opening_named(cwd, other)?); i -= 1 },
+        }
+    }
+    if browsers != "" { o.browsers = browsers.split(",") } else if o.memory { o.browsers = ["chromium"] }
+    for kind in o.browsers {
+        if kind != "chromium" && kind != "webkit" && kind != "chromium-4x" && kind != "swiftshader" { fail opening_wrong("--browsers takes chromium, webkit, chromium-4x and swiftshader, not $kind") }
+        if o.memory && kind == "webkit" { fail opening_wrong("Only Chromium says which process belongs to a page. Leave webkit out with --memory") }
+    }
+    for from in o.from { if from != "file" && from != "http" && (std.num.parse_f64(from) ?? 0.0) <= 0.0 { fail opening_wrong("--from takes file, http and a speed in Mbit/s, not $from") } }
+    if o.pages.is_empty() { fail opening_wrong("Nothing to compare. Add pages, like base=PAGE.html") }
+    o
+}
+
+/// The idle and all ticks of the processor since the start, on Linux.
+priv fn opening_ticks() -> (f64, f64) needs { std.sys.Fs } fails { kiln.base.Invalid } {
+    let total = 0.0
+    let idle = 0.0
+    let cells: Vec<str> = [cell.clone() for cell in kiln.host.read_text("/proc/stat")?.split("\n")[0].split(" ") if cell != ""]
+    for n in 1..cells.len() {
+        let one = std.num.parse_f64(cells[n]) ?? 0.0
+        total += one
+        if n == 4 { idle = one }
+    }
+    (idle, total)
+}
+
+/// How much of the processor rested during one second, and the load.
+priv fn opening_busy() -> (f64, f64) needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock } fails { kiln.base.Invalid } {
+    if std.sys.Env.var("REND_OS") == .Some("darwin") {
+        // The first line counts since the start of the computer, the second since the first.
+        let said = kiln.host.run("/usr/sbin/iostat", ["-C", "-n", "0", "-w", "1", "-c", "2"], "/")?.out.trim().split("\n")
+        let cells: Vec<f64> = [std.num.parse_f64(cell) ?? 0.0 for cell in said[said.len() - 1].split(" ") if cell != ""]
+        if cells.len() < 4 { fail opening_wrong("iostat does not say how busy this computer is") }
+        return (cells[2] / 100.0, cells[3])
+    }
+    let before = opening_ticks()?
+    std.sys.Clock.sleep(std.time.millis(1000))
+    let after = opening_ticks()?
+    ((after.0 - before.0) / std.num.max(after.1 - before.1, 1.0), std.num.parse_f64(kiln.host.read_text("/proc/loadavg")?.split(" ")[0]) ?? 0.0)
+}
+
+/// Waits for a quiet moment and says how much of the processor rested just before a launch.
+priv fn opening_rest(idle: u64) -> (f64, f64) needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock } fails { kiln.base.Invalid } {
+    let end = std.sys.Clock.now() + 20 * kiln.host.SERVE_SECOND
+    loop {
+        let busy = opening_busy()?
+        if busy.0 * 100.0 >= idle.to_f64() || std.sys.Clock.now() > end { return busy }
+    }
+}
+
+priv fn opening_sorted(list: [f64]) -> Vec<f64> {
+    let sorted = list.to_vec()
+    sorted.sort_by({ (a: f64, b: f64) -> Ordering => if a < b { .Less } else if a > b { .Greater } else { .Equal } })
+    sorted
+}
+
+priv fn opening_middle(list: [f64]) -> f64 {
+    let sorted = opening_sorted(list)
+    let half = sorted.len() / 2
+    if sorted.is_empty() { 0.0 } else if sorted.len() % 2 == 1 { sorted[half] } else { (sorted[half - 1] + sorted[half]) / 2.0 }
+}
+
+priv fn opening_stated(list: [f64]) -> str {
+    if list.is_empty() { return "-" }
+    let sorted = opening_sorted(list)
+    "${kiln.play.report_fixed(opening_middle(list), 1)} / ${kiln.play.report_fixed(sorted[sorted.len() - 1], 1)}"
+}
+
+/// A new browser with one page, slowed down where its name asks for that.
+priv fn opening_open(kind: str, html: str, delay: u64) -> (kiln.host.Chrome, str) needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock } fails { kiln.base.Invalid } {
+    let c = kiln.host.chrome_open(if kind == "chromium-4x" { "chromium" } else { kind })?
+    let starts = (if html.contains("data-client=\"") { OPENING_OWN } else { OPENING_METER }).replace("$$delay", "$delay")
+    match try {
+        let tab = c.open([800, 400], starts)?
+        if kind == "chromium-4x" || kind == "swiftshader" { let _ = c.order(tab, "Emulation.setCPUThrottlingRate", "{\"rate\":4}")? }
+        tab
+    } {
+        .Ok(tab) => (move c, tab),
+        .Err(kiln.base.Invalid { message }) => { let _ = kiln.host.chrome_close(move c); fail kiln.base.Invalid { message } },
+    }
+}
+
+/// The times of a visit, with `failed` when it has none that count.
+priv fn opening_checked(said: str) -> std.json.Value {
+    let times = std.json.Value.parse(said) ?? .Null
+    let wrong = if kiln.base.has(times, "failed") { kiln.base.text(times, "failed") } else if kiln.base.field(times, "own").as_bool() == .Some(true) { "" } else { opening_fault(times) }
+    if wrong == "" { return times }
+    let out = std.json.object()
+    out.push("failed", kiln.base.string_value(wrong))
+    (move out).finish()
+}
+
+priv fn opening_address(o: OpeningOptions, base: str, page: u64) -> str {
+    if base == "" { "file://${o.pages[page].file}?seed=2" } else { "$base/$page?seed=2" }
+}
+
+priv fn opening_keep(mut run: OpeningRun, line: str) needs { std.sys.Fs } fails { kiln.base.Invalid } {
+    if run.o.raw == "" { return }
+    run.log.push("$line\n")
+    kiln.host.write_text(run.o.raw, run.log)?
+}
+
+/// Visits every page of every round, each in a browser of its own.
+priv fn opening_visits(mut run: OpeningRun, kind: str, from: str, base: str) -> Vec<OpeningRow>
+    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { kiln.base.Invalid } {
+    let rows: Vec<OpeningRow> = []
+    let count = run.o.pages.len()
+    for round in 0..run.o.rounds { for turn in 0..count {
+        let page = if round % 2 == 1 { count - 1 - turn } else { turn }
+        let (idle, load) = opening_rest(run.o.idle)?
+        let (c, tab) = opening_open(kind, run.o.pages[page].html, run.o.delay)?
+        for again in [false, true] {
+            if again && !run.o.reload { continue }
+            // A browser that ends or a page that throws is a miss like any other.
+            let times = try {
+                c.go(tab, if again { "" } else { opening_address(run.o, base, page) })?
+                opening_checked(c.say(tab, OPENING_PLAY)?)
+            } catch { kiln.base.Invalid { message } => {
+                let out = std.json.object()
+                out.push("failed", kiln.base.string_value(message))
+                (move out).finish()
+            } }
+            let name = run.o.pages[page].name.clone()
+            let pass = if again { "reload" } else { "fresh" }
+            let failed = kiln.base.text(times, "failed")
+            let text = times.encode()
+            opening_keep(mut run, "{\"browser\":\"$kind\",\"from\":\"$from\",\"delay\":${run.o.delay},\"name\":${kiln.host.page_quoted(name)},\"round\":$round,\"pass\":\"$pass\",\"idle\":$idle,\"load\":$load,${text[1..]}") catch {
+                kiln.base.Invalid { message } => { let _ = kiln.host.chrome_close(move c); fail kiln.base.Invalid { message } }
+            }
+            rows.push(OpeningRow { page, round, again, idle, times })
+            if failed != "" { kiln.deliver.share_print("FAILED $kind $from $name $pass $failed"); break }
+        }
+        let _ = kiln.host.chrome_close(move c)
+    } }
+    rows
+}
+
+/// The values of one metric for a page.
+priv fn opening_column(rows: [OpeningRow], page: u64, metric: str) -> Vec<f64> {
+    let out: Vec<f64> = []
+    for row in rows { if row.page == page && kiln.base.field(row.times, metric).as_f64() is .Some(value) { out.push(value) } }
+    out
+}
+
+/// Each launch against the first page's launch of the same round: the median change and how many were faster.
+priv fn opening_change(rows: [OpeningRow], page: u64, metric: str) -> str {
+    let changes: Vec<f64> = []
+    for row in rows { if row.page == page && page > 0 { for other in rows {
+        if other.page != 0 || other.round != row.round { continue }
+        if kiln.base.field(row.times, metric).as_f64() is .Some(own) && kiln.base.field(other.times, metric).as_f64() is .Some(first) { changes.push(own - first) }
+    } } }
+    if changes.is_empty() { return "-" }
+    let middle = opening_middle(changes)
+    let less = 0u64
+    for one in changes { if one < 0.0 { less += 1 } }
+    "${if middle > 0.0 { "+" } else { "" }}${kiln.play.report_fixed(middle, 1)}, $less/${changes.len()}"
+}
+
+priv fn opening_line(mut lines: Vec<Vec<str>>, label: str, cells: Vec<str>) {
+    let all: Vec<str> = [label.clone()]
+    for cell in cells { all.push(cell.clone()) }
+    lines.push(all)
+}
+
+priv fn opening_table(rows: [OpeningRow], o: OpeningOptions) -> Vec<Vec<str>> {
+    let names: Vec<str> = [page.name.clone() for page in o.pages]
+    let lines: Vec<Vec<str>> = []
+    opening_line(mut lines, "", names)
+    for metric in OPENING_METRICS { opening_line(mut lines, metric, [opening_stated(opening_column(rows, i, metric)) for i in 0..names.len()]) }
+    for metric in ["requestToPair", "navigationToPair"] {
+        let cells: Vec<str> = []
+        for i in 0..names.len() {
+            let quick = 0u64
+            for value in opening_column(rows, i, metric) { if value < 50.0 { quick += 1 } }
+            let all = 0u64
+            for row in rows { if row.page == i { all += 1 } }
+            cells.push("$quick of $all")
+        }
+        opening_line(mut lines, "$metric < 50", cells)
+    }
+    for metric in ["attached", "requestToPair", "navigationToPair", "navigationToDetail"] {
+        opening_line(mut lines, "change ${metric.replace("navigationTo", "nav ").replace("requestTo", "req ")}", [opening_change(rows, i, metric) for i in 0..names.len()])
+    }
+    lines
+}
+
+priv fn opening_show(head: str, table: Vec<Vec<str>>) needs { std.sys.Stdio } {
+    let lines: Vec<str> = ["", head.clone()]
+    kiln.play.explain_table(table, mut lines)
+    kiln.deliver.share_print(std.text.join(lines, "\n"))
+}
+
+priv fn opening_time(mut run: OpeningRun, kind: str, from: str, base: str) needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { kiln.base.Invalid } {
+    let rows = opening_visits(mut run, kind, from, base)?
+    let line = if from == "file" || from == "http" { from.clone() } else { "$from Mbit/s" }
+    for again in [false, true] {
+        let own: Vec<OpeningRow> = [row.clone() for row in rows if row.again == again]
+        if own.is_empty() { continue }
+        let rested = opening_sorted([row.idle * 100.0 for row in own])
+        opening_show(std.text.join(["$kind, $line, ${if again { "reload" } else { "fresh" }}, input after ${run.o.delay} ms, ${run.o.rounds} launches each, CPU idle before each: ",
+            "median ${kiln.play.report_fixed(opening_middle(rested), 1)}%, least ${kiln.play.report_fixed(rested[0], 1)}%. Median / worst in ms"], ""), opening_table(own, run.o))
+    }
+}
+
+/// The resident memory of the page's process, from navigation until a second after the refined pair.
+priv fn opening_memory(mut run: OpeningRun, kind: str, from: str, base: str) needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { kiln.base.Invalid } {
+    let count = run.o.pages.len()
+    let peaks: Vec<Vec<f64>> = [[] for _ in 0..count]
+    let rests: Vec<Vec<f64>> = [[] for _ in 0..count]
+    for round in 0..run.o.rounds { for turn in 0..count {
+        let page = if round % 2 == 1 { count - 1 - turn } else { turn }
+        let name = run.o.pages[page].name.clone()
+        let (c, tab) = opening_open(kind, run.o.pages[page].html, run.o.delay)?
+        let seen = try {
+            c.go(tab, opening_address(run.o, base, page))?
+            let _ = c.ask(tab, "void $OPENING_PLAY.then(said => { window.openingSaid = said })")?
+            opening_watched(mut c, tab)?
+        }
+        let _ = kiln.host.chrome_close(move c)
+        match seen {
+            .Err(kiln.base.Invalid { message }) => fail opening_wrong("$name in $kind: $message"),
+            .Ok(two) => {
+                peaks[page].push(two.0)
+                rests[page].push(two.1)
+                opening_keep(mut run, "{\"browser\":\"$kind\",\"from\":\"$from\",\"name\":${kiln.host.page_quoted(name)},\"round\":$round,\"peakMiB\":${two.0},\"afterMiB\":${two.1}}")?
+            },
+        }
+    } }
+    let table: Vec<Vec<str>> = [[""], ["peak"], ["after"]]
+    for i in 0..count {
+        table[0].push(run.o.pages[i].name.clone())
+        table[1].push(opening_stated(peaks[i]))
+        table[2].push(opening_stated(rests[i]))
+    }
+    opening_show("$kind, $from, resident memory of the page's process, ${run.o.rounds} launches each. Median / worst in MiB", table)
+}
+
+/// The largest and the last size in MiB.
+priv fn opening_watched(mut c: kiln.host.Chrome, tab: str) -> (f64, f64) needs { std.sys.Process, std.sys.Clock } fails { kiln.base.Invalid } {
+    let peak = 0.0
+    let last = 0.0
+    let end = 0u64
+    loop {
+        let ids: Vec<str> = []
+        let all = kiln.base.field(c.order("", "SystemInfo.getProcessInfo")?, "processInfo")
+        for i in 0..all.len() {
+            let one = all.at(i) ?? .Null
+            if kiln.base.text(one, "type") == "renderer" { ids.push("${kiln.play.explain_number(kiln.base.field(one, "id"))}") }
+        }
+        // A process may leave between the two questions.
+        let most = 0.0
+        for size in kiln.host.run("/bin/ps", ["-o", "rss=", "-p", std.text.join(ids, ",")], "/")?.out.split("\n") { most = std.num.max(most, (std.num.parse_f64(size.trim()) ?? 0.0) / 1024.0) }
+        if most > 0.0 { last = most }
+        peak = std.num.max(peak, last)
+        if end > 0 && std.sys.Clock.now() > end { return (peak, last) }
+        if end == 0 {
+            let said = c.say(tab, "window.openingSaid ?? \"\"")?
+            if said != "" {
+                let wrong = kiln.base.text(opening_checked(said), "failed")
+                if wrong != "" { fail opening_wrong(wrong) }
+                end = std.sys.Clock.now() + kiln.host.SERVE_SECOND
+            }
+        }
+        std.sys.Clock.sleep(std.time.millis(15))
+    }
+}
+
+priv fn opening_measured(mut run: OpeningRun, kind: str, from: str, base: str) needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { kiln.base.Invalid } {
+    if run.o.memory { opening_memory(mut run, kind, from, base)? } else { opening_time(mut run, kind, from, base)? }
+}
+
+priv fn opening_compare(cwd: str, args: [str]) needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio, std.sys.Net, std.sys.Poll, std.tasks.Tasks } fails { kiln.base.Invalid } {
+    let run = OpeningRun { o: opening_options(cwd, args)? }
+    for i in 0..run.o.pages.len() { run.o.pages[i].html = kiln.host.read_text(run.o.pages[i].file)? }
+    // A browser that leaves must not end this program.
+    std.sys.Process.ignore_sigpipe()
+    let sizes: Vec<Vec<str>> = [["bytes", "page", "gzip"].to_vec()]
+    for page in run.o.pages { sizes.push([page.name.clone(), "${page.html.len()}", "${kiln.deliver.export_gzip(std.bytes.of_str(page.html))}"]) }
+    opening_show("Sizes", sizes)
+    for kind in run.o.browsers.clone() { for from in run.o.from.clone() {
+        if from == "file" { opening_measured(mut run, kind, from, "")?; continue }
+        let answers = Vec.new<std.bytes.Bytes>()
+        for page in run.o.pages { answers.push(opening_answer(page.html)) }
+        let rate = std.num.parse_f64(from) ?? 0.0
+        let port = std.sync.Channel.new<u64>(1)
+        defer std.sync.Channel.release(move port)
+        let stop = std.sync.Atomic.new(false)
+        scope {
+            let worker = fork { opening_serve(answers, rate, port, stop) }
+            defer std.tasks.Task.join_ok(move worker)
+            defer stop.store(true, .Relaxed)
+            let door = port.recv() ?? 0
+            if door == 0 { fail opening_wrong("Cannot serve pages on 127.0.0.1") }
+            opening_measured(mut run, kind, from, "http://127.0.0.1:$door")?
+        }
+    } }
+}

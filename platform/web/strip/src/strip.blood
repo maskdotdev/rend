@@ -13,7 +13,7 @@ priv fn color(p: u32, blue: bool) -> u32 {
 pub fn probe(pixels: [u32]) -> u32 {
     for i in 0..pixels.len() {
         let p = pixels[i]
-        if p>>24 != 255 && multiply(p) != p { return i.to_u32()+1 }
+        if p>>24 != 255 && kiln.codec.multiply(p) != p { return i.to_u32()+1 }
     }
     0
 }
@@ -23,9 +23,9 @@ pub fn probe(pixels: [u32]) -> u32 {
 @export("alpha")
 pub fn alpha(raw: u32, blue: u32, reference: u32) -> u32 {
     let p = color(raw,blue != 0)
-    let expected = multiply(reference)
+    let expected = kiln.codec.multiply(reference)
     if p == expected { return 2 }
-    if multiply(p) == expected { return 1 }
+    if kiln.codec.multiply(p) == expected { return 1 }
     0
 }
 
@@ -40,8 +40,8 @@ pub fn convert(mut rgba: [u32], width: u32, height: u32, flags: u32) -> u32 {
     let ready = flags&2 != 0
     for i in 0..w*h {
         let p = color(rgba[i],blue)
-        rgba[i] = if ready { p } else { multiply(p) }
+        rgba[i] = if ready { p } else { kiln.codec.multiply(p) }
     }
-    mipmaps(mut rgba,w,h)
+    kiln.codec.mipmaps(mut rgba,w,h)
     1
 }

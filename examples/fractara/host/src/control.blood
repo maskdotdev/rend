@@ -40,7 +40,7 @@ fn control_help() -> str {
   ./rend live fractara --duo play T native:B web:A web:P --save --json"#
 }
 
-priv fn control_integer(value: str, name: str, low: u64, high: u64) -> u64 fails { projects.Invalid } {
+priv fn control_integer(value: str, name: str, low: u64, high: u64) -> u64 fails { kiln.base.Invalid } {
     let n = std.num.parse_u64(value) ?? std.u64.MAX
     for i in 0..value.len() { if !std.text.is_ascii_digit(value.byte(i)) { n = std.u64.MAX } }
     if value == "" || n < low || n > high {
@@ -49,7 +49,7 @@ priv fn control_integer(value: str, name: str, low: u64, high: u64) -> u64 fails
     n
 }
 
-priv fn control_key(text: str) -> str fails { projects.Invalid } {
+priv fn control_key(text: str) -> str fails { kiln.base.Invalid } {
     let key = std.text.ascii_upper_str(text)
     if key == "ESC" { return "Esc" }
     if key == "ENTER" { return "Enter" }
@@ -61,7 +61,7 @@ priv fn control_key(text: str) -> str fails { projects.Invalid } {
     fail invalid("The key must be one letter, 1, 2, Esc or Enter, not '$text'")
 }
 
-priv fn control_moves(words: [str], targeted: bool) -> std.json.Value fails { projects.Invalid } {
+priv fn control_moves(words: [str], targeted: bool) -> std.json.Value fails { kiln.base.Invalid } {
     if words.len() < 1 || words.len() > 64 { fail invalid("play needs 1 to 64 keys, for example ./rend live fractara --server play T B A") }
     let items = std.buf.new<std.json.Value>()
     for word in words {
@@ -77,7 +77,7 @@ priv fn control_moves(words: [str], targeted: bool) -> std.json.Value fails { pr
     .List { items }
 }
 
-priv fn control_case(mut body: std.json.ObjectBuilder, op: str, rest: [str], options: Map<str, str>) fails { projects.Invalid } {
+priv fn control_case(mut body: std.json.ObjectBuilder, op: str, rest: [str], options: Map<str, str>) fails { kiln.base.Invalid } {
     if rest.len() != 1 { fail invalid("$op needs one file from ./rend live fractara --server save or verify") }
     let path = rest[0]
     body.push("file", string_value(path))
@@ -101,7 +101,7 @@ priv fn control_case(mut body: std.json.ObjectBuilder, op: str, rest: [str], opt
     } else if module == "" { fail invalid("Retry requires --module or --change") }
 }
 
-priv fn control_flags(op: str) -> Vec<str> fails { projects.Invalid } {
+priv fn control_flags(op: str) -> Vec<str> fails { kiln.base.Invalid } {
     match op {
         "status" | "encounter" | "redeliver" => ["target"],
         "inspect" | "pause" | "resume" | "capture" | "verify" | "step" | "reset" | "help-panel" | "key" => ["target", "tick"],
@@ -113,7 +113,7 @@ priv fn control_flags(op: str) -> Vec<str> fails { projects.Invalid } {
     }
 }
 
-fn control(args: [str], duo: bool) -> std.json.Value fails { projects.Invalid } {
+fn control(args: [str], duo: bool) -> std.json.Value fails { kiln.base.Invalid } {
     let words: Vec<str> = []
     let options = Map.new<str, str>()
     let names: Vec<str> = []

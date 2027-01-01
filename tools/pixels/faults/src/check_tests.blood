@@ -342,9 +342,9 @@ fn hears(g: Game, rule: str, draws: str = "") needs { std.sys.Fs, std.sys.Stdio 
 /// Keeps a run with a message in every `each` ticks beside the game.
 fn record(g: Game, seed: u32 = 7, ticks: u32 = 400, each: u32 = 20) -> str
     needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock, std.sys.Stdio } fails { Wrong } {
-    let moves = [projects.Moved { words: if each == 0 || i % each != 0 { [] } else { [16, 1, i + 5] } } for i in 0..ticks]
+    let moves = [kiln.play.Moved { words: if each == 0 || i % each != 0 { [] } else { [16, 1, i + 5] } } for i in 0..ticks]
     let file = "${g.home}/run-$seed"
-    let bytes = try { projects.moves_file(g.root, g.home, seed, moves)? } catch { projects.Invalid { message } => fail bad(message) }
+    let bytes = try { kiln.play.moves_file(g.root, g.home, seed, moves)? } catch { kiln.base.Invalid { message } => fail bad(message) }
     try { std.sys.Fs.write_atomic(file, bytes)? } catch { e => fail wrong(e, file) }
     file
 }
@@ -418,19 +418,19 @@ test "players: the module presses what machine code presses" {
         defer { g.close() }
         g.change([], [])?
         // worker_tests.blood expects the same hash in machine code, so a change to the players must change both on purpose.
-        let asks: Vec<projects.Asked> = []
+        let asks: Vec<kiln.play.Asked> = []
         for (keys, width, height) in [(1u32, 1u32, 1u32), (0x25u32, 320u32, 180u32), (0x7fffffffu32, 3u32, 7u32), (0xffffffffu32, 4096u32, 4095u32)] {
             for player in [0u32, 0x1fffffff, 0x20000000, 0x20000001, 0x40000000, 0x40000001, 0x80000000, 0x80000005, 0xffffffff] {
                 for seed in [0u32, 1, 2, 3, 4, 5, 0x7fffffff, 0x80000000, 0xffffffff] {
                     for tick in [0u32, 1, 31, 32, 33, 63, 64, 4095, 216000, 0x7fffffff, 0x80000000, 0xffffffff] {
-                        asks.push(projects.Asked { player, seed, tick, keys, width, height })
+                        asks.push(kiln.play.Asked { player, seed, tick, keys, width, height })
                     }
                 }
             }
         }
         let own = 0u64
         let hash: u32 = 2166136261
-        for one in projects.moves_presses(g.root, g.home, asks)? {
+        for one in kiln.play.moves_presses(g.root, g.home, asks)? {
             if one[0] == 0 { own += 1 }
             for word in one { hash = (hash ^ word).wrapping_mul(16777619) }
         }

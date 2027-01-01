@@ -35,7 +35,7 @@ priv fn play_names(watched: [str], to: str) -> Vec<str> {
     names
 }
 
-priv fn play_check(values: [std.json.Value], expected: Vec<str>) fails { projects.Invalid } {
+priv fn play_check(values: [std.json.Value], expected: Vec<str>) fails { kiln.base.Invalid } {
     let names: Vec<str> = [txt(v, "name") for v in values]
     names.sort()
     let before = std.text.join(expected, ", ")
@@ -52,7 +52,7 @@ priv fn play_cli(duo: bool) -> str {
 }
 
 /// Validate the entire list before resetting a hunt or sending its first key.
-priv fn play_moves(keys: std.json.Value, target: str, duo: bool) -> Vec<PlayMove> fails { projects.Invalid } {
+priv fn play_moves(keys: std.json.Value, target: str, duo: bool) -> Vec<PlayMove> fails { kiln.base.Invalid } {
     if keys.len() < 1 || keys.len() > 64 {
         let example = if duo { "T native:B web:A" } else { "T B A" }
         fail invalid("play needs 1 to 64 keys, for example ${play_cli(duo)} play $example")
@@ -81,7 +81,7 @@ priv fn play_moves(keys: std.json.Value, target: str, duo: bool) -> Vec<PlayMove
 
 priv fn play_time(start: u64) -> u64 needs { std.sys.Clock } { (std.sys.Clock.now() - start + 500000) / 1000000 }
 
-priv fn play_wait(mut h: Host, deadline: u64, mut delay: u64, cap: u64, what: str, reason: str) needs { HostIo } fails { projects.Invalid } {
+priv fn play_wait(mut h: Host, deadline: u64, mut delay: u64, cap: u64, what: str, reason: str) needs { HostIo } fails { kiln.base.Invalid } {
     let next = std.sys.Clock.now() + delay * 1000000
     if next > deadline {
         let detail = if reason == "" { "" } else { ". $reason" }
@@ -95,7 +95,7 @@ priv fn play_wait(mut h: Host, deadline: u64, mut delay: u64, cap: u64, what: st
     delay = std.num.min(delay * 3 / 2, cap)
 }
 
-priv fn play_call(mut h: Host, req: std.json.Value) -> std.json.Value needs { HostIo } fails { projects.Invalid } {
+priv fn play_call(mut h: Host, req: std.json.Value) -> std.json.Value needs { HostIo } fails { kiln.base.Invalid } {
     h.advance(0)?
     let reply = h.drive(req)?
     if field(reply, "ok").as_bool() == .Some(false) { fail invalid(txt(reply, "error")) }
@@ -106,7 +106,7 @@ priv fn play_request(op: str, target: str) -> std.json.Value {
     obj([("op", string_value(op)), ("target", string_value(target))])
 }
 
-priv fn play_connect(mut h: Host, mut run: PlayRun, keys: std.json.Value) -> Vec<PlayMove> needs { HostIo } fails { projects.Invalid } {
+priv fn play_connect(mut h: Host, mut run: PlayRun, keys: std.json.Value) -> Vec<PlayMove> needs { HostIo } fails { kiln.base.Invalid } {
     let status = play_request("status", "all")
     let preview = play_call(mut h, status)?
     if txt(preview, "game") != "fractara" { fail invalid("play needs Fractara. Run ./rend dev fractara --server --restart") }
@@ -138,7 +138,7 @@ priv fn play_connect(mut h: Host, mut run: PlayRun, keys: std.json.Value) -> Vec
     }
 }
 
-priv fn play_press(mut h: Host, mut run: PlayRun, req: std.json.Value, what: str) -> (Vec<std.json.Value>, std.json.Value) needs { HostIo } fails { projects.Invalid } {
+priv fn play_press(mut h: Host, mut run: PlayRun, req: std.json.Value, what: str) -> (Vec<std.json.Value>, std.json.Value) needs { HostIo } fails { kiln.base.Invalid } {
     let frames = play_items(field(play_call(mut h, req)?, "frames"))
     play_check(frames, play_names(run.watched, txt(req, "target")))?
     let clients: Vec<std.json.Value> = []
@@ -163,7 +163,7 @@ priv fn play_press(mut h: Host, mut run: PlayRun, req: std.json.Value, what: str
     (clients, (move sent).finish())
 }
 
-priv fn play_start(mut h: Host, mut run: PlayRun, fresh: bool) -> std.json.Value needs { HostIo } fails { projects.Invalid } {
+priv fn play_start(mut h: Host, mut run: PlayRun, fresh: bool) -> std.json.Value needs { HostIo } fails { kiln.base.Invalid } {
     let reset: std.json.Value = .Null
     if fresh {
         let (_, sent) = play_press(mut h, mut run, play_request("reset", run.target), "the reset")?
@@ -185,7 +185,7 @@ priv fn play_start(mut h: Host, mut run: PlayRun, fresh: bool) -> std.json.Value
     reset
 }
 
-priv fn play_action(mut h: Host, mut run: PlayRun, key: PlayMove, what: str) -> bool needs { HostIo } fails { projects.Invalid } {
+priv fn play_action(mut h: Host, mut run: PlayRun, key: PlayMove, what: str) -> bool needs { HostIo } fails { kiln.base.Invalid } {
     let start = std.sys.Clock.now()
     if run.duo && key.key == "P" {
         for seat in run.encounters {
@@ -218,7 +218,7 @@ priv fn play_action(mut h: Host, mut run: PlayRun, key: PlayMove, what: str) -> 
     sent.len() > 0
 }
 
-priv fn play_run(mut h: Host, mut run: PlayRun, req: std.json.Value) needs { HostIo } fails { projects.Invalid } {
+priv fn play_run(mut h: Host, mut run: PlayRun, req: std.json.Value) needs { HostIo } fails { kiln.base.Invalid } {
     let start = std.sys.Clock.now()
     let moves = play_connect(mut h, mut run, field(req, "keys"))?
     let reset = play_start(mut h, mut run, flag(req, "fresh"))?
@@ -252,7 +252,7 @@ priv fn play_run(mut h: Host, mut run: PlayRun, req: std.json.Value) needs { Hos
 }
 
 /// Errors carry the completed keys and last observation, including any saved cases.
-fn Host.play(mut h: Host, req: std.json.Value) -> std.json.Value needs { HostIo } fails { projects.Invalid } {
+fn Host.play(mut h: Host, req: std.json.Value) -> std.json.Value needs { HostIo } fails { kiln.base.Invalid } {
     let target = txt(req, "target")
     if target != "" && target != "all" && target != "native" && target != "web" {
         fail invalid("Choose --target from native, web, all. Got '$target'")
@@ -265,7 +265,7 @@ fn Host.play(mut h: Host, req: std.json.Value) -> std.json.Value needs { HostIo 
         out.push("setupMs", number(run.setup_ms))
         out.push("ms", number(run.ms))
     } catch {
-        projects.Invalid { message } => {
+        kiln.base.Invalid { message } => {
             out.push("ok", .Bool { value: false })
             out.push("error", string_value(message))
         }

@@ -112,7 +112,7 @@ test "tune: two knobs that pull against each other have several answers, and eve
                 assert far(number(r, "wins")? / number(r, "runs")?, value) < 0.000000001
             }
             let tape = bytes("$root/${text(a, "recording.file")}")?
-            let w = projects.witness(root, "$root/${c.home}")?
+            let w = kiln.play.witness(root, "$root/${c.home}")?
             w.open(words(tape)[1], 0)?
             for keys in pressed(tape) { assert w.outcome()? == "running"; w.step(keys)? }
             assert w.outcome()? == "loss" && text(a, "recording.outcome") == "loss" && hashed(w.world()) == words(tape)[FINAL]

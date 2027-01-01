@@ -1,0 +1,188 @@
+// The real offline page of a replay, in a browser with empty storage. The clock and the copy of a canvas must run in the
+// page. Blood chooses every stop, checks the state and the picture and keeps what the player's save key actually downloaded.
+namespace kiln.deliver
+
+/// The middle of the button that saves in a game with V, or null.
+priv const EVIDENCE_BUTTON: str = r#"function () { const at = document.getElementById("save")?.getBoundingClientRect()
+return at ? [Math.round(at.x + at.width / 2), Math.round(at.y + at.height / 2)] : null }"#
+
+/// As in the page tests, a turn of the clock need not wait for a screen. Skip GPU work between the pictures we read back.
+/// Repaint with no time elapsed, even if the game has been still for a while.
+priv const EVIDENCE_CLOCK: str = r#"{ let next, now = 100, looking = false
+window.requestAnimationFrame = callback => { next = callback; return 1 }
+window.cancelAnimationFrame = () => { next = null }
+const frame = ms => { if (!next) throw Error(document.getElementById("failure").textContent); next(now += ms) }
+window.advance = ticks => { for (; ticks > 0; ticks--) frame(1000 / 60) }
+window.redraw = () => { document.getElementById("game").dispatchEvent(new Event("contextrestored")); looking = true; frame(0); looking = false }
+const { prototype } = WebGL2RenderingContext, paint = prototype.drawArraysInstanced
+prototype.drawArraysInstanced = function (...args) { if (looking) paint.apply(this, args) } }"#
+
+/// Read the graphics buffer in the same task as the redraw. A WebGL canvas may discard its pixels as soon as it presents.
+priv const EVIDENCE_READ: str = r#"function () {
+    const pack = ({ buffer, byteOffset, byteLength }) => {
+        const bytes = new Uint8Array(buffer, byteOffset, byteLength)
+        let text = ""
+        for (let i = 0; i < bytes.length; i += 32768) text += String.fromCharCode(...bytes.subarray(i, i + 32768))
+        return btoa(text)
+    }
+    window.redraw()
+    const canvas = document.getElementById("game")
+    const data = window.rendTest.pixels?.() ?? canvas.getContext("2d").getImageData(0, 0, canvas.width, canvas.height).data
+    return { world: pack(window.rendTest.snapshot()), pixels: pack(data), packets: window.rendTest.packets && pack(window.rendTest.packets()) }
+}"#
+
+priv fn evidence_stops(length: u64) -> Vec<u64> {
+    let stops: Vec<u64> = []
+    for i in 1..9u64 {
+        let tick = (length * i + 7) / 8
+        if stops.is_empty() || stops[stops.len() - 1] != tick { stops.push(tick) }
+    }
+    stops
+}
+
+priv fn evidence_open(engine: str, page: str, project: std.json.Value) -> TrialPage
+    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock } fails { kiln.base.Invalid } {
+    let ask = TrialAsk { path: page.clone(), sequence: 0, revision: "", contract: project.clone(), save: .None }
+    let file = page_browser(engine, false)?
+    let p = try { page_start(engine, file, false, ask)? } catch { Unshown { message } => fail kiln.base.Invalid { message } }
+    errdefer page_close(move p)
+    p.begins = EVIDENCE_CLOCK.clone()
+    p.address = "${p.address}?test"
+    page_tab(mut p)?
+    page_visit(mut p)?
+    let end = std.sys.Clock.now() + PAGE_ANSWER
+    loop {
+        let ready = page_look(mut p, "function () { return [!!window.rendTest, document.getElementById('failure').textContent] }", PAGE_ANSWER)?
+        page_checked(p)?
+        let why = kiln.base.item(ready, 1).as_str() ?? ""
+        if why != "" { fail kiln.base.Invalid { message: why.clone() } }
+        if kiln.base.item(ready, 0).as_bool() == .Some(true) { break }
+        if std.sys.Clock.now() >= end { fail kiln.base.Invalid { message: "$engine did not start the replay" } }
+        std.sys.Clock.sleep(std.time.millis(30))
+    }
+    // The very first frame only starts the clock.
+    let _ = page_look(mut p, "function () { window.advance(1) }", PAGE_ANSWER)?
+    move p
+}
+
+priv fn evidence_version(mut p: TrialPage) -> str needs { std.sys.Clock } fails { kiln.base.Invalid } {
+    if !p.webkit {
+        let product = kiln.base.text(page_order(mut p, "Browser.getVersion", "{}", PAGE_ANSWER)?, "product")
+        if product.contains("/") { return product[(product.find("/") ?? 0) + 1..].clone() }
+        return product
+    }
+    let agent = page_look(mut p, "function () { return navigator.userAgent }", PAGE_ANSWER)?.as_str() ?? ""
+    let version = kiln.host.computer_between("$agent ", "Version/", " ")
+    if version != "" { version } else { kiln.host.computer_between("$agent ", "AppleWebKit/", " ") }
+}
+
+/// A cold replay can wait several display frames at the tick of a picture arrival.
+priv fn evidence_advance(mut p: TrialPage, at: u64, tick: u64, loads: bool, until: u64) needs { std.sys.Clock } fails { kiln.base.Invalid } {
+    let n = at
+    loop {
+        if std.sys.Clock.now() >= until { fail kiln.base.Invalid { message: "The browser did not reach input $tick in time" } }
+        let step = std.num.min(600u64, tick - n)
+        let stats = page_look(mut p, "function () { window.advance($step); return window.rendTest.stats() }", PAGE_ANSWER)?
+        page_checked(p)?
+        let played = kiln.base.field(stats, "played").as_u64() ?? fail kiln.base.Invalid { message: "The page did not report its input" }
+        if played == tick { return }
+        if played < n || played > n + step || !loads && played != n + step || kiln.base.field(stats, "watching").as_bool() != .Some(true) {
+            fail kiln.base.Invalid { message: "The browser reached input $played instead of ${n + step}" }
+        }
+        if played < n + step { std.sys.Clock.sleep(std.time.millis(1)) }
+        n = played
+    }
+}
+
+priv fn evidence_data(shown: std.json.Value, key: str) -> Vec<u8> fails { kiln.base.Invalid } {
+    let text = kiln.base.field(shown, key).as_str() ?? fail kiln.base.Invalid { message: "The page gave no $key" }
+    std.enc.base64_decode_vec(std.bytes.of_str(text), .Standard) ?? fail kiln.base.Invalid { message: "The page gave invalid $key" }
+}
+
+/// Save as a player would, with V or the page's own button, and follow the download to completion. It can finish before the
+/// key or the mouse is let go.
+priv fn evidence_download(mut p: TrialPage, folder: str, extension: str) needs { std.sys.Clock, std.sys.Fs } fails { kiln.base.Invalid } {
+    let dir = "$folder/download"
+    kiln.host.make_folder(dir)?
+    defer { let _ = try kiln.host.remove(dir) }
+    let path = kiln.base.string_value(dir).encode()
+    if p.webkit {
+        let _ = page_order(mut p, "Playwright.setDownloadBehavior", "{\"behavior\":\"allow\",\"downloadPath\":$path,\"browserContextId\":${kiln.base.string_value(p.context).encode()}}", PAGE_ANSWER)?
+    } else {
+        let _ = page_order(mut p, "Browser.setDownloadBehavior", "{\"behavior\":\"allowAndName\",\"downloadPath\":$path,\"eventsEnabled\":true}", PAGE_ANSWER)?
+    }
+    let place = page_look(mut p, EVIDENCE_BUTTON, PAGE_ANSWER)?
+    let button = place.is_array()
+    let event = if button { "Input.dispatchMouseEvent" } else { "Input.dispatchKeyEvent" }
+    let what = if button { "\"x\":${kiln.build.typed_at(place, 0)},\"y\":${kiln.build.typed_at(place, 1)},\"button\":\"left\",\"clickCount\":1" }
+        else { r#""code":"KeyV","key":"v","modifiers":0,"windowsVirtualKeyCode":86"# }
+    let kinds = if button { if p.webkit { ["down", "up"] } else { ["mousePressed", "mouseReleased"] } }
+        else { [if p.webkit { "keyDown" } else { "rawKeyDown" }, "keyUp"] }
+    let down = page_send(mut p, event, "{\"type\":\"${kinds[0]}\",$what}")?
+    let up = page_send(mut p, event, "{\"type\":\"${kinds[1]}\",$what}")?
+    let until = std.sys.Clock.now() + 10 * kiln.host.SERVE_SECOND
+    let id = ""
+    loop {
+        let (of, said) = page_hear(mut p, until)? ?? fail kiln.base.Invalid { message: "The page did not save a recording within 10 seconds" }
+        page_note(mut p, of, said)?
+        page_checked(p)?
+        let order = kiln.base.field(said, "id").as_u64() ?? 0
+        if (order == down || order == up) && kiln.base.has(said, "error") { fail kiln.base.Invalid { message: "Cannot save: ${kiln.base.field(said, "error").encode()}" } }
+        let params = kiln.base.field(said, "params")
+        let name = kiln.base.text(params, if p.webkit { "uuid" } else { "guid" })
+        match kiln.base.text(said, "method") {
+            "Playwright.downloadCreated" | "Browser.downloadWillBegin" => id = name.clone(),
+            "Playwright.downloadFinished" | "Browser.downloadProgress" => {
+                if id == "" || name != id { continue }
+                let state = kiln.base.text(params, "state")
+                if state == "inProgress" { continue }
+                if !p.webkit && state != "completed" || kiln.base.text(params, "error") != "" { fail kiln.base.Invalid { message: "The recording download failed" } }
+                break
+            },
+            _ => {},
+        }
+    }
+    kiln.play.shots_write("$folder/recording.$extension", kiln.host.read_bytes("$dir/$id")?)?
+}
+
+priv fn replay_web(root: str, project: std.json.Value, engine: str, page: str, folder: str, tape: kiln.base.Recording) -> std.json.Value
+    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio, std.sys.Net, std.sys.Poll, std.sys.Random } fails { kiln.base.Invalid } {
+    let w = kiln.play.witness_open(root, project, tape)?
+    defer kiln.play.witness_close(move w)
+    let p = evidence_open(engine, page, project)?
+    defer page_close(move p)
+    let version = evidence_version(mut p)?
+    let length = tape.length.to_u64()
+    let stops = evidence_stops(length)
+    let packets = kiln.base.truthy(kiln.base.field(project, "presentation"))
+    let at = 0u64
+    let mean = 0.0f64
+    let until = std.sys.Clock.now() + (60 + (length + 39) / 40) * kiln.host.SERVE_SECOND
+    for tick in stops {
+        evidence_advance(mut p, at, tick, kiln.base.has(project, "pictures"), until)?
+        let shown = page_look(mut p, EVIDENCE_READ, PAGE_ANSWER)?
+        page_checked(p)?
+        let world = evidence_data(shown, "world")?
+        if world.is_empty() { fail kiln.base.Invalid { message: "$engine gave an empty world at input $tick" } }
+        let pixels = evidence_data(shown, "pixels")?
+        let commands: Vec<u8> = if packets { evidence_data(shown, "packets")? } else { [] }
+        let delta = kiln.play.witness_check(mut w, tape, tick, 256, world, pixels, commands, "$engine at input $tick", false)?
+        mean = std.f64.max(mean, delta)
+        if packets { kiln.play.shots_write("$folder/${runs_pad(tick, 6)}.png", page_screenshot(mut p)?)? }
+        at = tick
+    }
+    let ended = page_look(mut p, "function () { return window.rendTest.stats() }", PAGE_ANSWER)?
+    if kiln.base.field(ended, "watching").as_bool() != .Some(false) || kiln.base.field(ended, "played").as_u64() != .Some(length) {
+        fail kiln.base.Invalid { message: "$engine did not finish at input $length" }
+    }
+    evidence_download(mut p, folder, kiln.base.text(kiln.base.field(project, "tape"), "extension"))?
+    let _ = page_look(mut p, "function () { window.redraw() }", PAGE_ANSWER)?
+    kiln.play.shots_write("$folder/final.png", page_screenshot(mut p)?)?
+    page_checked(p)?
+    let out = std.json.object()
+    out.push("version", kiln.base.string_value(version))
+    out.push("clock", kiln.base.string_value("simulated 60 Hz"))
+    out.push("samples", .from_u64(stops.len()))
+    if packets { out.push("maxMean", kiln.base.canonical_number(std.json.Value.from_f64(mean))) }
+    (move out).finish()
+}

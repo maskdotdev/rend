@@ -1,0 +1,50 @@
+// A painter of a game in the interpreter: what it asks for, what it gets and the pixels that it makes.
+namespace kiln.fixtures
+
+pub struct PainterBench { box: u64, order: u64, table: u64, given: u64, room: u64, shelf: u64, sizes: u64, asked: u64, out: u64, beside: u64 }
+
+pub const PAINTER_ROOM: u64 = 16384
+
+pub fn painter_bench(m: kiln.wasm.Module, bytes: [u8], order: [(u64, u32)], sizes: [u32]) -> (kiln.wasm.Machine, PainterBench) fails { kiln.base.Invalid } {
+    let machine = kiln.wasm.open(m, bytes)?
+    let _ = kiln.wasm.call(m, mut machine, "__wasm_call_ctors", [])?
+    let box = kiln.wasm.call(m, mut machine, "rend_painter_new", [])?
+    let spots: Vec<u64> = []
+    for size in [kiln.wasm.call(m, mut machine, "rend_order_size", [])?, 192u64, PAINTER_ROOM, kiln.wasm.call(m, mut machine, "rend_shelf_size", [])?, 64, 128, 128 * 128 * 4, 128 * 128] {
+        let at = kiln.wasm.call(m, mut machine, "blood_alloc", [size, 16])? & 0xffff_ffff
+        std.slice.fill(mut machine.memory[at..at + size], 0)
+        spots.push(at)
+    }
+    for (at, word) in order { std.bytes.store_u32_le_slice(mut machine.memory, spots[0] + 4 * at, word) }
+    for i in 0..sizes.len() { std.bytes.store_u32_le_slice(mut machine.memory, spots[4] + 4 * i, sizes[i]) }
+    (move machine, PainterBench { box, order: spots[0], table: spots[1], given: 0, room: spots[2], shelf: spots[3], sizes: spots[4], asked: spots[5], out: spots[6], beside: spots[7] })
+}
+
+/// Asks the painter what it needs until that is nothing and brings it. Returns the numbers in the order in which it asked.
+pub fn painter_gather(m: kiln.wasm.Module, mut machine: kiln.wasm.Machine, mut e: PainterBench, stage: u64, files: Vec<Vec<u8>>) -> Vec<u32> fails { kiln.base.Invalid } {
+    e.given = 0
+    let all: Vec<u32> = []
+    loop {
+        let more = kiln.wasm.call(m, mut machine, "rend_more", [e.box, e.order, 1, stage, e.table, 3 * e.given, e.room, PAINTER_ROOM, e.table, 0, e.room, 0, e.asked + 4 * e.given, 16 - e.given])? & 0xffff_ffff
+        if more == 0 { return move all }
+        if more > 16 || all.len() > 16 { fail kiln.base.Invalid { message: "The painter asked for $more files" } }
+        for i in 0..more { all.push(std.bytes.load_u32_le(machine.memory, e.asked + 4 * (e.given + i))) }
+        e.given += more
+        let missing = kiln.wasm.call(m, mut machine, "rend_shelf_place", [e.shelf, 1, e.asked, e.given, e.sizes, files.len(), e.room, PAINTER_ROOM, e.table, 3 * e.given])? & 0xffff_ffff
+        for i in 0..e.given {
+            if missing >> i.to_u32() & 1 == 0 { continue }
+            let file = files[all[i].to_u64() - 1].view_of()
+            machine.memory.copy_from_slice(e.room + std.bytes.load_u32_le(machine.memory, e.table + 12 * i + 4).to_u64(), file, 0, file.len())
+        }
+    }
+}
+
+pub fn painter_paint(m: kiln.wasm.Module, mut machine: kiln.wasm.Machine, e: PainterBench, stage: u64, from: u64, to: u64, width: u64) -> Vec<u8> fails { kiln.base.Invalid } {
+    let size = (to - from) * width
+    std.slice.fill(mut machine.memory[e.out..e.out + 4 * size], 9)
+    let got = kiln.wasm.call(m, mut machine, "rend_paint", [e.box, e.order, 1, stage, from, to, e.table, 3 * e.given, e.room, PAINTER_ROOM, e.table, 0, e.room, 0, e.out, size, e.beside, size])?
+    if got & 0xff != 2 { fail kiln.base.Invalid { message: "The painter answered $got" } }
+    let out: Vec<u8> = []
+    for b in machine.memory[e.out..e.out + 4 * size] { out.push(b) }
+    out
+}

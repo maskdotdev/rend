@@ -3,19 +3,19 @@ namespace riftfall_recipe
 priv struct Atlas { bank: Vec<u8>, cast: Vec<u8>, inputs: Vec<str> }
 
 priv fn build(root: str, from: str, quads: bool, local: str) -> Atlas
-    needs { std.sys.Fs } fails { projects.Invalid, riftfall_painter.Invalid, std.json.Bad } {
+    needs { std.sys.Fs } fails { kiln.base.Invalid, riftfall_painter.Invalid, std.json.Bad } {
     let assets = "$root/examples/$from/assets"
     let path = "$assets/classic.json"
     let inputs: Vec<str> = [path.clone()]
-    let classic = std.json.Value.parse_bytes(projects.recipe_read(path)?)?
+    let classic = std.json.Value.parse_bytes(kiln.art.recipe_read(path)?)?
     let sprites = classic.get("sprites") ?? .Null
     let spec = roster()
-    let rows: Vec<projects.RecipeRow> = []
+    let rows: Vec<kiln.art.RecipeRow> = []
     for i in [0u64, 1, 3, 4] { rows.push(fitted(spec[i], i, assets, sprites, local, mut inputs)?) }
     let landmarks = "$assets/landmarks.png"
-    let image = projects.texture_png(projects.recipe_read(landmarks)?, landmarks)?
+    let image = kiln.art.texture_png(kiln.art.recipe_read(landmarks)?, landmarks)?
     inputs.push(landmarks.clone())
-    rows.push(projects.RecipeRow { name: "landmarks", width: 44, height: 50, image })
+    rows.push(kiln.art.RecipeRow { name: "landmarks", width: 44, height: 50, image })
     let guardians = fitted(spec[2], 2, assets, sprites, local, mut inputs)?
     let game = std.json.Value.parse(r#"{"width":960,"height":540,"audio":{"rate":22050,"count":12,"table":24}}"#)?
     let recipe = std.json.object()
@@ -28,35 +28,35 @@ priv fn build(root: str, from: str, quads: bool, local: str) -> Atlas
         // The GPU draws guardians from the end of the same sheet. Its bank
         // carries only the sound table and what the generator adds to it.
         rows.push(move guardians)
-        let cells = projects.recipe_data(root, assets, path, (move recipe).finish(), game, rows, true, mut inputs)?
+        let cells = kiln.art.recipe_data(root, assets, path, (move recipe).finish(), game, rows, true, mut inputs)?
         let sound = std.json.object()
         sound.push("sounds", sounds)
-        let bank = projects.recipe_data(root, assets, path, (move sound).finish(), game, [], false, mut inputs)?
+        let bank = kiln.art.recipe_data(root, assets, path, (move sound).finish(), game, [], false, mut inputs)?
         let result = riftfall_painter.quad_bank(bank, cells)?
         let size = std.bytes.load_u32_le(result,0).to_u64()
         let png = std.bytes.Bytes.new()
         png.push_u32_le(1024)
         png.push_u32_le(std.bytes.load_u32_le(result,4))
         png.push_bytes(result.view_of()[8+size..])
-        cast = projects.palette_png(png.view_of())?
-        projects.packet_compress(result.view_of()[8..8+size])
+        cast = kiln.art.palette_png(png.view_of())?
+        kiln.art.compress(result.view_of()[8..8+size])
     } else {
         // Pixels keeps a compact guardian bank and eleven smaller chamber
         // plates after the ordinary atlas, which includes only the cover.
         recipe.push("backdrops", std.json.Value.parse(r#"["cover.mrl"]"#)?)
-        let base = projects.recipe_data(root, assets, path, (move recipe).finish(), game, rows, false, mut inputs)?
+        let base = kiln.art.recipe_data(root, assets, path, (move recipe).finish(), game, rows, false, mut inputs)?
         let silent = std.json.Value.parse(r#"{"width":960,"height":540}"#)?
-        let bank = projects.recipe_data(root, assets, path, std.json.object().finish(), silent, [move guardians], false, mut inputs)?
+        let bank = kiln.art.recipe_data(root, assets, path, std.json.object().finish(), silent, [move guardians], false, mut inputs)?
         let plates = std.bytes.Bytes.new()
         for i in 1..12 {
             let file = "$assets/chambers/$i.mrl"
-            let packed = projects.cell_plate(projects.recipe_read(file)?, 480, 270, i-1)?
+            let packed = kiln.art.cell_plate(kiln.art.recipe_read(file)?, 480, 270, i-1)?
             plates.push_u32_le(packed.len().to_u32())
             plates.push_bytes(packed)
             inputs.push(file.clone())
         }
         let result = riftfall_painter.pixel_bank(base, bank, plates.view_of())?
-        projects.packet_compress(result.view_of()[4..])
+        kiln.art.compress(result.view_of()[4..])
     }
     inputs.sort()
     inputs.dedup()
@@ -77,7 +77,7 @@ pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Env, std.sys.Fs } {
         std.sys.write_text("$out/inputs.json", inputs)?
         0
     } catch {
-        projects.Invalid { message } => { std.sys.Stdio.eprintln(message); 1 },
+        kiln.base.Invalid { message } => { std.sys.Stdio.eprintln(message); 1 },
         riftfall_painter.Invalid {} => { std.sys.Stdio.eprintln("Invalid Riftfall cast or atlas dimensions"); 1 },
         std.json.Bad { .. } => { std.sys.Stdio.eprintln("Invalid Riftfall classic.json"); 1 },
         std.sys.IoError { .. } => { std.sys.Stdio.eprintln("Cannot write Riftfall artwork to ${args[1]}"); 1 },

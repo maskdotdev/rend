@@ -1,0 +1,92 @@
+// The files of this computer. Every failure names the path that it is about.
+namespace kiln.host
+
+/// Follows links, so one that leads nowhere does not count.
+pub fn exists(path: str) -> bool needs { std.sys.Fs } {
+    try {
+        std.sys.Fs.stat_follow_os(std.path.OsPath.from_bytes(path))?
+        true
+    } catch { std.sys.IoError { .. } => false }
+}
+
+pub fn list(path: str) -> Vec<std.sys.DirEntry> needs { std.sys.Fs } fails { kiln.base.Invalid } {
+    // Not every file system lists a folder through a link, or in order.
+    let entries = try { std.sys.Fs.list(std.sys.Fs.resolve(path)?)? } catch {
+        std.sys.IoError { kind, .. } => fail kiln.base.path_failure(kind, "scandir", path)
+    }
+    entries.sort_by_key(|entry| entry.name.clone())
+    entries
+}
+
+pub fn read_text(path: str) -> str needs { std.sys.Fs } fails { kiln.base.Invalid } {
+    try { std.text.from_utf8_lossy(std.sys.Fs.read(path)?) } catch {
+        std.sys.IoError { kind, .. } => fail kiln.base.path_failure(kind, "open", path)
+    }
+}
+
+pub fn read_bytes(path: str) -> Vec<u8> needs { std.sys.Fs } fails { kiln.base.Invalid } {
+    try { std.sys.Fs.read(path)? } catch { std.sys.IoError { kind, .. } => fail kiln.base.path_failure(kind, "open", path) }
+}
+
+pub fn make_folder(path: str) needs { std.sys.Fs } fails { kiln.base.Invalid } {
+    try { std.sys.Fs.make_dir_all(path)? } catch { std.sys.IoError { kind, .. } => fail kiln.base.path_failure(kind, "mkdir", path) }
+}
+
+pub fn is_folder(path: str) -> bool needs { std.sys.Fs } {
+    try { std.sys.Fs.stat_follow_os(std.path.OsPath.from_bytes(path))?.kind is .Dir } catch {
+        std.sys.IoError { .. } => false
+    }
+}
+
+/// Whether something has this name. A link that leads nowhere is in the way of a new file too.
+pub fn taken(path: str) -> bool needs { std.sys.Fs } {
+    try {
+        std.sys.Fs.stat(path)?
+        true
+    } catch { std.sys.IoError { .. } => exists(path) }
+}
+
+/// Everyone may read what a build writes. `Fs.write` makes a file for its owner alone, which no web server could show.
+pub fn write_text(path: str, text: str) needs { std.sys.Fs } fails { kiln.base.Invalid } {
+    try { std.sys.Fs.write_atomic(path, std.bytes.of_str(text))? } catch {
+        std.sys.IoError { kind, .. } => fail kiln.base.path_failure(kind, "write", path)
+    }
+}
+
+/// Writes a file beside its place and moves it there, so nobody reads half of it.
+pub fn publish(file: str, bytes: [u8]) needs { std.sys.Fs } fails { kiln.base.Invalid } {
+    try { std.sys.Fs.write_atomic(file, bytes)? } catch {
+        std.sys.IoError { kind, .. } => fail kiln.base.path_failure(kind, "write", file)
+    }
+}
+
+/// Writes a file that must not exist yet.
+pub fn write_new(file: str, bytes: [u8]) needs { std.sys.Fs } fails { kiln.base.Invalid } {
+    try {
+        let fd = std.sys.Fs.open_mode_os(std.path.OsPath.from_bytes(file), .CreateNew, 0x1a4)?
+        defer std.sys.Fs.close_quiet(move fd)
+        std.sys.Fs.write_all(fd, bytes)?
+    } catch { std.sys.IoError { kind, .. } => fail kiln.base.path_failure(kind, "open", file) }
+}
+
+pub fn copy_file(from: str, to: str) needs { std.sys.Fs } fails { kiln.base.Invalid } {
+    let _ = try { std.sys.Fs.copy_file_with(from, to, std.sys.CopyOptions {})? } catch {
+        std.sys.IoError { kind, path } => fail kiln.base.path_failure(kind, "copy", path)
+    }
+}
+
+pub fn copy_folder(from: str, to: str) needs { std.sys.Fs } fails { kiln.base.Invalid } {
+    make_folder(to)?
+    try {
+        for entry in std.fs_ops.walk_dir(from)? {
+            let path = "$to/${kiln.base.path_relative(from, entry.path)}"
+            if entry.is_dir { std.sys.Fs.make_dir_all(path)? } else { std.sys.Fs.copy_file(entry.path, path)? }
+        }
+    } catch { std.sys.IoError { kind, path } => fail kiln.base.path_failure(kind, "copy", path) }
+}
+
+pub fn remove(path: str) needs { std.sys.Fs } fails { kiln.base.Invalid } {
+    try { std.sys.Fs.remove_tree(path)? } catch {
+        std.sys.IoError { kind, .. } => if kind != .NotFound { fail kiln.base.path_failure(kind, "rm", path) }
+    }
+}

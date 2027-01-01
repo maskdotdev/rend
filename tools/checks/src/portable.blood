@@ -69,9 +69,9 @@ priv fn portable_pictures(place: str) needs { std.sys.Fs } fails { Wrong } {
     head.push_bytes([8, 6, 0, 0, 0]) // 8 bits, RGBA, no interlace
     let out = std.bytes.Bytes.new()
     out.push_bytes([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])
-    projects.packet_chunk("IHDR", head.view_of(), mut out)
-    projects.packet_chunk("IDAT", std.compress.deflate.deflate_zlib(rows.view_of()), mut out)
-    projects.packet_chunk("IEND", [], mut out)
+    kiln.art.chunk("IHDR", head.view_of(), mut out)
+    kiln.art.chunk("IDAT", std.compress.deflate.deflate_zlib(rows.view_of()), mut out)
+    kiln.art.chunk("IEND", [], mut out)
     overwritten("$place/one.png", std.bytes.Bytes.into_vec(move out))?
     overwritten("$place/two.webp", std.enc.base64_decode_vec(GRADIENT, .Standard) ?? fail Wrong { message: "The gradient is damaged" })?
 }

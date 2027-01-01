@@ -1,0 +1,350 @@
+namespace kiln.deliver
+
+// Makes the course of `./rend devices` and plays it in the module of the game, by the WebAssembly machine of this package. No
+// device decides anything after that, so a bot may use floating point and a clock may run as it likes.
+
+priv const COURSE_EVERY: u32 = 10 // ticks between pictures
+priv const COURSE_REPORT: u32 = 1000 // ticks between digests
+priv const COURSE_LONGEST: u64 = 2000000 // ticks in a course of recordings
+priv const COURSE_RUN: u64 = 4000 // the longest run of the game's own policy
+priv const COURSE_AFTER: u64 = 30 // ticks played once a run is over
+priv const COURSE_RANDOM: u64 = 0x20000000 // the first number of a player that presses without the game. See assess_number
+priv const COURSE_STUMBLE: u64 = 0x40000000
+priv const COURSE_HOLD: u64 = 0x80000000
+
+/// Where a leg comes from. `source` counts the runs, and the same run is played once for each distance between pictures. A
+/// recording has the hash that it promises.
+priv struct CourseFrom { file: str = "", promised: Option<u32> = .None, source: u64, every: u32 }
+
+/// The legs of a course and what a person has to know about each.
+priv struct CourseMade { legs: Vec<kiln.course.Leg> = [], from: Vec<CourseFrom> = [] }
+
+/// The module of a game in the machine here. `after` keeps a hash of every world behind the tick `from` as far as `until`, and
+/// the world itself after the tick `stop`, which ends the course.
+priv struct CourseModule {
+    m: kiln.wasm.Module, machine: kiln.wasm.Machine, calls: [u64; 4],
+    /// Whether a picture is a list of quads, and whether the shaders of the game leave out outlines.
+    list: bool, plain: bool,
+    from: u32 = 0, until: u32 = 0, stop: u32 = 0, hashes: Vec<u32> = [], world: Vec<u32> = [],
+}
+
+priv fn course_module(project: std.json.Value, bytes: [u8]) -> CourseModule fails { kiln.base.Invalid } {
+    let m = kiln.wasm.read(bytes)?
+    let machine = kiln.wasm.open(m, bytes)?
+    let _ = kiln.wasm.call(m, mut machine, "__wasm_call_ctors", [])?
+    let calls = [kiln.build.module_export(m, kiln.course.CALLS[0])?, kiln.build.module_export(m, kiln.course.CALLS[1])?, kiln.build.module_export(m, kiln.course.CALLS[2])?, kiln.build.module_export(m, kiln.course.CALLS[3])?]
+    CourseModule { m, machine, calls, list: kiln.base.truthy(kiln.base.field(project, "frameSpan")), plain: kiln.base.field(kiln.base.field(project, "presentation"), "outlines").as_bool() == .Some(false) }
+}
+
+priv fn CourseModule.call(mut g: CourseModule, what: u32, given: [u32]) -> u32 fails { kiln.base.Invalid } {
+    let args: Vec<u64> = [word.to_u64() for word in given]
+    let said = kiln.wasm.play(g.m, mut g.machine, g.calls[what.to_u64()], args) catch {
+        kiln.base.Invalid { message } => fail kiln.base.Invalid { message: "game trapped: $message" }
+    }
+    if what != kiln.course.DRAW || !g.list { return said.to_u32() }
+    let frame = given[11].to_u64()
+    if said != 1 { fail kiln.base.Invalid { message: kiln.play.picture_refused(kiln.build.module_word(g.machine.memory, frame, 2)) } }
+    if g.plain && kiln.play.picture_outlined(g.machine.memory[frame..]) {
+        fail kiln.base.Invalid { message: "World.draw gave a sprite an outline. Take outlines out of presentation to show it." }
+    }
+    said.to_u32()
+}
+
+priv fn CourseModule.room(mut g: CourseModule, words: u32) -> u32 fails { kiln.base.Invalid } {
+    let part = kiln.play.picture_room(g.m, mut g.machine, words.to_u64())?
+    // Blood refuses a world whose memory holds, say, a bool of 7, even to reset it.
+    std.slice.fill(mut g.machine.memory[part.at..part.at + 4 * part.words], 0)
+    part.at.to_u32()
+}
+
+priv fn CourseModule.read(g: CourseModule, at: u32, words: u64) -> Vec<u32> {
+    let from = g.machine.memory[at.to_u64()..at.to_u64() + 4 * words]
+    [std.bytes.load_u32_le(from, 4 * i) for i in 0..words]
+}
+
+priv fn CourseModule.write(mut g: CourseModule, at: u32, from: [u32]) {
+    for i in 0..from.len() { std.bytes.store_u32_le_slice(mut g.machine.memory, at.to_u64() + 4 * i, from[i]) }
+}
+
+priv fn CourseModule.after(mut g: CourseModule, tick: u32, world: [u32]) -> bool {
+    if tick > g.from && tick <= g.until { g.hashes.push(kiln.course.digest(kiln.course.FRESH, world)) }
+    if tick != g.stop { return g.until == 0 || tick < g.until }
+    g.world = world.to_vec()
+    false
+}
+
+/// The game in the machine here.
+priv layer CourseHere(m: view std.sync.Mutex<CourseModule>): kiln.course.Game {
+    fn call(what: u32, given: [u32]) -> u32 fails { kiln.base.Invalid } { m.with({ mut g => g.call(what, given)? }) }
+    fn room(words: u32) -> u32 fails { kiln.base.Invalid } { m.with({ mut g => g.room(words)? }) }
+    fn read(at: u32, mut to: [u32]) {
+        let words = to.len()
+        let got = m.with({ mut g => g.read(at, words) })
+        let _ = std.slice.copy_from(mut to, got)
+    }
+    fn write(at: u32, from: [u32]) { m.with({ mut g => g.write(at, from) }) }
+    fn now() -> f64 { 0.0 }
+    fn after(tick: u32, world: [u32]) -> bool { m.with({ mut g => g.after(tick, world) }) }
+}
+
+/// Plays a course here. Returns the machine too, with what it kept.
+priv fn course_module_play(move game: CourseModule, project: std.json.Value, plan: kiln.course.Plan, art: [u32]) -> (CourseModule, kiln.course.Found) fails { kiln.base.Invalid } {
+    let m = std.sync.Mutex.new(move game)
+    let found = try { provide { CourseHere(m) } { kiln.course.play(course_stage(project), plan, art)? } }
+    let game = std.sync.Mutex.into_inner(move m)
+    match found { .Ok(found) => (game, found), .Err(kiln.base.Invalid { message }) => fail kiln.base.Invalid { message } }
+}
+
+/// The sizes that every device needs to know.
+priv fn course_stage(project: std.json.Value) -> kiln.course.Stage {
+    let words = kiln.base.whole(project, "words")
+    let area = kiln.base.whole(project, "width") * kiln.base.whole(project, "height")
+    let history = kiln.base.whole(project, "history")
+    let messages = kiln.base.field(project, "messages")
+    // The inbox lies behind the notes, two lengths and the request, and before what a server and pictures keep.
+    let inbox = if kiln.base.truthy(messages) { kiln.course.NOTES.to_u64() + 2 + kiln.base.whole(messages, "words") } else { 0 }
+    let kept = kiln.base.whole(kiln.base.field(project, "pictures"), "places") + kiln.base.whole(kiln.base.field(messages, "server"), "part") + inbox
+    kiln.course.Stage {
+        world: words.to_u32(), span: if kiln.base.flag(project, "typed") { 1 } else { words.to_u32() }, history: history.to_u32(),
+        wall: if kiln.base.truthy(kiln.base.field(project, "backdrop")) { area.to_u32() } else { 0 }, frame: (kiln.base.field(project, "frameWords").as_u64() ?? area).to_u32(),
+        list: if kiln.base.truthy(kiln.base.field(project, "frameSpan")) { 1 } else { 0 }, inbox: inbox.to_u32(), batch: if inbox == 0 { 0 } else { (history - kept).to_u32() },
+    }
+}
+
+/// Adds the input of one more tick.
+priv fn course_press(mut runs: Vec<kiln.course.Run>, keys: u32, x: u32, y: u32) {
+    let n = runs.len()
+    if n > 0 && runs[n - 1].keys == keys && runs[n - 1].x == x && runs[n - 1].y == y { runs[n - 1].ticks += 1 }
+    else { runs.push(kiln.course.Run { keys, x, y, ticks: 1 }) }
+}
+
+/// Legs of ordinary runs that add up to `ticks`: each policy of the game, then players that press without a plan. `bytes` is
+/// the module that tools have, with rend_press.
+priv fn course_make(project: std.json.Value, bytes: [u8], ticks: u64) -> CourseMade fails { kiln.base.Invalid } {
+    let m = kiln.wasm.read(bytes)?
+    let seat = kiln.play.runs_seat(m, bytes, project, [], true, true)?
+    let said = kiln.play.picture_room(m, mut seat.machine, 3)?
+    let press = kiln.build.module_export(m, "rend_press")?
+    let policies = kiln.base.field(project, "policies").len()
+    let agent = if policies > 0 { kiln.build.module_export(m, "rend_agent")? } else { 0 }
+    let numbers: Vec<u64> = [i for i in 0..policies]
+    if policies > 0 { numbers.push(COURSE_STUMBLE) }
+    numbers.push(COURSE_RANDOM + 1)
+    numbers.push(COURSE_RANDOM)
+    let given = [kiln.base.whole(project, "keys"), kiln.base.whole(project, "width"), kiln.base.whole(project, "height")]
+    let made = CourseMade {}
+    let left = ticks
+    let version = seat.game.version
+    while left > 0 {
+        let i = made.legs.len()
+        let policy = numbers[i % numbers.len()]
+        // The game's own policy that takes part.
+        let own: Option<u64> = if policy < COURSE_RANDOM { .Some(policy) } else if policy >= COURSE_STUMBLE && policy < COURSE_HOLD { .Some(policy - COURSE_STUMBLE) } else { .None }
+        let profile = if own is .Some(one) && !seat.game.typed { kiln.wasm.call(m, mut seat.machine, "rend_start_profile", [one])?.to_u32() } else { 0u32 }
+        let leg = kiln.course.Leg { seed: i.to_u32() + 1, profile, version: version.to_u32(), every: COURSE_EVERY }
+        let limit = std.num.min(left, if i > 0 { COURSE_RUN / 4 } else { COURSE_RUN })
+        let r = seat.room
+        // Every run starts from memory without anything of the one before.
+        for part in [r.world, r.past, r.before, r.answer] { std.slice.fill(mut seat.machine.memory[part.at..part.at + 4 * part.words], 0) }
+        kiln.play.runs_open(m, mut seat, leg.seed, profile, version, [])?
+        let over = 0u64
+        for tick in 0..limit {
+            if over == COURSE_AFTER { break }
+            if over > 0 || kiln.play.runs_outcome(m, mut seat)? != "running" { over += 1 }
+            let now = kiln.base.Press { keys: 0, x: 0, y: 0, start: 0, end: 0 }
+            if (own != .Some(policy)) && kiln.play.runs_call(m, mut seat.machine, "rend_press", press, [policy, leg.seed.to_u64(), tick, given[0], given[1], given[2], said.at, 3])? & 0xffff_ffff != 0 {
+                now.keys = kiln.build.module_word(seat.machine.memory, said.at, 0).to_u32()
+                now.x = kiln.build.module_word(seat.machine.memory, said.at, 1).to_u32()
+                now.y = kiln.build.module_word(seat.machine.memory, said.at, 2).to_u32()
+            } else if own is .Some(one) {
+                now.keys = kiln.play.runs_call(m, mut seat.machine, "rend_agent", agent, [r.world.at, seat.game.span, one, r.past.at, r.past.words])?.to_u32()
+            }
+            kiln.play.runs_step(m, mut seat, now, [])?
+            course_press(mut leg.runs, now.keys, now.x, now.y)
+            left -= 1
+        }
+        made.from.push(CourseFrom { source: i, every: COURSE_EVERY })
+        made.legs.push(leg)
+    }
+    made
+}
+
+/// Adds a recording as a leg.
+priv fn course_record(mut made: CourseMade, project: std.json.Value, file: str, bytes: [u8]) fails { kiln.base.Invalid } {
+    let tape = kiln.base.tape_open(kiln.build.tape_format(project), kiln.base.tape_whole(kiln.build.tape_format(project), bytes)?)?
+    let leg = kiln.course.Leg { seed: tape.seed, profile: tape.profile, version: tape.version, every: COURSE_EVERY }
+    let first = kiln.base.field(project, "initial")
+    leg.opening = if tape.until > tape.first { tape.data[tape.first..tape.until].to_vec() } else { [kiln.build.typed_at(first, i).to_u32() for i in 0..first.len()] }
+    for tick in 0..tape.length {
+        let press = tape.input(tick)
+        if press.end > press.start { leg.mail.push(kiln.course.Mail { tick, words: tape.data[press.start..press.end].to_vec() }) }
+        course_press(mut leg.runs, press.keys, press.x, press.y)
+    }
+    made.from.push(CourseFrom { file: file.clone(), promised: .Some(tape.final_hash), source: made.legs.len(), every: COURSE_EVERY })
+    made.legs.push(leg)
+}
+
+/// The same legs once for each distance between pictures.
+priv fn course_drawing(made: CourseMade, draw: [u32]) -> CourseMade {
+    let out = CourseMade {}
+    for every in draw {
+        for i in 0..made.legs.len() {
+            let leg = made.legs[i].clone()
+            leg.every = every
+            out.legs.push(leg)
+            out.from.push(CourseFrom { file: made.from[i].file.clone(), promised: made.from[i].promised, source: i, every })
+        }
+    }
+    out
+}
+
+priv fn course_length(leg: kiln.course.Leg) -> u64 {
+    let sum = 0u64
+    for run in leg.runs { sum += run.ticks.to_u64() }
+    sum
+}
+
+priv fn course_plan(made: CourseMade, words: u32) -> kiln.course.Plan fails { kiln.base.Invalid } {
+    let ticks = 0u64
+    for leg in made.legs { ticks += course_length(leg) }
+    if ticks > COURSE_LONGEST { fail kiln.base.Invalid { message: "These recordings have $ticks ticks. Play at most $COURSE_LONGEST at once." } }
+    kiln.course.Plan { ticks: ticks.to_u32(), report: COURSE_REPORT, words, legs: made.legs.clone() }
+}
+
+/// The words of a file as every device reads them, and back.
+priv fn course_bytes(words: [u32]) -> Vec<u8> {
+    let out = Vec.filled(4 * words.len(), 0u8)
+    for i in 0..words.len() { std.bytes.store_u32_le_slice(mut out, 4 * i, words[i]) }
+    out
+}
+priv fn course_unpacked(bytes: [u8]) -> Vec<u32> { [std.bytes.load_u32_le(bytes, 4 * i) for i in 0..bytes.len() / 4] }
+
+/// What was played in a leg, for a person.
+priv fn course_leg(made: CourseMade, i: u64) -> str {
+    let from = made.from[i]
+    let every = if from.every == 0 { "drawing nothing" } else if from.every == 1 { "drawing every tick" } else { "drawing every ${from.every} ticks" }
+    if from.file != "" { "${from.file}, $every" } else { "seed ${made.legs[i].seed}, $every" }
+}
+
+/// Why the legs do not even agree here, or nothing. A recording has to end as it says, and drawing must not change a run.
+priv fn course_astray(made: CourseMade, ends: [kiln.course.End]) -> str {
+    for i in 0..made.from.len() {
+        let from = made.from[i]
+        if from.promised is .Some(hash) && ends[i].hash != hash {
+            return "${from.file} ends in world hash ${ends[i].hash}, and the recording names $hash. See why with ./rend replay GAME ${from.file}"
+        }
+        let first = 0u64
+        while made.from[first].source != from.source { first += 1 }
+        let part = if ends[i].hash != ends[first].hash { "last world" } else if ends[i].worlds != ends[first].worlds { "worlds" }
+            else if ends[i].screens != ends[first].screens { "sessions" } else { continue }
+        return "The $part of ${course_leg(made, i)}, are not those of ${course_leg(made, first)}. A picture must only read the world"
+    }
+    ""
+}
+
+/// The leg that holds a tick of the course, and the input of that leg which made it.
+priv struct CoursePlace { leg: u64, input: u64, keys: u32, x: u32, y: u32 }
+priv fn course_where(made: CourseMade, tick: u64) -> Option<CoursePlace> {
+    let left = tick
+    for i in 0..made.legs.len() {
+        let length = course_length(made.legs[i])
+        if left > length { left -= length; continue }
+        let at = 0u64
+        for run in made.legs[i].runs {
+            at += run.ticks.to_u64()
+            if at >= left { return .Some(CoursePlace { leg: i, input: left - 1, keys: run.keys, x: run.x, y: run.y }) }
+        }
+    }
+    .None
+}
+
+/// Where a device first left the course, by the last digests that still agreed.
+priv struct CourseParting { parts: Vec<str>, after: u32, before: u32 }
+priv fn course_compare(expected: kiln.course.Found, found: kiln.course.Found) -> Option<CourseParting> {
+    if found.ticks != expected.ticks || found.marks.len() != expected.marks.len() { return .Some(CourseParting { parts: ["length"], after: 0, before: expected.ticks }) }
+    for i in 0..expected.marks.len() {
+        let (here, there) = (expected.marks[i], found.marks[i])
+        let parts: Vec<str> = []
+        if here.worlds != there.worlds { parts.push("world") }
+        if here.pictures != there.pictures { parts.push("picture") }
+        if here.screens != there.screens { parts.push("session") }
+        if !parts.is_empty() { return .Some(CourseParting { parts, after: if i > 0 { expected.marks[i - 1].tick } else { 0 }, before: here.tick }) }
+    }
+    // The digests above cover all of this. It also asks a device for the hash that a recording keeps.
+    if found.ends != expected.ends { return .Some(CourseParting { parts: ["end"], after: 0, before: expected.ticks }) }
+    .None
+}
+
+/// Plays the course in the module of the game.
+priv fn course_here(project: std.json.Value, bytes: [u8], plan: kiln.course.Plan, art: [u32]) -> kiln.course.Found fails { kiln.base.Invalid } {
+    let game = course_module(project, bytes)?
+    (course_module_play(move game, project, plan, art)?).1
+}
+
+/// Digests of the worlds behind a tick as far as another, in their order.
+priv fn course_worlds(project: std.json.Value, bytes: [u8], plan: kiln.course.Plan, art: [u32], after: u32, until: u32) -> Vec<u32> fails { kiln.base.Invalid } {
+    let game = course_module(project, bytes)?
+    game.from = after
+    game.until = until
+    let (played, _) = course_module_play(move game, project, plan, art)?
+    played.hashes
+}
+
+priv fn course_world(project: std.json.Value, bytes: [u8], plan: kiln.course.Plan, art: [u32], tick: u32) -> Vec<u32> fails { kiln.base.Invalid } {
+    let game = course_module(project, bytes)?
+    game.stop = tick
+    let (played, _) = course_module_play(move game, project, plan, art)?
+    played.world
+}
+
+/// The line of a device.
+priv fn course_said(text: str) -> kiln.course.Found fails { kiln.base.Invalid } {
+    let said = std.json.Value.parse(text) ?? fail kiln.base.Invalid { message: "the device sent no digests" }
+    if kiln.base.field(said, "error").as_str() is .Some(why) { fail kiln.base.Invalid { message: why.clone() } }
+    let strange = kiln.base.Invalid { message: "the device sent no digests" }
+    let found = kiln.course.Found {
+        ticks: course_word(kiln.base.field(said, "ticks")) ?? fail strange, frames: course_word(kiln.base.field(said, "frames")) ?? fail strange,
+        ticking: course_time(said, "tickMs")?, slowest: course_time(said, "slowestMs")?, drawing: course_time(said, "drawMs")?,
+    }
+    let marks = kiln.base.field(said, "checkpoints")
+    if marks.is_null() { fail strange }
+    for i in 0..marks.len() {
+        let row = marks.at(i) ?? .Null
+        if row.len() != 4 { fail strange }
+        found.marks.push(kiln.course.Mark { tick: course_word(row.at(0) ?? .Null) ?? fail strange, worlds: course_digits(row, 1)?, pictures: course_digits(row, 2)?, screens: course_digits(row, 3)? })
+    }
+    let ends = kiln.base.field(said, "ends")
+    for i in 0..ends.len() {
+        let row = ends.at(i) ?? .Null
+        if row.len() != 3 { fail strange }
+        found.ends.push(kiln.course.End { hash: course_word(row.at(0) ?? .Null) ?? fail strange, worlds: course_digits(row, 1)?, screens: course_digits(row, 2)? })
+    }
+    found
+}
+
+priv fn course_word(value: std.json.Value) -> Option<u32> {
+    let n = value.as_u64() ?? return .None
+    if n > 0xffffffff { .None } else { .Some(n.to_u32()) }
+}
+
+/// A time that a device measured. A wrong one must not break the report.
+priv fn course_time(said: std.json.Value, name: str) -> f64 fails { kiln.base.Invalid } {
+    let ms = kiln.base.field(said, name).as_f64() ?? return 0.0
+    if ms >= 0.0 && ms < 1.0e9 { ms } else { 0.0 }
+}
+
+priv fn course_digits(row: std.json.Value, i: u64) -> u32 fails { kiln.base.Invalid } {
+    course_unhex((row.at(i) ?? .Null).as_str() ?? "") ?? fail kiln.base.Invalid { message: "the device sent no digests" }
+}
+
+/// Eight digits as a device writes a word.
+priv fn course_unhex(text: str) -> Option<u32> {
+    if text.len() != 8 { return .None }
+    let word = 0u32
+    for i in 0..8u64 {
+        let c = text.byte(i)
+        let digit = if c >= 48 && c < 58 { c - 48 } else if c >= 97 && c < 103 { c - 87 } else { return .None }
+        word = word << 4 | digit.to_u32()
+    }
+    .Some(word)
+}

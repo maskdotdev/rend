@@ -1,7 +1,7 @@
 namespace fonts
 
-priv fn bad(msg: str) -> projects.Invalid { projects.Invalid { message: msg.clone() } }
-priv fn number(obj: std.json.Value, key: str, fallback: u64) -> u64 fails { projects.Invalid } {
+priv fn bad(msg: str) -> kiln.base.Invalid { kiln.base.Invalid { message: msg.clone() } }
+priv fn number(obj: std.json.Value, key: str, fallback: u64) -> u64 fails { kiln.base.Invalid } {
     if obj.get_view(key) is .Some(v) {
         let n = v.as_u64() ?? fail bad("Expected a whole number for $key")
         if n > 0x40000000 { fail bad("Too large a value for $key") }
@@ -9,7 +9,7 @@ priv fn number(obj: std.json.Value, key: str, fallback: u64) -> u64 fails { proj
     }
     fallback
 }
-priv fn text(obj: std.json.Value, key: str, fallback: str) -> str fails { projects.Invalid } {
+priv fn text(obj: std.json.Value, key: str, fallback: str) -> str fails { kiln.base.Invalid } {
     if obj.get_view(key) is .Some(v) { return (v.as_str() ?? fail bad("Expected text for $key")).clone() }
     fallback.clone()
 }
@@ -23,7 +23,7 @@ priv fn identifier(s: str, upper: bool) -> bool {
     }
     !s.is_empty()
 }
-priv fn source_prefix(obj: std.json.Value, fallback: str, comment: str) -> str fails { projects.Invalid } {
+priv fn source_prefix(obj: std.json.Value, fallback: str, comment: str) -> str fails { kiln.base.Invalid } {
     let name = text(obj,"name",fallback)?
     let ns = text(obj,"namespace","")?
     if !identifier(name,true) || (obj.get_view("namespace") is .Some(_) && !identifier(ns,false)) {
@@ -32,7 +32,7 @@ priv fn source_prefix(obj: std.json.Value, fallback: str, comment: str) -> str f
     if ns == "" { return "// $comment\nconst $name" }
     "namespace $ns\n\n// $comment\npub const $name"
 }
-priv fn digits(mut out: std.bytes.Bytes, n: u64, count: u64) fails { projects.Invalid } {
+priv fn digits(mut out: std.bytes.Bytes, n: u64, count: u64) fails { kiln.base.Invalid } {
     if n >= (1u64<<(6*count)) { fail bad("A letter is too large for the table. Try a smaller em.") }
     for i in 0..count {
         let six = (n>>(6*(count-1-i)))&63
@@ -40,7 +40,7 @@ priv fn digits(mut out: std.bytes.Bytes, n: u64, count: u64) fails { projects.In
     }
 }
 priv fn word(src: [u8], at: u64) -> u64 { std.bytes.load_u32_le(src,at).to_u64() }
-priv fn family_name(obj: std.json.Value, fallback: str) -> str fails { projects.Invalid } {
+priv fn family_name(obj: std.json.Value, fallback: str) -> str fails { kiln.base.Invalid } {
     let family = text(obj,"family",fallback)?
     if family == "" { fail bad("Missing font family") }
     for c in family.chars() {
@@ -85,7 +85,7 @@ pub fn run(args: [str]) -> u8 needs { std.sys.Fs, std.sys.Stdio } {
         std.sys.Stdio.write_out(patch.rgba)?
         0
     } catch {
-        projects.Invalid { message } => { std.sys.Stdio.eprintln(message); 1 },
+        kiln.base.Invalid { message } => { std.sys.Stdio.eprintln(message); 1 },
         std.sys.IoError { .. } => { std.sys.Stdio.eprintln("Font I/O failed"); 2 },
     }
 }

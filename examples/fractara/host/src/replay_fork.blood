@@ -3,12 +3,12 @@
 namespace encounter_host
 
 priv struct EvidenceFork {
-    game: projects.Cartridge, revision: str, saved: CaseFrame, current: CaseFrame,
+    game: kiln.deliver.Cartridge, revision: str, saved: CaseFrame, current: CaseFrame,
 }
 
 @derive(Copy) priv struct ForkAction { words: [u32; 6], expected: u32, rewind: bool }
 
-priv fn fork_open(path: str) -> EvidenceFork needs { std.sys.Fs } fails { projects.Invalid } {
+priv fn fork_open(path: str) -> EvidenceFork needs { std.sys.Fs } fails { kiln.base.Invalid } {
     let (v, game) = proof_open(path)?
     let frame = case_frame(v, "saved")?
     frame.header[36] = num(field(v, "proof"), "width").to_u32()
@@ -37,7 +37,7 @@ priv fn fork_describe(f: EvidenceFork) -> std.json.Value {
     (move out).finish()
 }
 
-priv fn fork_fields(req: std.json.Value, op: str, allowed: [str]) fails { projects.Invalid } {
+priv fn fork_fields(req: std.json.Value, op: str, allowed: [str]) fails { kiln.base.Invalid } {
     if req is .Object { keys, .. } {
         for i in 0..keys.len() {
             let key = keys.get(i)
@@ -48,7 +48,7 @@ priv fn fork_fields(req: std.json.Value, op: str, allowed: [str]) fails { projec
     }
 }
 
-priv fn fork_action(req: std.json.Value) -> ForkAction fails { projects.Invalid } {
+priv fn fork_action(req: std.json.Value) -> ForkAction fails { kiln.base.Invalid } {
     let op = txt(req, "op")
     match op {
         "down" | "up" => fork_fields(req, op, ["pointer", "x", "y"])?,
@@ -65,7 +65,7 @@ priv fn fork_action(req: std.json.Value) -> ForkAction fails { projects.Invalid 
     ForkAction { words, expected: num(call, "expected").to_u32(), rewind }
 }
 
-priv fn fork_plan(req: std.json.Value) -> (Vec<ForkAction>, bool) fails { projects.Invalid } {
+priv fn fork_plan(req: std.json.Value) -> (Vec<ForkAction>, bool) fails { kiln.base.Invalid } {
     if txt(req, "op") != "batch" { return ([fork_action(req)?], false) }
     fork_fields(req, "batch", ["actions", "draw"])?
     let draw = if req.get_view("draw").is_none() { "all" } else { txt(req, "draw") }
@@ -77,14 +77,14 @@ priv fn fork_plan(req: std.json.Value) -> (Vec<ForkAction>, bool) fails { projec
     let plan: Vec<ForkAction> = [fork_action(guard)?]
     for i in 0..actions.len() {
         let action = try { fork_action(actions.at(i) ?? .Null)? } catch {
-            projects.Invalid { message } => fail invalid("actions[$i]: $message")
+            kiln.base.Invalid { message } => fail invalid("actions[$i]: $message")
         }
         plan.push(action)
     }
     (plan, draw == "last")
 }
 
-priv fn fork_answer(mut f: EvidenceFork, line: [u8]) -> std.json.Value needs { std.sys.Clock } fails { projects.Invalid } {
+priv fn fork_answer(mut f: EvidenceFork, line: [u8]) -> std.json.Value needs { std.sys.Clock } fails { kiln.base.Invalid } {
     let deadline = std.sys.Clock.now() + 10000000000
     let req = std.json.Value.parse_bytes(line) ?? fail invalid("Expected a JSON request.")
     let (plan, last) = fork_plan(req)?
@@ -94,7 +94,7 @@ priv fn fork_answer(mut f: EvidenceFork, line: [u8]) -> std.json.Value needs { s
         let words = plan[i].words
         if words[5] == 2 { words[5] = if next.paused { 1u32 } else { 0 } }
         next = try { case_call(mut f.game, next, words, last && i + 1 < plan.len(), plan[i].expected)? } catch {
-            projects.Invalid { message } => {
+            kiln.base.Invalid { message } => {
                 let error = if i == 0 { message.clone() } else { "actions[${i - 1}]: $message" }
                 return obj([("ok", .Bool { value: false }), ("error", string_value(error)), ("tick", number(f.current.header[1].to_u64()))])
             }
@@ -105,15 +105,15 @@ priv fn fork_answer(mut f: EvidenceFork, line: [u8]) -> std.json.Value needs { s
     fork_describe(f)
 }
 
-priv fn fork_reply(mut f: EvidenceFork, line: [u8]) -> bool needs { std.sys.Stdio, std.sys.Clock } fails { projects.Invalid } {
+priv fn fork_reply(mut f: EvidenceFork, line: [u8]) -> bool needs { std.sys.Stdio, std.sys.Clock } fails { kiln.base.Invalid } {
     let result = try { fork_answer(mut f, line)? } catch {
-        projects.Invalid { message } => obj([("ok", .Bool { value: false }), ("error", string_value(message))])
+        kiln.base.Invalid { message } => obj([("ok", .Bool { value: false }), ("error", string_value(message))])
     }
     std.sys.Stdio.write_out_no_sigpipe("${result.encode()}\n") ?? fail invalid("Could not write the fork response.")
     flag(result, "ok")
 }
 
-fn fork_evidence(path: str) -> bool needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock } fails { projects.Invalid } {
+fn fork_evidence(path: str) -> bool needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock } fails { kiln.base.Invalid } {
     let f = fork_open(path)?
     let input = std.bytes.Bytes.new()
     let scanned = 0u64

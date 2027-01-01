@@ -1,0 +1,761 @@
+namespace kiln.build
+
+// Compiles translated shaders and runs them. The pixels were worked out by hand or come from the same small materials
+// written again below as plain Blood for one pixel at a time. tests/shade/chromium.mjs compares with a browser.
+
+// They run from the root of the repository, with the compiler that ./rend names or its pinned copy. If neither is there,
+// they fail, since a shader that no compiler saw is not checked.
+
+/// Blood is itself a Blood program. Give the compiler its usual allocator even in a guarded test.
+priv fn shade_compiler_env() -> Vec<str> needs { std.sys.Env } {
+    let env: Vec<str> = []
+    for (key, value) in std.sys.Env.vars() {
+        if key != "BLOOD_RT_GUARD" && key != "BLOOD_RT_SCRUB" { env.push("$key=$value") }
+    }
+    env
+}
+
+/// Build separately so the translated program still inherits every guard of its parent test.
+priv fn shade_program(name: str, source: str, mode: str) -> kiln.host.Ran
+    needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { kiln.base.Invalid, std.sys.IoError } {
+    let temp = std.r#test.TempDir.with_prefix("rend-shader")?
+    defer { temp.close() ?? () }
+    let files = Map.new<str, str>()
+    files.insert("workspace.blood", r#"Workspace { members: ["worker_entry"] }"#)
+    files.insert("worker_entry/package.blood", r#"Package { name: "worker_entry", caps: [.Stdio, .Env] }"#)
+    files.insert("worker_entry/src/$name.blood", source.clone())
+    build_sync(temp.path(), files)?
+    let root = std.sys.Fs.resolve(".")?
+    let compiler = std.os.env("REND_BLOOD") ?? "$root/.rend/toolchain/blood"
+    let exe = "${temp.path()}/shader"
+    let built = kiln.host.run_blood(compiler, ["build", "worker_entry.main", mode.clone(), "-o", exe.clone()], temp.path(), .Some(shade_compiler_env()))?
+    if built.killed || built.status != 0 { return built }
+    kiln.host.run(exe, [], ".")?
+}
+
+test "shader programs inherit the test guards and their compiler does not" {
+    provide { std.sys.Host } {
+        for row in shade_compiler_env() {
+            assert !row.starts_with("BLOOD_RT_GUARD=") && !row.starts_with("BLOOD_RT_SCRUB=")
+        }
+        let source = r#"namespace worker_entry
+pub fn main() -> u8 {
+    provide { std.sys.Host } {
+        for key in ["BLOOD_RT_GUARD", "BLOOD_RT_SCRUB", "BLOOD_RT_GUARD_UNDERFLOW"] {
+            std.sys.Stdio.write_out("${std.sys.Env.var(key) ?? "-"}\n") ?? ()
+        }
+        0
+    }
+}"#
+        let ran = shade_program("guards", source, "--release")?
+        let expected = ""
+        for key in ["BLOOD_RT_GUARD", "BLOOD_RT_SCRUB", "BLOOD_RT_GUARD_UNDERFLOW"] {
+            expected.push(std.sys.Env.var(key) ?? "-")
+            expected.push("\n")
+        }
+        assert ran.status == 0 && !ran.killed && ran.out == expected
+    }
+}
+
+/// Translates a shader, adds the harness and these checks and runs it all. Returns "ok" or what went wrong.
+priv fn shade_run(name: str, parts: [(str, str)], checks: str) -> str needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
+    try {
+        let made = kiln.shade.compile(parts)?
+        let ran = shade_program(name, "$made$SHADE_HARNESS$checks", "--release")?
+        if ran.status == 0 && !ran.killed { "ok" } else { "${ran.status} ${ran.err}" }
+    } catch {
+        kiln.base.Invalid { message } => message,
+        std.sys.IoError { .. } => "cannot write temporary shader source",
+    }
+}
+
+/// Files of the repository with their text. Report a missing or malformed shader before running its fixture.
+priv fn shade_files(names: [str]) -> Vec<(str, str)> needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    let out: Vec<(str, str)> = []
+    for name in names {
+        let text = std.sys.Fs.read_text(name)?
+        out.push((name.clone(), text))
+    }
+    out
+}
+
+test "draw.frag and plain.frag give the pinned pixels" {
+    provide { std.sys.Host } {
+        assert shade_run("pins", shade_files(["engine/shaders/draw.frag", "engine/shaders/plain.frag"])?, SHADE_PINS) == "ok"
+    }
+}
+
+test "each part of the language agrees with the same material written for one pixel" {
+    provide { std.sys.Host } { assert shade_run("materials", kiln.fixtures.shader(SHADE_MATERIALS), SHADE_WANTED) == "ok" }
+}
+
+test "what GLSL says of numbers, parts and calls holds" {
+    provide { std.sys.Host } { assert shade_run("facts", kiln.fixtures.shader(SHADE_FACTS), SHADE_ALL_TRUE) == "ok" }
+}
+
+test "a material that pulses flashes" {
+    provide { std.sys.Host } {
+        let parts = shade_files(["engine/shaders/draw.frag"])?
+        parts.push(("pulse.frag", "void main() {\n    oColor = vec4(vec3(step(0.5, fract(uTime * 5.0))), 1.0);\n}\n"))
+        assert shade_run("pulse", parts, SHADE_PULSE) == "ok"
+    }
+}
+
+test "a loop that never ends stops the program and names its line" {
+    provide { std.sys.Host } {
+        let ran = shade_run("forever", kiln.fixtures.shader("void main(){\nfloat a=0.;\nwhile(a<1.) a*=.5;\noColor=vec4(a); }"), SHADE_ONCE)
+        assert ran.contains("shade_endless_0_test_frag_6")
+    }
+}
+
+test "the noise of the documentation follows from whole numbers alone" {
+    provide { std.sys.Host } {
+        let page = std.sys.Fs.read_text("docs/drawing.md")?
+        let from = page.find("\nfloat noise(") ?? 0
+        let code = page[from..]
+        assert from > 0
+        let noise = code[..(code.find("\n}") ?? 0) + 2]
+        let main = "void main(){ oColor=vec4(vec3(noise(uvec2(gl_FragCoord.xy)+uvec2(7u,4000000000u))),1.); }"
+        assert shade_run("noise", kiln.fixtures.shader("$noise\n$main"), SHADE_NOISE) == "ok"
+    }
+}
+
+test "a wrong pixel is noticed" {
+    provide { std.sys.Host } {
+        assert shade_run("right", kiln.fixtures.shader("void main(){ oColor=vec4(1.); }"), SHADE_ONCE) == "ok"
+        let ran = shade_run("wrong", kiln.fixtures.shader("void main(){ oColor=vec4(vec3(.996),1.); }"), SHADE_ONCE)
+        assert ran.contains("assertion_failed") && ran.contains("worker_entry.main")
+    }
+}
+
+// The shaders of the games. This shows that the compiler takes them, that they draw every kind of packet with no use
+// of the heap and that a square gives the same bits as its pixels, not that a game looks right.
+
+test "the road shader fixture runs" {
+    provide { std.sys.Host } {
+        assert shade_run("road", shade_files(["engine/shaders/draw.frag", "engine/shaders/fixtures/road.frag"])?, SHADE_EVERYTHING) == "ok"
+    }
+}
+test "the Foxfire shader runs" {
+    provide { std.sys.Host } {
+        assert shade_run("forest", shade_files(["engine/shaders/draw.frag", "examples/foxfire/forest.frag"])?, SHADE_EVERYTHING) == "ok"
+    }
+}
+test "the shader of the standalone stage runs" {
+    provide { std.sys.Host } { assert shade_run("stage", shade_files(["engine/shaders/stage.frag"])?, SHADE_EVERYTHING) == "ok" }
+}
+test "the sprites shader runs" {
+    provide { std.sys.Host } { assert shade_run("sprites", shade_files(["engine/shaders/sprites.frag"])?, SHADE_EVERYTHING) == "ok" }
+}
+test "the shader of the encounter runs" {
+    provide { std.sys.Host } {
+        assert shade_run("fractara", shade_files(["examples/fractara/shaders/stage.frag"])?, SHADE_EVERYTHING) == "ok"
+    }
+}
+
+/// Facts with a number each. The first that does not hold is the color. `one` and `o` are 1, which the translator cannot
+/// know, so that nothing is worked out before the program runs.
+priv const SHADE_FACTS: str = r#"const float HALF=.5; const float TWICE=HALF*4.; const int SIZES[3]=int[3](1,2,4);
+#define FOUR 4
+#ifdef FOUR
+int four(){ return FOUR; }
+#else
+this is not read
+#endif
+float pick(float a){ return a; }
+float pick(vec2 a){ return a.x+a.y; }
+int pick(int a){ return a*2; }
+void swap(inout float a,inout float b){ float t=a; a=b; b=t; }
+void flip(inout vec2 a){ a=a.yx; }
+void paint(float x){ oColor=vec4(x); oColor.a=1.; if(x>.5) return; oColor.r=0.; }
+int find(int x){ for(;;){ x++; if(x>10) return x; } }
+int dig(int n){ while(n>0) { n-=3; if(n==4) continue; if(n==-5) break; } return n; }
+float hidden(float a){ { float a=2.; a+=1.; } return a; }
+void need(bool ok,int id,inout int bad){ if(!ok&&bad==0) bad=id; }
+void main(){
+    float one=uMaterial.y; int o=int(one), bad=0;
+    need(four()==4,1,bad);
+    need(TWICE==2.&&SIZES[o]==2&&SIZES[o+1]==4,2,bad);
+    need(pick(one)==1.&&pick(vec2(one,2.))==3.&&pick(o)==2,3,bad);
+    vec3 v=vec3(one,2.,3.);
+    swap(v.x,v.z); need(v==vec3(3.,2.,1.),4,bad);
+    flip(v.zx); need(v==vec3(1.,2.,3.),5,bad);
+    need(find(o)==11,6,bad);
+    need(dig(o*10)==-2,7,bad);
+    need(hidden(one)==1.,8,bad);
+    int a[3]; a[0]=1; a[1]=2; a[2]=3; a[o]+=5; a[o+1]<<=2;
+    need(a[0]==1&&a[1]==7&&a[2]==12,9,bad);
+    int big=2147483647; big+=o; need(big<0,10,bad);
+    uint u=uint(o)<<31u; need(u==2147483648u&&u>>31u==1u&&u*2u==0u,11,bad);
+    need(-9>>o==-5&&-7/(o*2)==-3,12,bad);
+    mat2 m=mat2(1.,2.,3.,4.)*one, q=m*m;
+    need(q[0]==vec2(7.,10.)&&q[1]==vec2(15.,22.),13,bad);
+    m[o].x=9.; m*=2.; need(m[0]==vec2(2.,4.)&&m[1]==vec2(18.,8.),14,bad);
+    bvec3 b=lessThan(v,vec3(2.5));
+    need(any(b)&&!all(b)&&not(b).z&&b==bvec3(true,true,false),15,bad);
+    need(ivec2(vec2(-1.5,1.5)*one)==ivec2(-1,1)&&uint(2.9*one)==2u,16,bad);
+    need(mod(-one,3.)==2.&&fract(-.25*one)==.75&&floor(-.5*one)==-1.&&ceil(-.5*one)==0.&&trunc(-1.5*one)==-1.,17,bad);
+    need(min(o,2)==1&&max(v,2.)==vec3(2.,2.,3.)&&clamp(5*o,0,3)==3&&abs(-o)==1&&sign(-o)==-1,18,bad);
+    need(floatBitsToInt(one)==1065353216&&intBitsToFloat(1065353216*o)==1.,19,bad);
+    vec4 w=vec4(one); w.yz=vec2(2.,3.); w.wzyx=w; need(w==vec4(1.,3.,2.,1.),20,bad);
+    need((o>0?v.xy:v.yx)==vec2(1.,2.),21,bad);
+    float f=one; f/=4.; f-=1.; f*=-2.; need(f==1.5,22,bad);
+    int k=5*o; k|=8; k&=12; k^=1; need(k==13,23,bad);
+    paint(.25*one); need(oColor==vec4(0.,.25,.25,1.),24,bad);
+    paint(.75*one); need(oColor==vec4(.75,.75,.75,1.),25,bad);
+    need(length(vec2(3.,4.)*one)==5.&&dot(v,v)==14.&&cross(vec3(one,0.,0.),vec3(0.,1.,0.))==vec3(0.,0.,1.),26,bad);
+    need(smoothstep(0.,2.,one)==.5&&step(one,1.)==1.&&step(one,.5)==0.&&mix(1.,3.,.5*one)==2.,27,bad);
+    need(roundEven(2.5*one)==2.&&roundEven(-1.5*one)==-2.,28,bad);
+    float g=one; if(o==1) if(o==2) g=5.; else g=7.; need(g==7.,29,bad);
+    need(1.-one-one==-1.&&8./(4.*one)/2.==1.&&(o|2^3&1)==3,30,bad);
+    oColor=vec4(vec3(float(bad)/255.),1.);
+}
+"#
+priv const SHADE_ALL_TRUE: str = r#"
+pub fn main() -> u8 {
+    provide { std.sys.Host } {
+        let s = scene(2, 2, [plain_packet(0, 0, 0, 2, 2, 0xffffffff)])
+        let bad = at(s, draw(s), 1, 1) & 255
+        if bad == 0 { return 0 }
+        std.sys.Stdio.eprintln("fact $bad does not hold")
+        1
+    }
+}
+"#
+
+/// One white picture of 2 x 2.
+priv const SHADE_ONCE: str = r#"
+pub fn main() -> u8 {
+    for word in draw(scene(2, 2, [plain_packet(0, 0, 0, 2, 2, 0xffffffff)])) { assert word == 0xffffffff }
+    0
+}
+"#
+
+/// The noise again, in the whole numbers of Blood.
+priv const SHADE_NOISE: str = r#"
+@overflow(wrap)
+fn noise(x: u32, y: u32) -> u32 {
+    let n = (x * 1597334677) ^ (y * 3812015801)
+    n = (n ^ (n >> 15u32)) * 2246822519
+    let part = ((n ^ (n >> 13u32)) >> 8u32).to_f32() / 16777216.0
+    (part * 255.0).round_ties_even().to_u32()
+}
+pub fn main() -> u8 {
+    let s = scene(8, 6, [plain_packet(0, 0, 0, 8, 6, 0xffffffff)])
+    let f = draw(s)
+    let seen = Map.new<u32, bool>()
+    for y in 0u32..6 { for x in 0u32..8 {
+        let wanted = noise(x + 7, 5 - y + 4000000000)
+        assert at(s, f, x, y) == gray(wanted)
+        seen.insert(wanted, true)
+    } }
+    assert seen.len() > 35
+    0
+}
+"#
+
+/// Twelve ticks are a turn, of which the last six are white. Where 32 bits put the edge itself is left open.
+priv const SHADE_PULSE: str = r#"
+pub fn main() -> u8 {
+    for tick in 0u32..60 {
+        if tick > 0 && tick % 6 == 0 { continue }
+        let s = scene(4, 4, [plain_packet(0, 0, 0, 4, 4, 0xff0000ff)])
+        s.tick = tick
+        for word in draw(s) { assert word == (if tick % 12 >= 6 { 0xffffffffu32 } else { 0xff000000 }) }
+    }
+    0
+}
+"#
+
+/// Draws packets as engine/shaders/stage.vert does. It follows a translated shader.
+priv const SHADE_HARNESS: str = r#"
+// ---- Draws packets as stage.vert does ----
+
+struct Picture { texels: Vec<u32>, width: u32, height: u32 }
+struct Scene {
+    width: u32,
+    height: u32,
+    tick: u32 = 0,
+    lake: Picture,
+    atlas: Picture,
+    smooth: bool = false,
+    material: [f32; 4] = [0.0, 1.0, 1.0, 0.0],
+    packets: Vec<[u32; 12]>,
+}
+
+/// What WebGL reads without a picture.
+fn blank() -> Picture { Picture { texels: [0xff000000u32], width: 1, height: 1 } }
+fn scene(width: u32, height: u32, move packets: Vec<[u32; 12]>) -> Scene {
+    Scene { width, height, lake: blank(), atlas: blank(), packets }
+}
+
+/// One packet. Like in a frame, 4096 is added to its place and its color is 0xRRGGBBAA.
+fn packet(kind: u32, x: i32, y: i32, w: u32, h: u32, from: [u32; 4], color: u32, effect: u32, extra: u32) -> [u32; 12] {
+    [kind, (x + 4096).to_u32(), (y + 4096).to_u32(), w, h, from[0], from[1], from[2], from[3], color, effect, extra]
+}
+fn plain_packet(kind: u32, x: i32, y: i32, w: u32, h: u32, color: u32) -> [u32; 12] { packet(kind, x, y, w, h, [0, 0, 0, 0], color, 0, 0) }
+
+/// The frame as 0xAABBGGRR. Every way to ask for a color must give the same bits, and none may touch the heap.
+fn draw(s: Scene) -> Vec<u32> {
+    let frame: Vec<u32> = [0xff000000u32 for _ in 0..(s.width * s.height).to_u64()]
+    let heap = std.perf.heap_allocs()
+    for n in 0..s.packets.len() {
+        let k = s.packets[n]
+        let left = k[1].to_f32() - 4096.0
+        let top = k[2].to_f32() - 4096.0
+        let w = k[3].to_f32()
+        let h = k[4].to_f32()
+        let p = ShadeInputs {
+            gl_FragCoord: [0.5, 0.5, 0.5, 1.0],
+            frame_height: s.height.to_f32(),
+            left: left,
+            top: top,
+            vLocal: [0.0, 0.0],
+            vLocal_dx: [1.0 / w, 0.0],
+            vLocal_dy: [0.0, 1.0 / h],
+            vTexel: [k[5].to_f32(), k[6].to_f32()],
+            vTexel_dx: [k[7].to_f32() / w, 0.0],
+            vTexel_dy: [0.0, k[8].to_f32() / h],
+            vKind: k[0].to_i32(),
+            vRegion: [k[5].to_i32(), k[6].to_i32(), (k[5] + k[7]).to_i32() - 1, (k[6] + k[8]).to_i32() - 1],
+            vColor: [(k[9] >> 24u32).to_f32() / 255.0, ((k[9] >> 16u32) & 255).to_f32() / 255.0, ((k[9] >> 8u32) & 255).to_f32() / 255.0, (k[9] & 255).to_f32() / 255.0],
+            vRadius: [w * 0.5, h * 0.5],
+            vEffect: [k[10].to_f32() / 1000.0, k[11].to_f32() / 1000.0],
+            uTime: s.tick.to_f32() / 60.0,
+            uStage: [s.width.to_f32(), s.height.to_f32()],
+            uMaterial: s.material,
+            uLake: ShadePicture { texels: s.lake.texels.view_of(), width: s.lake.width, height: s.lake.height, smooth: s.smooth },
+            uAtlas: ShadePicture { texels: s.atlas.texels.view_of(), width: s.atlas.width, height: s.atlas.height, smooth: false },
+        }
+        let y = 0u32
+        while y < s.height {
+            let x = 0u32
+            while x < s.width {
+                let any = false
+                for i in 0u32..4 { any = any || covers(p, w, h, x + (i & 1), y + (i >> 1u32)) }
+                if any {
+                    p.gl_FragCoord = [x.to_f32() + 0.5, s.height.to_f32() - (y.to_f32() + 0.5), 0.5, 1.0]
+                    let four = shade_square(p)
+                    for i in 0u32..4 {
+                        let px = x + (i & 1)
+                        let py = y + (i >> 1u32)
+                        if px >= s.width || py >= s.height || !covers(p, w, h, px, py) { continue }
+                        p.gl_FragCoord = [px.to_f32() + 0.5, s.height.to_f32() - (py.to_f32() + 0.5), 0.5, 1.0]
+                        let c = shade_color(p)
+                        let word = shade_pixel(p)
+                        for q in 0u64..4 {
+                            assert c[q].to_bits() == four[i.to_u64()][q].to_bits()
+                            assert ((word >> (q * 8).to_u32()) & 255) == (c[q] * 255.0).round_ties_even().to_u32()
+                        }
+                        let at = (py * s.width + px).to_u64()
+                        frame[at] = blend(frame[at], c)
+                    }
+                }
+                x = x + 2
+            }
+            y = y + 2
+        }
+    }
+    assert std.perf.heap_allocs() == heap
+    frame
+}
+
+fn covers(p: ShadeInputs, w: f32, h: f32, x: u32, y: u32) -> bool {
+    let cx = x.to_f32() + 0.5
+    let cy = y.to_f32() + 0.5
+    cx >= p.left && cx < p.left + w && cy >= p.top && cy < p.top + h
+}
+
+/// Blends as platform/web/renderer.mjs asks of WebGL, with a frame that has no clear pixels.
+fn blend(old: u32, c: [f32; 4]) -> u32 {
+    let rest = 1.0f32 - c[3]
+    let word = 0xff000000u32
+    for q in 0u64..3 {
+        let by = (q * 8).to_u32()
+        let sum = c[q] * 255.0 * c[3] + ((old >> by) & 255).to_f32() * rest
+        word = word | (sum.round_ties_even().to_u32() << by)
+    }
+    word
+}
+
+/// A pixel as 0xRRGGBB.
+fn at(s: Scene, frame: [u32], x: u32, y: u32) -> u32 {
+    let word = frame[(y * s.width + x).to_u64()]
+    (word & 255) << 16u32 | (word & 0xff00) | (word >> 16u32) & 255
+}
+fn gray(value: u32) -> u32 { value * 0x10101 }
+fn texel(r: u32, g: u32, b: u32, a: u32) -> u32 { r | g << 8u32 | b << 16u32 | a << 24u32 }
+
+/// A picture whose texels all differ from their neighbors, as in tests/shade/scenes.mjs.
+@overflow(wrap)
+fn painting(width: u32, height: u32, holes: bool) -> Picture {
+    let texels: Vec<u32> = []
+    for y in 0..height { for x in 0..width {
+        let ink = (x * 73856093 ^ y * 19349663) * 0x9e3779b1
+        let kind = (ink >> 16u32) & 3
+        let a = if !holes { 255 } else if kind == 0 { 0 } else if kind == 3 { ink >> 24u32 } else { 255 }
+        texels.push(texel(ink & 255, 255 * x / width, (ink >> 8u32) & 255, a))
+    } }
+    Picture { texels, width, height }
+}
+"#
+
+/// Pixels of draw.frag and plain.frag, worked out by hand.
+priv const SHADE_PINS: str = r#"
+fn small(move packets: Vec<[u32; 12]>) -> Scene { scene(8, 6, packets) }
+fn sprite(x: i32, y: i32, w: u32, h: u32, from: [u32; 4]) -> [u32; 12] { packet(1, x, y, w, h, from, 0xffffffff, 0, 0) }
+fn art(move s: Scene) -> Scene {
+    s.atlas = Picture { width: 4, height: 2, texels: [
+        texel(9, 9, 9, 255), texel(200, 0, 0, 255), texel(0, 200, 0, 255), texel(9, 9, 9, 255),
+        texel(9, 9, 9, 255), texel(0, 0, 200, 255), texel(77, 77, 77, 0), texel(9, 9, 9, 255),
+    ] }
+    s
+}
+fn one(kind: u32, x: u32, y: u32, color: u32, effect: u32) -> u32 {
+    let s = small([packet(kind, 0, 0, 6, 6, [0, 0, 0, 0], color, effect, 0)])
+    at(s, draw(s), x, y) >> 16u32
+}
+
+pub fn main() -> u8 {
+    // Solids cover their pixels, and what is outside is clipped.
+    let s = small([plain_packet(0, 2, 1, 3, 2, 0x102030ff), plain_packet(0, -5, -3, 6, 4, 0xff0000ff), plain_packet(0, 7, 5, 4000, 4000, 0x00ff00ff), plain_packet(0, 100, 0, 5, 5, 0xffffffff)])
+    let f = draw(s)
+    for y in 0u32..6 { for x in 0u32..8 {
+        let inside = x >= 2 && x < 5 && y >= 1 && y < 3
+        assert at(s, f, x, y) == (if inside { 0x102030u32 } else if x + y == 0 { 0xff0000 } else if x == 7 && y == 5 { 0x00ff00 } else { 0 })
+    } }
+    // Packets blend in order.
+    let red = plain_packet(0, 0, 0, 8, 6, 0xff000080)
+    let blue = plain_packet(0, 0, 0, 8, 6, 0x0000ff80)
+    let s = small([red, blue])
+    assert at(s, draw(s), 0, 0) == 0x400080
+    let s = small([blue, red])
+    assert at(s, draw(s), 0, 0) == 0x800040
+    let s = small([plain_packet(0, 0, 0, 8, 6, 0xffffffff), plain_packet(0, 0, 0, 8, 6, 0x00000033)])
+    assert at(s, draw(s), 3, 3) == gray(204)
+
+    // A sprite reads its own texels alone.
+    let s = art(small([sprite(1, 1, 2, 2, [1, 0, 2, 2])]))
+    let f = draw(s)
+    assert at(s, f, 1, 1) == 0xc80000 && at(s, f, 2, 1) == 0x00c800 && at(s, f, 1, 2) == 0x0000c8
+    assert at(s, f, 2, 2) == 0 && at(s, f, 0, 1) == 0 && at(s, f, 3, 1) == 0
+    let s = art(small([sprite(0, 0, 8, 6, [1, 0, 2, 2])]))
+    let f = draw(s)
+    assert at(s, f, 0, 0) == 0xc80000 && at(s, f, 7, 0) == 0x00c800 && at(s, f, 0, 5) == 0x0000c8
+    let s = art(small([packet(1, 1, 1, 2, 2, [1, 0, 2, 2], 0xffffffff, 0, 1000)]))
+    let f = draw(s)
+    assert at(s, f, 1, 1) == 0x00c800 && at(s, f, 2, 1) == 0xc80000
+    let s = art(small([packet(1, 0, 0, 1, 1, [1, 0, 1, 1], 0x80ffffff, 500, 0)]))
+    assert at(s, draw(s), 0, 0) == 0xb28080
+    let s = art(small([sprite(0, 0, 8, 6, [3, 1, 1, 1])]))
+    assert at(s, draw(s), 7, 5) == gray(9)
+
+    // The background, read whole and between its texels.
+    let s = small([plain_packet(2, 0, 0, 8, 6, 0xffffffff)])
+    assert at(s, draw(s), 4, 4) == 0
+    s.lake = Picture { width: 2, height: 1, texels: [texel(10, 20, 30, 255), texel(40, 50, 60, 255)] }
+    let f = draw(s)
+    assert at(s, f, 0, 0) == 0x0a141e && at(s, f, 3, 5) == 0x0a141e && at(s, f, 4, 0) == 0x28323c && at(s, f, 7, 5) == 0x28323c
+    s.lake = Picture { width: 2, height: 1, texels: [texel(0, 0, 0, 255), texel(200, 200, 200, 255)] }
+    s.smooth = true
+    let f = draw(s)
+    let want = [0u32, 0, 25, 75, 125, 175, 200, 200]
+    for x in 0u32..8 { assert at(s, f, x, 0) == gray(want[x.to_u64()]) }
+
+    // A glow, a ring and an ellipse.
+    let near = 1.0f32 - 2.0 / 36.0
+    assert one(3, 2, 2, 0x800000ff, 0) == (128.0 * 1.1 * near * near * near).round_ties_even().to_u32()
+    let r = (25.0f32 / 36.0 + 0.25).sqrt()
+    assert one(5, 2, 2, 0xffffffff, 0) == 255 && one(5, 0, 0, 0xffffffff, 0) == 0
+    assert one(5, 1, 0, 0xffffffff, 0) == (255.0 * (1.0 - r) * 3.0).round_ties_even().to_u32()
+    assert one(4, 2, 2, 0xffffffff, 100) == 0 && one(4, 0, 2, 0xffffffff, 300) > 100
+    0
+}
+"#
+
+/// Every kind of packet, small and large, over the edges, turned in size and half clear, as in tests/shade/scenes.mjs.
+priv const SHADE_EVERYTHING: str = r#"
+fn colors(f: [u32]) -> u64 {
+    let seen = Map.new<u32, bool>()
+    for word in f { seen.insert(word, true) }
+    seen.len()
+}
+pub fn main() -> u8 {
+    for tick in [0u32, 90] {
+        let s = scene(320, 180, [
+            packet(2, 0, 0, 320, 180, [0, 0, 0, 0], 0xffffffff, 300, 700),
+            plain_packet(0, 10, 10, 90, 40, 0x20c04080), plain_packet(0, -20, 150, 60, 80, 0xffb070ff),
+            packet(1, 40, 60, 64, 64, [0, 0, 64, 64], 0xffffffff, 0, 0), packet(1, 130, 50, 200, 120, [8, 8, 40, 24], 0xff80c0c0, 250, 0),
+            packet(1, 350, 90, 21, 13, [0, 0, 128, 96], 0xffffffff, 0, 1000), packet(1, 280, 20, 90, 70, [70, 10, 30, 30], 0xffffffff, 0, 500),
+            packet(1, 101, 131, 21, 13, [0, 0, 128, 96], 0xffffffff, 0, 1000),
+            plain_packet(3, 200, 150, 160, 90, 0x40e0ffff), plain_packet(3, -50, -50, 120, 120, 0xffd27a80),
+            packet(4, 60, 170, 100, 70, [0, 0, 0, 0], 0xff4040ff, 200, 0), packet(4, 300, 30, 31, 31, [0, 0, 0, 0], 0xffffffff, 1000, 0),
+            plain_packet(5, 250, 100, 70, 33, 0x80ff80c0), plain_packet(5, 295, 155, 50, 50, 0x000000ff),
+        ])
+        s.tick = tick
+        s.lake = painting(300, 200, false)
+        s.atlas = painting(128, 96, true)
+        s.material = [1.0, 1.2, 0.9, 0.4]
+        assert colors(draw(s)) > 2000
+    }
+    0
+}
+"#
+
+/// The small materials of tests/shade/scenes.mjs and some more, one for each vKind. `p` runs from 0 to 8.
+priv const SHADE_MATERIALS: str = r#"
+vec3 returns(vec2 p){ if(p.x<2.) return vec3(1.,0.,0.); if(p.y<3.){ if(p.x>5.) return vec3(0.,1.,0.); p.x+=1.; } return vec3(fract(p),.5); }
+vec3 loops(vec2 p){ vec3 c=vec3(0.); for(int i=0;i<12;i++){ if(float(i)>p.x*1.4) break; if((i&1)==1) continue; c.x+=.12; c.y+=float(i)*.01; } int n=0; while(n<int(p.y)) { n++; c.z+=.1; } return c; }
+float inner(vec2 p){ for(int i=0;i<5;i++) for(int j=0;j<5;j++){ if(i*j>int(p.x*p.y*.3)) return float(i*5+j)/25.; if(j>i) break; } return 0.; }
+vec3 nested(vec2 p){ return vec3(inner(p),inner(p.yx),inner(p*2.)); }
+void change(inout float a,out vec2 b,float d){ if(d>4.){ b=vec2(1.,0.); return; } a+=.5; b=vec2(d/8.,a); }
+vec3 outs(vec2 p){ float a=p.y/16.; vec2 b; change(a,b,p.x); return vec3(a,b); }
+vec3 swizzles(vec2 p){ vec3 c; vec4 v=vec4(p,p*.5)/8.; v.xy=v.yx; v.zw+=v.xy*.2; v.wx*=vec2(.5,2.); c=v.wzx; c.r=c.b; vec3 k=vec3(0.); k[1]=.4; k[int(p.x)%3]=.9; c=mix(c,k,.5); return c; }
+vec3 integers(vec2 p){ int a=int(p.x*4.)-16, b=int(p.y)-4; uint u=uint(p.x*31.)*2654435761u; vec3 c=vec3(float((a/3+8)&15)/15.,float(u>>24u)/255.,float((abs(a)%5+4)*(b<0?1:2))/18.); if(b!=0) c.x+=float(a/b)*.02; c.z+=float(1<<(int(p.y)&3))*.01+float(-9>>1)*.001; return c; }
+float steps(float x){ float s=0.; for(int i=0;i<4;i++) if(x>float(i)) s+=.2; return s; }
+vec3 choices(vec2 p){ vec3 c; c.x=p.x>4.?steps(p.y):steps(p.x); bool t=p.x>2.&&steps(p.y)>.3||p.y<1.; c.y=t?.8:.1; c.z=(p.x>4.^^p.y>4.)?.7:.2; if(!t) c=c.zyx; else if(p.x<3.) c.xy=vec2(.3); return c; }
+vec3 arrays(vec2 p){ const vec3 k[4]=vec3[4](vec3(1.,0.,0.),vec3(0.,1.,0.),vec3(0.,0.,1.),vec3(1.)); float w[3]; for(int i=0;i<w.length();i++) w[i]=float(i)*.3; w[int(p.y)%3]+=.2; return k[int(p.x*.5)]*w[int(p.x)%3]+w[1]*.3; }
+vec3 matrices(vec2 p){ mat2 m=mat2(cos(p.x),sin(p.x),-sin(p.x),cos(p.x)); vec2 v=m*(p/8.-.5), t=(p/8.-.5)*m; mat3 k=mat3(1.); k[1]=vec3(.2,.5,p.y/8.); vec3 c=k*vec3(v+.5,.5)*.6+vec3(t,0.)*.2; mat2 q=m*m*.5; c.x+=q[0].y*.2; return c; }
+vec3 slopes(vec2 p){ vec2 e=fwidth(p*p); vec3 c=vec3(e*.8,abs(dFdx(p.x*p.y))*.6); float r=length(p-4.); c.z+=smoothstep(fwidth(r),0.,abs(r-2.)); c.x-=dFdy(p.y)*.8; return c; }
+void holes(vec2 p){ if(fract(p.x*.5)<.4) discard; }
+vec3 discards(vec2 p){ holes(p); if(p.y>6.) discard; return vec3(p/8.,1.); }
+vec3 curves(vec2 p){ float x=p.x-4., y=p.y*.5; if(y<1.) return vec3(sin(x*3.),cos(x*3.),tan(x*.3))*.5+.5; else if(y<2.) return vec3(exp(x*.4)*.2,exp2(x*.5)*.25,log(p.x+.1)*.2+.5); else if(y<3.) return vec3(pow(p.x*.12,2.5),atan(x,y-2.5)*.15+.5,atan(x)*.3+.5); return vec3(asin(x*.25)*.3+.5,acos(x*.25)*.3,sqrt(p.x)*.3); }
+vec3 common_ones(vec2 p){ vec3 c=vec3(mod(p.x-4.,1.5)*.5,sign(p.x-4.)*.4+.5,round(p.y)*.1); if(p.x>4.) c=clamp(reflect(vec3(p*.1,.3),normalize(vec3(1.,1.,p.x))),0.,1.); if(p.y>6.) c=cross(vec3(p.x*.1,.5,.2),vec3(.1,p.y*.1,1.)); c.y+=distance(p,vec2(4.))*.02+dot(p,vec2(.01)); if(any(greaterThan(p,vec2(7.)))) c=vec3(lessThan(p.xyx,vec3(7.5))); return mix(c,c.zxy,bvec3(p.x<1.,true,p.y<1.)); }
+vec4 look(sampler2D s,vec2 q){ return texture(s,q); }
+vec3 pictures(vec2 p){ vec3 c=p.x<4.?look(uLake,p*.3-.4).rgb:look(uAtlas,p*.2).rgb; if(p.y>4.) c=texelFetch(uAtlas,ivec2(p*8.),0).rgb*float(textureSize(uAtlas,0).x)/64.; return c; }
+int one_or_ten(int i,int x){ if(i>x) return 1; return 10; }
+vec3 lanes(){ int x=int(gl_FragCoord.x),n=0; for(int i=0;i<20;i++){ if(i==x*2) break; if(i%2==1) continue; n+=one_or_ten(i,x); } return vec3(float(n)/255.); }
+vec3 shared_slope(){ vec2 p=floor(gl_FragCoord.xy); float v=p.x*p.y+p.x; return vec3(dFdx(v),dFdy(v),fwidth(v))*10./255.; }
+
+float curve(float t){
+    if(vKind==20) return sin(mix(-20.,20.,t));
+    if(vKind==21) return cos(mix(-20.,20.,t));
+    if(vKind==22) return exp(mix(-20.,20.,t));
+    if(vKind==23) return exp2(mix(-20.,20.,t));
+    if(vKind==24) return log(mix(.001,50.,t));
+    if(vKind==25) return pow(mix(0.,9.,t),2.2);
+    if(vKind==26) return pow(mix(-5.,5.,t),2.);
+    if(vKind==27) return atan(mix(-9.,9.,t));
+    if(vKind==28) return atan(mix(-9.,9.,t),-2.);
+    return acos(mix(-1.,1.,t));
+}
+void main(){
+    vec2 p=vLocal*8.; vec3 c=vec3(0.);
+    if(vKind==0) c=returns(p); else if(vKind==1) c=loops(p); else if(vKind==2) c=nested(p); else if(vKind==3) c=outs(p);
+    else if(vKind==4) c=swizzles(p); else if(vKind==5) c=integers(p); else if(vKind==6) c=choices(p); else if(vKind==7) c=arrays(p);
+    else if(vKind==8) c=matrices(p); else if(vKind==9) c=slopes(p); else if(vKind==10) c=discards(p); else if(vKind==11) c=curves(p);
+    else if(vKind==12) c=common_ones(p); else if(vKind==13) c=pictures(p); else if(vKind==14) c=lanes(); else if(vKind==15) c=shared_slope();
+    else if(vKind==16) c=vec3(gl_FragCoord.xy,0.)/100.; else if(vKind==17) c=vec3(fract(uTime));
+    else if(vKind==19) c=vColor.rgb;
+    else { uint b=floatBitsToUint(curve(vLocal.x)); c=vec3(uvec3(b>>24u,b>>16u,b>>8u)&255u)/255.; }
+    oColor=vec4(c,1.);
+}
+"#
+
+/// SHADE_MATERIALS again for one pixel, in Blood and with the mathematics of its library.
+priv const SHADE_WANTED: str = r#"
+fn fract(x: f32) -> f32 { x - x.floor() }
+/// Divides toward zero.
+fn over(a: i32, b: i32) -> i32 {
+    let by = a.abs() / b.abs()
+    if (a < 0) != (b < 0) { -by } else { by }
+}
+fn inner(x: f32, y: f32) -> f32 {
+    for i in 0i32..5 { for j in 0i32..5 {
+        if i * j > (x * y * 0.3).to_i32() { return (i * 5 + j).to_f32() / 25.0 }
+        if j > i { break }
+    } }
+    0.0
+}
+fn steps(x: f32) -> f32 {
+    let s = 0.0f32
+    for i in 0i32..4 { if x > i.to_f32() { s = s + 0.2 } }
+    s
+}
+fn look(s: Picture, x: f32, y: f32) -> [f32; 3] {
+    let column = std.num.min((std.num.clamp(x, 0.0, 1.0) * s.width.to_f32()).to_u32(), s.width - 1)
+    let row = std.num.min((std.num.clamp(y, 0.0, 1.0) * s.height.to_f32()).to_u32(), s.height - 1)
+    let word = s.texels[(row * s.width + column).to_u64()]
+    [(word & 255).to_f32() / 255.0, ((word >> 8u32) & 255).to_f32() / 255.0, ((word >> 16u32) & 255).to_f32() / 255.0]
+}
+/// What the slopes are taken from, at the pixel (x, y).
+fn hill(which: u32, x: u32, y: u32) -> f32 {
+    let px = (x.to_f32() + 0.5) / 8.0
+    let py = (y.to_f32() + 0.5) / 8.0
+    if which == 0 { px * px } else if which == 1 { py * py } else if which == 2 { px * py } else if which == 3 {
+        ((px - 4.0) * (px - 4.0) + (py - 4.0) * (py - 4.0)).sqrt()
+    } else if which == 4 { py } else {
+        // The rows of gl_FragCoord count from the bottom of 64.
+        x.to_f32() * (63 - y).to_f32() + x.to_f32()
+    }
+}
+fn across(which: u32, x: u32, y: u32) -> f32 { hill(which, x | 1, y | 1) - hill(which, x - (x & 1), y | 1) }
+fn upward(which: u32, x: u32, y: u32) -> f32 { hill(which, x - (x & 1), y - (y & 1)) - hill(which, x - (x & 1), y | 1) }
+fn wide(which: u32, x: u32, y: u32) -> f32 { across(which, x, y).abs() + upward(which, x, y).abs() }
+
+/// The color of a material, or -1 where it discards.
+@overflow(wrap)
+fn want(s: Scene, kind: u32, ix: u32, iy: u32) -> [f32; 3] {
+    let x = (ix.to_f32() + 0.5) / 8.0
+    let y = (iy.to_f32() + 0.5) / 8.0
+    if kind == 0 {
+        if x < 2.0 { return [1.0, 0.0, 0.0] }
+        if y < 3.0 && x > 5.0 { return [0.0, 1.0, 0.0] }
+        return [fract(x), fract(y), 0.5]
+    }
+    if kind == 1 {
+        let c = [0.0f32, 0.0, 0.0]
+        for i in 0i32..12 {
+            if i.to_f32() > x * 1.4 { break }
+            if i % 2 == 0 { c[0] = c[0] + 0.12; c[1] = c[1] + i.to_f32() * 0.01 }
+        }
+        for _ in 0i32..y.to_i32() { c[2] = c[2] + 0.1 }
+        return c
+    }
+    if kind == 2 { return [inner(x, y), inner(y, x), inner(x * 2.0, y * 2.0)] }
+    if kind == 3 { return if x > 4.0 { [y / 16.0, 1.0, 0.0] } else { [y / 16.0 + 0.5, x / 8.0, y / 16.0 + 0.5] } }
+    if kind == 4 {
+        // After the steps: v = (2y/8, x/8, x/16 + .2y/8, half of y/16 + .2x/8).
+        let vx = 2.0 * y / 8.0
+        let c = [vx, x / 16.0 + 0.2 * y / 8.0, vx]
+        let k = [0.0f32, 0.4, 0.0]
+        k[x.to_u64() % 3] = 0.9
+        return [(c[0] + k[0]) * 0.5, (c[1] + k[1]) * 0.5, (c[2] + k[2]) * 0.5]
+    }
+    if kind == 5 {
+        let a = (x * 4.0).to_i32() - 16
+        let b = y.to_i32() - 4
+        let u = (x * 31.0).to_u32() * 2654435761
+        let c = [((over(a, 3) + 8) & 15).to_f32() / 15.0, (u >> 24u32).to_f32() / 255.0, ((a.abs() % 5 + 4) * (if b < 0 { 1 } else { 2 })).to_f32() / 18.0]
+        if b != 0 { c[0] = c[0] + over(a, b).to_f32() * 0.02 }
+        c[2] = c[2] + ([1.0f32, 2.0, 4.0, 8.0])[y.to_u64() % 4] * 0.01 - 0.005
+        return c
+    }
+    if kind == 6 {
+        let t = x > 2.0 && steps(y) > 0.3 || y < 1.0
+        let first = if x > 4.0 { steps(y) } else { steps(x) }
+        let last = if (x > 4.0) != (y > 4.0) { 0.7f32 } else { 0.2 }
+        return if !t { [last, 0.1, first] } else if x < 3.0 { [0.3, 0.3, last] } else { [first, 0.8, last] }
+    }
+    if kind == 7 {
+        let w = [0.0f32, 0.3, 0.6]
+        w[y.to_u64() % 3] = w[y.to_u64() % 3] + 0.2
+        let by = w[x.to_u64() % 3]
+        let row = (x * 0.5).to_u32()
+        let more = w[1] * 0.3
+        return [(if row == 0 || row == 3 { by } else { 0.0 }) + more, (if row == 1 || row == 3 { by } else { 0.0 }) + more, (if row >= 2 { by } else { 0.0 }) + more]
+    }
+    if kind == 8 {
+        let qx = x / 8.0 - 0.5
+        let qy = y / 8.0 - 0.5
+        let co = x.cos()
+        let si = x.sin()
+        let ax = co * qx - si * qy + 0.5
+        let ay = si * qx + co * qy + 0.5
+        return [(ax + 0.2 * ay) * 0.6 + (co * qx + si * qy) * 0.2 + si * co * 0.2, 0.5 * ay * 0.6 + (co * qy - si * qx) * 0.2, (y / 8.0 * ay + 0.5) * 0.6]
+    }
+    if kind == 9 {
+        let e = wide(3, ix, iy)
+        let t = std.num.clamp(((hill(3, ix, iy) - 2.0).abs() - e) / (0.0 - e), 0.0, 1.0)
+        return [wide(0, ix, iy) * 0.8 - upward(4, ix, iy) * 0.8, wide(1, ix, iy) * 0.8, across(2, ix, iy).abs() * 0.6 + t * t * (3.0 - 2.0 * t)]
+    }
+    if kind == 10 { return if fract(x * 0.5) < 0.4 || y > 6.0 { [-1.0, -1.0, -1.0] } else { [x / 8.0, y / 8.0, 1.0] } }
+    if kind == 11 {
+        let a = x - 4.0
+        let b = y * 0.5
+        if b < 1.0 { return [(a * 3.0).sin() * 0.5 + 0.5, (a * 3.0).cos() * 0.5 + 0.5, (a * 0.3).tan() * 0.5 + 0.5] }
+        if b < 2.0 { return [(a * 0.4).exp() * 0.2, 2.0f32.pow(a * 0.5) * 0.25, (x + 0.1).ln() * 0.2 + 0.5] }
+        if b < 3.0 { return [(x * 0.12).pow(2.5), a.atan2(b - 2.5) * 0.15 + 0.5, a.atan() * 0.3 + 0.5] }
+        return [(a * 0.25).asin() * 0.3 + 0.5, (a * 0.25).acos() * 0.3, x.sqrt() * 0.3]
+    }
+    if kind == 12 {
+        let c = [(x - 4.0 - 1.5 * ((x - 4.0) / 1.5).floor()) * 0.5, if x > 4.0 { 0.9 } else { 0.1 }, (y + 0.5).floor() * 0.1]
+        if x > 4.0 {
+            let size = (2.0 + x * x).sqrt()
+            let along = 2.0 * (x * 0.1 + y * 0.1 + 0.3 * x) / size
+            c = [std.num.clamp(x * 0.1 - along / size, 0.0, 1.0), std.num.clamp(y * 0.1 - along / size, 0.0, 1.0), std.num.clamp(0.3 - along * x / size, 0.0, 1.0)]
+        }
+        if y > 6.0 { c = [0.5 - 0.02 * y, 0.02 - x * 0.1, x * y * 0.01 - 0.05] }
+        c[1] = c[1] + ((x - 4.0) * (x - 4.0) + (y - 4.0) * (y - 4.0)).sqrt() * 0.02 + (x + y) * 0.01
+        if x > 7.0 || y > 7.0 {
+            let low = if x < 7.5 { 1.0f32 } else { 0.0 }
+            c = [low, if y < 7.5 { 1.0 } else { 0.0 }, low]
+        }
+        return [if x < 1.0 { c[2] } else { c[0] }, c[0], if y < 1.0 { c[1] } else { c[2] }]
+    }
+    if kind == 13 {
+        if y <= 4.0 { return if x < 4.0 { look(s.lake, x * 0.3 - 0.4, y * 0.3 - 0.4) } else { look(s.atlas, x * 0.2, y * 0.2) } }
+        // Past the edge the last texel counts.
+        let c = look(s.atlas, (std.num.min(ix, s.atlas.width - 1).to_f32() + 0.5) / s.atlas.width.to_f32(), (std.num.min(iy, s.atlas.height - 1).to_f32() + 0.5) / s.atlas.height.to_f32())
+        return [c[0] * 0.5, c[1] * 0.5, c[2] * 0.5]
+    }
+    if kind == 14 {
+        let n = 0i32
+        for i in 0i32..20 {
+            if i == ix.to_i32() * 2 { break }
+            if i % 2 == 0 { n = n + (if i > ix.to_i32() { 1 } else { 10 }) }
+        }
+        return [n.to_f32() / 255.0, n.to_f32() / 255.0, n.to_f32() / 255.0]
+    }
+    if kind == 15 { return [across(5, ix, iy) * 10.0 / 255.0, upward(5, ix, iy) * 10.0 / 255.0, wide(5, ix, iy) * 10.0 / 255.0] }
+    if kind == 16 { return [(ix.to_f32() + 0.5) / 100.0, (63.5 - iy.to_f32()) / 100.0, 0.0] }
+    let t = fract(s.tick.to_f32() / 60.0)
+    [t, t, t]
+}
+
+fn curve(kind: u32, t: f32) -> (f32, f32) {
+    let wide = -20.0 + 40.0 * t
+    let nine = -9.0 + 18.0 * t
+    if kind == 20 { (wide.sin(), 4e-5) } else if kind == 21 { (wide.cos(), 4e-5) } else if kind == 22 { (wide.exp(), 5e-5) }
+    else if kind == 23 { (2.0f32.pow(wide), 5e-5) } else if kind == 24 { ((0.001 + 49.999 * t).ln(), 4e-5) }
+    else if kind == 25 { ((9.0 * t).pow(2.2), 6e-5) } else if kind == 26 { ((-5.0 + 10.0 * t) * (-5.0 + 10.0 * t), 4e-5) }
+    else if kind == 27 { (nine.atan(), 4e-5) } else if kind == 28 { (nine.atan2(-2.0), 4e-5) } else { ((-1.0 + 2.0 * t).acos(), 4e-5) }
+}
+
+/// How many numbers of a picture are wrong. The first few are printed.
+fn compare(s: Scene, kind: u32) -> u64 needs { std.sys.Stdio } {
+    let f = draw(s)
+    let wrong = 0u64
+    for y in 0u32..64 { for x in 0u32..64 {
+        let c = want(s, kind, x, y)
+        let got = at(s, f, x, y)
+        for q in 0u32..3 {
+            let is = ((got >> (16 - 8 * q)) & 255).to_f32()
+            let should = if c[0] == -1.0 { 17.0 * (q + 1).to_f32() } else { std.num.clamp(c[q.to_u64()], 0.0, 1.0) * 255.0 }
+            // Half a step is rounding, and the rest is what two libraries of mathematics may differ.
+            if (is - should).abs() > 0.52 {
+                wrong = wrong + 1
+                if wrong < 4 { std.sys.Stdio.eprintln("material $kind at $x, $y: part $q is $is and not $should") }
+            }
+        }
+    } }
+    wrong
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host } {
+        let wrong = 0u64
+        for kind in 0u32..18 {
+            // The packet below shows through where a material discards.
+            let s = scene(64, 64, [plain_packet(19, 0, 0, 64, 64, 0x112233ff), plain_packet(kind, 0, 0, 64, 64, 0xffffffff)])
+            s.lake = painting(16, 8, false)
+            s.atlas = painting(32, 16, false)
+            s.tick = 75
+            wrong = wrong + compare(s, kind)
+        }
+        for kind in 20u32..30 {
+            let s = scene(512, 2, [plain_packet(kind, 0, 0, 512, 2, 0xffffffff)])
+            let f = draw(s)
+            for x in 0u32..512 {
+                let got = std.f32.from_bits(at(s, f, x, 0) << 8u32 | 128)
+                let told = curve(kind, (x.to_f32() + 0.5) / 512.0)
+                if !((got - told.0).abs() <= told.1 * std.num.max(1.0f32, told.0.abs())) {
+                    wrong = wrong + 1
+                    if wrong < 20 { std.sys.Stdio.eprintln("curve $kind at $x is $got and not ${told.0}") }
+                }
+            }
+        }
+        if wrong == 0 { 0 } else { 1 }
+    }
+}
+"#

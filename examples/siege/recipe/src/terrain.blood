@@ -156,10 +156,10 @@ priv fn terrain_order(tile: TerrainTile, mut out: [u32]) {
     for i in 0..256u64 { out[16 + i / 8] |= slots[tile.group[i]] << (4 * (i % 8).to_u32()) }
 }
 
-priv fn encode_terrain(pixels: [u32], width: u64, height: u64) -> Vec<u32> fails { projects.Invalid } {
+priv fn encode_terrain(pixels: [u32], width: u64, height: u64) -> Vec<u32> fails { kiln.base.Invalid } {
     if width == 0 || height == 0 || width % 16 != 0 || height % 16 != 0 ||
         pixels.len() / width != height || pixels.len() % width != 0 {
-        fail projects.Invalid { message: "Terrain needs complete 16 by 16 tiles" }
+        fail kiln.base.Invalid { message: "Terrain needs complete 16 by 16 tiles" }
     }
     let out = Vec.filled<u32>(pixels.len() / 256 * 48, 0)
     let tile = TerrainTile {}
@@ -171,7 +171,7 @@ priv fn encode_terrain(pixels: [u32], width: u64, height: u64) -> Vec<u32> fails
             let y = top + i / 16
             let at = y * width + x
             let c = pixels[at]
-            if c >> 24 != 255 { fail projects.Invalid { message: "Terrain must be opaque" } }
+            if c >> 24 != 255 { fail kiln.base.Invalid { message: "Terrain must be opaque" } }
             let p = TerrainColor { r: (c & 255).to_i64(), g: ((c >> 8) & 255).to_i64(), b: ((c >> 16) & 255).to_i64() }
             let light = terrain_luma(c)
             tile.pixels[i] = p

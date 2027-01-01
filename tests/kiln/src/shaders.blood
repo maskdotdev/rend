@@ -1,0 +1,10 @@
+namespace kiln.fixtures
+
+/// Three lines, so that the text of a test starts at line 4, as in tests/shade/scenes.mjs.
+pub const SHADE_TEST_HEAD: str = r#"uniform sampler2D uLake; uniform sampler2D uAtlas; uniform float uTime; uniform vec4 uMaterial;
+in vec2 vLocal; in vec2 vTexel; flat in int vKind; flat in vec4 vColor;
+out vec4 oColor;
+"#
+
+/// The fragment shader with this text after them.
+pub fn shader(text: str) -> Vec<(str, str)> { [("test.frag", "$SHADE_TEST_HEAD$text")] }

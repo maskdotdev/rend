@@ -1,0 +1,33 @@
+// What the tests of several packages in tools/kiln need. No program contains it.
+namespace kiln.fixtures
+
+/// A file with a checksum. `runs` are keys, x, y and ticks. `heard` are a tick and the words of its messages.
+pub fn tape_file(magic: u32, profile: u32, runs: [[u32; 4]], heard: [(u32, str)]) -> Vec<u32> {
+    let length: u32 = 0
+    for run in runs { length += run[3] }
+    let words: Vec<u32> = [magic, 99, profile, length, 0xfeedbeef, 0]
+    for run in runs {
+        words.push(run[0])
+        words.push(run[1] | run[2] << 10 | (run[3] - 1) << 20)
+    }
+    if !heard.is_empty() {
+        words[3] = length | 0x80000000
+        let from = words.len()
+        for (tick, text) in heard {
+            let batch = if text == "" { [] } else { std.text.split(text, " ") }
+            words.push(tick)
+            words.push(batch.len().to_u32())
+            for word in batch { words.push(std.num.parse_u32(word) ?? 0) }
+        }
+        words.push((words.len() - from).to_u32())
+    }
+    tape_signed(words)
+}
+
+pub fn tape_signed(words: [u32]) -> Vec<u32> {
+    let out = words.to_vec()
+    let sum: u32 = 2166136261
+    for i in 0..out.len() { sum = (sum ^ (if i == 5 { 0u32 } else { out[i] })).wrapping_mul(16777619) }
+    out[5] = sum
+    out
+}

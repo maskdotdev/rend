@@ -1,0 +1,95 @@
+// Settings, types and folders of games that exist only in tests.
+namespace kiln.fixtures
+
+pub const MOTH: str = r#"{"name":"moth","title":"Moth","display":"Moth & \"Lamp\" \\","id":"dev.rend.moth","width":320,"height":180,"words":40,
+    "history":3,"keys":255,"home":"games/moth","renderer":"quads","demo":true,"bindings":{"Space":1,"KeyA":4,"KeyB":0},
+    "controls":{"primary":1,"secondary":2,"point":3,"blur":4,"confirm":5,"left":6,"right":7,"up":8,"down":9},
+    "tape":{"magic":["MOT1","MOT2"],"profile":255,"extension":"rmt"},"save":{"mac":"moth.save"},"presentation":{"quads":true,"clips":true}}"#
+
+pub fn moth(changes: str) -> std.json.Value {
+    let project = json(MOTH)
+    let given = json(changes)
+    for name in kiln.base.keys(given) { project = kiln.base.with_field(project, name, kiln.base.field(given, name)) }
+    project
+}
+
+pub const ROOM: str = r#"{ "title": "Pond", "version": 3, "room": "Pond", "bot": "Duck", "seats": 4, "body": 10, "keys": ["quack", "dive_down"],
+  "shows": { "Swims": { "as": "newest", "key": 1, "fields": { "seat": [0, 3], "x": [-1000, 1000] } },
+             "Ripple": { "as": "newest", "decoration": true, "key": 1, "fields": { "x": [5, 9] } },
+             "Quack": { "as": "once", "fields": { "seat": [0, 3] } } },
+  "asks": { "Hungry": { "slices": [1, 9] } }, "orders": { "Bake": { "who": [0, 4294967294] } }, "answers": { "Baked": { "slices": [0, 9] } } }"#
+
+pub const TYPED: str = r#"{"name":"moth","home":"examples/moth","typed":true,"width":800,"height":600,"history":49,"keys":7,"policies":["fly","rest"],"metrics":{"hits":"sum","far":"max"},"tape":{"magic":["MTH1"],"extension":"moth","profile":255},"screen":{"min":[300,200],"max":[1920,1080],"kind":1},"pictures":{"places":3,"kind":4},"messages":{"words":4,"queue":2,"engineWords":16},"observations":1,"initial":[1,6,800,600,0,0,0,0]}"#
+
+pub fn put_file(path: str, text: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.make_dir_all(std.path.parent(path) ?? "/")?
+    let bytes: Vec<u8> = []
+    bytes.push_str(text)
+    std.sys.Fs.write(path, bytes)?
+}
+
+/// Two games that share an engine, a library of one of them and a game made for a measurement.
+pub fn put_games() needs { std.sys.Fs } fails { std.sys.IoError } {
+    put_file("/repo/workspace.blood", "Workspace { members: [\"engine\", \"examples/gone\", \"examples/kit\"] }")?
+    put_file("/repo/engine/package.blood", "Package { name: \"rend\", caps: [] }")?
+    put_file("/repo/engine/src/lib.blood", "namespace rend\n")?
+    put_file("/repo/examples/README.md", "Not a project")?
+    put_file("/repo/examples/moth/package.blood", "Package { name: \"moth\", caps: [], deps: [Dep { name: \"rend\" }, Dep { name: \"kit\" }] }")?
+    put_file("/repo/examples/moth/export.json", "{}")?
+    put_file("/repo/examples/moth/src/moth.blood", "namespace moth\npub fn paint() {}\n")?
+    put_file("/repo/examples/ant/package.blood", "Package { name: \"ant\", caps: [], entry: \"ant.frame\", deps: [Dep { name: \"rend\" }], ffi: Ffi { symbols: [\"rend_frame\", \"rend_step\"] } }")?
+    put_file("/repo/examples/ant/export.json", "not read here")?
+    put_file("/repo/examples/ant/src/ant.blood", "namespace ant\n")?
+    put_file("/repo/examples/kit/package.blood", "// entry: none\nPackage { name: \"kit\", caps: [], deps: [Dep { name: \"rend\" }] }")?
+    put_file("/repo/examples/kit/src/kit.blood", "namespace kit\n// pub fn paint(\n")?
+    put_file("/repo/benchmarks/swarm/package.blood", "Package { name: \"swarm\", caps: [] }")?
+    put_file("/repo/benchmarks/swarm/export.json", "{}")?
+    std.sys.Fs.make_dir_all("/repo/benchmarks/moth")?
+}
+
+pub fn type_guard(name: str, size: u64, align: u64) -> str {
+    "_Static_assert(sizeof($name) == $size, \"\");\n_Static_assert(_Alignof($name) == $align, \"\");\n"
+}
+
+/// The header that tests/pixels/worlds.mjs reads too.
+pub fn typed_header() -> str {
+    std.text.join([
+        "typedef uint8_t g_Kind;\ntypedef struct g_Foe {\n    int32_t x;\n    g_Kind kind;\n    bool on[2];\n} g_Foe;\n", type_guard("g_Foe", 8, 4),
+        "typedef struct g_World {\n    uint32_t tick;\n    g_Foe foes[2][3];\n    double far;\n} g_World;\n", type_guard("g_World", 64, 8),
+    ], "")
+}
+
+pub fn lens_header() -> str {
+    std.text.join([
+        "typedef uint8_t g_Kind;\ntypedef struct g_Foe {\n    int16_t x;\n    g_Kind kind;\n    bool on;\n} g_Foe;\n", type_guard("g_Foe", 4, 2),
+        "typedef struct g_World {\n    uint32_t tick;\n    int32_t debt;\n    g_Foe foes[2][3];\n    uint64_t wide;\n    int64_t deep;\n    float heat;\n    int8_t tiny[4];\n    double far;\n} g_World;\n",
+        type_guard("g_World", 64, 8),
+    ], "")
+}
+
+pub fn served_header() -> str {
+    std.text.join([
+        "typedef struct rend_Server {\n    uint32_t turn;\n    uint32_t lost;\n    uint32_t asks[3];\n    uint32_t counts[2];\n    uint32_t totals[2];\n    uint32_t known[2];\n    uint32_t words[14];\n    uint16_t order[4];\n} rend_Server;\n",
+        type_guard("rend_Server", 108, 4),
+        "typedef struct g_World {\n    uint32_t tick;\n    rend_Server server;\n} g_World;\n", type_guard("g_World", 112, 4)], "")
+}
+
+pub fn served_facts() -> std.json.Value {
+    std.json.Value.parse(r#"[{"name":"tide","rows":0,"wide":2},{"name":"ships","rows":4,"wide":3}]"#) ?? .Null
+}
+
+/// The ships stand in the places that `first` and `second` name. `count` of them are in the list, and the server has five.
+pub fn served_words(count: u32, first: u32, second: u32) -> Vec<u32> {
+    [9, 3, 0, 71, 72, 73, 1, count, 2, 5, 81, 82, 6, 7, 10, 11, 12, 20, 21, 22, 30, 31, 32, 40, 41, 42, first | second << 16, 0]
+}
+
+/// How many quads a list has room for, from its source.
+pub fn list_room(list: str) -> u64 { std.num.parse_u64((list.split("quads: [Quad; ")[1]).split("]")[0]) ?? 0 }
+
+/// The line of the museum that draws its bell, and pictures of the album that stand in front of it in a game with both.
+pub const MUSEUM_BELL: str = "        c.put(BELL,"
+pub const MUSEUM_ALBUM: str = """
+        if w.lamp != 0 { c.art(rend.art.COVERS_BOOK[(w.x / 400 % 6).to_u64()], rend.Put { x: 320, y: 180, scale: 60 }) }
+        for i in 0..6i32 { c.art(rend.art.STAMPS_PLAIN[((w.x / STEP + i) % 36).to_u64()], rend.Put { x: 60 + i * 104, y: 180, turn: (i * 900).to_u32(), scale: 128 }) }
+
+        """

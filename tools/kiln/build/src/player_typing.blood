@@ -1,0 +1,58 @@
+// The rules of typed text inside a build for the Mac player. A page has them in its own script, and the other players
+// have no text fields.
+namespace kiln.build
+
+priv const TYPING_HOME: str = "engine/editing"
+priv const TYPING_BRIDGE: str = r#"
+@export("rend_desk_close")
+pub fn rend_desk_close(mut d: [editing.Desk]) -> u32 { editing.close(mut d[0]); 1 }
+
+@export("rend_desk_turn")
+pub fn rend_desk_turn(mut d: [editing.Desk], scene: u32) -> u32 { if editing.turn(mut d[0], scene) { 1 } else { 0 } }
+
+// Writes what is wrong with the form and returns its length, or 0.
+@export("rend_desk_accept")
+pub fn rend_desk_accept(mut d: [editing.Desk], form: [u32], status: u32, width: u32, height: u32, mut why: [u8]) -> u32 {
+    let text = editing.accept(mut d[0], form, status, width, height)
+    for i in 0..std.num.min(text.len(), why.len()) { why[i] = text.byte(i) }
+    std.num.min(text.len(), why.len()).to_u32()
+}
+
+@export("rend_desk_focus")
+pub fn rend_desk_focus(mut d: [editing.Desk], id: u32) -> u32 { if editing.focus(mut d[0], id) { 1 } else { 0 } }
+
+@export("rend_desk_edit")
+pub fn rend_desk_edit(mut d: [editing.Desk], form: [u32], id: u32, state: u32, mut units: [u16], used: u32) -> u32 {
+    editing.edit(mut d[0], form, id, state, mut units, used)
+}
+
+@export("rend_desk_take")
+pub fn rend_desk_take(d: [editing.Desk], mut batch: [u32]) -> u32 { editing.take(d[0], mut batch) }
+
+@export("rend_desk_taken")
+pub fn rend_desk_taken(mut d: [editing.Desk]) -> u32 { editing.taken(mut d[0]); 1 }
+
+@export("rend_desk_shows")
+pub fn rend_desk_shows(mut d: [editing.Desk], form: [u32], at: u32, hand: u32) -> u32 {
+    let hand: editing.Hand = match hand { 0 => .Away, 1 => .Writing, _ => .Choosing }
+    if editing.shows(mut d[0], form, at, hand) { 1 } else { 0 }
+}
+"#
+
+priv fn player_types(job: PlayerJob) -> bool { job.target == "native" && player_asks(job.project, "typing") }
+
+/// Adds the package editing with as many fields and bytes as the game asks for. The game's own package depends on it.
+priv fn player_typing_files(job: PlayerJob, mut files: Map<str, str>) needs { std.sys.Fs } fails { kiln.base.Invalid } {
+    let typing = kiln.base.field(job.project, "typing")
+    let (fields, bytes) = (stage_number(typing, "fields", 0), stage_number(typing, "bytes", 0))
+    files.insert("$TYPING_HOME/package.blood", player_manifest("editing", [], ""))
+    let path = "$TYPING_HOME/src/editing.blood"
+    files.insert(path.clone(), kiln.host.read_text(kiln.base.path_join(job.root, path))?)
+    stage_set(mut files, path, "FIELDS: u64 = ", "4", fields)?
+    stage_set(mut files, path, "BYTES: u64 = ", "200", bytes)?
+    let text = stage_text(files, path)?
+    if text.split("[Line; 4] = [Line {}; 4]").len() != 2 || text.split("[u8; 200] = [0; 200]").len() != 3 {
+        fail kiln.base.Invalid { message: "$path needs its two limits" }
+    }
+    files.insert(path, text.replace("[Line; 4] = [Line {}; 4]", "[Line; $fields] = [Line {}; $fields]").replace("[u8; 200] = [0; 200]", "[u8; $bytes] = [0; $bytes]"))
+}

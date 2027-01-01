@@ -3,7 +3,7 @@ namespace siege_recipe
 // Fixtures from the packer in JavaScript that this one replaced. The checksums cover every byte of the original
 // uncompressed stream. Different zlib encoders need not choose the same block boundaries.
 priv fn field_fixture(sheet: [u32], edition: u32) -> Vec<u8>
-    needs { std.test.Asserts } fails { projects.Invalid, std.compress.deflate.Error } {
+    needs { std.test.Asserts } fails { kiln.base.Invalid, std.compress.deflate.Error } {
     let packed = pack_field(sheet, edition > 5, edition == 7)?
     let bytes = std.compress.deflate.inflate_zlib(packed[4..], std.compress.deflate.Options { max_out: 2 << 20 })?
     assert std.bytes.load_u32_le(packed, 0).to_u64() * 4 == bytes.len()
@@ -23,9 +23,9 @@ test "terrain keeps sixteen exact colors and rejects incomplete or translucent t
         let slot = (word >> (4 * (i % 8).to_u32())) & 15
         assert tiles[base + slot.to_u64()] == source[i]
     }
-    assert try { let _ = encode_terrain(source, 8, 64)?; false } catch { projects.Invalid { message } => message.contains("tiles") }
+    assert try { let _ = encode_terrain(source, 8, 64)?; false } catch { kiln.base.Invalid { message } => message.contains("tiles") }
     source[0] = 0
-    assert try { let _ = encode_terrain(source, 32, 16)?; false } catch { projects.Invalid { message } => message.contains("opaque") }
+    assert try { let _ = encode_terrain(source, 32, 16)?; false } catch { kiln.base.Invalid { message } => message.contains("opaque") }
 }
 
 test "noisy terrain fits even colors while an adjacent flat tile retains its ink" {
@@ -52,7 +52,7 @@ test "FLD5 stores clipped sprites, long solid rows and two-token colors" {
     let field = field_fixture(pixels, 5)?
     assert std.hash.crc32(field) == 1373961812
     assert try { let _ = pack_field(pixels[1..], false, false)?; false } catch {
-        projects.Invalid { message } => message.contains("complete")
+        kiln.base.Invalid { message } => message.contains("complete")
     }
 }
 
@@ -72,7 +72,7 @@ test "FLD6 and FLD7 round up close-up spans and reject a cropped miniature" {
     assert std.hash.crc32(compact) == 362632144
     sheet[900 * 1536 + 10] = 0xff334455
     assert try { let _ = pack_field(sheet, true, true)?; false } catch {
-        projects.Invalid { message } => message.contains("Miniature")
+        kiln.base.Invalid { message } => message.contains("Miniature")
     }
 }
 

@@ -1,5 +1,5 @@
 // Everything about the siege that needs no window. ./rend siege starts this program with the number of fighters and
-// the words of the player, and siege.blood in tools/export/projects/src/ owns the players.
+// the words of the player, and siege.blood in tools/kiln/siege/src/ owns the players.
 //
 // Each command prints one line of JSON with `ok`, except for `session`, which answers one line for each request.
 // Exit status: 0 done, 1 a recording played differently, 2 the request or the file cannot be used.

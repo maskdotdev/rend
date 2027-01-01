@@ -35,7 +35,7 @@ node --test tests/pixels/save-store.mjs      # transaction failures and competin
 
 The original experiment uses game message 16 with the first press. It tests an independent file store for update trials. Its request and reply protocol belongs to the experiment alone.
 
-[`saves.blood`](../tools/export/projects/src/saves.blood) keeps generations in the [store used for updates](../tools/export/projects/src/store.blood), in a folder of its own. Each generation is written, synced and read back. It counts once `state.json` names it, which is a single rename.
+[`saves.blood`](../tools/kiln/deliver/src/saves.blood) keeps generations in the [store used for updates](../tools/kiln/deliver/src/store.blood), in a folder of its own. Each generation is written, synced and read back. It counts once `state.json` names it, which is a single rename.
 
 - `saves_commit` names the generation it follows. A writer with an older number gets `Stale` and changes nothing. A second process cannot open the folder while the first has it.
 - `saves_load` checks the hash, game, slot and schema. It falls back to an earlier generation and lists what it skipped. If none is usable it reports that recovery is needed and leaves every file alone.
@@ -46,4 +46,4 @@ The original experiment uses game message 16 with the first press. It tests an i
 
 ## What remains
 
-The [Mac crash test](../tests/games/bounded_crash.m) kills a disposable writer on either side of the rename and reopens the result with the player. The update-store test also kills processes during writes. Neither establishes power-loss safety. Test quota and disk exhaustion, suspension and physical devices before claiming support there. Activating a build and its save together and rolling both back belong to the [update trial](../tools/export/projects/src/installation.blood).
+The [Mac crash test](../tests/games/bounded_crash.m) kills a disposable writer on either side of the rename and reopens the result with the player. The update-store test also kills processes during writes. Neither establishes power-loss safety. Test quota and disk exhaustion, suspension and physical devices before claiming support there. Activating a build and its save together and rolling both back belong to the [update trial](../tools/kiln/deliver/src/installation.blood).

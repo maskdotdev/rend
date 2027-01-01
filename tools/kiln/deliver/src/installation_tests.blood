@@ -1,0 +1,590 @@
+namespace kiln.deliver
+
+// Keys, signatures, files, locks and links are real. The client is a stand-in that reads the installed page to decide how it behaves.
+
+/// Long after every test clock.
+priv const LAB_LATER: u64 = 4000000000000
+
+/// A new folder with a key pair in it.
+priv struct Lab { temp: std.r#test.TempDir, dir: str }
+
+priv fn lab_new() -> Lab needs { std.sys.Fs, std.sys.Random, std.sys.Env } fails { kiln.base.Invalid } {
+    let temp = std.r#test.TempDir.with_prefix("rend-updates") ?? fail kiln.base.Invalid { message: "no folder for the test" }
+    let made = Lab { temp: move temp, dir: "" }
+    errdefer lab_end(move made)
+    // Signed paths are compared, so no link may be in this one.
+    made.dir = std.sys.Fs.resolve(made.temp.path()) ?? fail kiln.base.Invalid { message: "no folder for the test" }
+    publisher_create("${made.dir}/publisher")?
+    made
+}
+
+priv fn lab_end(move made: Lab) needs { std.sys.Fs } {
+    let Lab { temp, .. } = move made
+    (move temp).close() ?? ()
+}
+
+priv fn lab_page(dir: str, text: str) -> str needs { std.sys.Fs } fails { kiln.base.Invalid } {
+    kiln.host.write_text("$dir/Lamp.html", text)?
+    "$dir/Lamp.html"
+}
+
+priv fn lab_sign(dir: str, text: str) -> Release needs { std.sys.Fs, std.sys.Process } fails { kiln.base.Invalid } { lab_offer(dir, text, release_lamp(), LAB_LATER)? }
+
+priv fn lab_offer(dir: str, text: str, project: std.json.Value, expires: u64) -> Release needs { std.sys.Fs, std.sys.Process } fails { kiln.base.Invalid } {
+    publisher_sign("$dir/publisher", "lamp", release_contract(project), [("web", lab_page(dir, text)?)], expires)?
+}
+
+priv fn lab_open(dir: str) -> Installation needs { std.sys.Fs } fails { kiln.base.Invalid } {
+    installation_open("$dir/installed", publisher_key("$dir/publisher")?, "lamp", "web", release_contract(release_lamp()))?
+}
+
+priv fn lab_client(ask: TrialAsk) -> Tried needs { std.sys.Fs } {
+    let text = kiln.host.read_text(ask.path) ?? return .Broke { message: "no page" }
+    if text.starts_with("crash") { return .Broke { message: "the client crashed" } }
+    .Ran { receipt: TrialReceipt { path: ask.path.clone(), presented: kiln.base.sha256_hex(std.bytes.of_str(text)), save: ask.save } }
+}
+
+priv fn lab_shown(text: str) -> str { kiln.base.sha256_hex(std.bytes.of_str(text)) }
+
+priv fn lab_try(mut it: Installation, feed: str, trial: TrialAsk -> Tried from { trial }) -> Outcome needs { std.sys.Fs, std.sys.Process, std.sys.Clock } {
+    try { installation_activate(mut it, feed, trial)? } catch {
+        kiln.base.Invalid { message } => Outcome { outcome: "refused", reason: message }
+        Unshown { message } => Outcome { outcome: "unseen", reason: message }
+    }
+}
+
+/// Why nothing ran.
+priv fn lab_denied(mut it: Installation, feed: str) -> str needs { std.sys.Fs, std.sys.Process, std.sys.Clock } { lab_try(mut it, feed) { _ => .Broke { message: "it ran" } }.reason }
+
+priv fn lab_start(mut it: Installation, trial: TrialAsk -> Tried from { trial }) -> Outcome needs { std.sys.Fs, std.sys.Process } {
+    try { installation_start(mut it, trial)? } catch {
+        kiln.base.Invalid { message } => Outcome { outcome: "refused", reason: message }
+        Unshown { message } => Outcome { outcome: "unseen", reason: message }
+    }
+}
+
+/// Installs these pages one after the other.
+priv fn lab_ready(dir: str, texts: [str]) -> Installation needs { std.sys.Fs, std.sys.Process, std.sys.Clock } fails { kiln.base.Invalid } {
+    let it = lab_open(dir)?
+    errdefer installation_close(move it)
+    for text in texts {
+        let _ = lab_sign(dir, text)?
+        let done = lab_try(mut it, "$dir/publisher") { ask => lab_client(ask) }
+        if done.outcome != "installed" && done.outcome != "updated" { fail kiln.base.Invalid { message: "$text: ${done.outcome} ${done.reason}" } }
+    }
+    it
+}
+
+/// OUTCOME SEQUENCE/HIGHEST SAVE, such as "updated 2/2 219".
+priv fn lab_word(done: Outcome) -> str { "${done.outcome} ${lab_number(done.sequence)}/${lab_number(done.high)} ${lab_number(done.save)}" }
+priv fn lab_number(value: Option<u64>) -> str { if value is .Some(word) { "$word" } else { "-" } }
+
+priv fn lab_mode(path: str) -> u16 needs { std.sys.Fs } fails { std.sys.IoError } { std.sys.Fs.lstat(path)?.mode & 0x1ff }
+
+priv fn lab_folders(dir: str) -> str needs { std.sys.Fs } fails { kiln.base.Invalid } {
+    let names = [entry.name.clone() for entry in kiln.host.list("$dir/installed/releases")?]
+    names.sort()
+    std.text.join(names, " ")
+}
+
+priv fn lab_refused(said: str, words: str) -> bool { said.contains(words) }
+
+/// Copies a folder as a process that dies now would leave it.
+priv fn lab_copy(from: str, to: str) needs { std.sys.Fs } fails { kiln.base.Invalid } {
+    kiln.host.make_folder(to)?
+    for entry in kiln.host.list(from)? {
+        if kiln.host.is_folder("$from/${entry.name}") { lab_copy("$from/${entry.name}", "$to/${entry.name}")? } else { kiln.host.publish("$to/${entry.name}", kiln.host.read_bytes("$from/${entry.name}")?)? }
+    }
+}
+
+test "store: one process holds it and only the owner looks inside" {
+    provide { std.sys.Host } {
+        let made = lab_new()?
+        defer lab_end(move made)
+        let dir = made.dir.clone()
+        {
+            let one = store_open("$dir/deep/store")?
+            defer store_close(move one)
+            assert lab_mode("$dir/deep")? == 0x1c0 && lab_mode("$dir/deep/store")? == 0x1c0
+            assert store_read(one)?.is_none()
+            store_commit(one, std.json.Value.parse("{\"a\":1}") ?? .Null)?
+            store_put(one, lab_shown("x"), std.bytes.of_str("x"))?
+            assert lab_mode("$dir/deep/store/state.json")? == 0x180 && lab_mode("$dir/deep/store/${lab_shown("x")}")? == 0x180
+            let second = try { store_close(move store_open("$dir/deep/store")?); "opened twice" } catch { kiln.base.Invalid { message } => message }
+            assert second == "The update store $dir/deep/store is already open."
+            // What a crash leaves behind goes with the next opening, and nothing else does.
+            kiln.host.write_text("$dir/deep/store/state.json.tmp", "half")?
+            kiln.host.write_text("$dir/deep/store/${lab_shown("y")}.tmp", "half")?
+            kiln.host.write_text("$dir/deep/store/notes.tmp", "mine")?
+        }
+        let two = store_open("$dir/deep/store")?
+        defer store_close(move two)
+        assert !kiln.host.exists("$dir/deep/store/state.json.tmp") && !kiln.host.exists("$dir/deep/store/${lab_shown("y")}.tmp") && kiln.host.exists("$dir/deep/store/notes.tmp")
+        let state = store_read(two)? ?? .Null
+        assert state.encode() == "{\"a\":1}"
+        assert (store_get(two, lab_shown("x"))? ?? []) == std.bytes.of_str("x") && store_get(two, lab_shown("y"))?.is_none()
+    }
+}
+
+test "store: damage is told apart from an empty store" {
+    provide { std.sys.Host } {
+        let made = lab_new()?
+        defer lab_end(move made)
+        let dir = made.dir.clone()
+        let s = store_open("$dir/store")?
+        defer store_close(move s)
+        let cases = [
+            ("{\"a\":", "Could not read the update state. The saved value is not an object."), ("7", "The saved value is not an object."),
+            ("${std.text.repeat(" ", 65537)}", "state.json has 65537 bytes. The limit is 65536."),
+        ]
+        for one in cases {
+            kiln.host.write_text("$dir/store/state.json", one.0)?
+            assert lab_refused(try { let _ = store_read(s)?; "" } catch { kiln.base.Invalid { message } => message }, one.1)
+        }
+        std.sys.Fs.remove("$dir/store/state.json")?
+        kiln.host.write_text("$dir/store/real", "{}")?
+        std.sys.Fs.symlink("$dir/store/real", "$dir/store/state.json")?
+        assert lab_refused(try { let _ = store_read(s)?; "" } catch { kiln.base.Invalid { message } => message }, "state.json is not a regular file")
+        // A write that cannot happen keeps the old file.
+        std.sys.Fs.remove("$dir/store/state.json")?
+        store_commit(s, std.json.Value.parse("{\"a\":1}") ?? .Null)?
+        kiln.host.make_folder("$dir/store/state.json.tmp")?
+        assert lab_refused(try { store_commit(s, std.json.Value.parse("{\"a\":2}") ?? .Null)?; "" } catch { kiln.base.Invalid { message } => message }, "Could not save the update state. ")
+        assert kiln.host.read_text("$dir/store/state.json")? == "{\"a\":1}"
+    }
+}
+
+test "publisher: keys are private and never replaced" {
+    provide { std.sys.Host } {
+        let made = lab_new()?
+        defer lab_end(move made)
+        let dir = made.dir.clone()
+        let key = publisher_key("$dir/publisher")?
+        assert key.len() == 32 && lab_mode("$dir/publisher")? == 0x1c0 && lab_mode("$dir/publisher/private.pem")? == 0x180
+        assert lab_refused(try { publisher_create("$dir/publisher")?; "" } catch { kiln.base.Invalid { message } => message }, "$dir/publisher already exists, and its keys are never replaced")
+        assert publisher_key("$dir/publisher")? == key
+        // Half of another pair signs nothing.
+        publisher_create("$dir/stranger")?
+        kiln.host.publish("$dir/publisher/public.key", publisher_key("$dir/stranger")?)?
+        assert lab_refused(try { let _ = lab_sign(dir, "one")?; "" } catch { kiln.base.Invalid { message } => message }, "private.pem and public.key are not a pair")
+        assert !kiln.host.exists("$dir/publisher/feed")
+    }
+}
+
+test "publisher: links and mislabelled builds are never signed" {
+    provide { std.sys.Host } {
+        let made = lab_new()?
+        defer lab_end(move made)
+        let dir = made.dir.clone()
+        let page = lab_page(dir, "one")?
+        kiln.host.write_text("$dir/Lamp.txt", "one")?
+        std.sys.Fs.symlink(page, "$dir/Link.html")?
+        let contract = release_contract(release_lamp())
+        for one in [("Link.html", "Link.html is not a regular file"), ("Lamp.txt", "web must be one HTML file"), ("None.html", "ENOENT")] {
+            let refused = try { let _ = publisher_sign("$dir/publisher", "lamp", contract, [("web", "$dir/${one.0}")], LAB_LATER)?; "" } catch { kiln.base.Invalid { message } => message }
+            assert lab_refused(refused, one.1)
+        }
+        assert lab_refused(try { let _ = publisher_sign("$dir/publisher", "lamp", contract, [], LAB_LATER)?; "" } catch { kiln.base.Invalid { message } => message }, "targets must be among")
+        assert !kiln.host.exists("$dir/publisher/feed/state.json")
+    }
+}
+
+test "publisher: a damaged feed stops before it spends a sequence" {
+    provide { std.sys.Host } {
+        let made = lab_new()?
+        defer lab_end(move made)
+        let dir = made.dir.clone()
+        let one = lab_sign(dir, "one")?
+        assert one.sequence == 1 && lab_sign(dir, "two")?.sequence == 2
+        for bad in [0u64, 2, 3] {
+            assert lab_refused(try { let _ = publisher_withdraw("$dir/publisher", "lamp", bad, LAB_LATER)?; "" } catch { kiln.base.Invalid { message } => message }, "cannot roll back to $bad, expected a sequence before 2")
+        }
+        assert lab_refused(try { let _ = publisher_withdraw("$dir/publisher", "other", 1, LAB_LATER)?; "" } catch { kiln.base.Invalid { message } => message }, "the feed holds lamp 2, expected other 2")
+        let feed = kiln.host.read_text("$dir/publisher/feed/state.json")?
+        // The files of release 1 are gone, so it cannot come back.
+        kiln.host.write_text("$dir/publisher/feed/${lab_shown("one")}", "ONE")?
+        assert lab_refused(try { let _ = publisher_withdraw("$dir/publisher", "lamp", 1, LAB_LATER)?; "" } catch { kiln.base.Invalid { message } => message }, "Lamp.html does not match its hash")
+        for state in ["{}", "{\"releases\":\"\"}", "{\"releases\":[1]}", "{\"releases\":[\"../../x\"]}"] {
+            kiln.host.write_text("$dir/publisher/feed/state.json", state)?
+            assert lab_refused(try { let _ = lab_sign(dir, "three")?; "" } catch { kiln.base.Invalid { message } => message }, "the feed is damaged")
+        }
+        kiln.host.write_text("$dir/publisher/feed/state.json", feed)?
+        assert lab_sign(dir, "three")?.sequence == 3
+    }
+}
+
+test "installation: holds the whole signed page and no signing material" {
+    provide { std.sys.Host } {
+        let made = lab_new()?
+        defer lab_end(move made)
+        let dir = made.dir.clone()
+        let it = lab_open(dir)?
+        defer installation_close(move it)
+        assert lab_start(mut it) { ask => lab_client(ask) }.reason == "lamp is not installed yet"
+        assert lab_word(installation_told(it, "not installed")) == "not installed -/- -"
+        let one = lab_sign(dir, "one")?
+        let done = lab_try(mut it, "$dir/publisher") { ask => lab_client(ask) }
+        assert lab_word(done) == "installed 1/1 -" && done.presented == lab_shown("one") && done.revision == one.revision
+        assert done.path == "$dir/installed/releases/${one.revision}/Lamp.html" && lab_mode(done.path)? == 0x124
+        assert lab_folders(dir)? == one.revision
+        let names = [entry.name.clone() for entry in kiln.host.list("$dir/installed")?]
+        names.sort()
+        assert names == ["lock", "releases", "state.json"]
+        assert lab_word(lab_try(mut it, "$dir/publisher") { _ => .Broke { message: "ran again" } }) == "current 1/1 -"
+        // A system leaves files of its own beside the page.
+        kiln.host.write_text("$dir/installed/releases/${one.revision}/.DS_Store", "")?
+        assert lab_word(lab_start(mut it) { ask => lab_client(ask) }) == "started 1/1 -"
+    }
+}
+
+test "installation: a foreign or changed head is refused before anything is stored" {
+    provide { std.sys.Host } {
+        let made = lab_new()?
+        defer lab_end(move made)
+        let dir = made.dir.clone()
+        let it = lab_ready(dir, ["one"])?
+        defer installation_close(move it)
+        let before = kiln.host.read_text("$dir/installed/state.json")?
+        let two = lab_sign(dir, "two")?
+        let payload = kiln.base.field(std.json.Value.parse(two.head) ?? .Null, "payload").as_str() ?? ""
+        let empty = std.enc.base64_str([0u8; 64], .UrlNoPad)
+        let file = "$dir/publisher/feed/${two.digest}"
+        for one in [
+            ("{\"payload\":\"$payload\"}", "must have a payload and a signature"), (release_envelope(payload, "AA"), "must be 64 bytes"),
+            (release_envelope(payload, empty), "does not match the public key"), ("", "head is 0 bytes"), (release_forged(RELEASE_LAMP), "does not match the public key"),
+        ] {
+            kiln.host.write_text(file, one.0)?
+            let done = lab_try(mut it, "$dir/publisher") { _ => .Broke { message: "it ran" } }
+            assert done.outcome == "refused" && done.reason.contains(one.1)
+        }
+        kiln.host.write_text(file, two.head)?
+        assert kiln.host.read_text("$dir/installed/state.json")? == before
+        assert lab_word(lab_try(mut it, "$dir/publisher") { ask => lab_client(ask) }) == "updated 2/2 -"
+    }
+}
+
+test "installation: another key cannot take it over" {
+    provide { std.sys.Host } {
+        let made = lab_new()?
+        defer lab_end(move made)
+        let dir = made.dir.clone()
+        installation_close(move lab_ready(dir, ["one"])?)
+        publisher_create("$dir/stranger")?
+        let contract = release_contract(release_lamp())
+        let open = [(publisher_key("$dir/stranger")?, "lamp", "does not match the public key"), (publisher_key("$dir/publisher")?, "drift", "it is for lamp on internal, this shell is drift on internal")]
+        for one in open {
+            let refused = try { installation_close(move installation_open("$dir/installed", one.0, one.1, "web", contract)?); "" } catch { kiln.base.Invalid { message } => message }
+            assert lab_refused(refused, "cannot trust the installed game's record: ") && lab_refused(refused, one.2)
+        }
+        installation_close(move lab_open(dir)?)
+    }
+}
+
+test "installation: a damaged record is never a fresh start" {
+    provide { std.sys.Host } {
+        let made = lab_new()?
+        defer lab_end(move made)
+        let dir = made.dir.clone()
+        installation_close(move lab_ready(dir, ["one", "two"])?)
+        let good = kiln.host.read_text("$dir/installed/state.json")?
+        let record = std.json.Value.parse(good) ?? .Null
+        let digest = kiln.base.field(kiln.base.field(record, "highest"), "digest").as_str() ?? ""
+        for one in [
+            ("\"format\":1", "\"format\":2", "the format must be 1"), ("\"format\":1,", "", "the record must have exactly format, highest, active, previous"),
+            ("\"sequence\":2", "\"sequence\":0", "the highest sequence is invalid"), ("\"sequence\":2", "\"sequence\":1", "is installed, but the highest sequence is 1"),
+            (digest.clone(), "x", "the highest digest is invalid"), (digest.clone(), lab_shown("x"), "the highest digest does not match installed game 2"),
+            ("\"seen\"", "\"done\"", "the highest status is unknown"), ("\"save\":null", "\"save\":-1", "the save must be one unsigned word"),
+            ("\"save\":null", "\"save\":4294967296", "the save must be one unsigned word"), ("\"save\":null", "\"save\":\"5\"", "the save must be one unsigned word"),
+            ("\"save\":null", "\"kept\":null", "an installed game must have exactly head, save"), ("\"active\":{", "\"active\":[{", "The saved value is not an object"),
+        ] {
+            assert good.contains(one.0)
+            kiln.host.write_text("$dir/installed/state.json", good.replace(one.0, one.1))?
+            assert lab_refused(try { installation_close(move lab_open(dir)?); "" } catch { kiln.base.Invalid { message } => message }, one.2)
+        }
+        kiln.host.write_text("$dir/installed/state.json", good.replace("\"save\":null", "\"save\":4294967295"))?
+        let it = lab_open(dir)?
+        defer installation_close(move it)
+        assert lab_word(installation_told(it, "kept")) == "kept 2/2 4294967295"
+    }
+}
+
+test "installation: a release that changes the contract is refused by name" {
+    provide { std.sys.Host } {
+        let made = lab_new()?
+        defer lab_end(move made)
+        let dir = made.dir.clone()
+        let it = lab_ready(dir, ["one"])?
+        defer installation_close(move it)
+        for one in [
+            ("id", "\"org.rend.other\"", "id"), ("title", "\"Other\"", "title"), ("width", "65", "width"), ("height", "37", "height"), ("keys", "7", "keys"),
+            ("bindings", "{\"Space\":2,\"Enter\":1,\"KeyA\":1}", "bindings"), ("controls", "{\"primary\":2}", "controls"),
+            ("save", "{\"mac\":\"Lamp\",\"web\":\"elsewhere\"}", "save"), ("demo", "false", "capabilities"),
+        ] {
+            let project = kiln.base.with_field(release_lamp(), one.0, std.json.Value.parse(one.1) ?? .Null)
+            let _ = lab_offer(dir, "two", project, LAB_LATER)?
+            let done = lab_try(mut it, "$dir/publisher") { _ => .Broke { message: "it ran" } }
+            assert done.reason == "the release changes ${one.2}, which needs a new installation"
+        }
+        assert lab_word(installation_told(it, "still")) == "still 1/1 -"
+        // The order of the fields and words outside the contract do not matter.
+        let same = std.json.Value.parse(r#"{"title":"Lamp","id":"org.rend.lamp","name":"lamp","height":32,"width":64,"keys":3,"save":{"web":"rend.lamp","mac":"Lamp"},
+            "bindings":{"KeyA":1,"Enter":2,"Space":1},"controls":{"confirm":2,"primary":1},"pad":true,"demo":true,"typed":true,"history":true,"words":32,"description":"New"}"#) ?? .Null
+        let _ = lab_offer(dir, "two", same, LAB_LATER)?
+        assert lab_word(lab_try(mut it, "$dir/publisher") { ask => lab_client(ask) }) == "updated 11/11 -"
+    }
+}
+
+test "installation: another game or a missing target is refused" {
+    provide { std.sys.Host } {
+        let made = lab_new()?
+        defer lab_end(move made)
+        let dir = made.dir.clone()
+        let _ = lab_sign(dir, "one")?
+        let key = publisher_key("$dir/publisher")?
+        for one in [("drift", "web", "the release is for lamp, this is drift"), ("lamp", "macos", "the release has no macos build")] {
+            let it = installation_open("$dir/${one.0}-${one.1}", key, one.0, one.1, release_contract(release_lamp()))?
+            defer installation_close(move it)
+            assert lab_try(mut it, "$dir/publisher") { _ => .Broke { message: "it ran" } }.reason == one.2
+        }
+        assert lab_refused(try { installation_close(move installation_open("$dir/ios", key, "lamp", "ios", .Null)?); "" } catch { kiln.base.Invalid { message } => message }, "unknown target ios")
+    }
+}
+
+test "installation: older, reused and expired releases are denied" {
+    provide { std.sys.Host } {
+        let made = lab_new()?
+        defer lab_end(move made)
+        let dir = made.dir.clone()
+        provide { std.sys.Clock.Test } {
+            let it = lab_ready(dir, ["one"])?
+            defer installation_close(move it)
+            lab_copy("$dir/publisher", "$dir/old")?
+            lab_copy("$dir/publisher", "$dir/fork")?
+            let _ = lab_sign(dir, "two")?
+            assert lab_word(lab_try(mut it, "$dir/publisher") { ask => lab_client(ask) }) == "updated 2/2 -"
+            assert lab_denied(mut it, "$dir/old") == "update 1 is older than 2, which this device has seen"
+            let _ = publisher_sign("$dir/fork", "lamp", release_contract(release_lamp()), [("web", lab_page(dir, "another two")?)], LAB_LATER)?
+            assert lab_denied(mut it, "$dir/fork") == "this device has seen a different update 2"
+            // The time of this release passes while its files are fetched, because every look at the clock takes a second.
+            let _ = lab_offer(dir, "three", release_lamp(), 60000)?
+            std.sys.Clock.TestControl.advance(std.time.seconds(59))
+            std.sys.Clock.TestControl.set_step(std.time.seconds(1))
+            assert lab_denied(mut it, "$dir/publisher") == "update 3 has expired"
+            assert lab_word(installation_told(it, "still")) == "still 2/3 -" && lab_folders(dir)?.split(" ").len() == 3
+            assert lab_denied(mut it, "$dir/publisher") == "update 3 has expired"
+            assert lab_denied(mut it, "$dir/old") == "update 1 is older than 3, which this device has seen"
+        }
+    }
+}
+
+test "installation: every kind of bad receipt keeps the old game and its save" {
+    provide { std.sys.Host } {
+        let made = lab_new()?
+        defer lab_end(move made)
+        let dir = made.dir.clone()
+        let it = lab_ready(dir, ["one"])?
+        defer installation_close(move it)
+        installation_save(mut it, .Some(219))?
+        let reasons = ["the client crashed", "the receipt is not from the installed client", "the client did not confirm a presented frame", "the client changed the save it was given",
+            "the client changed the save it was given", "release 7 is damaged on disk"]
+        for i in 0..reasons.len() {
+            let _ = lab_sign(dir, "bad $i")?
+            let done = lab_try(mut it, "$dir/publisher") { ask =>
+                let good = TrialReceipt { path: ask.path.clone(), presented: lab_shown("x"), save: ask.save }
+                match i {
+                    0 => .Broke { message: "the client crashed" }
+                    1 => .Ran { receipt: TrialReceipt { path: "/tmp/fresh-build.html", ..good } }
+                    2 => .Ran { receipt: TrialReceipt { presented: "yes", ..good } }
+                    3 => .Ran { receipt: TrialReceipt { save: .Some(0), ..good } }
+                    4 => .Ran { receipt: TrialReceipt { save: .None, ..good } }
+                    _ => { lab_damage(ask.path, "patched"); .Ran { receipt: good } }
+                }
+            }
+            assert lab_word(done) == "rolled-back 1/${i + 2} 219" && done.reason == reasons[i]
+            let again = lab_try(mut it, "$dir/publisher") { _ => .Broke { message: "it ran" } }
+            assert again.outcome == "blocked" && again.reason == "release ${i + 2} already failed on this device"
+            assert lab_start(mut it) { ask => lab_client(ask) }.presented == lab_shown("one")
+        }
+        let _ = lab_sign(dir, "fixed")?
+        assert lab_word(lab_try(mut it, "$dir/publisher") { ask => lab_client(ask) }) == "updated 8/8 219"
+        assert lab_folders(dir)?.split(" ").len() == 2
+    }
+}
+
+/// Replaces an installed file, which is read-only.
+priv fn lab_damage(path: str, text: str) needs { std.sys.Fs } {
+    std.sys.Fs.remove(path) ?? ()
+    kiln.host.write_text(path, text) ?? ()
+}
+
+test "installation: a failed first launch installs nothing and may be tried again" {
+    provide { std.sys.Host } {
+        let made = lab_new()?
+        defer lab_end(move made)
+        let dir = made.dir.clone()
+        let it = lab_ready(dir, [])?
+        defer installation_close(move it)
+        let _ = lab_sign(dir, "one")?
+        let done = lab_try(mut it, "$dir/publisher") { _ => .Broke { message: "no window" } }
+        assert done.outcome == "refused" && done.reason == "no window" && !kiln.host.exists("$dir/installed/state.json")
+        assert lab_word(lab_try(mut it, "$dir/publisher") { ask => lab_client(ask) }) == "installed 1/1 -"
+    }
+}
+
+test "installation: a hidden screen is not held against the release" {
+    provide { std.sys.Host } {
+        let made = lab_new()?
+        defer lab_end(move made)
+        let dir = made.dir.clone()
+        let it = lab_ready(dir, ["one"])?
+        defer installation_close(move it)
+        let _ = lab_sign(dir, "two")?
+        assert lab_try(mut it, "$dir/publisher") { _ => .Unseen { message: "never visible" } }.outcome == "unseen"
+        assert lab_start(mut it) { _ => .Unseen { message: "never visible" } }.outcome == "unseen"
+        assert lab_word(installation_told(it, "still")) == "still 1/2 -"
+        assert lab_word(lab_try(mut it, "$dir/publisher") { ask => lab_client(ask) }) == "updated 2/2 -"
+        assert lab_start(mut it) { _ => .Unseen { message: "never visible" } }.reason == "never visible"
+        assert lab_word(installation_told(it, "still")) == "still 2/2 -"
+    }
+}
+
+test "installation: damaged downloads never run" {
+    provide { std.sys.Host } {
+        let made = lab_new()?
+        defer lab_end(move made)
+        let dir = made.dir.clone()
+        let it = lab_ready(dir, ["one"])?
+        defer installation_close(move it)
+        let _ = lab_sign(dir, "two")?
+        let object = "$dir/publisher/feed/${lab_shown("two")}"
+        for one in [("TWO", "Lamp.html does not match its hash"), ("longer", "has 6 bytes. The limit is 3."), ("no", "Lamp.html is missing or has the wrong size")] {
+            kiln.host.write_text(object, one.0)?
+            let done = lab_try(mut it, "$dir/publisher") { _ => .Broke { message: "it ran" } }
+            assert done.outcome == "refused" && done.reason.contains(one.1)
+        }
+        std.sys.Fs.remove(object)?
+        assert lab_try(mut it, "$dir/publisher") { _ => .Broke { message: "it ran" } }.reason.contains("ENOENT")
+        kiln.host.write_text(object, "two")?
+        assert lab_word(lab_try(mut it, "$dir/publisher") { ask => lab_client(ask) }) == "updated 2/2 -"
+    }
+}
+
+test "installation: only an intact installed file replaces a download" {
+    provide { std.sys.Host } {
+        for kind in ["none", "same size", "shorter", "longer", "missing", "folder", "link"] {
+            let made = lab_new()?
+            defer lab_end(move made)
+            let dir = made.dir.clone()
+            let it = lab_ready(dir, ["one"])?
+            defer installation_close(move it)
+            let path = lab_start(mut it) { ask => lab_client(ask) }.path
+            // The same page under a new sequence, and the feed has lost it.
+            let _ = lab_sign(dir, "one")?
+            let object = "$dir/publisher/feed/${lab_shown("one")}"
+            std.sys.Fs.remove(object)?
+            if kind != "none" { std.sys.Fs.remove(path)? }
+            match kind {
+                "same size" => kiln.host.write_text(path, "two")?
+                "shorter" => kiln.host.write_text(path, "on")?
+                "longer" => kiln.host.write_text(path, "one more")?
+                "folder" => { kiln.host.make_folder(path)?; kiln.host.write_text("$path/Lamp.html", "one")? }
+                "link" => { kiln.host.write_text("$path.txt", "one")?; std.sys.Fs.symlink("$path.txt", path)? }
+                _ => {}
+            }
+            let done = lab_try(mut it, "$dir/publisher") { ask => lab_client(ask) }
+            if kind != "none" {
+                assert done.outcome == "refused" && done.reason.contains("ENOENT")
+                kiln.host.write_text(object, "one")?
+                done = lab_try(mut it, "$dir/publisher") { ask => lab_client(ask) }
+            }
+            assert lab_word(done) == "updated 2/2 -" && done.presented == lab_shown("one")
+        }
+    }
+}
+
+test "installation: a failed write at confirmation returns to the old game" {
+    provide { std.sys.Host } {
+        let made = lab_new()?
+        defer lab_end(move made)
+        let dir = made.dir.clone()
+        let it = lab_ready(dir, ["one"])?
+        defer installation_close(move it)
+        installation_save(mut it, .Some(7))?
+        let _ = lab_sign(dir, "two")?
+        // A folder stands where the next record is drafted.
+        let done = lab_try(mut it, "$dir/publisher") { ask => kiln.host.make_folder("$dir/installed/state.json.tmp/full") ?? (); lab_client(ask) }
+        assert done.outcome == "refused" && done.reason.starts_with("Could not save the update state. ")
+        std.sys.Fs.remove_tree("$dir/installed/state.json.tmp")?
+        assert lab_word(lab_start(mut it) { ask => lab_client(ask) }) == "started 1/2 7"
+        // The write that failed is made up for, although the save is the same.
+        assert kiln.host.read_text("$dir/installed/state.json")?.contains("\"trial\"")
+        installation_save(mut it, .Some(7))?
+        assert !kiln.host.read_text("$dir/installed/state.json")?.contains("\"trial\"")
+        assert lab_word(lab_try(mut it, "$dir/publisher") { ask => lab_client(ask) }) == "updated 2/2 7"
+    }
+}
+
+test "installation: an end in the middle of a trial comes back to the old game" {
+    provide { std.sys.Host } {
+        let made = lab_new()?
+        defer lab_end(move made)
+        let dir = made.dir.clone()
+        let it = lab_ready(dir, ["one"])?
+        defer installation_close(move it)
+        installation_save(mut it, .Some(41))?
+        let _ = lab_sign(dir, "two")?
+        let done = lab_try(mut it, "$dir/publisher") { ask => lab_copy("$dir/installed", "$dir/killed") ?? (); lab_client(ask) }
+        assert lab_word(done) == "updated 2/2 41"
+        assert kiln.host.read_text("$dir/killed/state.json")?.contains("\"status\":\"trial\"")
+        kiln.host.make_folder("$dir/killed/releases/.draft-0")?
+        let again = installation_open("$dir/killed", publisher_key("$dir/publisher")?, "lamp", "web", release_contract(release_lamp()))?
+        defer installation_close(move again)
+        assert lab_word(installation_told(again, "back")) == "back 1/2 41"
+        assert kiln.host.list("$dir/killed/releases")?.len() == 1 && kiln.host.read_text("$dir/killed/state.json")?.contains("\"status\":\"failed\"")
+        assert lab_try(mut again, "$dir/publisher") { _ => .Broke { message: "it ran" } }.outcome == "blocked"
+        assert lab_start(mut again) { ask => lab_client(ask) }.presented == lab_shown("one")
+    }
+}
+
+test "installation: a damaged or crashing release recovers with the latest save" {
+    provide { std.sys.Host } {
+        for how in ["missing", "tampered", "crash"] {
+            let made = lab_new()?
+            defer lab_end(move made)
+            let dir = made.dir.clone()
+            let it = lab_ready(dir, ["one", "two"])?
+            defer installation_close(move it)
+            installation_save(mut it, .Some(99))?
+            let path = lab_start(mut it) { ask => lab_client(ask) }.path
+            if how == "missing" { std.sys.Fs.remove(path)? }
+            if how == "tampered" { lab_damage(path, "TWO") }
+            let done = lab_start(mut it) { ask => if ask.sequence == 2 { .Broke { message: "it crashed" } } else if ask.save == .Some(99) { lab_client(ask) } else { .Broke { message: "no save" } } }
+            assert lab_word(done) == "recovered 1/2 99" && done.reason.starts_with("release 2 did not start: ") && done.presented == lab_shown("one")
+            lab_copy("$dir/installed", "$dir/later")?
+            let again = installation_open("$dir/later", publisher_key("$dir/publisher")?, "lamp", "web", release_contract(release_lamp()))?
+            defer installation_close(move again)
+            assert lab_word(installation_told(again, "back")) == "back 1/2 99"
+        }
+    }
+}
+
+test "installation: a signed rollback closes the way back" {
+    provide { std.sys.Host } {
+        let made = lab_new()?
+        defer lab_end(move made)
+        let dir = made.dir.clone()
+        let it = lab_ready(dir, ["one", "two"])?
+        defer installation_close(move it)
+        installation_save(mut it, .Some(12))?
+        let build = publisher_withdraw("$dir/publisher", "lamp", 1, LAB_LATER)?
+        assert build.withdraw && build.sequence == 3
+        let done = lab_try(mut it, "$dir/publisher") { ask => lab_client(ask) }
+        assert lab_word(done) == "withdrawn 3/3 12" && done.presented == lab_shown("one")
+        std.sys.Fs.remove(done.path)?
+        // Never the withdrawn release 2.
+        let lost = lab_start(mut it) { ask => lab_client(ask) }
+        assert lost.outcome == "refused" && lost.reason.starts_with("release 3 did not start: ") && !lost.reason.contains("release 2")
+        assert lab_try(mut it, "$dir/publisher") { _ => .Broke { message: "it ran" } }.outcome == "current"
+        assert lab_folders(dir)?.contains(build.revision)
+    }
+}

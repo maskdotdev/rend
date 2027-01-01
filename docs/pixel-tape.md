@@ -42,7 +42,7 @@ An ordinary recording goes from the first input to the last. It holds an hour of
 
 Every player starts at the beginning of a run. `--target`, `--evidence`, `--practice` in a player, `./rend pace` and `./rend devices` take a recording in pieces if it has its first one and at most 8 MiB of messages, and say so otherwise. The report, `--frame`, `--sheet`, `fork` and `inspect` need no beginning. The SDL player and `./rend playtest --save` write ordinary recordings, and so do the page of a [playtest](games.md#let-people-play) and every player that followed a recording and goes on from its end.
 
-[engine/reels](../engine/reels/src/reels.blood) writes a piece inside the module of the game, in memory that the host owns. [tape_pieces.blood](../tools/export/projects/src/tape_pieces.blood) reads it and shares no code with the writer. A piece is a row of little-endian words of 32 bits:
+[engine/reels](../engine/reels/src/reels.blood) writes a piece inside the module of the game, in memory that the host owns. [tape_pieces.blood](../tools/kiln/base/src/tape_pieces.blood) reads it and shares no code with the writer. A piece is a row of little-endian words of 32 bits:
 
 | Words | What they are |
 | --- | --- |
@@ -67,7 +67,7 @@ Pass the parsed `export.json`. The two functions in `tape.mjs` ignore settings o
 | Target | Call | Then |
 | --- | --- | --- |
 | Tools | `tapeCodec(project)` | Returns `{ Tape, openTape, worldHash }`. |
-| Web | `html_tape` in [html_tape.blood](../tools/export/projects/src/html_tape.blood), or `await tapeScript(project)` from `build.mjs` | The page build puts the text before the host in the same module, ahead of the minifier. It declares `Tape`, `openTape` and `worldHash`, so the host must not. |
+| Web | `html_tape` in [html_tape.blood](../tools/kiln/build/src/html_tape.blood), or `await tapeScript(project)` from `build.mjs` | The page build puts the text before the host in the same module, ahead of the minifier. It declares `Tape`, `openTape` and `worldHash`, so the host must not. |
 | C | `tapeHeader(project)` | Write it as `pixel_tape_format.h` in the build directory. Pass that directory and `platform/native/macos` with `-I`, then include `pixel_tape.h`. |
 
 Add the returned text to the cache key. It changes with the settings and the format, and the web text also contains the player's source. A C build must hash `pixel_tape.h` separately. Compile each game separately, since the header fixes one format per translation unit.

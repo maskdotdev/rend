@@ -1,12 +1,12 @@
 namespace worker_entry
 
 // Only a measured sample opens pictures. Keep these out of the compiled session and replay.
-fn meter_texture(path: str, atlas: bool) -> Texture needs { std.sys.Fs } fails { ProbeBroken } {
+fn meter_texture(path: str, atlas: bool) -> kiln.art.Texture needs { std.sys.Fs } fails { ProbeBroken } {
     if path == "" {
         let side = if atlas { 8u64 } else { 1u64 }
-        return Texture { width: side, height: side, pixels: Vec.filled(side * side, 0xff000000u32) }
+        return kiln.art.Texture { width: side, height: side, pixels: Vec.filled(side * side, 0xff000000u32) }
     }
     let bytes = std.sys.Fs.read(path) ?? fail ProbeBroken { message: "Cannot read $path" }
     if bytes.len() > 16 * 1024 * 1024 { fail ProbeBroken { message: "Too large a texture at $path" } }
-    try { texture_png(bytes, path)? } catch { Invalid { message } => fail ProbeBroken { message } }
+    try { kiln.art.texture_png(bytes, path)? } catch { kiln.base.Invalid { message } => fail ProbeBroken { message } }
 }

@@ -23,10 +23,10 @@ fn reeling(root: str) -> Moth needs { std.sys.Fs, std.sys.Process, std.sys.Clock
 }
 
 /// Keys that change every so often, and a gust before, at and after every joint.
-fn gusts(ticks: u64) -> Vec<projects.Moved> {
-    let out: Vec<projects.Moved> = []
+fn gusts(ticks: u64) -> Vec<kiln.play.Moved> {
+    let out: Vec<kiln.play.Moved> = []
     for t in 0..ticks {
-        let one = projects.Moved { keys: [0u32, 1, 2, 2, 1][t / 37 % 5] }
+        let one = kiln.play.Moved { keys: [0u32, 1, 2, 2, 1][t / 37 % 5] }
         let at = t % REEL
         if at < 2 || at == 77 || at == REEL - 1 { one.words = [16, 1, (t / REEL + 3).to_u32()] }
         if t % REEL == 0 { one.words = [16, 1, 2, 16, 1, 5] }
@@ -36,12 +36,12 @@ fn gusts(ticks: u64) -> Vec<projects.Moved> {
 }
 
 /// The run as a page plays and writes it.
-fn reeled(m: Moth, seed: u32, moves: [projects.Moved]) -> projects.Reeled
+fn reeled(m: Moth, seed: u32, moves: [kiln.play.Moved]) -> kiln.play.Reeled
     needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { Broken } { reeled_at(m.root, m.home, seed, moves)? }
 
-fn reeled_at(root: str, home: str, seed: u32, moves: [projects.Moved]) -> projects.Reeled
+fn reeled_at(root: str, home: str, seed: u32, moves: [kiln.play.Moved]) -> kiln.play.Reeled
     needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { Broken } {
-    projects.witness_reel(root, home, seed, moves) catch { projects.Invalid { message } => fail broken(message) }
+    kiln.play.witness_reel(root, home, seed, moves) catch { kiln.base.Invalid { message } => fail broken(message) }
 }
 
 fn together(pieces: [Vec<u8>], from: u64, to: u64) -> Vec<u8> {
@@ -69,7 +69,7 @@ test "pieces: every piece plays alone and all of them together, and each questio
         let end = "${hashed(run.worlds[length])}"
 
         // The same run as one ordinary recording, written by another part of the tools, ends in the same world.
-        write("${m.home}/plain", projects.moves_file(root, m.home, seed, moves)?)?
+        write("${m.home}/plain", kiln.play.moves_file(root, m.home, seed, moves)?)?
         let plain_one = report(root, ["replay", m.home.clone(), "${m.home}/plain"])?
         assert text(plain_one, "hash") == end && text(plain_one, "inputs") == "$length" && text(plain_one, "pieces") == "null"
         let all = report(root, ["replay", m.home.clone(), whole_one.clone()])?
@@ -193,7 +193,7 @@ test "pieces: what a server was asked goes on in the next piece" {
         // Nobody answers, and the game asks all the same. It does so once more right before the joint.
         edit("$game/src/market.blood", "if line > 2 { let _ = w.server.ask([HERE])", "if line != CONNECTED { let _ = w.server.ask([HERE])")?
         let length = REEL + 200
-        let moves: Vec<projects.Moved> = [projects.Moved { keys: if t % 100 == 99 { 1u32 } else { 0 } } for t in 0..length]
+        let moves: Vec<kiln.play.Moved> = [kiln.play.Moved { keys: if t % 100 == 99 { 1u32 } else { 0 } } for t in 0..length]
         let run = reeled_at(root, game, 5, moves)?
         assert run.pieces.len() == 2
         let late = run.pieces[1].clone()

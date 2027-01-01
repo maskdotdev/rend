@@ -1,0 +1,49 @@
+namespace kiln.art
+
+priv fn distance_ink(kind: str, x: f64, y: f64, width: f64, height: f64) -> bool {
+    if kind == "solid" { return true }
+    if kind == "diagonal" { return x * 3.0 > y * 5.0 }
+    let (dx, dy) = (x - width / 2.0, y - height / 2.0)
+    if kind == "hole" { return dx * dx + dy * dy > 121.0 }
+    kind == "specks" && (x * 23.0 + y * 17.0).to_u64() % 71 == 0
+}
+
+// Looks at every cell of the other color for each of the four samples in the middle of a pixel, with nothing taken from
+// the way that distance_rows works with runs and columns.
+test "signed distances match a search of every cell at both rates" {
+    for fine in [8u64, 16] {
+        for kind in ["empty", "solid", "diagonal", "hole", "specks"] {
+            let (w, h) = (5u64, 4u64)
+            let (width, height) = (w * fine, h * fine)
+            let mask = Vec.filled<u8>(width * height / 8, 0u8)
+            let ink: Vec<bool> = []
+            for i in 0..width * height {
+                let dark = distance_ink(kind, (i % width).to_f64(), (i / width).to_f64(), width.to_f64(), height.to_f64())
+                if dark { mask[i / 8] = mask[i / 8] | 1u8 << (i % 8).to_u8() }
+                ink.push(dark)
+            }
+            let wanted: Vec<u8> = []
+            for i in 0..w * h {
+                let sum = 0.0f64
+                for (dx, dy) in [(1u64, 1u64), (0, 1), (1, 0), (0, 0)] {
+                    let cx = i % w * fine + fine / 2 - dx
+                    let cy = i / w * fine + fine / 2 - dy
+                    let dark = ink[cy * width + cx]
+                    let best = std.f64.INFINITY
+                    for k in 0..ink.len() {
+                        if ink[k] == dark { continue }
+                        let (ox, oy) = ((k % width).to_f64() - cx.to_f64(), (k / width).to_f64() - cy.to_f64())
+                        best = std.num.min(best, ox * ox + oy * oy)
+                    }
+                    let far = std.f64.sqrt(best) - 0.5
+                    sum += if dark { far } else { -far }
+                }
+                let alpha = std.num.max(0.0f64, std.num.min(1.0, 0.5 + sum / (32.0 * fine.to_f64())))
+                wanted.push((255.0 * alpha + 0.5).to_u8())
+            }
+            let out = std.bytes.Bytes.new()
+            distance_rows(mask, w, h, fine, mut out)
+            assert out.view_of().to_vec() == wanted
+        }
+    }
+}

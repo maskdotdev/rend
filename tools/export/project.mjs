@@ -1,4 +1,4 @@
-// Finds games for the hosts that are still in JavaScript. The answers come from tools/export/projects.
+// Finds games for the hosts that are still in JavaScript. The answers come from the program in tools/kiln.
 import { createHash } from "node:crypto"
 import { projects } from "./resolver.mjs"
 import { join, resolve } from "node:path"

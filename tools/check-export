@@ -9,7 +9,7 @@ case "$#:${1:-}" in
 esac
 CDPATH='' cd -- "$(dirname -- "$0")/.."
 pkg-config --exists sdl3 || { echo 'Install SDL3 development headers and pkg-config.' >&2; exit 1; }
-./rend blood test tools/export/projects/src/cartridge_tests.blood --format=compact
+./rend blood test tools/kiln/deliver/src/cartridge_tests.blood --format=compact
 sh tests/native-player.sh
 sh tests/light-link.sh
 python3 -B tests/export_sizes.py

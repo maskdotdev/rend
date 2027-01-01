@@ -414,7 +414,7 @@ async function adoption() {
   assert.match(refusal(first, swapped), /fields of World changed/)
   assert.match(refusal(first, { ...faster, keys: 7 }), /export.json changed keys/)
   // The page and the preview each decide what needs a restart, so their lists must be the same.
-  const [page, preview] = [["platform/web/pixel-preview.mjs", /const BUILT = \[([^\]]*)\]/], ["tools/export/projects/src/dev_build.blood", /DEV_BUILT: \[str; \d+\] = \[([^\]]*)\]/]]
+  const [page, preview] = [["platform/web/pixel-preview.mjs", /const BUILT = \[([^\]]*)\]/], ["tools/kiln/deliver/src/dev_build.blood", /DEV_BUILT: \[str; \d+\] = \[([^\]]*)\]/]]
     .map(([file, list]) => readFileSync(new URL("../../" + file, import.meta.url), "utf8").match(list)[1].match(/\w+/g))
   assert.deepEqual(preview, page)
   assert(page.length > 20)

@@ -1,0 +1,80 @@
+namespace kiln.build
+
+priv const KEPT_HOME: str = "/r/.rend/pixels/game/art"
+
+/// What builds left behind, finished or not.
+priv fn kept_left() -> str needs { std.sys.Fs } fails { kiln.base.Invalid } { std.text.join([entry.name.clone() for entry in kiln.host.list(KEPT_HOME)?], " ") }
+
+test "a build is kept under its name and made once" {
+    provide { std.sys.Host } {
+        provide { std.sys.MemFs } {
+            let made = 0u32
+            for _ in 0..2 {
+                assert kiln.host.kept_folder(KEPT_HOME, "Moth", || "one", { dir => made += 1; kiln.host.write_text("$dir/art", "a")? })? == "$KEPT_HOME/one"
+            }
+            assert made == 1 && kiln.host.read_text("$KEPT_HOME/one/art")? == "a"
+            let failed = try { kiln.host.kept_folder(KEPT_HOME, "Moth", || "two", { dir => kiln.host.write_text("$dir/art", "a")?; fail kiln.base.Invalid { message: "No paint" } })? }
+                catch { kiln.base.Invalid { message } => message }
+            assert failed == "No paint" && kept_left()? == "one"
+            // An input changed while it was read.
+            let asked = 0u32
+            let changed = try { kiln.host.kept_folder(KEPT_HOME, "Moth", || { asked += 1; "three $asked" }, { dir => kiln.host.write_text("$dir/art", "a")? })? }
+                catch { kiln.base.Invalid { message } => message }
+            assert changed == "Moth changed during the build. Run it again." && kept_left()? == "one"
+        }
+    }
+}
+
+test "another process can publish the same build first" {
+    provide { std.sys.Host } {
+        provide { std.sys.MemFs } {
+            let to = kiln.host.kept_folder(KEPT_HOME, "Moth", || "one", { dir =>
+                kiln.host.write_text("$dir/art", "a")?
+                kiln.host.make_folder("$KEPT_HOME/one")?
+                kiln.host.write_text("$KEPT_HOME/one/art", "a")?
+            })?
+            assert to == "$KEPT_HOME/one" && kept_left()? == "one"
+        }
+    }
+}
+
+test "a hash tells lists apart that read the same when joined" {
+    assert kiln.host.kept_hash(["ab", "c"]) != kiln.host.kept_hash(["a", "bc"]) && kiln.host.kept_hash(["ab"]) != kiln.host.kept_hash(["ab", ""])
+    // First twelve bytes of SHA-256 over the length-prefixed rows 2\0ab1\0c.
+    assert kiln.host.kept_hash(["ab", "c"]) == "499cdd84814fbc4f27d17a78"
+}
+
+priv fn kernel_said(text: str, function: str) -> str {
+    try { kernel_export(text, function, "rend_$function")? } catch { kiln.base.Invalid { message } => message }
+}
+
+test "a program exports the functions that a host calls and no private twin" {
+    let text = "namespace strip\npriv fn blocks(a: u32) {}\n// pub fn blocks( is next\npub fn blocks(a: u32) {}\npub fn blocks_between() {}\n"
+    assert kernel_said(text, "blocks") == "namespace strip\npriv fn blocks(a: u32) {}\n// pub fn blocks( is next\n@export(\"rend_blocks\")\npub fn blocks(a: u32) {}\npub fn blocks_between() {}\n"
+    assert kernel_said(text, "detail") == "Cannot export detail, because its file does not define it"
+}
+
+test "every program can be put together from this repository" {
+    provide { std.sys.Host } {
+        let root = std.sys.Fs.resolve(".")?
+        let quads = kernel_quads(root)?
+        assert quads.entry == "quads.draw" && quads.target == "web"
+        for path in ["engine/package.blood", "engine/src/canvas.blood", "platform/quads/package.blood", "platform/quads/src/quads.blood"] {
+            assert quads.files.lookup(path) == .Some(kiln.host.read_text("$root/$path")?)
+        }
+        for name in build_names(quads.files) { assert !name.ends_with("_tests.blood") }
+        let strip = kernel_strips(root, true, true, true)?
+        for name in build_names(strip.files) {
+            if name.starts_with("src/") { assert (strip.files.lookup(name) ?? "").starts_with("namespace strip\n") }
+        }
+        for target in ["scalar", "native", "macos-x64", "windows-arm64"] {
+            let stream = kernel_stream(root, target, true, true, true)?
+            assert (stream.files.lookup("src/upload.blood") ?? "").contains("@export(\"rend_detail_wait\")\npub fn detail_wait(")
+            assert stream.target == match target { "scalar" => "portable", "windows-arm64" => target, _ => "native" }
+        }
+        let said = try { let _ = kernel_stream(root, "toaster", false, false, false)?; "" } catch { kiln.base.Invalid { message } => message }
+        assert said == "Cannot compile the picture decoder for 'toaster'"
+        let other = try { kernel_command(root, ["strips", "blocks,shiny"])? } catch { kiln.base.Invalid { message } => message }
+        assert other == "Unknown variant 'shiny'"
+    }
+}

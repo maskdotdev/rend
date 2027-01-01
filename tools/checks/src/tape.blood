@@ -1,5 +1,5 @@
 // Writes and reads recordings on its own, from docs/pixels.md and the settings of a game. The tools have their readers in
-// tools/export/projects/src/tape.blood, platform/web/pixel-tape.mjs and platform/desktop/pixel_tape.h, so a mistake in one of
+// tools/kiln/base/src/tape.blood, platform/web/pixel-tape.mjs and platform/desktop/pixel_tape.h, so a mistake in one of
 // them shows against this one.
 namespace checks
 

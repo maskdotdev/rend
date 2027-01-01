@@ -17,7 +17,7 @@ struct Shake { tape: Tape, seed: u32, random: u32, moved: u32 = 0, frames: u32 =
 struct Late { tick: u32, start: u64, end: u64 }
 
 /// Plays `count` rounds from `seed` on and stops at the first that fails. Its recording is PREFIX-SEED.EXTENSION.
-fn shake(t: Recording, args: [str]) -> str needs { std.sys.Fs, Session, ProbeTrap } fails { Refused } {
+fn shake(t: kiln.base.Recording, args: [str]) -> str needs { std.sys.Fs, Session, ProbeTrap } fails { Refused } {
     let bad = Refused { message: "Invalid message check" }
     if args.len() != 5 { fail bad }
     let seed = whole(args[1], 0, 0xffffff00) ?? fail bad
@@ -47,14 +47,14 @@ fn shake(t: Recording, args: [str]) -> str needs { std.sys.Fs, Session, ProbeTra
 }
 
 /// Goes on with the last keys until every message was heard. A recording that is full ends the round without a fault.
-fn shake_round(mut s: Shake, mut run: RendRun, t: Recording, mut before: [u32], mut frame: [u32]) needs { Session } fails { Refused } {
+fn shake_round(mut s: Shake, mut run: RendRun, t: kiln.base.Recording, mut before: [u32], mut frame: [u32]) needs { Session } fails { Refused } {
     replay_open(mut run, t)?
     let last = t.input(t.length - 1)
     let waiting: Vec<Late> = []
     let look = 0u32 // the first tick that is not drawn any more
     while s.tape.length < t.length || !waiting.is_empty() {
         let tick = s.tape.length
-        let p = if tick < t.length { t.input(tick) } else { Press { keys: last.keys, x: last.x, y: last.y, start: 0, end: 0 } }
+        let p = if tick < t.length { t.input(tick) } else { kiln.base.Press { keys: last.keys, x: last.x, y: last.y, start: 0, end: 0 } }
         let batch: Vec<u32> = []
         let at = p.start
         while at < p.end {

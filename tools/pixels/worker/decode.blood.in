@@ -6,10 +6,8 @@ namespace worker_entry
 const DECODE_KEYS: u32 = @KEYS@
 const DECODE_QUEUE: u32 = @QUEUE@
 
-struct Invalid { message: str }
-
-fn decode_format() -> TapeFormat {
-    TapeFormat {
+fn decode_format() -> kiln.base.TapeFormat {
+    kiln.base.TapeFormat {
         magics: [@MAGICS@], // one for each version of the rules, oldest first
         names: @MAGICNAMES@, retired: [@RETIRED@],
         keys: DECODE_KEYS, profile: PROFILE, width: @BOUNDX@, height: @BOUNDY@, down: Y_SHIFT, run: RUN_SHIFT,
@@ -17,6 +15,6 @@ fn decode_format() -> TapeFormat {
     }
 }
 
-fn decode(bytes: [u8]) -> Recording fails { Refused } {
-    tape_open(decode_format(), bytes) catch { Invalid { message } => fail Refused { message } }
+fn decode(bytes: [u8]) -> kiln.base.Recording fails { Refused } {
+    kiln.base.tape_open(decode_format(), bytes) catch { kiln.base.Invalid { message } => fail Refused { message } }
 }

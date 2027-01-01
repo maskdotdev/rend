@@ -6,10 +6,10 @@ namespace commands
 // packer, and tests/artwork opens the blocks.
 
 /// Two cells of 8 by 8 with a margin around each.
-fn cells(color: u32) -> Vec<u8> fails { projects.Invalid } {
+fn cells(color: u32) -> Vec<u8> fails { kiln.base.Invalid } {
     let pixels: Vec<u32> = []
     for y in 0..8u64 { for x in 0..16u64 { pixels.push(if y % 7 > 0 && x % 8 % 7 > 0 { color } else { 0 }) } }
-    projects.png_file(projects.Texture { width: 16, height: 8, pixels })?
+    kiln.art.png_file(kiln.art.Texture { width: 16, height: 8, pixels })?
 }
 
 @timeout(ms: 600000)

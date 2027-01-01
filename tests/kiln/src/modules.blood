@@ -1,0 +1,30 @@
+namespace kiln.fixtures
+
+/// A module from the bytes of its sections, each without its length.
+pub fn module_of(sections: [Vec<u8>]) -> Vec<u8> {
+    let out: Vec<u8> = [0u8, 0x61, 0x73, 0x6d, 1, 0, 0, 0]
+    for one in sections {
+        out.push(one[0])
+        out.push((one.len() - 1).to_u8())
+        out.push_bytes(one[1..])
+    }
+    out
+}
+
+/// Functions of the types () -> i32 and (i32) -> i32, a table with room for four of them and a page of memory.
+/// "go" is the first one.
+pub fn module_with(kinds: [u8], bodies: [Vec<u8>]) -> Vec<u8> {
+    let named: Vec<u8> = [3u8, kinds.len().to_u8()]
+    named.push_bytes(kinds)
+    let code: Vec<u8> = [10u8, bodies.len().to_u8()]
+    for body in bodies {
+        code.push((body.len() + 2).to_u8())
+        code.push(0)
+        code.push_bytes(body)
+        code.push(0x0b)
+    }
+    let table: Vec<u8> = [9u8, 1, 0, 0x41, 0, 0x0b, kinds.len().to_u8()]
+    for i in 0..kinds.len() { table.push(i.to_u8()) }
+    module_of([[1u8, 2, 0x60, 0, 1, 0x7f, 0x60, 1, 0x7f, 1, 0x7f], named, [4u8, 1, 0x70, 0, 4], [5u8, 1, 0, 1],
+        [7u8, 1, 2, 0x67, 0x6f, 0, 0], table, code])
+}

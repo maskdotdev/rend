@@ -35,9 +35,9 @@ The [setup guide](preview.md#set-up-a-workstation) covers the compiler, Wasm lin
 ./rend games ../moth --json
 ```
 
-This validates one game, here or in [its own folder](#keep-a-game-in-its-own-folder), and prints the settings that the tools share. The first call builds a small native [Blood resolver](../tools/export/projects/src/) with the pinned toolchain. Later calls reuse it until its sources or the pinned Blood version change. Neither Node nor Bun is required. The game itself is never compiled by this command.
+This validates one game, here or in [its own folder](#keep-a-game-in-its-own-folder), and prints the settings that the tools share. The first call builds a small native [Blood program](../tools/kiln/) with the pinned toolchain. Later calls reuse it until its sources or the pinned Blood version change. Neither Node nor Bun is required. The game itself is never compiled by this command.
 
-Rend reads the manifests and asset settings on each request. The catalog checks the dependencies and source paths of all games together. Asking about just one game reads its settings even if another project is broken. Session builds and campaign workers use the same [package discovery](../tools/export/projects/src/discovery.blood) before staging their files.
+Rend reads the manifests and asset settings on each request. The catalog checks the dependencies and source paths of all games together. Asking about just one game reads its settings even if another project is broken. Session builds and campaign workers use the same [package discovery](../tools/kiln/build/src/discovery.blood) before staging their files.
 
 | Field | What it holds |
 | --- | --- |
@@ -47,7 +47,7 @@ Rend reads the manifests and asset settings on each request. The catalog checks 
 | `recording` | The longest recording in ticks and the most bytes that a recording file may have |
 | `targets` | For each export target and architecture either the `player` that `./rend export` uses without `--player`, or `refused` with the reason |
 
-`session` is the page or the native Mac app and `portable` is the SDL player. [One Blood function](../tools/export/projects/src/catalog.blood) decides this for the description and for session exports, so a refused export stops before anything is built. The answer is about the settings of the game. It does not say which SDKs this computer has, whether the artwork exists or whether the rules compile.
+`session` is the page or the native Mac app and `portable` is the SDL player. [One Blood function](../tools/kiln/build/src/catalog.blood) decides this for the description and for session exports, so a refused export stops before anything is built. The answer is about the settings of the game. It does not say which SDKs this computer has, whether the artwork exists or whether the rules compile.
 
 ## Keep a game in its own folder
 
@@ -117,7 +117,7 @@ For a game with [text fields](worlds.md#let-someone-type), add `"typed"` to a st
 
 Blood decodes still WebP backgrounds without installing canvas. For a constant whole exponent up to 16, `pow` multiplies, as drivers do. GLSL gives a negative base no meaning.
 
-`./rend replay GAME FILE --target web` or `macos` opens a verified recording in a player and needs no Node.js. For [cross-player evidence](pixels.md#compare-the-players), run `./rend replay GAME FILE --target both --evidence .rend/qa/runs` on an unlocked Apple silicon Mac with Chromium and WebKit. Blood drives the players directly. Browser worlds and draw commands must match the headless replay. Pixel surfaces compare exactly. The [GPU comparison](../tools/export/projects/src/witness_picture.blood) permits a mean channel difference of 2 out of 255 and at most one percent of pixels with a summed RGB difference over 48.
+`./rend replay GAME FILE --target web` or `macos` opens a verified recording in a player and needs no Node.js. For [cross-player evidence](pixels.md#compare-the-players), run `./rend replay GAME FILE --target both --evidence .rend/qa/runs` on an unlocked Apple silicon Mac with Chromium and WebKit. Blood drives the players directly. Browser worlds and draw commands must match the headless replay. Pixel surfaces compare exactly. The [GPU comparison](../tools/kiln/play/src/witness_picture.blood) permits a mean channel difference of 2 out of 255 and at most one percent of pixels with a summed RGB difference over 48.
 
 ## Let people play
 
@@ -379,7 +379,7 @@ A preview can run on `macos`, `web` or `both`. Each window has its own clock, in
 
 ## Debug multiplayer
 
-Two local windows running a game independently are useful for comparisons. A shared world needs a server that owns outcomes. A project in this checkout can declare `"server": { "seats": ["native", "web"] }` and supply a Blood package in `host/`. The [launcher](../tools/export/projects/src/server_command.blood) builds that package's `main` and passes it the Rend root, the resolved project as JSON, the operation (`dev` or `live`) and the remaining arguments. `./rend dev GAME --server` starts the host. `./rend live GAME --server COMMAND` sends a command through it. `--duo` requests both seats of a two-seat host. The host owns the connection, credentials, private replies and any server checkpoint or restore operation.
+Two local windows running a game independently are useful for comparisons. A shared world needs a server that owns outcomes. A project in this checkout can declare `"server": { "seats": ["native", "web"] }` and supply a Blood package in `host/`. The [launcher](../tools/kiln/deliver/src/server_command.blood) builds that package's `main` and passes it the Rend root, the resolved project as JSON, the operation (`dev` or `live`) and the remaining arguments. `./rend dev GAME --server` starts the host. `./rend live GAME --server COMMAND` sends a command through it. `--duo` requests both seats of a two-seat host. The host owns the connection, credentials, private replies and any server checkpoint or restore operation.
 
 [Fractara's host](../examples/fractara/host/src) runs its [art recipe](../examples/fractara/recipe/src) and starts a [multiplayer worker](../examples/fractara/server/src). All three run in Blood without Node.js or Bun. The worker builds the real Go server from the local Fractara checkout and creates disposable PostgreSQL worlds. With the [required tools and data](milestone-3.md#start-a-hunt), try [two outcomes of one hunt](milestone-4.md).
 
@@ -419,7 +419,7 @@ Without settings, `assets/atlas.png` and `assets/lake.png` are used when they ex
 
 The web player adds `buttons` on a touch screen and `sounds` made from events for [a project that asks](worlds.md#add-art-and-sound). It draws packets at the resolution of the display.
 
-The [manifest reader](../tools/export/projects/src/resolve.blood) creates one project and the [session generator](../tools/export/projects/src/player_text.blood) binds the same functions to every player, worker and simulator. The historical `pixels` namespace and directory names remain for compatibility. An optional packed block of game art stays at offset zero. Shaders and presenter textures follow in the same download. The game sees only its own words. `paint` receives read-only game state, and a simulation needs neither textures nor a display. A change to the renderer or buffer shape requires restarting the preview.
+The [manifest reader](../tools/kiln/build/src/resolve.blood) creates one project and the [session generator](../tools/kiln/build/src/player_text.blood) binds the same functions to every player, worker and simulator. The historical `pixels` namespace and directory names remain for compatibility. An optional packed block of game art stays at offset zero. Shaders and presenter textures follow in the same download. The game sees only its own words. `paint` receives read-only game state, and a simulation needs neither textures nor a display. A change to the renderer or buffer shape requires restarting the preview.
 
 ## Build and update
 
