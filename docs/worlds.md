@@ -405,6 +405,33 @@ Touch buttons over the picture and [reader controls](#let-someone-read-the-scree
 
 A key press still starts or resumes play. A touch that makes that press counts too. A tick that keeps waiting forgets new touches. After a pause or loss of focus, the first tick of play cancels fingers the game saw. A finger held through the pause has to lift and land again. A hidden page or paused preview gathers no new gestures.
 
+## Move a button within one screen
+
+A button in a list that scrolls, or on a bar that slides, moves while the screen stays the same. Keep the `id` in `describe` then. A new one would let go of everything the player holds, move the focus of a screen reader and close an open text field. Name the place in `layout` instead. `pointer`, `pointer_on`, `touch` and `pad` have no world to look into, so they get this code as their `screen`.
+
+Work the place out once, from the same three values that `draw` gets, and let both use it. Here `w.bar` is the left edge of a bar, from 0 to 400, with the button for the full screen at its start.
+
+```blood
+fn bar(w: World, before: World, blend: u32) -> i32 { before.bar + (w.bar - before.bar) * blend.to_i32() / 256 }
+```
+
+```blood
+    fn layout(w: Self, before: Self, blend: u32) -> Option<u32> { .Some(bar(w, before, blend).to_u32()) }
+
+    fn pointer(screen: u32, x: u32, y: u32) -> u32 {
+        if x >= screen && x < screen + 24 && y < 24 { rend.pixels.FULLSCREEN } else { 0 }
+    }
+```
+
+- **The code belongs to one picture.** A click counts for the place that the player saw, also between two ticks.
+- **It stands in for the `id` in hits, so it also has to tell the screens apart.** Put the screen into other bits, such as `place | w.menu << 16`. Codes stay below 2,147,483,648.
+- **Answer for every picture or for none.** `.None` passes the `id` on, which is what a game without `layout` does.
+- **A row above the stage has a place below zero.** Blood stops when that becomes a `u32`, so add a fixed distance and keep the sum at zero or more.
+- **On another screen draw the button where the world has it now.** The world before belongs to the other screen.
+- **Let `pad` give the same keys for every code of one screen.** A page asks again in each picture while a button of a controller is held.
+
+It changes no world and no recording. [The ferry](../tests/games/ferry/src/ferry.blood) has such a button, and `./tools/checks/run layout --browser` clicks it on its way.
+
 ## Turn the mouse wheel
 
 Add `"wheel": true` to `export.json` for a typed world with any renderer. Give `World` an `i32` field called `scroll`, starting at zero. This moves the [list of 10,000 rows](drawing.md#clip-to-a-box) and stops at either end.
@@ -1059,6 +1086,7 @@ The offline page carries every piece. All of them count toward `downloadLimit`. 
 - **`read`** gives the [screen reader](#let-someone-read-the-screen) controls, text and announcements.
 - **`describe`** names the screen. A new `id` releases held keys and stops blending. `clock` moves with every tick of play and drives the shader's time. **While it stands still, a fast display shows only 60 pictures a second**, since a picture between two ticks needs `action` and a clock that grew by one. In a hit-stop, [give it a clock that goes on](drawing.md#swings-bounces-and-drawn-movements).
 - **`touch`**, **`pad`** and **`pointer`** turn a place on the picture or a controller's button into keys. They get the `id` of the screen the player was looking at.
+- **`layout`** gives them [a code for the picture](#move-a-button-within-one-screen) instead, for controls that move while the screen stays the same.
 - **`profile`** returns the word to save for a project with just `save.mac` and `save.web`. The two games keep the best score in its low 20 bits and their setting above it.
 - **`restore`**, **`snapshot`** and **`checkpoint`** support [larger saves](save-trial.md) with `save.words` and `save.schema`. A replay brings its own opening state.
 - **`prepare`** and **`paint`** serve a project with `"renderer": "pixels"` or art of its own. `paint` fills one word per pixel.

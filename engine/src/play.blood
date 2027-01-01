@@ -116,9 +116,13 @@ pub trait Game {
     fn told(mut w: Self, fact: u32) {}
     /// The screen that is showing. `clock` also drives the time in the shader.
     fn describe(w: Self) -> Option<rend.pixels.Scene> { .None }
+    /// Names where the controls of one picture are, for a screen on which they move. It gets what `draw` gets, and `pointer`, `touch`
+    /// and `pad` get its code as their `screen`. The id of the scene alone still decides what is released. Give every picture a code
+    /// below 2^31 that also tells the screens apart, or none at all.
+    fn layout(w: Self, before: Self, blend: u32) -> Option<u32> { .None }
 
     /// rend.pixels.FULLSCREEN, SETTINGS, MINIMIZE, CLOSE or MOVE where the picture shows such a control, which
-    /// window.blood explains. `screen` is the id from `describe`.
+    /// window.blood explains. `screen` is the id from `describe` or the code from `layout`.
     fn pointer(screen: u32, x: u32, y: u32) -> u32 { 0 }
     /// As pointer, with the size of the stage that was drawn.
     fn pointer_on(rules: Rules, screen: u32, x: u32, y: u32) -> u32 { Self.pointer(screen, x, y) }
@@ -478,6 +482,13 @@ pub fn prepare<W: Game>(rules: Rules, mut art: [u32], mut wall: [u32]) -> u32 {
     W.prepare(mut art[..count])
 }
 
+/// Hosts keep the token for hits right after a picture. What they compare after a tick still names the screen alone, so a control
+/// that moves takes neither the focus nor an open text field away.
+priv fn name_layout<W: Game>(r: [W], p: [W], blend: u32, mut o: [u32]) {
+    let layout = if p.len() == 0 { W.layout(r[0], r[0], WHOLE) } else { W.layout(r[0], p[0], blend) }
+    if layout is .Some(code) { o[rend.pixels.TOKEN] = code << 1 | o[rend.pixels.TOKEN] & 1 }
+}
+
 /// Writes one frame. Without `p` it shows the current world, and without `frame` it does nothing. A typed game has
 /// no use for `wall`.
 pub fn draw<W: Game>(rules: Rules, r: [W], h: [u32], p: [W], art: [u32], mut wall: [u32], alpha: u32,
@@ -502,6 +513,7 @@ pub fn draw<W: Game>(rules: Rules, r: [W], h: [u32], p: [W], art: [u32], mut wal
         if p.len() == 0 { W.paint(r[0], r[0], WHOLE, art[..count], mut frame) }
         else { W.paint(r[0], p[0], alpha, art[..count], mut frame) }
     }
+    name_layout<W>(r, p, alpha, mut o)
     o[rend.pixels.FLAGS] = o[rend.pixels.FLAGS] & (0xffffffff ^ rend.pixels.DIRTY)
     1
 }
@@ -536,6 +548,7 @@ pub fn present_list<W: Game>(rules: Rules, r: [W], p: [W], alpha: u32, mut lists
     if p.len() == 0 { W.draw(r[0], r[0], WHOLE, mut lists[0]) } else { W.draw(r[0], p[0], alpha, mut lists[0]) }
     if hint.len() == 1 { hint[0] = rend.shader_hint(lists) }
     if !lists[0].finish_list() { return 0 }
+    name_layout<W>(r, p, alpha, mut o)
     o[rend.pixels.FLAGS] = o[rend.pixels.FLAGS] & (0xffffffff ^ rend.pixels.DIRTY)
     1
 }

@@ -366,6 +366,89 @@ impl rend.play.Game for Mirror {
     fn keep(from: Self, mut to: Self) { to = from }
 }
 
+/// A button that is on its way from one picture to the next. Its place is the code of the layout.
+@derive(Copy, Eq) @repr(C)
+struct Cart { tick: u32 = 0, x: u32 = 0, room: u32 = 0 }
+
+impl rend.play.Game for Cart {
+    fn reset(mut w: Self, seed: u32, profile: u32) { w = Cart {} }
+    fn step(mut w: Self, input: rend.play.Input) {
+        w.tick += 1
+        if input.keys & GO != 0 { w.x += 64 }
+        if input.keys & NEXT != 0 { w.room += 1 }
+    }
+    fn describe(w: Self) -> Option<rend.pixels.Scene> { .Some(rend.pixels.Scene { id: 7 + w.room, clock: w.tick }) }
+    fn layout(w: Self, before: Self, blend: u32) -> Option<u32> {
+        .Some(w.room << 16 | if w.room == before.room { before.x + (w.x - before.x) * blend / 256 } else { w.x })
+    }
+    fn pointer(screen: u32, x: u32, y: u32) -> u32 { if x == screen & 0xffff && y == screen >> 16 { 1 } else { 0 } }
+    fn touch(rules: rend.play.Rules, screen: u32, x: u32, y: u32) -> u32 { Cart.pointer(screen, x, y) }
+    fn pad(rules: rend.play.Rules, screen: u32, button: u32, layout: rend.pixels.Pad) -> u32 { screen >> 16 }
+    fn draw(w: Self, before: Self, blend: u32, mut c: rend.Canvas) { c.solid(rend.Area { x: 0, y: 0, w: 1, h: 1 }, 0xff) }
+    fn keep(from: Self, mut to: Self) { to = from }
+}
+
+/// Draws the cart as a list, or as packets, and returns what a host keeps for hits.
+fn Table.shown(mut t: Table<Cart>, packets: bool, blend: u32, whole: bool) -> u32 {
+    let p = if whole { t.p[..0] } else { t.p[..] }
+    if packets {
+        let wall: [u32; 0] = []
+        let frame = std.Vec.filled(rend.play.FRAME, 0u32)
+        assert rend.play.draw<Cart>(RULES, t.r, t.h, p, [], mut wall, blend, mut frame, mut t.o) == 1
+    } else {
+        let lists = [rend.Canvas.open()]
+        assert rend.play.list<Cart>(RULES, t.r, p, blend, mut lists, mut t.o, t.h) == 1
+    }
+    t.o[5]
+}
+
+test "layout: hits follow the picture between two ticks and a move releases nothing" {
+    for packets in [false, true] {
+        let t = Table { r: [Cart {}], p: [Cart {}] }
+        assert t.open(1) == 1 && t.o[5] == 14
+        for i in 0u32..3 {
+            assert t.tick(GO) == 1
+            assert t.o[5] == 14 && !has(t.o[0], rend.pixels.RELEASE) && has(t.o[0], rend.pixels.SMOOTH)
+            for (blend, moved) in [(0u32, 0u32), (128, 32), (256, 64)] {
+                let token = t.shown(packets, blend, false)
+                assert token == (64 * i + moved) << 1
+                for kind in 0u32..2 {
+                    assert rend.play.route<Cart>(RULES, token, kind, 64 * i + moved, 0) == 1
+                    assert rend.play.route<Cart>(RULES, token, kind, 64 * i + 96, 0) == 0
+                }
+            }
+            // Without an earlier world the picture shows this one.
+            assert t.shown(packets, 0, true) == (64 * i + 64) << 1
+        }
+        let old = t.o[5]
+        assert t.tick(NEXT) == 1
+        assert t.o[5] == 16 && has(t.o[0], rend.pixels.RELEASE) && !has(t.o[0], rend.pixels.SMOOTH)
+        assert rend.play.route<Cart>(RULES, old, 0, 192, 0) == 1 && rend.play.route<Cart>(RULES, old, 2, 0, 0) == 0
+        for blend in [0u32, 128, 256] {
+            let token = t.shown(packets, blend, false)
+            assert rend.play.route<Cart>(RULES, token, 0, 192, 1) == 1 && rend.play.route<Cart>(RULES, token, 0, 192, 0) == 0
+            assert rend.play.route<Cart>(RULES, token, 2, 0, 0) == 1
+        }
+    }
+}
+
+test "layout: the lowest bit of the token stays and a refused picture names nothing" {
+    let t = Table { r: [Cart {}], p: [Cart {}] }
+    assert t.open(1) == 1 && t.tick(GO) == 1
+    t.o[5] |= 1
+    assert t.shown(false, 256, false) == 64 << 1 | 1
+    assert t.tick(GO) == 1
+    let lists = [rend.Canvas.open()]
+    assert rend.play.list<Cart>(RULES, t.r, t.p, 257, mut lists, mut t.o, t.h) == 0 && t.o[5] == 14
+}
+
+test "layout: a game without one is asked with the id of its scene" {
+    let t = Table { r: [Pond {}], p: [Pond {}] }
+    let lists = [rend.Canvas.open()]
+    assert t.open(4) == 1 && t.tick(NEXT | GO) == 1 && t.o[5] == 2
+    assert rend.play.list<Pond>(RULES, t.r, t.p, 128, mut lists, mut t.o, t.h) == 1 && t.o[5] == 2
+}
+
 test "a host chooses detail and calm for one picture, and no world learns of it" {
     let t = Table { r: [Mirror {}], p: [Mirror {}] }
     let lists = [rend.Canvas.open()]

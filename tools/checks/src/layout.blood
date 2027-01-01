@@ -1,0 +1,199 @@
+// ./tools/checks/run layout [--browser]
+// The ferry in tests/games/ferry moves the button for the full screen while somebody holds the quay. Hits have to follow the picture
+// that is shown, also between two ticks, and a hold has to go on until the screen really changes. The two ways to do without
+// `layout` and the session without each of its safeguards have to fail.
+namespace checks
+
+priv const LAYOUT_TOKEN: u64 = 5
+priv const LAYOUT_RELEASE: u32 = 4
+priv const LAYOUT_CODE: str = ".Some(place(w, before, blend).to_u32() | w.docked << 16)"
+
+priv fn layout(root: str, browser: bool)
+    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.tasks.Tasks } fails { Wrong } {
+    let b = bench_open(root, "layout", browser)?
+    defer bench_close(b)
+    b.home = b.outside.clone()
+    let game = b.project(b.fixture("ferry")?)?
+    let tape = layout_rules(b, game)?
+
+    // Without a name for the layout nothing tells the pictures apart.
+    let still = b.fixture("ferry")?
+    edited("$still/src/ferry.blood", LAYOUT_CODE, ".None")?
+    layout_wrong(b, still, "The button is not where the picture shows it", tape)?
+    // With the layout in the scene every move is another screen.
+    let other = b.fixture("ferry")?
+    edited("$other/src/ferry.blood", LAYOUT_CODE, ".None")?
+    edited("$other/src/ferry.blood", "id: 1 + w.docked", "id: w.x.to_u32() | w.docked << 16")?
+    layout_wrong(b, other, "A move of the button releases", tape)?
+    layout_guards(b)?
+    say("Hits between two ticks, a held push, a change of the screen and a recording passed. Both detours and every missing safeguard were noticed.")
+    if browser {
+        let page = b.page(game, "")?
+        layout_page(b, page, "chromium")?
+        layout_page(b, page, "webkit")?
+        say("The mouse, a controller and an open text field passed in Chromium and WebKit, also on a fast display.")
+    }
+}
+
+/// What the host keeps for hits after a picture at this place between two ticks.
+priv fn Machine.shows(mut m: Machine, blend: u64) -> u64 fails { Wrong } {
+    need(m.call("rend_draw", [m.world.at, m.world.told, m.past.at, m.past.told, m.before.at, m.before.told, m.art.at, m.art.told, m.wall.at, m.wall.told,
+        blend, m.frame.at, 1, m.answer.at, 16])? == 1, "The game refused rend_draw")?
+    m.said()[LAYOUT_TOKEN].to_u64()
+}
+
+/// The left edges of 24 by 24 pixels, among these, where a picture has the button.
+priv fn Machine.hits(mut m: Machine, token: u64, y: u64) -> Vec<u32> fails { Wrong } {
+    let out: Vec<u32> = []
+    for left in 0u64..616 {
+        if m.call("rend_route", [token, 0, left, y])? == 1 && (left == 0 || m.call("rend_route", [token, 0, left - 1, y])? == 0) { out.push(left.to_u32()) }
+    }
+    out
+}
+
+/// Plays the ferry as a player does and returns the recording.
+priv fn layout_rules(b: Bench, game: std.json.Value) -> Vec<u8> needs { std.sys.Fs, std.sys.Process, std.sys.Random } fails { Wrong } {
+    let m = machine_of(game, bytes_of("${b.module(game, true)?}/game.wasm")?, true)?
+    let tape = tape_new(game, 7)?
+    m.open(7, 0, 1, 0, [])?
+    for i in 0u32..24 {
+        m.tick(1, 0, 0, [])?
+        tape.add(1, 0, 0, [])?
+        let said = m.said()
+        need(said[0] & LAYOUT_RELEASE == 0, "A move of the button releases what is held")?
+        need(i == 0 || said[LAYOUT_TOKEN] == 2, "A tick says that the screen has another name")?
+        if i % 8 != 0 { continue }
+        let from = 20 + 60 * (i / 8)
+        for (blend, moved) in [(0u64, 0u32), (128, 30), (256, 60)] {
+            let token = m.shows(blend)?
+            same(m.hits(token, 32)?, [from + moved], "The button is not where the picture shows it. Its place at blend $blend of tick $i")?
+            same(m.call("rend_route", [token, 1, (from + moved).to_u64(), 32])?, 0, "A finger on the button")?
+            same(m.call("rend_route", [token, 1, 300, 130])?, 1, "A finger on the quay")?
+            same(m.call("rend_route", [token, 2, 0, 0])?, 1, "The first button of a controller")?
+        }
+    }
+    same(m.word(4), 3, "Pushes of one hold")?
+    // The host still shows the old screen until it draws again.
+    let old = m.shows(256)?
+    m.tick(3, 0, 0, [])?
+    tape.add(3, 0, 0, [])?
+    need(m.said()[0] & LAYOUT_RELEASE != 0, "Another screen does not release")?
+    same(m.hits(old, 32)?, [200], "The button of the picture before")?
+    for blend in [0u64, 128, 256] {
+        let token = m.shows(blend)?
+        same(m.hits(token, 192)?, [260], "The button on the other screen at blend $blend")?
+        same(m.hits(token, 32)?, [], "The button of the screen before at blend $blend")?
+    }
+    tape.encode(m.state())
+}
+
+/// These rules play the same recording to the same end and fail for this reason.
+priv fn layout_wrong(b: Bench, place: str, why: str, tape: [u8]) needs { std.sys.Fs, std.sys.Process, std.sys.Random } fails { Wrong } {
+    let game = b.project(place)?
+    let m = b.machine(game)?
+    m.replay(tape_read(game, tape)?)?
+    declined(try { let _ = layout_rules(b, game)?; () }, why, "A ferry without a layout")?
+}
+
+// ---- The session without its safeguards ----
+
+/// What to take out of engine/src/play.blood. A test called layout has to notice.
+priv const LAYOUT_GUARDS: [(str, str, str); 5] = [
+    ("packets and pixels name their layout", "    }\n    name_layout<W>(r, p, alpha, mut o)\n", "    }\n"),
+    ("a list names its layout", "{ return 0 }\n    name_layout<W>(r, p, alpha, mut o)\n", "{ return 0 }\n"),
+    ("the layout is that between two ticks", "W.layout(r[0], p[0], blend)", "W.layout(r[0], p[0], WHOLE)"),
+    ("the lowest bit stays", "code << 1 | o[rend.pixels.TOKEN] & 1", "code << 1"),
+    ("a tick still names the screen", "    let sound = W.sound(w)\n", "    if W.layout(w, before, WHOLE) is .Some(code) { o[rend.pixels.TOKEN] = code << 1 }\n    let sound = W.sound(w)\n"),
+]
+
+priv fn layout_guards(whole: Bench) needs { std.sys.Fs, std.sys.Process } fails { Wrong } {
+    let b = whole.checkout("session", ["rend", "package.lock", "engine"], "\"engine\"")?
+    let blood = whole.rend(["blood-path"])?.trim().clone()
+    let file = "engine/src/play.blood"
+    for (name, from, to) in LAYOUT_GUARDS {
+        edited("${b.root}/$file", from, to)?
+        let done = ran(blood, ["test", "engine", "-k", "layout: ", "--format=compact"], b.root, ["BLOOD_NO_VERDICT_CACHE=1", "BLOOD_JOBS=1"])?
+        // A program that does not compile has found nothing.
+        need(done.code != 0 && "${done.out}${done.err}".contains("failed="), "No test notices without this: $name (${done.out.trim()} ${done.err.trim()})")?
+        copied_over("${whole.root}/$file", "${b.root}/$file")?
+    }
+}
+
+// ---- The page ----
+
+/// A clock for every kind of display, and a controller and a full screen that only take notes.
+priv const LAYOUT_PAGE: str = "(()=>{let frame,now=0;window.requestAnimationFrame=fn=>{frame=fn;return 1};window.advance=(n,ms=16.67)=>{while(n-->0)frame(now+=ms)};window.testAsked=0;Element.prototype.requestFullscreen=function(){testAsked++;return Promise.resolve()};window.testPad=[];navigator.getGamepads=()=>testPad.length?[{connected:true,mapping:'standard',axes:[0,0],buttons:Array.from({length:16},(_,i)=>({pressed:testPad.includes(i)}))}]:[]})()"
+
+/// Clicks there in stage pixels. Returns how often the page was asked for the full screen until now.
+priv fn Browser.asks(mut c: Browser, x: u64, y: u64) -> u64 needs { std.sys.Clock } fails { Wrong } {
+    c.click(x, y)?
+    count(c.look("({n:testAsked})")?, "n")?
+}
+
+priv fn layout_page(b: Bench, page: str, name: str) needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Random } fails { Wrong } {
+    let c = stage_open(b, name, 640, 240)?
+    defer browser_close(move c)
+    c.first(LAYOUT_PAGE)?
+    c.play(page, "test&seed=7")?
+    same(c.asks(32, 32)?, 1, "The button before the start in $name")?
+    c.press("Space")?
+    same(c.advance(2)?[1], 80, "The first push in $name")?
+    same(c.asks(32, 32)?, 1, "The old place after one push in $name")?
+    same(c.asks(92, 32)?, 2, "The new place after one push in $name")?
+
+    // One hold goes on while the button moves below it.
+    c.mouse("move", 300, 130, false)?
+    c.mouse("down", 300, 130, true)?
+    same(picked(c.advance(17)?, [1, 4]), [260, 4], "A held push in $name")?
+    c.mouse("up", 300, 130, false)?
+    let _ = c.advance(1)?
+    same(c.asks(212, 32)?, 2, "The place before the last push in $name")?
+    same(c.asks(272, 32)?, 3, "The place after the last push in $name")?
+
+    // A controller holds on too, and nothing takes the keyboard from an open text field.
+    c.click(100, 72)?
+    let typing = "document.activeElement instanceof HTMLInputElement"
+    need(c.holds(typing)?, "The text field in $name did not open")?
+    let _ = c.advance(1)? // Opening the field let go of everything, so the page first has to see the button up.
+    let _ = c.look("(testPad=[0],0)")?
+    same(picked(c.advance(17)?, [1, 4]), [440, 7], "A held button of a controller in $name")?
+    need(c.holds(typing)?, "A move of the button in $name closed the text field")?
+    // Another screen closes it and lets go of the controller.
+    let _ = c.look("(testPad=[0,1],0)")?
+    same(picked(c.advance(20)?, [2, 4]), [1, 7], "The held button on another screen in $name")?
+    need(!c.holds(typing)?, "Another screen in $name left the text field open")?
+    same(c.asks(452, 32)?, 3, "The button of the screen before in $name")?
+    same(c.asks(452, 192)?, 4, "The button of the other screen in $name")?
+    let _ = c.look("(testPad=[],0)")?
+    // Where the button is no longer, a press belongs to the game.
+    same(c.advance(1)?[4], 8, "The press beside the button in $name")?
+    let _ = c.advance(1)?
+
+    // Another screen lets go of the mouse as well.
+    c.mouse("move", 300, 130, false)?
+    c.mouse("down", 300, 130, true)?
+    same(picked(c.advance(1)?, [2, 4]), [1, 9], "A push on the other screen in $name")?
+    c.press("KeyD")?
+    same(picked(c.advance(20)?, [2, 4]), [0, 9], "A hold after the change of the screen in $name")?
+    c.mouse("up", 300, 130, false)?
+    let _ = c.advance(1)?
+
+    // A fast display shows the ferry between two berths, and a click there counts.
+    c.play(page, "test&seed=7")?
+    c.press("Space")?
+    let _ = c.words("(advance(2000,2),[])")?
+    c.mouse("move", 300, 130, false)?
+    c.mouse("down", 300, 130, true)?
+    let before = c.words("rendTest.snapshot()")?
+    let pictures = 0u64
+    while c.words("(advance(1,2),rendTest.snapshot())")?[4] == before[4] {
+        pictures += 1
+        need(pictures < 20, "The push in $name never came")?
+    }
+    let _ = c.words("(advance(4,2),[])")?
+    c.mouse("up", 300, 130, false)?
+    let left = before[1].to_u64()
+    let asked = c.asks(left + 12, 32)?
+    same(c.asks(left + 72, 32)?, asked, "The next berth while the ferry in $name is on its way")?
+    same(c.asks(left + 42, 32)?, asked + 1, "The ferry on its way in $name")?
+}
