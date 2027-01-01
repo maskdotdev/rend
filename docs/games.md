@@ -456,7 +456,19 @@ If an earlier build used different controls or capabilities, choose a separate `
 
 If `game.wasm` is close to the 8 MiB limit, try `"compactWeb": true` in `export.json`. Rend asks `wasm-ld` to remove padding from code references with `--compress-relocations`. The linker must support that option. Omit the setting or set it to `false` for the usual build.
 
-This applies to web modules, including previews and both `web` and `online` exports. It keeps the compiler's optimization level and leaves native and portable players alone. The 8 MiB limit still applies to the uncompressed module. A smaller module may save little after compression. The whole offline page or the first visit to an online game must still stay under `downloadLimit`. Compare the exports and [time the game](#play-the-same-on-every-device) on the devices you care about.
+This applies to web modules, including previews and both `web` and `online` exports. It changes only how the module is linked and leaves native and portable players alone. The 8 MiB limit still applies to the uncompressed module. A smaller module may save little after compression. The whole offline page or the first visit to an online game must still stay under `downloadLimit`. Compare the exports and [time the game](#play-the-same-on-every-device) on the devices you care about.
+
+`webOptimization` goes further and asks Blood for smaller code. It works with or without `compactWeb`, which still changes only the link.
+
+| `"webOptimization"` | What Blood gets | When to try it |
+| --- | --- | --- |
+| left out | its usual level for a release | always first, because it is usually the fastest |
+| `"size"` | `--opt s` | the module is too large |
+| `"smallest"` | `--opt z` | `"size"` is not enough |
+
+**Smaller code can be slower.** The compiler copies less code into hot loops, which costs time in every tick and picture. How much depends on the game. `"smallest"` has the smaller module, yet its compressed download can be a little larger than that of `"size"`. Build each choice, compare the exports and time the game on your slowest device before you keep one. Worlds, recordings and pictures stay the same.
+
+The choice covers the game's own module wherever a web module is built: previews, `web` and `online` exports, and the replays and checks that play this module. The painter of [painted pieces](drawing.md#paint-parts-of-the-picture) is a module of its own and keeps its speed, as do native and portable players. Nothing switches it on by itself, and a module above 8 MiB is still refused.
 
 ### Put a game on a site
 

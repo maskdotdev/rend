@@ -15,6 +15,12 @@ test "Apple and Android builds specialize calls across game and engine packages"
         for target in ["web", "portable"] {
             assert std.text.join(player_flags(target, mac), " ") == "--target wasm32-unknown-unknown --emit cdylib"
         }
+        for level in ["s", "z"] {
+            assert std.text.join(player_flags("web", mac, level), " ") == "--target wasm32-unknown-unknown --emit cdylib --opt $level"
+            for target in ["portable", "native", "ios-arm64", "ios-simulator-arm64", "android-arm64", "windows-x64"] {
+                assert player_flags(target, mac, level) == player_flags(target, mac)
+            }
+        }
     }
 }
 
@@ -87,6 +93,78 @@ test "compact web: a world of words plays the same from a smaller module" {
 @timeout(ms: 600000)
 test "compact web: a room plays the same from a smaller module" {
     provide { std.sys.Host, std.tasks.PoolTasks } { player_alike("tests/games/orchard")? }
+}
+
+/// The module and its folder after a check that the game describes the same world.
+priv fn player_sized(root: str, job: PlayerJob, world: str) -> (str, Vec<u8>)
+    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { kiln.base.Invalid } {
+    let dir = player_checked(root, job.project, "web", "")?
+    if job.typed { assert kiln.host.read_text("$dir/world.json")? == world }
+    (dir.clone(), kiln.host.read_bytes("$dir/game.wasm")?)
+}
+
+/// Builds one game with every choice, alone and with compactWeb. Each has to play like the usual build, and what is not a
+/// web module has to keep its name.
+priv fn player_smaller(name: str)
+    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio, std.tasks.Tasks } fails { kiln.base.Invalid, std.sys.IoError } {
+    let root = std.sys.Fs.resolve(".")?
+    let usual = player_sample(root, name, "web", "")?
+    let first = player_checked(root, usual.project, "web", "")?
+    let world = if usual.typed { kiln.host.read_text("$first/world.json")? } else { "" }
+    let before = kiln.host.read_bytes("$first/game.wasm")?
+    let played = module_play(usual.project, before, [], 1, 1)?
+    let art = art_build(root, usual.project)?
+    let seen: Vec<str> = [first.clone()]
+    for choice in ["size", "smallest"] {
+        let job = player_changed(root, name, "web", "", ("webOptimization", kiln.base.string_value(choice)))?
+        let (dir, module) = player_sized(root, job, world)?
+        assert !kiln.base.among(seen, dir) && player_checked(root, job.project, "web", "")? == dir
+        seen.push(dir.clone())
+        std.sys.Stdio.eprintln("$name $choice: ${before.len()} to ${module.len()} bytes")
+        assert module.len() < before.len()
+        assert module_play(job.project, module, [], 1, 1)? == played
+
+        let both = player_job(root, kiln.base.with_field(job.project, "compactWeb", .Bool { value: true }), "web", "")
+        let (linked, compact) = player_sized(root, both, world)?
+        assert !kiln.base.among(seen, linked)
+        seen.push(linked.clone())
+        assert compact.len() < module.len()
+        // The link changes how numbers are written and leaves what the compiler chose.
+        assert kiln.wasm.read(compact)?.ops.len() == kiln.wasm.read(module)?.ops.len()
+        assert module_play(both.project, compact, [], 1, 1)? == played
+
+        for other in [job.project.clone(), both.project.clone()] {
+            assert art_build(root, other)? == art
+            for target in ["native", "portable"] {
+                let by = player_tools(root, target)?
+                let plain = player_job(root, usual.project, target, "")
+                let same = player_job(root, other, target, "")
+                assert player_key(plain, player_files(plain)?, by)? == player_key(same, player_files(same)?, by)?
+            }
+        }
+    }
+    assert player_checked(root, usual.project, "web", "")? == first
+}
+
+@timeout(ms: 600000)
+test "web optimization: a typed world plays the same from a smaller module" {
+    provide { std.sys.Host, std.tasks.PoolTasks } { player_smaller("foxfire")? }
+}
+
+@timeout(ms: 600000)
+test "web optimization: a world of words plays the same from a smaller module" {
+    provide { std.sys.Host, std.tasks.PoolTasks } { player_smaller("tests/fixtures/counter")? }
+}
+
+test "web optimization: settings without a choice keep the names of their builds" {
+    let plain = kiln.fixtures.json(r#"{"name":"moth","downloadLimit":5,"odds":{}}"#)
+    let asked = kiln.fixtures.json(r#"{"name":"moth","downloadLimit":5,"webOptimization":"size","odds":{}}"#)
+    let both = kiln.fixtures.json(r#"{"name":"moth","downloadLimit":5,"compactWeb":true,"webOptimization":"smallest","odds":{}}"#)
+    for web in [false, true] { assert player_cache_settings(plain, web) == plain.encode() }
+    for project in [asked, both] {
+        assert player_cache_settings(project) == plain.encode()
+        assert player_cache_settings(project, true) == project.encode()
+    }
 }
 
 // A game can build by itself and still lack runtime calls made by native.c after a trap.

@@ -97,6 +97,9 @@ priv fn elsewhere_described(mut b: Bench) needs { std.sys.Fs, std.sys.Process, s
     need(lacks(at(game, "project")?, "compactWeb"), "A new game asked for a compact web module")?
     let compact = b.moth(r#"{"compactWeb":true}"#)?
     need(yes(b.report(["games", compact.home.clone(), "--json"])?, "project.compactWeb")?, "The web build setting is missing")?
+    need(lacks(at(game, "project")?, "webOptimization"), "A new game asked for another optimization")?
+    let small = b.moth(r#"{"webOptimization":"smallest"}"#)?
+    same(text(b.report(["games", small.home.clone(), "--json"])?, "project.webOptimization")?, "smallest", "The chosen optimization")?
     need(lacks(at(game, "project")?, "words"), "A typed world has a number of words")?
     let targets = at(game, "targets")?
     for i in 0..targets.len() { same(refusal_of(at(targets, "$i")?), "", "A refusal")? }

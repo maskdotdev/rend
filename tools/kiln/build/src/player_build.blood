@@ -274,8 +274,13 @@ pub fn player_compile(job: PlayerJob, stage: PlayerStage, by: PlayerTools, dir: 
 
 // Full LTO lets hot calls from a game specialize the engine code they use.
 // Only native builds depend on the host. Cross builds choose by device.
-priv fn player_flags(target: str, mac: bool) -> Vec<str> {
-    if player_module(target) { return ["--target", "wasm32-unknown-unknown", "--emit", "cdylib"] }
+// Only a web module takes the choice of webOptimization. Without one the compiler keeps its level for a release.
+priv fn player_flags(target: str, mac: bool, optimize: str = "") -> Vec<str> {
+    if player_module(target) {
+        let args: Vec<str> = ["--target", "wasm32-unknown-unknown", "--emit", "cdylib"]
+        if target == "web" && optimize != "" { args.push("--opt"); args.push(optimize.clone()) }
+        return args
+    }
     let args: Vec<str> = ["--opt", "3", "--emit"]
     let lto = if player_device(target) is .Some(known) {
         for flag in [known.emit, "--target", known.triple] { args.push(flag.clone()) }
@@ -300,7 +305,7 @@ priv fn player_make(job: PlayerJob, stage: PlayerStage, by: PlayerTools, dir: st
     kiln.host.make_folder(dir)?
     let header = "$dir/game.h"
     let args: Vec<str> = ["build", "${job.name}.rend_open", "--release"]
-    args.append_cloned(player_flags(job.target, player_mac()))
+    args.append_cloned(player_flags(job.target, player_mac(), core_optimization(kiln.base.field(job.project, "webOptimization"))))
     if job.typed || !module { args.push("--emit-header"); args.push(header.clone()) }
     let file = "$dir/${player_output(job.target)}"
     args.push("-o")
@@ -361,9 +366,13 @@ pub fn player_checked(root: str, project: std.json.Value, target: str, developer
     to
 }
 
-/// The web link does not change a game's artwork, native app or portable module.
+priv const PLAYER_WEB_ONLY: [str; 2] = ["compactWeb", "webOptimization"]
+
+/// How a web module is compiled and linked does not change a game's artwork, native app or portable module.
 priv fn player_cache_settings(project: std.json.Value, web: bool = false) -> str {
-    if !web && kiln.base.has(project, "compactWeb") { return kiln.base.without(project, ["compactWeb"]).encode() }
+    for key in PLAYER_WEB_ONLY {
+        if !web && kiln.base.has(project, key) { return kiln.base.without(project, PLAYER_WEB_ONLY).encode() }
+    }
     project.encode()
 }
 

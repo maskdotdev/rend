@@ -40,6 +40,19 @@ test "compact web: only true asks for a smaller module" {
     }
 }
 
+test "web optimization: only a known choice reaches a build" {
+    for plain in [core_typed(""), core_worded("")] { assert !plain.contains("webOptimization") }
+    for name in ["size", "smallest"] {
+        let more = ",\"webOptimization\":\"$name\""
+        for got in [core_typed(more), core_worded(more)] { assert got.contains(more) && !got.contains("compactWeb") }
+        let both = core_typed("$more,\"compactWeb\":true")
+        assert both.contains(more) && both.contains(r#""compactWeb":true"#)
+    }
+    for wrong in ["\"\"", "\"s\"", "\"z\"", "\"Size\"", "\"speed\"", "true", "false", "null", "1", "[\"size\"]", "{}"] {
+        core_says(core_typed(",\"webOptimization\":$wrong"), "needs size or smallest for webOptimization")
+    }
+}
+
 test "core keeps every setting a game wrote" {
     core_expect(core_worded(r#","history":9,"observations":2,"downloadLimit":5,"backdrop":true,"touch":true,"buttons":null,"save":{"web":"w.b","mac":"M"},"policies":["pilot","idle"],"metrics":{"best":"max","ticks":"sum"},"waits":"A title.","odds":{"4278190080":"Seals","x":"y","3":"Blade"}"#),
         "games/x/export.json has odds for '3', which is no mask within tape.profile")
