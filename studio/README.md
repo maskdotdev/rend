@@ -12,7 +12,7 @@ sudo apt-get install unzip libwayland-dev libxkbcommon-dev libxcb1-dev libxcb-ra
 ./rend studio
 ```
 
-The first build fetches the [locked Blood UI packages](deps/package.lock), Lua 5.4.9 and, on Linux, wgpu-native. The [build](../tools/kiln/studio/src/studio_kit.blood) checks each archive against a pinned digest. A [small Linux patch](linux.patch) gives the private copy of Blood UI 0.0.26 key releases and nearest-neighbor sampling for pixel art. On a Mac a [smaller patch](mac.patch) keeps enlarged pixels sharp. Later launches reuse the executable until its sources change. The Linux window uses Wayland or X11 and Vulkan. On WSL, use WSLg. Linux x86-64 and Apple silicon Macs are the tested desktops.
+The first build fetches the [locked Blood UI packages](deps/package.lock), Lua 5.4.9 and, on Linux, wgpu-native. The [build](../tools/kiln/studio/src/studio_kit.blood) checks each archive against a pinned digest. A [small Linux patch](linux.patch) gives the private copy of Blood UI 0.0.30 key releases and nearest-neighbor sampling for pixel art. On a Mac a [smaller patch](mac.patch) keeps enlarged pixels sharp. Later launches reuse the executable until its sources change. The Linux window uses Wayland or X11 and Vulkan. On WSL, use WSLg. Linux x86-64 and Apple silicon Macs are the tested desktops.
 
 If you keep LLVM in the checkout, the Rend launcher uses `.rend/llvm/bin/clang` and its sibling `wasm-ld` when present. Explicit `BLOOD_CC` and `BLOOD_WASM_LD` choices take precedence.
 

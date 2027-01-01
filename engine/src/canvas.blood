@@ -101,7 +101,7 @@ pub struct Canvas {
     // The quads before this one lie in the dark. `dusk` is the color of that dark and 0 without any.
     priv lit: u32 = 0, priv dusk: u32 = 0,
     priv width: u32 = 0, priv height: u32 = 0, priv rest: [u32; 2] = [0; 2],
-    // Blood 0.0.26 requires a literal length. tools/pixels/sources.mjs replaces both of them with
+    // Blood requires a literal length. tools/pixels/sources.mjs replaces both of them with
     // what the project asks for.
     priv quads: [Quad; 1_344]
 }

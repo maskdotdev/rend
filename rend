@@ -44,7 +44,7 @@
 # Set BLOOD to use a specific compiler. Build messages go to stderr.
 set -eu
 
-blood_version=0.0.26
+blood_version=0.0.30
 if [ -L "$0" ]; then
     entry=$(readlink -f "$0")
 else
@@ -136,6 +136,10 @@ install_hint() {
 
 # need_clang MINIMUM PURPOSE. A version we cannot read, or Apple's own numbering, gets the benefit of the doubt.
 need_clang() {
+    # Blood needs Clang 18 on ARM, where it asks for 16 elsewhere.
+    case $1-$(uname -m) in
+        16-aarch64 | 16-arm64) shift; set -- 18 "$@" ;;
+    esac
     select_clang
     # Blood looks in more places on a Mac, so judge only a compiler that was chosen by name.
     [ "$(uname -s)" != Darwin ] || [ -n "${BLOOD_CC:-}" ] || return 0

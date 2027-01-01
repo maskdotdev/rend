@@ -12,11 +12,11 @@ struct GatewaySocket {
 const GATEWAY_MESSAGE_LIMIT: u64 = 16 << 20
 const GATEWAY_MALFORMED: str = "gateway sent a malformed frame"
 
-fn GatewaySocket.drop_socket(mut s: GatewaySocket) needs { std.sys.Net } {
+fn GatewaySocket.drop_socket(mut s: GatewaySocket) needs { std.sys.Net, std.os.Libc } {
     if s.raw >= 0 { std.sys.Net.close_quiet(std.os.from_raw(std.mem.replace(mut s.raw, -1))) }
 }
 
-fn GatewaySocket.read_more(mut s: GatewaySocket) -> bool needs { std.sys.Net } fails { Fault } {
+fn GatewaySocket.read_more(mut s: GatewaySocket) -> bool needs { std.sys.Net, std.os.Libc } fails { Fault } {
     if s.raw < 0 { fail Fault { message: "gateway connection is closed" } }
     let fd = std.os.from_raw(std.mem.replace(mut s.raw, -1))
     defer { s.raw = std.os.into_raw(move fd) }
@@ -36,7 +36,7 @@ fn gateway_mask(op: u8, data: [u8], key: [u8]) -> std.bytes.Bytes requires key.l
 }
 
 fn GatewaySocket.write(mut s: GatewaySocket, op: u8, data: [u8], until: u64)
-    needs { Stop, std.sys.Net, std.sys.Clock, std.sys.Random } fails { Fault } {
+    needs { Stop, std.sys.Net, std.sys.Clock, std.sys.Random, std.os.Libc } fails { Fault } {
     if s.raw < 0 { fail Fault { message: "gateway connection is closed" } }
     let key = std.sys.Random.bytes(4) ?? fail Fault { message: "no WebSocket mask" }
     let out = gateway_mask(op, data, key)
@@ -86,7 +86,7 @@ fn gateway_ending(data: [u8]) -> str {
 
 // A ping or a pong can arrive even between parts of the same text message.
 fn GatewaySocket.message(mut s: GatewaySocket) -> Option<std.bytes.Bytes>
-    needs { Stop, std.sys.Net, std.sys.Clock, std.sys.Random } fails { Fault } {
+    needs { Stop, std.sys.Net, std.sys.Clock, std.sys.Random, std.os.Libc } fails { Fault } {
     loop {
         let .Some(frame) = gateway_frame(mut s.incoming)? else {
             if !s.read_more()? { return .None }
@@ -108,7 +108,7 @@ fn GatewaySocket.message(mut s: GatewaySocket) -> Option<std.bytes.Bytes>
     }
 }
 
-fn GatewaySocket.finish(mut s: GatewaySocket) needs { Stop, std.sys.Net, std.sys.Clock, std.sys.Random } {
+fn GatewaySocket.finish(mut s: GatewaySocket) needs { Stop, std.sys.Net, std.sys.Clock, std.sys.Random, std.os.Libc } {
     if s.raw < 0 { return }
     defer s.drop_socket()
     let until = gateway_time() + 2000

@@ -1,1 +1,1 @@
-Package { name: "quic" }
+Package { name: "quic", ffi: Ffi { symbols: ["abs"] } }

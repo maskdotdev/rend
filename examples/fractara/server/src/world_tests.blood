@@ -98,7 +98,7 @@ priv fn publish_stub(dir: str, name: str, text: str, success: bool) needs { Fixt
 }
 
 test "world: identical builds reuse the inode and later builds leave running tools alone" {
-    provide { std.sys.Host, WorldRunning, Unobserved } {
+    provide { FixtureHost, WorldRunning, Unobserved } {
         let dir = private_folder(std.os.env("TMPDIR") ?? "/tmp", "rend-test-build-")?
         defer std.sys.Fs.remove_tree(dir) ?? ()
         publish_stub(dir, "first", "one", true)?
@@ -115,7 +115,7 @@ test "world: identical builds reuse the inode and later builds leave running too
 }
 
 test "world: cluster refusal before initdb still removes the private directory" {
-    provide { std.sys.Host, WorldRunning, Unobserved } {
+    provide { FixtureHost, WorldRunning, Unobserved } {
         let parent = private_folder(std.os.env("TMPDIR") ?? "/tmp", "rend-test-pg-")?
         defer std.sys.Fs.remove_tree(parent) ?? ()
         let c = Cluster { bin: parent.clone(), dir: private_folder(parent, "rend-fractara-pg-")? }

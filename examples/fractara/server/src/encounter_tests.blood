@@ -213,7 +213,7 @@ test "encounter: an accepted throw can still be resisted, and a refusal is disti
 priv layer EncounterRunning: Stop { fn requested() -> bool { false } }
 
 test "encounter: an invalid world goes offline without adopting a prefix or sending a command" {
-    provide { std.sys.Host, EncounterRunning, Unobserved } {
+    provide { FixtureHost, EncounterRunning, Unobserved } {
         let game = Encounter { hero: 4 }
         let prefix = std.json.Value.parse(r#"{"requests":[],"connections":3,"lastSerial":9}"#)?
         game.shared_start(World {}, prefix)?
@@ -238,7 +238,7 @@ test "encounter: an invalid world goes offline without adopting a prefix or send
 }
 
 test "encounter: a stale gesture after the partner wins consumes its serial without a gateway command" {
-    provide { std.sys.Host, EncounterRunning, Unobserved } {
+    provide { FixtureHost, EncounterRunning, Unobserved } {
         let game = Encounter { live: true, hero: 5, partner_win: 1 }
         game.shared_act(2, 2, 9, "")?
         game.shared_act(1, 2, 9, "")?
@@ -253,7 +253,7 @@ test "encounter: a stale gesture after the partner wins consumes its serial with
 }
 
 test "encounter: a refused early reset consumes its serial and reconnect retries opening" {
-    provide { std.sys.Host, EncounterRunning, Unobserved } {
+    provide { FixtureHost, EncounterRunning, Unobserved } {
         // A shared pool refuses a solo open before any database or network I/O.
         let pool = Pool { duo: true }
         let game = Encounter {}
@@ -294,7 +294,7 @@ priv layer EncounterAwaiting(m: view std.sync.Mutex<EncounterDelivery>): InFligh
 test "encounter: inspection precedes solo connection notices and direct delivery never repeats from the queue" {
     let m = std.sync.Mutex.new(EncounterDelivery {})
     defer { let _ = std.sync.Mutex.into_inner(move m) }
-    provide { std.sys.Host, EncounterRunning, EncounterAwaiting(m) } {
+    provide { FixtureHost, EncounterRunning, EncounterAwaiting(m) } {
         let pool = Pool { duo: true }
         let game = Encounter {}
         game.solo_act(mut pool, 5, 0, 7)?

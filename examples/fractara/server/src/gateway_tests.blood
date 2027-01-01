@@ -105,7 +105,7 @@ priv fn gateway_test_frame(mut bytes: std.bytes.Bytes, op: u8, data: str) {
 }
 
 test "gateway: a fragmented event and heartbeat before an ACK, a channel loss after it" {
-    provide { std.sys.Net.Live, std.sys.Clock.Live, std.sys.Random.Live, GatewayRunning } {
+    provide { std.os.Libc, std.sys.Net.Live, std.sys.Clock.Live, std.sys.Random.Live, GatewayRunning } {
         let door = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions {})?
         defer std.sys.Net.close_quiet(move door)
         let fd = gateway_dial(std.sys.Net.local_port(door)?, 1)?
@@ -136,7 +136,7 @@ test "gateway: a fragmented event and heartbeat before an ACK, a channel loss af
 }
 
 test "gateway: an idle heartbeat needs its own reply within ten seconds" {
-    provide { std.sys.Net.Live, std.sys.Clock.Test, std.sys.Random.Live, GatewayRunning } {
+    provide { std.os.Libc, std.sys.Net.Live, std.sys.Clock.Test, std.sys.Random.Live, GatewayRunning } {
         let door = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions {})?
         defer std.sys.Net.close_quiet(move door)
         let fd = gateway_dial(std.sys.Net.local_port(door)?, 1)?
@@ -155,7 +155,7 @@ test "gateway: an idle heartbeat needs its own reply within ten seconds" {
 }
 
 // The peer checks the wire protocol only. It has no account or game rules.
-priv fn gateway_test_header(door: std.os.Fd, upgrade: bool, session: bool) -> bool needs { std.sys.Net, std.sys.Clock } {
+priv fn gateway_test_header(door: std.os.Fd, upgrade: bool, session: bool) -> bool needs { std.sys.Net, std.sys.Clock, std.os.Libc } {
     let until = gateway_time() + 3000
     while gateway_time() < until {
         let fd = std.sys.Net.accept_nonblocking(door) ?? { std.sys.Clock.sleep(std.time.millis(1)); continue }
@@ -193,7 +193,7 @@ priv fn gateway_test_header(door: std.os.Fd, upgrade: bool, session: bool) -> bo
 }
 
 test "gateway: read a chunked config and upgrade with the token only on the socket" {
-    provide { std.sys.Host, std.tasks.PoolTasks, GatewayRunning } {
+    provide { FixtureHost, std.tasks.PoolTasks, GatewayRunning } {
         let door = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions {})?
         defer std.sys.Net.close_quiet(move door)
         std.sys.Net.set_nonblocking(door, true)?
@@ -216,7 +216,7 @@ test "gateway: read a chunked config and upgrade with the token only on the sock
 
 // Independent reader for the small masked messages emitted by this client.
 // At every step the client must wait for the reply before it can continue.
-priv fn gateway_test_read(fd: std.os.Fd, until: u64) -> Option<std.json.Value> needs { std.sys.Net, std.sys.Clock } {
+priv fn gateway_test_read(fd: std.os.Fd, until: u64) -> Option<std.json.Value> needs { std.sys.Net, std.sys.Clock, std.os.Libc } {
     let bytes = std.bytes.Bytes.new()
     while gateway_time() < until && bytes.len() < 8192 {
         let n = std.sys.Net.recv_upto(fd, mut bytes, 8192) ?? { std.sys.Clock.sleep(std.time.millis(1)); continue }
@@ -240,7 +240,7 @@ priv fn gateway_test_read(fd: std.os.Fd, until: u64) -> Option<std.json.Value> n
     .None
 }
 
-priv fn gateway_test_session(fd: std.os.Fd, until: u64) -> bool needs { std.sys.Net, std.sys.Clock } {
+priv fn gateway_test_session(fd: std.os.Fd, until: u64) -> bool needs { std.sys.Net, std.sys.Clock, std.os.Libc } {
     let bootstrap = "session:bootstrap"
     let zone = "overworld:overworld"
     let topics: Vec<str> = [bootstrap.clone(), bootstrap, "character:one", zone.clone(), zone.clone(), zone]
@@ -282,7 +282,7 @@ priv fn gateway_test_session(fd: std.os.Fd, until: u64) -> bool needs { std.sys.
 }
 
 test "gateway: join in order, retry only the loading zone, surface a refusal and close once" {
-    provide { std.sys.Host, std.tasks.PoolTasks, GatewayRunning } {
+    provide { FixtureHost, std.tasks.PoolTasks, GatewayRunning } {
         let door = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions {})?
         defer std.sys.Net.close_quiet(move door)
         std.sys.Net.set_nonblocking(door, true)?

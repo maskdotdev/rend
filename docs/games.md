@@ -454,7 +454,7 @@ If an earlier build used different controls or capabilities, choose a separate `
 
 ### Try a smaller web module
 
-If `game.wasm` is close to the 8 MiB limit, try `"compactWeb": true` in `export.json`. Rend asks `wasm-ld` to remove padding from code references with `--compress-relocations`. The linker must support that option. Omit the setting or set it to `false` for the usual build.
+If `game.wasm` is close to the 8 MiB limit, try `"compactWeb": true` in `export.json`. Rend asks `wasm-ld` to remove padding from code references with `--compress-relocations`. The linker must support that option. Omit the setting or set it to `false` for the usual build. With Blood 0.0.30 the usual build has no such padding left in any game that we tried, so the setting changes nothing there.
 
 This applies to web modules, including previews and both `web` and `online` exports. It keeps the compiler's optimization level and leaves native and portable players alone. The 8 MiB limit still applies to the uncompressed module. A smaller module may save little after compression. The whole offline page or the first visit to an online game must still stay under `downloadLimit`. Compare the exports and [time the game](#play-the-same-on-every-device) on the devices you care about.
 
