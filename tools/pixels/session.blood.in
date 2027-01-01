@@ -1,6 +1,6 @@
 namespace @GAME@
 
-// Written by tools/export/projects/src/player_text.blood. It connects this game to @SESSION@. Every player
+// Written by tools/kiln/build/src/player_text.blood. It connects this game to @SESSION@. Every player
 // calls these functions, whatever the game keeps in its world. A host passes the number of elements in a world,
 // which is 1 for a struct.
 

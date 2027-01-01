@@ -1,0 +1,203 @@
+// Reads a recording that came in pieces, which a game with the setting tape.pieces writes. docs/pixel-tape.md has the
+// format and engine/reels the writer, which shares no code with this. Pieces that follow each other are put together
+// as one ordinary recording, which tape.blood then checks like any other. The native recorder takes a copy of this
+// file beside that one.
+namespace kiln.base
+
+priv const TAPE_PIECE: u32 = 0x31736370 // pcs1
+priv const TAPE_FRONT: u64 = 13 // words before the state of a piece
+pub const TAPE_LONGEST: u64 = 16777216 // words of messages in all pieces of a file
+priv const TAPE_TRIES: u64 = 1000 // beginnings of a piece in a damaged file that turn out to be none
+
+/// What a recording in pieces has beyond an ordinary one.
+pub struct TapeReel {
+    /// Of its first piece, from 1, and 0 for an ordinary recording. How many follow it, with itself.
+    number: u32 = 0, count: u32 = 0,
+    /// Ticks of the run before the first piece.
+    before: u32 = 0,
+    /// The state from which the first piece goes on: the world, the end of the history and the output.
+    state: Vec<u32> = [], world: u64 = 0, rest: u64 = 0,
+    joints: Vec<TapeJoint> = [],
+}
+
+/// Where a piece begins, and the hash of the world there.
+@derive(Copy)
+priv struct TapeJoint { number: u32, tick: u32, hash: u32 }
+
+/// One sound piece. `at` is its place in the file in bytes. `torn` says that something unreadable stands before it.
+@derive(Copy)
+priv struct TapePart { at: u64, words: u64, number: u32, before: u32, ticks: u32, world: u64, rest: u64, state: u64, hash: u32, torn: bool = false }
+
+priv struct TapeParts { parts: Vec<TapePart>, torn: bool }
+
+pub fn tape_pieced(bytes: [u8]) -> bool { bytes.len >= 4 && std.bytes.load_u32_le(bytes, 0) == TAPE_PIECE }
+
+/// The piece that begins at `at`, when all of it is there and sound.
+priv fn tape_part(bytes: [u8], at: u64, run: u32) -> Option<TapePart> {
+    let left = (bytes.len - at) / 4
+    if left < TAPE_FRONT || std.bytes.load_u32_le(bytes, at) != TAPE_PIECE { return .None }
+    let head = [std.bytes.load_u32_le(bytes, at + 4 * i) for i in 0..TAPE_FRONT]
+    let words = head[1].to_u64()
+    let state = head[8].to_u64() + head[9].to_u64() + head[10].to_u64()
+    if words > left || head[5] == 0 || head[8] == 0 { return .None }
+    let sum: u32 = 2166136261
+    for i in 0..words { sum = (sum ^ (if i == 12 { 0u32 } else { std.bytes.load_u32_le(bytes, at + 4 * i) })).wrapping_mul(16777619) }
+    if sum != head[12] { return .None }
+    let ticks = 0u64
+    let entry = TAPE_FRONT + state
+    while entry < words {
+        if entry + 3 > words { return .None }
+        ticks += (std.bytes.load_u32_le(bytes, at + 4 * entry + 4) >> run).to_u64() + 1
+        entry += 3 + std.bytes.load_u32_le(bytes, at + 4 * entry + 8).to_u64()
+    }
+    if entry != words || ticks == 0 || ticks != head[7].to_u64() { return .None }
+    .Some(TapePart { at, words, number: head[5], before: head[6], ticks: head[7], world: head[8].to_u64(), rest: head[9].to_u64(), state, hash: head[11] })
+}
+
+/// Every sound piece of a file in its order. Behind damage it looks for the next one, at any byte.
+priv fn tape_parts(bytes: [u8], run: u32) -> TapeParts {
+    let parts: Vec<TapePart> = []
+    let torn = false
+    let tries = 0u64
+    let at = 0u64
+    while at + 4 * TAPE_FRONT <= bytes.len && tries < TAPE_TRIES {
+        if std.bytes.load_u32_le(bytes, at) == TAPE_PIECE {
+            if tape_part(bytes, at, run) is .Some(found) {
+                let part = found
+                part.torn = torn
+                parts.push(part)
+                torn = false
+                at += 4 * part.words
+                continue
+            }
+            tries += 1
+        }
+        torn = true
+        at += 1
+    }
+    TapeParts { parts, torn: torn || at < bytes.len }
+}
+
+priv fn tape_span(from: u32, to: u32) -> str { if from == to { "--piece $from" } else { "--piece $from-$to" } }
+
+/// Reads the sound pieces of a file as one recording. All of it has to be there and to belong together.
+priv fn tape_joined(format: TapeFormat, bytes: [u8]) -> Recording fails { Invalid } {
+    let found = tape_parts(bytes, format.run)
+    let parts = found.parts
+    if parts.is_empty() { fail Invalid { message: "This recording is damaged, and none of its pieces can be read." } }
+    let first = parts[0]
+    let end = parts[parts.len() - 1]
+    if first.torn { fail Invalid { message: "The beginning of this recording is damaged. The pieces from ${first.number} on play with --piece ${first.number}-" } }
+    let joints: Vec<TapeJoint> = []
+    let ticks = first.ticks.to_u64()
+    for i in 1..parts.len() {
+        let old = parts[i - 1]
+        let part = parts[i]
+        if part.number > old.number && (part.torn || part.number != old.number + 1) {
+            let lost = if part.number == old.number + 1 { "This recording is damaged between piece ${old.number} and piece ${part.number}" }
+                else if part.number == old.number + 2 { "Piece ${old.number + 1} of this recording is damaged or missing" }
+                else { "Pieces ${old.number + 1} to ${part.number - 1} of this recording are damaged or missing" }
+            fail Invalid { message: "$lost. What stands before plays with ${tape_span(first.number, old.number)}, and the rest with --piece ${part.number}-" }
+        }
+        let same = part.number == old.number + 1 && part.world == old.world && part.rest == old.rest && part.state == old.state
+        for word in [2u64, 3, 4] { same = same && std.bytes.load_u32_le(bytes, part.at + 4 * word) == std.bytes.load_u32_le(bytes, old.at + 4 * word) }
+        let hash = tape_world(bytes, part)
+        if !same || part.before != old.before + old.ticks || hash != old.hash {
+            fail Invalid { message: "Piece ${part.number} of this recording does not go on from piece ${old.number}, so they are not of one run." }
+        }
+        joints.push(TapeJoint { number: part.number, tick: ticks.to_u32(), hash })
+        ticks += part.ticks.to_u64()
+        if ticks > TAPE_TICKS { fail Invalid { message: "This recording is longer than an hour. Choose a part of it, such as --piece ${first.number}-${old.number}" } }
+    }
+    if found.torn { fail Invalid { message: "The end of this recording is damaged. The rest plays with ${tape_span(first.number, end.number)}" } }
+    if first.number == 1 && first.before != 0 { fail Invalid { message: "The first piece of this recording does not begin a run." } }
+
+    let t = tape_read(format, tape_plain(bytes, parts, ticks, format.run), TAPE_LONGEST)?
+    let from = first.at + 4 * TAPE_FRONT
+    t.reel = TapeReel {
+        number: first.number, count: parts.len().to_u32(), before: first.before, world: first.world, rest: first.rest, joints,
+        state: [std.bytes.load_u32_le(bytes, from + 4 * i) for i in 0..first.state],
+    }
+    t
+}
+
+/// The hash of the world with which a piece begins.
+priv fn tape_world(bytes: [u8], part: TapePart) -> u32 {
+    let sum: u32 = 2166136261
+    for i in TAPE_FRONT..TAPE_FRONT + part.world { sum = (sum ^ std.bytes.load_u32_le(bytes, part.at + 4 * i)).wrapping_mul(16777619) }
+    sum
+}
+
+/// The inputs of all pieces as the file that an ordinary recording would be.
+priv fn tape_plain(bytes: [u8], parts: [TapePart], ticks: u64, run: u32) -> Vec<u8> {
+    let first = parts[0].at
+    let length = ticks.to_u32()
+    let words: Vec<u32> = [std.bytes.load_u32_le(bytes, first + 8), std.bytes.load_u32_le(bytes, first + 12), std.bytes.load_u32_le(bytes, first + 16), length, parts[parts.len - 1].hash, 0]
+    let tail: Vec<u32> = []
+    let tick: u32 = 0
+    for part in parts {
+        let at = TAPE_FRONT + part.state
+        while at < part.words {
+            let packed = std.bytes.load_u32_le(bytes, part.at + 4 * at + 4)
+            let count = std.bytes.load_u32_le(bytes, part.at + 4 * at + 8)
+            words.push(std.bytes.load_u32_le(bytes, part.at + 4 * at))
+            words.push(packed)
+            if count != 0 {
+                tail.push(tick)
+                tail.push(count)
+                for i in 0..count.to_u64() { tail.push(std.bytes.load_u32_le(bytes, part.at + 4 * (at + 3 + i))) }
+            }
+            tick += (packed >> run) + 1
+            at += 3 + count.to_u64()
+        }
+    }
+    if !tail.is_empty() {
+        words[3] = length | TAPE_FLAG
+        for word in tail { words.push(word) }
+        words.push(tail.len().to_u32())
+    }
+    let sum: u32 = 2166136261
+    for word in words { sum = (sum ^ word).wrapping_mul(16777619) }
+    words[5] = sum
+    let out = std.bytes.Bytes.with_capacity(4 * words.len())
+    for word in words { out.push_u32_le(word) }
+    std.bytes.Bytes.into_vec(move out)
+}
+
+/// The bytes of a recording for whoever reads only ordinary ones, such as every player. They have to begin with the run.
+pub fn tape_whole(format: TapeFormat, bytes: [u8]) -> Vec<u8> fails { Invalid } {
+    if !tape_pieced(bytes) { return bytes.to_vec() }
+    let t = tape_joined(format, bytes)?
+    if t.reel.number > 1 {
+        fail Invalid { message: "This recording begins with piece ${t.reel.number}, and here it has to begin with the run. Its report, --frame, --sheet, fork and inspect need no beginning." }
+    }
+    let out = tape_plain(bytes, tape_parts(bytes, format.run).parts, t.length.to_u64(), format.run)
+    let _ = tape_read(format, out, TAPE_MOST) catch {
+        Invalid { .. } => fail Invalid { message: "This recording holds more messages than a player takes. Choose its beginning, such as --piece 1-${std.num.max(t.reel.count / 2, 1)}" },
+    }
+    out
+}
+
+/// The pieces `from` to `to` as a file of their own, or all from there on when `to` is 0.
+pub fn tape_cut(format: TapeFormat, bytes: [u8], from: u32, to: u32) -> Vec<u8> fails { Invalid } {
+    if !tape_pieced(bytes) { fail Invalid { message: "This recording is in one piece. Leave out --piece" } }
+    let parts = tape_parts(bytes, format.run).parts
+    if parts.is_empty() { fail Invalid { message: "This recording is damaged, and none of its pieces can be read." } }
+    let out: Vec<u8> = []
+    let begun = false
+    let last: u32 = 0
+    for part in parts {
+        if part.number < from || to != 0 && part.number > to { continue }
+        if part.number == from { begun = true }
+        last = part.number
+        for byte in bytes[part.at..part.at + 4 * part.words] { out.push(byte) }
+    }
+    let least = parts[0].number
+    let most = parts[parts.len() - 1].number
+    if !begun || to != 0 && last != to {
+        let named = if begun { to } else { from }
+        let why = if named >= least && named <= most { "Piece $named is damaged or missing" } else { "There is no piece $named" }
+        fail Invalid { message: "$why. This recording has ${if least == most { "piece $least" } else { "pieces $least to $most" }}" }
+    }
+    out
+}

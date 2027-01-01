@@ -1,0 +1,277 @@
+namespace kiln.build
+
+// Turns the `room.json` of a game into Blood: a struct for everything that travels or is stored, and the table with which
+// packages/rooms checks and packs it. Nobody writes these by hand, so both sides and every recording agree about them.
+
+/// What a room's settings say, after they were checked.
+/// `window` is what a game with a window gets beside the records. It is empty without the word `me`.
+pub struct RoomSettings { title: str, room: str, bot: str, shop: str, seats: u64, ticks: u64, body: u64, skills: Vec<str>, text: str, window: str }
+
+priv const ROOM_KEYS: [str; 19] = ["title", "version", "room", "bot", "shop", "seats", "ticks", "back", "asked", "body", "keys", "shows", "asks", "orders", "answers", "me", "glances", "tells", "skills"]
+priv const ROOM_LARGEST: i64 = 4_294_967_294
+
+/// `package` is the namespace that the records come into.
+priv fn room_settings(raw: std.json.Value, package: str) -> RoomSettings fails { kiln.base.Invalid } {
+    for key in kiln.base.keys(raw) { if !kiln.base.among(ROOM_KEYS, key) { fail kiln.base.Invalid { message: "room.json has no '$key'. It knows ${std.text.join(core_strings(ROOM_KEYS), ", ")}" } } }
+    let seats = room_number(raw, "seats", 16, 1, 16)?
+    let ticks = room_number(raw, "ticks", 60, 10, 120)?
+    let version = room_number(raw, "version", 1, 1, 1_000_000)?
+    let back = room_number(raw, "back", 150, 0, 500)?
+    let asks = room_number(raw, "asked", 20, 1, 100)?
+    let glances = room_number(raw, "glances", 1, 1, 1_000_000)?
+    if kiln.base.has(raw, "glances") && kiln.base.field(raw, "glances").is_null() { fail kiln.base.Invalid { message: "glances in room.json needs a positive whole number" } }
+    if kiln.base.has(raw, "tells") && !kiln.base.field(raw, "tells").is_object() { fail kiln.base.Invalid { message: "tells in room.json needs an object with a field name for each number" } }
+    let skills: Vec<str> = []
+    let ways = kiln.base.field(raw, "skills")
+    if !ways.is_null() && ways.len() == 0 { fail kiln.base.Invalid { message: "skills in room.json needs a list of names, from the weakest to the best" } }
+    for i in 0..ways.len() {
+        let name = (ways.at(i) ?? .Null).as_str() ?? ""
+        if !path_valid_name(name) || kiln.base.among(skills, name) { fail kiln.base.Invalid { message: "Each of the skills in room.json needs a lowercase name of its own" } }
+        skills.push(name)
+    }
+    let body = room_number(raw, "body", 0, 0, 1_000_000)?
+    let title = kiln.base.text(raw, "title")
+    if title == "" { fail kiln.base.Invalid { message: "room.json needs a title" } }
+    let names: Vec<str> = []
+    for key in ["room", "bot", "shop"] {
+        let name = kiln.base.text(raw, key)
+        if name == "" && key == "shop" { names.push("rooms.Shut"); continue }
+        if name == "" { fail kiln.base.Invalid { message: "room.json needs '$key', the name of the struct that is the room's $key" } }
+        room_name(name, key)?
+        names.push(name)
+    }
+    let out: Vec<str> = ["// Written from room.json by ./rend room. Change that file and not this one.", "namespace $package"]
+    let keys = kiln.base.field(raw, "keys")
+    let mask = 0u64
+    if !keys.is_null() {
+        if keys.len() > 16 { fail kiln.base.Invalid { message: "A player holds at most 16 keys" } }
+        out.push("")
+        for i in 0..keys.len() {
+            let key = (keys.at(i) ?? .Null).as_str() ?? fail kiln.base.Invalid { message: "'keys' is a list of names, such as [\"jump\"]" }
+            if !path_valid_name(key) { fail kiln.base.Invalid { message: "The key '$key' needs a lowercase name" } }
+            out.push("pub const ${std.text.ascii_upper_str(key)}: u16 = ${1u64 << i}")
+            mask |= 1u64 << i
+        }
+    }
+    let shapes: Vec<str> = []
+    let seen: Vec<str> = []
+    let places: Vec<RoomPlace> = []
+    for (part, way) in [("shows", ""), ("asks", "Ask"), ("orders", "Order"), ("answers", "Answer")] {
+        let list = kiln.base.field(raw, part)
+        if !list.is_null() && !list.is_object() { fail kiln.base.Invalid { message: "'$part' needs an object with a name for each record" } }
+        for name in kiln.base.keys(list) {
+            room_name(name, "record")?
+            if kiln.base.among(seen, name) { fail kiln.base.Invalid { message: "There are two records called $name" } }
+            seen.push(name.clone())
+            if seen.len() > 63 { fail kiln.base.Invalid { message: "A room has at most 63 kinds of records" } }
+            room_record(name, kiln.base.field(list, name), way, seen.len(), mut out, mut shapes, mut places)?
+        }
+    }
+    if shapes.is_empty() { fail kiln.base.Invalid { message: "room.json needs 'shows' with at least one record, or nobody sees anything" } }
+    out.push("")
+    out.push("/// What the server and every player have to agree on.")
+    out.push("pub fn plan() -> rooms.Plan {")
+    let often = if glances == 1 { "" } else { "glances: $glances, " }
+    out.push("    rooms.Plan { version: $version, seats: $seats, ticks: $ticks, keys: $mask, back_ms: $back, asks: $asks, ${often}shapes: [")
+    for i in 0..shapes.len() { out.push("        ${shapes[i]}${if i + 1 < shapes.len() { "," } else { "" }}") }
+    out.push("    ] }")
+    out.push("}")
+    out.push("")
+    let window = if kiln.base.has(raw, "me") { room_window(package, kiln.base.text(raw, "me"), seats, body, places)? } else { "" }
+    RoomSettings { title, room: names[0].clone(), bot: names[1].clone(), shop: names[2].clone(), seats, ticks, body, skills, text: std.text.join(out, "\n"), window }
+}
+
+pub fn core_strings(all: [str]) -> Vec<str> { [one.clone() for one in all] }
+
+priv fn room_number(raw: std.json.Value, key: str, usual: u64, least: u64, most: u64) -> u64 fails { kiln.base.Invalid } {
+    let value = kiln.base.field(raw, key)
+    if value.is_null() { return usual }
+    let n = value.as_u64() ?? fail kiln.base.Invalid { message: "'$key' in room.json is a whole number from $least to $most" }
+    if n < least || n > most { fail kiln.base.Invalid { message: "'$key' in room.json is a whole number from $least to $most, not $n" } }
+    n
+}
+
+/// A struct begins with a capital letter.
+priv fn room_name(name: str, what: str) fails { kiln.base.Invalid } {
+    let bytes: [u8] = name
+    let good = name != "" && name.len() <= 40 && bytes[0] >= 'A' && bytes[0] <= 'Z'
+    for b in bytes { if !std.text.is_ascii_alnum(b) { good = false } }
+    if !good { fail kiln.base.Invalid { message: "The $what '$name' needs a name such as Walker" } }
+}
+
+priv fn room_record(name: str, one: std.json.Value, part: str, kind: u64, mut out: Vec<str>, mut shapes: Vec<str>, mut places: Vec<RoomPlace>) fails { kiln.base.Invalid } {
+    // What a player asks for has only fields. What is shown also says how.
+    let shown = part == ""
+    let way = part.clone()
+    let fields = if shown { kiln.base.field(one, "fields") } else { one }
+    let keys = 0u64
+    let decoration = false
+    if shown {
+        for key in kiln.base.keys(one) { if !kiln.base.among(["as", "key", "decoration", "fields", "smooth", "most"], key) { fail kiln.base.Invalid { message: "$name in 'shows' has no '$key'. It knows as, key, decoration, fields, smooth and most" } } }
+        way = match kiln.base.text(one, "as") {
+            "newest" => "Newest", "kept" => "Kept", "once" => "Once",
+            _ => fail kiln.base.Invalid { message: "$name needs 'as': \"newest\" for where things are, \"kept\" for what stays until it changes, or \"once\" for what happens" }
+        }.clone()
+        decoration = kiln.base.field(one, "decoration").as_bool() ?? false
+        if decoration && way != "Newest" { fail kiln.base.Invalid { message: "$name cannot be decoration. Only what is shown as newest can be left out" } }
+        keys = room_number(one, "key", 0, 0, 4)?
+        if way == "Once" && keys > 0 { fail kiln.base.Invalid { message: "$name happens once, so it needs no key" } }
+    }
+    let names = kiln.base.keys(fields)
+    if names.len() > 16 { fail kiln.base.Invalid { message: "$name has more than 16 fields" } }
+    if keys > names.len() { fail kiln.base.Invalid { message: "The first $keys fields of $name are its key, but it has ${names.len()}" } }
+    let members: Vec<str> = []
+    let puts: Vec<str> = []
+    let gets: Vec<str> = []
+    let told: Vec<str> = []
+    let spans: Vec<u64> = []
+    for i in 0..names.len() {
+        let key = names[i]
+        if !path_valid_name(key) { fail kiln.base.Invalid { message: "The field '$key' of $name needs a lowercase name" } }
+        let range = kiln.base.field(fields, key)
+        let least = (range.at(0) ?? .Null).as_i64() ?? fail kiln.base.Invalid { message: "$name.$key needs its least and its greatest number, such as [0, 100]" }
+        let most = (range.at(1) ?? .Null).as_i64() ?? fail kiln.base.Invalid { message: "$name.$key needs its least and its greatest number, such as [0, 100]" }
+        if range.len() != 2 || least >= most { fail kiln.base.Invalid { message: "$name.$key needs its least and its greatest number, such as [0, 100]" } }
+        let signed = least < 0
+        if (signed && (least < -2_147_483_648 || most > 2_147_483_647)) || most > ROOM_LARGEST { fail kiln.base.Invalid { message: "$name.$key does not fit into 32 bits" } }
+        let usual = if least > 0 { least } else if most < 0 { most } else { 0 }
+        members.push("pub $key: ${if signed { "i32" } else { "u32" }} = $usual")
+        puts.push("out.push(rooms.above(r.$key.to_i64(), $least))")
+        gets.push("$key: (w[$i].to_i64() + $least).${if signed { "to_i32" } else { "to_u32" }}()")
+        spans.push((most - least).to_u64())
+        told.push("rooms.Field { name: \"$key\", least: $least, most: $most }")
+    }
+    if shown { places.push(room_place(name, one, way, keys, names, spans)?) }
+    out.push("")
+    out.push("@derive(Copy, Eq) @repr(C) pub struct $name { ${std.text.join(members, ", ")} }")
+    out.push("impl rooms.Record for $name {")
+    out.push("    fn kind() -> u8 { $kind }")
+    out.push("    fn put(r: Self, mut out: Vec<u32>) { ${std.text.join(puts, "; ")} }")
+    out.push("    fn get(w: [u32]) -> Self { $name { ${std.text.join(gets, ", ")} } }")
+    out.push("}")
+    let more = "${if decoration { ", decoration: true" } else { "" }}${if keys > 0 { ", keys: $keys" } else { "" }}"
+    shapes.push("rooms.Shape { name: \"$name\", way: .$way$more, fields: [${std.text.join(told, ", ")}] }")
+}
+
+/// How a window keeps the records of one kind.
+priv struct RoomPlace { name: str, way: str, keys: u64, spans: Vec<u64>, slots: u64, direct: bool, smooth: u64 }
+
+priv fn room_place(name: str, one: std.json.Value, way: str, keys: u64, names: [str], spans: [u64]) -> RoomPlace fails { kiln.base.Invalid } {
+    let smooth = 0u64
+    let moving = kiln.base.field(one, "smooth")
+    if !moving.is_null() && !moving.is_array() { fail kiln.base.Invalid { message: "'smooth' of $name is a list of its fields that move, such as [\"x\", \"y\"]" } }
+    if moving.len() > 0 && way != "Newest" { fail kiln.base.Invalid { message: "$name cannot be smooth. Only what is shown as newest moves" } }
+    for i in 0..moving.len() {
+        let key = (moving.at(i) ?? .Null).as_str() ?? ""
+        let at = 99u64
+        for k in keys..names.len() { if names[k] == key { at = k } }
+        if at == 99 { fail kiln.base.Invalid { message: "'smooth' of $name names '$key', which is not one of its fields behind the key" } }
+        smooth |= 1u64 << at
+    }
+    // A key with few values is the place itself. For everything else a window looks for the record among those that it has.
+    let values = 1u64
+    for i in 0..keys { values = std.num.min(values * std.num.min(spans[i] + 1, 1000), 1000) }
+    let given = kiln.base.has(one, "most")
+    let most = room_number(one, "most", if way == "Once" { 8 } else { values }, 1, 64) catch { kiln.base.Invalid { message } => fail kiln.base.Invalid { message: "$name: $message" } }
+    if most > 64 { fail kiln.base.Invalid { message: "$name needs \"most\", how many of them a player sees at once, because its key has more than 64 values" } }
+    RoomPlace { name: name.clone(), way: way.clone(), keys, spans: spans.to_vec(), slots: most, direct: !given && way != "Once", smooth }
+}
+
+/// What a window calls by these names already.
+priv const ROOM_WORDS: [str; 17] = ["state", "seat", "tick", "phase", "drawn", "inside", "past", "kept", "once", "join", "leave", "ask", "send", "receive", "step", "own", "told"]
+/// How many pictures a window remembers, as in packages/rooms/src/window.blood, and how many words of a world this may take.
+priv const ROOM_PICTURES: u64 = 12
+priv const ROOM_WIDE: u64 = 16_384
+
+/// The part of a room that stands in the world of a game with a window. A world is one struct of a fixed size, so each record
+/// has its places in it, and only a program can count them without a mistake.
+priv fn room_window(package: str, me: str, seats: u64, body: u64, places: [RoomPlace]) -> str fails { kiln.base.Invalid } {
+    let own = 99u64
+    for i in 0..places.len() { if places[i].name == me { own = i } }
+    if own == 99 { fail kiln.base.Invalid { message: "'me' in room.json is the record in 'shows' that is a player's own body, such as \"Walker\"" } }
+    let mine = places[own].clone()
+    if mine.way != "Newest" || mine.keys != 1 || !mine.direct || mine.slots < seats { fail kiln.base.Invalid { message: "$me is 'me', so it needs \"as\": \"newest\", \"key\": 1 and the seat from 0 to ${seats - 1} as its first field, without \"most\"" } }
+    let table: Vec<str> = []
+    let spans: Vec<str> = []
+    let types: Vec<str> = []
+    let members: Vec<str> = []
+    let moves: Vec<str> = []
+    let calls: Vec<str> = []
+    let newest = 0u64
+    let kept = 0u64
+    let once = 0u64
+    for i in 0..places.len() {
+        let p = places[i].clone()
+        let name = p.name.clone()
+        let low = std.text.ascii_lower_str(name)
+        if kiln.base.among(ROOM_WORDS, low) || low == "window" { fail kiln.base.Invalid { message: "A window cannot have a record called $name, because it uses that name itself" } }
+        let wide = p.spans.len() + 1
+        let at = match p.way { "Newest" => newest, "Kept" => kept, _ => once }
+        table.push("    rooms.Slots { way: .${p.way}, keys: ${p.keys}, fields: ${p.spans.len()}, slots: ${p.slots}, direct: ${p.direct}, smooth: ${p.smooth}, at: $at, spans: ${spans.len()} }")
+        for span in p.spans { spans.push("$span") }
+        types.push("@derive(Copy, Eq) @repr(C) pub struct ${name}Place { pub there: u32 = 0, pub is: $name = $name {} }")
+        members.push("    pub $low: [${name}Place; ${p.slots}] = [${name}Place {}; ${p.slots}]")
+        let from = match p.way { "Newest" => "now", "Kept" => "w.kept", _ => "w.once" }
+        let row = "$from[o + 1..o + $wide]"
+        moves.push("    for n in 0..${p.slots}u64 {")
+        moves.push("        let o = $at + n * $wide")
+        if p.direct || p.way == "Once" { moves.push("        w.drawn.$low[n] = if $from[o] == 0 { ${name}Place {} } else { ${name}Place { there: 1, is: $name.get($row) } }") }
+        else {
+            // Another record in the same place is not drawn in its first step, or the picture would let one slide into the other.
+            moves.push("        let is = $name.get($row)")
+            moves.push("        let was = w.drawn.$low[n]")
+            let same: Vec<str> = ["was.there != 0"]
+            for k in 0..p.keys { same.push("rooms.word(was.is, $k) != $from[o + ${k + 1}]") }
+            let other = std.text.join([one.clone() for one in same[1..]], " || ")
+            moves.push("        w.drawn.$low[n] = if $from[o] == 0${if p.keys > 0 { " || (${same[0]} && ($other))" } else { "" }} { ${name}Place {} } else { ${name}Place { there: 1, is } }")
+        }
+        if p.way == "Once" { moves.push("        w.once[o] = 0") }
+        moves.push("    }")
+        let single = p.keys == 0 && p.way == "Kept" && p.slots == 1
+        let slot = if single { "0" } else { "slot" }
+        let asks = if single { "" } else { ", slot: u64" }
+        calls.push("pub fn Window.$low(w: Window$asks) -> Option<$name> { if ${if single { "" } else { "slot < ${p.slots} && " }}w.drawn.$low[$slot].there != 0 { .Some(w.drawn.$low[$slot].is) } else { .None } }")
+        if p.way == "Newest" { calls.push("pub fn Window.then_$low(w: Window, slot: u64) -> Option<$name> { if w.inside.then(PLACES[$i], w.past, slot) is .Some(at) { .Some($name.get(w.past[at..at + ${wide - 1}])) } else { .None } }") }
+        match p.way { "Newest" => { newest += p.slots * wide }, "Kept" => { kept += p.slots * wide }, _ => { once += p.slots * wide } }
+    }
+    let past = (newest + 1) * ROOM_PICTURES
+    if past + kept + once > ROOM_WIDE { fail kiln.base.Invalid { message: "A window would need ${past + kept + once} words for this room, and at most $ROOM_WIDE are left for it. Lower \"most\" of the largest record" } }
+    kept = std.num.max(kept, 1)
+    once = std.num.max(once, 1)
+    let out: Vec<str> = ["// Written from room.json by Rend, for games with a window. Change that file and not this one.", "namespace $package", ""]
+    out.push("priv const PLACES: [rooms.Slots; ${places.len()}] = [\n${std.text.join(table, ",\n")}\n]")
+    out.push("priv const SPANS: [u32; ${spans.len()}] = [${std.text.join(spans, ", ")}]")
+    out.push("")
+    for line in types { out.push(line.clone()) }
+    out.push("")
+    out.push("/// Everything as it is drawn in this step, by record and place.")
+    out.push("@derive(Copy, Eq) @repr(C)\npub struct Drawn {\n${std.text.join(members, ",\n")}\n}")
+    out.push("")
+    out.push("/// A player's window into this room. See docs/rooms.md.")
+    out.push("@derive(Copy, Eq) @repr(C)\npub struct Window {")
+    out.push("    pub state: u32 = 0, pub seat: u32 = 0, pub tick: u32 = 0, pub drawn: Drawn = Drawn {},")
+    out.push("    priv inside: rooms.Inside = rooms.Inside.new(), priv past: ${room_array(past)}, priv kept: ${room_array(kept)}, priv once: ${room_array(once)}\n}")
+    out.push("")
+    out.push("/// Not in the room.")
+    out.push("pub fn Window.new() -> Window { Window {} }")
+    out.push("pub fn Window.receive(mut w: Window, kind: u32, words: [u32]) { w.inside.receive(PLACES, SPANS, mut w.past, mut w.kept, mut w.once, kind, words) }")
+    out.push("pub fn Window.send(w: Window, mut words: [u32]) -> u32 { w.inside.send(mut words) }")
+    out.push("pub fn Window.join(mut w: Window) { w.inside.join(); w.told() }")
+    out.push("pub fn Window.leave(mut w: Window) { w.inside.leave(); w.told() }")
+    out.push("pub fn Window.ask<T: rooms.Record>(mut w: Window, r: T) -> bool { w.inside.ask<T>(r) }")
+    out.push("pub fn Window.own(w: Window) -> Option<$me> { w.inside.mine<$me>() }")
+    out.push("pub fn Window.phase(w: Window) -> u32 { w.inside.phase }")
+    out.push("priv fn Window.told(mut w: Window) { w.state = w.inside.state; w.seat = w.inside.seat; w.tick = w.inside.tick }")
+    for line in calls { out.push(line.clone()) }
+    out.push("")
+    out.push("pub fn Window.step(mut w: Window, hold: rooms.Hold) {")
+    out.push("    let now = [0u32; $newest]")
+    out.push("    w.inside.step<$me>(PLACES, SPANS, $own, $body, w.past, hold, mut now)")
+    out.push("    w.told()")
+    for line in moves { out.push(line.clone()) }
+    out.push("}")
+    out.push("")
+    std.text.join(out, "\n")
+}
+
+priv fn room_array(n: u64) -> str { "[u32; $n] = [0u32; $n]" }

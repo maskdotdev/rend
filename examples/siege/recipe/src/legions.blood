@@ -2,11 +2,11 @@ namespace siege_recipe
 
 // The four rows contain 30 champion poses, 72 miniatures, 16 pennants
 // and two pools of light. The player addresses every cell in this order.
-priv fn place_cell(mut field: projects.Texture, index: u64, image: projects.Texture) {
+priv fn place_cell(mut field: kiln.art.Texture, index: u64, image: kiln.art.Texture) {
     brush.draw(mut field, image, (index%30*32).to_i64(), (864+index/30*32).to_i64())
 }
 
-priv fn shade(mut cell: projects.Texture, x: f64, y: f64, rx: f64, ry: f64) {
+priv fn shade(mut cell: kiln.art.Texture, x: f64, y: f64, rx: f64, ry: f64) {
     let paint = brush.oval(x, y, rx, ry, [
         (0.0, brush.rgba(0x090714, 0xcc)), (0.64, brush.rgba(0x0c071c, 0x66)), (1.0, brush.rgba(0x0c071c, 0))])
     brush.fill(mut cell, 0, 0, 32, 32, paint)
@@ -14,18 +14,18 @@ priv fn shade(mut cell: projects.Texture, x: f64, y: f64, rx: f64, ry: f64) {
 
 // Sample the pose about its centre. Odd widths put the two edges halfway
 // through a pixel. The rim test below uses these unmodified alpha values.
-priv fn miniature(source: projects.Texture, pose: u64, size: u64) -> projects.Texture {
+priv fn miniature(source: kiln.art.Texture, pose: u64, size: u64) -> kiln.art.Texture {
     let tiny = brush.sheet(16, 16)
     let scale = 32.0f32/size.to_f32()
     let inset = (16.0f32-size.to_f32())*0.5
     let first = (16-size)/2
     for y in first..16-first {
         let v = (y.to_f32()+0.5-inset)*scale
-        let ty = projects.filter_sample(v, source.height)
+        let ty = kiln.art.filter_sample(v, source.height)
         for x in first..16-first {
             let u = (x.to_f32()+0.5-inset)*scale+(pose*32).to_f32()
-            let tx = projects.filter_sample(u, source.width)
-            let p = projects.filter_cover(source, tx, ty, false, 1.0)
+            let tx = kiln.art.filter_sample(u, source.width)
+            let p = kiln.art.filter_cover(source, tx, ty, false, 1.0)
             let a = p >> 24
             if a == 0 { continue }
             let ink = a << 24
@@ -39,7 +39,7 @@ priv fn miniature(source: projects.Texture, pose: u64, size: u64) -> projects.Te
     tiny
 }
 
-priv fn tinted_rank(base: projects.Texture, kind: u64, style: u64) -> projects.Texture {
+priv fn tinted_rank(base: kiln.art.Texture, kind: u64, style: u64) -> kiln.art.Texture {
     let tints = [0x199ef1u32, 0x2bd3dd, 0x888dff, 0xca3e7a, 0xf36421, 0xcf301a]
     let colors = [tints[kind], 0xfff5c9, 0x46ddff, if kind < 3 { 0xffce45 } else { 0xe066ff }]
     let mixes = [0.38f64, 0.84, 0.71, 0.68]
@@ -82,7 +82,7 @@ priv fn silk(red: bool, light: f64) -> u32 {
 
 // A strip covers each edge pixel by the exact area of the overlap.
 // Sampling just a few heights makes a thin moving edge jump between rows.
-priv fn thread(mut c: projects.Texture, x: f64, y: f64, w: f64, h: f64, ink: u32) {
+priv fn thread(mut c: kiln.art.Texture, x: f64, y: f64, w: f64, h: f64, ink: u32) {
     if h <= 0.0 || w <= 0.0 { return }
     for j in y.floor().to_i64()..(y+h).ceil().to_i64() {
         let dy = std.f64.min(y+h,j.to_f64()+1.0)-std.f64.max(y,j.to_f64())
@@ -94,7 +94,7 @@ priv fn thread(mut c: projects.Texture, x: f64, y: f64, w: f64, h: f64, ink: u32
     }
 }
 
-priv fn pennant(red: bool, frame: u64) -> projects.Texture {
+priv fn pennant(red: bool, frame: u64) -> kiln.art.Texture {
     let c = brush.sheet(32, 32)
     brush.rect(mut c, 4, 3, 4, 28, brush.rgb(0x241827))
     thread(mut c, 5.0, 2.0, 1.5, 28.0, brush.rgb(0xffdb78))
@@ -131,7 +131,7 @@ priv fn pennant(red: bool, frame: u64) -> projects.Texture {
     c
 }
 
-priv fn pool(red: bool) -> projects.Texture {
+priv fn pool(red: bool) -> kiln.art.Texture {
     let c = brush.sheet(32, 32)
     let tint = if red { 0xff540eu32 } else { 0x10d6fc }
     let center = if red { 0xffcb45u32 } else { 0xa3efff }
@@ -142,7 +142,7 @@ priv fn pool(red: bool) -> projects.Texture {
     c
 }
 
-priv fn paint_legions(mut c: projects.Texture) {
+priv fn paint_legions(mut c: kiln.art.Texture) {
     spell_art(mut c)
     // Sample the first row before adding the close-up occlusion behind it.
     let source = brush.crop(c, 0, 864, 960, 32)

@@ -40,7 +40,7 @@ fn why_load(mut run: RendRun, from: [u32]) {
 }
 
 /// Returns to the moment before input `at`.
-fn Search.go(mut s: Search, t: Recording, at: u32) needs { Session } fails { Refused } {
+fn Search.go(mut s: Search, t: kiln.base.Recording, at: u32) needs { Session } fails { Refused } {
     let nearest = at.to_u64() / s.every
     why_load(mut s.run, s.kept.view_of()[nearest * WHY_SPAN..(nearest + 1) * WHY_SPAN])
     for tick in (nearest * s.every).to_u32()..at { replay_step(mut s.run, t, t.input(tick))? }
@@ -97,7 +97,7 @@ fn why_masks(keys: u32) -> Vec<u32> {
 }
 
 /// Changes the input at `at` and hands over right after it.
-fn Search.change(mut s: Search, t: Recording, at: u32) -> Option<Won>
+fn Search.change(mut s: Search, t: kiln.base.Recording, at: u32) -> Option<Won>
     needs { std.sys.Clock, Session } fails { Refused } {
     let press = t.input(at)
     s.go(t, at)?
@@ -109,7 +109,7 @@ fn Search.change(mut s: Search, t: Recording, at: u32) -> Option<Won>
     for keys in why_masks(press.keys) {
         if s.late { return .None }
         why_load(mut s.run, s.from)
-        replay_step(mut s.run, t, Press { keys, x: press.x, y: press.y, start: press.start, end: press.end })?
+        replay_step(mut s.run, t, kiln.base.Press { keys, x: press.x, y: press.y, start: press.start, end: press.end })?
         if !s.fresh() { continue }
         if s.wins(at + 1, at)? is .Some(inputs) { return .Some(Won { at, keys, inputs }) }
     }
@@ -117,7 +117,7 @@ fn Search.change(mut s: Search, t: Recording, at: u32) -> Option<Won>
 }
 
 /// Hands over at `at`, with or without changing the input there.
-fn Search.test(mut s: Search, t: Recording, at: u32, change: bool) -> Option<Won>
+fn Search.test(mut s: Search, t: kiln.base.Recording, at: u32, change: bool) -> Option<Won>
     needs { std.sys.Clock, Session } fails { Refused } {
     if change { return s.change(t, at)? }
     s.go(t, at)?
@@ -126,7 +126,7 @@ fn Search.test(mut s: Search, t: Recording, at: u32, change: bool) -> Option<Won
 
 /// Tries moments back from the end, each of the last 128 and then ever fewer. Once one wins, it tries those it
 /// skipped just after it, latest first.
-fn Search.latest(mut s: Search, t: Recording, over: u32, change: bool) -> Latest
+fn Search.latest(mut s: Search, t: kiln.base.Recording, over: u32, change: bool) -> Latest
     needs { std.sys.Clock, Session } fails { Refused } {
     let skipped: u32 = 0
     let failed = over
@@ -173,7 +173,7 @@ fn events_json(run: RendRun) -> str needs { Session } fails { Refused } {
 }
 
 /// Arguments: why, the policy and the seconds to search.
-fn ask_why(t: Recording, args: [str]) -> u8 needs { std.sys.Clock, std.sys.Fs, std.sys.Stdio, Session } fails { Refused } {
+fn ask_why(t: kiln.base.Recording, args: [str]) -> u8 needs { std.sys.Clock, std.sys.Fs, std.sys.Stdio, Session } fails { Refused } {
     let bad = Refused { message: "Invalid inspection request" }
     if args.len() != 3 { fail bad }
     let policy = whole(args[1], 0, 0xffffffff) ?? fail bad
@@ -185,7 +185,7 @@ fn ask_why(t: Recording, args: [str]) -> u8 needs { std.sys.Clock, std.sys.Fs, s
 }
 
 /// Answers ./rend inspect --why with one JSON object. The controller names the fields, the keys and the policy.
-fn explain_loss(t: Recording, policy: u32, seconds: u32) -> str
+fn explain_loss(t: kiln.base.Recording, policy: u32, seconds: u32) -> str
     needs { std.sys.Clock, std.sys.Fs, Session } fails { Refused } {
     if policy >= POLICIES { fail Refused { message: "Unknown policy ${policy}." } }
     let begun = std.sys.Clock.now()

@@ -1,0 +1,267 @@
+// The other two ways to play a match with ./rend room: real processes and sockets on this computer, or in a container of
+// Linux, which is the only system that can lose packets below QUIC and TCP on purpose.
+namespace kiln.deliver
+
+priv const ROOM_LAB: str = "benchmarks/net/lab/Dockerfile"
+priv const ROOM_NET: str = "platform/net"
+priv const ROOM_LIVE: str = "tools/room/live"
+/// `quic` belongs to a build only if the computer has ngtcp2. The other one gets an empty package of that name.
+priv const ROOM_QUIC: str = "Dep { name: \"quic\", caps: [.Clock, .Fs, .Net], allow_ffi: true }"
+priv const ROOM_APPLE: str = "Dep { name: \"quic\", allow_ffi: true }"
+priv const ROOM_GRANTS: str = "[Grant { via: [\"http\", \"schedule\"], caps: [.Clock] }, Grant { via: [\"http\", \"tls\"], caps: [.Fs] }, Grant { via: [\"http\", \"tls.io\"], caps: [.Fs, .Net] }]"
+priv const ROOM_QUIC_GRANTS: str = "[Grant { via: [\"http\", \"schedule\"], caps: [.Clock] }, Grant { via: [\"http\", \"tls.io\"], caps: [.Fs, .Net] }]"
+
+/// Whose QUIC a match gets: ngtcp2's, the one of Apple's systems, or nobody's. Then both sides speak WebSocket.
+priv enum RoomQuic { None, Ngtcp2, Apple }
+
+/// The room of a game together with sockets, as one workspace.
+priv fn room_live_files(root: str, g: RoomGame, way: RoomQuic) -> Map<str, str> needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock } fails { kiln.base.Invalid } {
+    let (files, members) = room_files(root, g, false)?
+    let rules = room_rules(files)
+    for (home, to) in [(ROOM_NET.clone(), "sockets"), (ROOM_LIVE.clone(), "tools/live")] {
+        for path in kiln.build.path_sources(root, home, home, false)? { files.insert("$to${path[home.len()..]}", kiln.host.read_text("$root/$path")?) }
+        files.insert("$to/package.blood", kiln.host.read_text("$root/$home/package.blood")?)
+        members.push(to.clone())
+    }
+    members.push("hall")
+    let quic = way is .Ngtcp2
+    if quic {
+        files.insert("tools/live/package.blood", (files.lookup("tools/live/package.blood") ?? "").replace("Dep { name: \"quic\" }", ROOM_QUIC))
+        quic_files(root, mut files)?
+        hall_files(root, "hall", mut files)?
+        members.push("quic")
+        members.push("h3")
+    } else {
+        let home = "$root/$ROOM_NET/${if way is .Apple { "apple" } else { "plain" }}"
+        for (from, to) in [("air.blood", "sockets/src/air.blood"), ("package.blood", "sockets/package.blood"), ("quic/package.blood", "quic/package.blood"), ("quic/src/native.blood", "quic/src/native.blood")] { files.insert(to.clone(), kiln.host.read_text("$home/$from")?) }
+        // Browsers are served only where there is ngtcp2.
+        for name in ["package.blood", "src/lines.blood"] { files.insert("hall/$name", kiln.host.read_text("$root/$ROOM_NET/plain/hall/$name")?) }
+        members.push("quic")
+        if way is .Apple {
+            files.insert("quic/link.m", kiln.host.read_text("$home/quic/link.m")?)
+            for name in ["line.blood", "link.blood"] { files.insert("sockets/src/$name", kiln.host.read_text("$home/$name")?) }
+            files.insert("tools/live/package.blood", (files.lookup("tools/live/package.blood") ?? "").replace("Dep { name: \"quic\" }", ROOM_APPLE).replace("caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }", "caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler], allow_ffi: true }"))
+        }
+    }
+    let all = "[.Clock, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio]"
+    files.insert("entry/package.blood", "Package { name: \"room_entry\", entry: \"room_entry.main\", ffi: Ffi { symbols: [\"memcpy\"] }, deps: [Dep { name: \"room_live\", caps: $all, allow_ffi: true }, ${match way { .Ngtcp2 => ROOM_QUIC, .Apple => ROOM_APPLE, _ => "Dep { name: \"quic\" }" }}, Dep { name: \"rooms\" }, Dep { name: \"${g.name}\" }] }\n")
+    files.insert("entry/src/main.blood", room_entry(g, rules, "room_live", "quic.Native, std.sys.Host, std.os.Libc, room_live.Usage"))
+    members.push("entry")
+    files.insert("workspace.blood", "Workspace { members: ${kiln.build.core_list(members).encode()}, grants: ${if quic { ROOM_QUIC_GRANTS } else { ROOM_GRANTS }} }\n")
+    files.insert("package.lock", kiln.host.read_text("$root/$ROOM_LIVE/${if quic { "quic" } else { "plain" }}.lock")?)
+    files
+}
+
+/// Compiles the match for this computer, where players and server speak WebSocket. `outside` makes the players of a match
+/// in the lab that run here, over the QUIC of this system.
+priv fn room_live_built(root: str, g: RoomGame, outside: bool = false) -> str
+    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { kiln.base.Invalid } {
+    let files = room_live_files(root, g, if outside { .Apple } else { .None })?
+    room_layout(root, g)?
+    try { kiln.build.kernel_built(root, kiln.build.Kernel { home: "rooms/${g.name}/${if outside { "outside" } else { "live" }}", title: "The room of ${g.settings.title}", files: move files, entry: "room_entry.main", target: "program", args: [], output: "match" })? } catch { kiln.base.Invalid { message } => fail kiln.base.Invalid { message: room_places(message, g) } }
+}
+
+/// The name of the lab's image, from everything that goes into it. Two checkouts whose labs differ get two images, and
+/// neither plays in the other's.
+priv fn room_image_name(recipe: str, compiler: str) -> str { "rend-net-rooms-lab:${kiln.host.kept_hash([recipe.clone(), compiler.clone()])[..12]}" }
+
+priv fn room_image(root: str) -> str needs { std.sys.Fs } fails { kiln.base.Invalid } { room_image_name(kiln.host.read_text("$root/$ROOM_LAB")?, kiln.host.read_text("$root/tools/bootstrap")?) }
+
+priv fn room_docker(root: str, args: Vec<str>) -> kiln.host.Ran needs { std.sys.Process } fails { kiln.base.Invalid } {
+    try { kiln.host.run("docker", args, root)? } catch { kiln.base.Invalid { .. } => fail kiln.base.Invalid { message: "--lab and --pack need Docker, because what they make runs on Linux. To play without it, use --sockets" } }
+}
+
+/// A container with Linux, for the processor of this computer or for another one. `image` is its name, and `layers` say what is in it.
+priv struct RoomLinux { image: str, layers: str, cpu: str }
+
+/// Why there is no container. Docker plays another processor only if somebody has allowed it, and otherwise every command in it
+/// ends with 255. `own` is a container for the processor of this computer.
+priv fn room_unbuilt(said: str, cpu: str, own: bool) -> str {
+    if own || !said.contains("exec format error") && !said.contains("exit code: 255") { return "The lab could not be built\n$said".trim().clone() }
+    "The Docker of this computer runs no programs for ${if cpu == "arm64" { "ARM" } else { "x86-64" }}. Make the package on a computer with that processor, or rent a server whose processor is like the one here. On a Mac, Docker Desktop can also translate: turn on Rosetta in its settings under General"
+}
+
+/// Makes the container. The first time takes minutes, because it fetches Linux, OpenSSL and ngtcp2. `cpu` is arm64 or x64.
+priv fn room_linux(root: str, cpu: str) -> RoomLinux needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Stdio } fails { kiln.base.Invalid } {
+    let own = cpu == export_here().arch
+    let image = "${room_image(root)?}${if own { "" } else { "-$cpu" }}"
+    if room_docker(root, ["image", "inspect", image.clone()])?.status != 0 { std.sys.Stdio.eprintln("Building the lab. The first time takes ${if own { "a few minutes" } else { "a quarter of an hour, because this computer plays another processor" }}") }
+    let args: Vec<str> = ["build", "-q", "-t", image.clone(), "-f", ROOM_LAB.clone()]
+    if !own { args.push("--platform=${room_platform(cpu)}") }
+    args.push("tools")
+    let made = room_docker(root, args)?
+    if made.status != 0 { fail kiln.base.Invalid { message: room_unbuilt(made.err, cpu, own) } }
+    // Docker gives an image a new id each time, also when nothing in it changed. Its layers stay the same.
+    let layers = room_docker(root, ["image", "inspect", "-f", "{{json .RootFS.Layers}}", image.clone()])?
+    if layers.status != 0 { fail kiln.base.Invalid { message: "The lab could not be read\n${layers.err}".trim().clone() } }
+    RoomLinux { image, layers: layers.out.trim().clone(), cpu: cpu.clone() }
+}
+
+priv fn room_platform(cpu: str) -> str { if cpu == "arm64" { "linux/arm64" } else { "linux/amd64" } }
+
+/// Compiles a program for Linux in the container and says where it is.
+priv fn room_linux_built(root: str, linux: RoomLinux, kernel: kiln.build.Kernel) -> str
+    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { kiln.base.Invalid } {
+    let home = "$root/.rend/pixels/${kernel.home}"
+    let packages = "${std.os.env("HOME") ?? ""}/.cache/blood/v1/pkgs"
+    let rows: Vec<str> = [linux.image.clone(), linux.layers.clone()]
+    for name in kiln.build.build_names(kernel.files) { rows.push(name.clone()); rows.push(kernel.files.lookup(name) ?? "") }
+    let key = kiln.host.kept_hash(rows)
+    let dir = kiln.host.kept_folder(home, kernel.title, || key.clone(), { dir =>
+        let work = "$dir/stage"
+        kiln.build.build_sync(work, kernel.files)?
+        // The container reaches no network, so the packages have to be here before.
+        let locked = kernel.files.contains("package.lock")
+        if locked {
+            let by = kiln.build.player_tools(root, "program")?
+            let fetched = kiln.host.run(by.compiler, ["pkg", "fetch", "--frozen"], work, .Some(by.env.clone()))?
+            if fetched.killed || fetched.status != 0 { fail kiln.base.Invalid { message: "${kernel.title} needs packages that could not be fetched\n${fetched.err}".trim().clone() } }
+        }
+        let built = room_docker(root, [
+            "run", "--rm", "--init", "--platform", room_platform(linux.cpu), "--name", "rend-net-rooms-build-${std.sys.Process.pid()}", "--network", "none", "-v", "$packages:/root/.cache/blood/v1/pkgs:ro", "-v", "$work:/stage:ro", "-v", "$dir:/out",
+            linux.image.clone(), "sh", "-c", "cp -r /stage /lab && cd /lab && blood build ${kernel.entry} --release -o /out/${kernel.output}${if locked { " --frozen" } else { "" }}"
+        ])?
+        if built.status != 0 { fail kiln.base.Invalid { message: "${kernel.title} did not compile\n${built.out}${built.err}".trim().clone() } }
+        kiln.host.remove(work)?
+    })?
+    "$dir/${kernel.output}"
+}
+
+/// Compiles the match for Linux, with ngtcp2. In the lab for this computer's processor.
+pub fn room_lab_built(root: str, g: RoomGame, cpu: str = "") -> str
+    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { kiln.base.Invalid } {
+    let files = room_live_files(root, g, .Ngtcp2)?
+    room_layout(root, g)?
+    let linux = room_linux(root, if cpu == "" { export_here().arch } else { cpu.clone() })?
+    let home = "rooms/${g.name}/lab${if cpu == "" { "" } else { "-$cpu" }}"
+    try { room_linux_built(root, linux, kiln.build.Kernel { home, title: "The room of ${g.settings.title}", files: move files, entry: "room_entry.main", target: "program", args: [], output: "match" })? } catch { kiln.base.Invalid { message } => fail kiln.base.Invalid { message: room_places(message, g) } }
+}
+
+/// Plays a match with real processes and returns the report.
+priv fn room_live(root: str, g: RoomGame, o: RoomAsked, players: u64) -> std.json.Value
+    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { kiln.base.Invalid } {
+    let lab = o.lab
+    let exe = if lab { room_lab_built(root, g)? } else { room_live_built(root, g)? }
+    let job = std.json.object()
+    for (key, name) in [("seed", "seed"), ("delay", "delay"), ("uneven", "sway"), ("loss", "loss"), ("seconds", "seconds"), ("cuts", "cuts"), ("piece", "piece"), ("kill", "kill"), ("no-udp", "muted"), ("deaf", "deaf"), ("since", "since"), ("mac", "mac"), ("moves", "moves"), ("nap", "nap")] {
+        if o.numbers.lookup(key) is .Some(n) { job.push(name, std.json.Value.from_u64(n)) }
+    }
+    // A piece that is not finished dies with the server, so the match before has to have a finished one.
+    if o.numbers.lookup("kill") is .Some(n) { if !o.numbers.contains("piece") { job.push("piece", std.json.Value.from_u64(std.num.clamp(n / 2, 1, 60))) } }
+    job.push("players", std.json.Value.from_u64(players))
+    job.push("body", std.json.Value.from_u64(g.settings.body))
+    // What a match leaves is only for the judge, and there is a key in it.
+    let dir = "$root/.rend/pixels/rooms/${g.name}/run-${std.sys.Process.pid()}-${std.sys.Clock.now()}"
+    try { std.sys.Fs.create_dir_mode(dir, 448)? } catch { std.sys.IoError { kind, .. } => fail kiln.base.path_failure(kind, "mkdir", dir) }
+    defer { let _ = try kiln.host.remove(dir) }
+    if !lab {
+        job.push("dir", kiln.base.string_value("$dir/match"))
+        job.push("save", kiln.base.string_value(if o.save == "" { "" } else { "$dir/recording" }))
+        let report = kiln.play.run_recording(root, exe, ["match", job.finish().encode()])?
+        room_live_kept(dir, o)?
+        return report
+    }
+    job.push("lab", std.json.Value.from_u64(1))
+    job.push("dir", kiln.base.string_value("/match/run"))
+    job.push("save", kiln.base.string_value(if o.save == "" { "" } else { "/out/recording" }))
+    let outside = o.numbers.lookup("mac") ?? 0
+    if outside > 0 { return room_outside(root, g, o, exe, dir, job)? }
+    let args: Vec<str> = [
+        "run", "--rm", "--init", "--name", "rend-net-rooms-${std.sys.Process.pid()}", "--network", "none", "--cap-add", "NET_ADMIN", "--cap-add", "SYS_ADMIN",
+        "--tmpfs", "/match:size=2g,mode=700", "-v", "${std.path.parent(exe) ?? ""}:/app:ro", "-v", "$dir:/out"
+    ]
+    if o.numbers.lookup("disk") is .Some(kib) {
+        args.append_cloned(["--tmpfs", "/small:size=${kib}k"])
+        job.push("shelf", kiln.base.string_value("/small"))
+    }
+    args.append_cloned([room_image(root)?, "/app/match", "match", job.finish().encode()])
+    let ran = room_docker(root, args)?
+    if ran.status != 0 { fail kiln.base.Invalid { message: if ran.err.trim() == "" { "The match stopped without a result." } else { ran.err.trim().clone() } } }
+    room_live_kept(dir, o)?
+    std.json.Value.parse(ran.out) ?? fail kiln.base.Invalid { message: "Incomplete report of the match" }
+}
+
+/// Plays a match in the lab with players that run on this Mac. Docker publishes ports for them on the loopback, and behind
+/// those the lab loses and delays their packets as it does with everybody's.
+priv fn room_outside(root: str, g: RoomGame, o: RoomAsked, exe: str, dir: str, move job: std.json.ObjectBuilder) -> std.json.Value
+    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { kiln.base.Invalid } {
+    let mine = room_live_built(root, g, true)?
+    let name = "rend-net-rooms-${std.sys.Process.pid()}"
+    let image = room_image(root)?
+    kiln.host.make_folder("$dir/outside")?
+    let base = 0u64
+    // Another program may have one of these ports. Then the next ones are tried.
+    let why = ""
+    for i in 0u64..8 {
+        let first = 20000 + (std.sys.Process.pid().to_u64() * 7 + i * 131) % 900 * 40
+        let ports = "127.0.0.1:$first-${first + 32}:$first-${first + 32}"
+        let args: Vec<str> = [
+            "run", "-d", "--rm", "--init", "--name", name.clone(), "--cap-add", "NET_ADMIN", "--cap-add", "SYS_ADMIN", "-p", "$ports/udp", "-p", "$ports/tcp",
+            "--tmpfs", "/match:size=2g,mode=700", "-v", "${std.path.parent(exe) ?? ""}:/app:ro", "-v", "$dir:/out"
+        ]
+        if o.numbers.lookup("disk") is .Some(kib) { args.append_cloned(["--tmpfs", "/small:size=${kib}k"]) }
+        args.append_cloned([image.clone(), "sleep", "infinity"])
+        let began = room_docker(root, args)?
+        if began.status == 0 { base = first; break }
+        why = began.err.trim().clone()
+        let _ = room_docker(root, ["rm", "-f", name.clone()])?
+        if !why.contains("port") { break }
+    }
+    if base == 0 { fail kiln.base.Invalid { message: "The lab did not start\n$why" } }
+    defer { let _ = try room_docker(root, ["rm", "-f", name.clone()]) }
+    if o.numbers.contains("disk") { job.push("shelf", kiln.base.string_value("/small")) }
+    job.push("base", std.json.Value.from_u64(base))
+    job.push("yard", kiln.base.string_value("/out/outside"))
+    let there = std.sys.command("docker")
+    for word in ["exec", name.clone(), "/app/match", "match", job.finish().encode()] { std.sys.arg(mut there, word) }
+    let here = std.sys.command(mine)
+    for word in ["outside", "{\"dir\":${kiln.base.string_value("$dir/outside").encode()}}"] { std.sys.arg(mut here, word) }
+    let ran = std.sys.run_batch([there, here], 2) catch { std.sys.IoError { kind, .. } => fail kiln.base.path_failure(kind, "spawn", "docker") }
+    if ran.len() != 2 { fail kiln.base.Invalid { message: "The match stopped without a result." } }
+    for one in ran {
+        if !(one.status is .Code { code: 0 }) { fail kiln.base.Invalid { message: if one.stderr.trim() == "" { "The match stopped without a result." } else { one.stderr.trim().clone() } } }
+    }
+    room_live_kept(dir, o)?
+    std.json.Value.parse(ran[0].stdout) ?? fail kiln.base.Invalid { message: "Incomplete report of the match" }
+}
+
+/// Moves the recordings where the author wants them. A server that was started again leaves one for each life.
+priv fn room_live_kept(dir: str, o: RoomAsked) needs { std.sys.Fs } fails { kiln.base.Invalid } {
+    if o.save == "" { return }
+    for life in 1..7 {
+        let more = if life == 1 { "" } else { "-$life" }
+        let from = "$dir/recording$more"
+        if !kiln.host.exists(from) { continue }
+        std.sys.Fs.copy_file(from, "${o.save}$more") ?? fail kiln.base.Invalid { message: "Cannot write ${o.save}$more" }
+    }
+}
+
+/// What only a match with real processes can say.
+priv fn room_live_said(report: std.json.Value, o: RoomAsked) -> Vec<str> {
+    let lines: Vec<str> = []
+    let way = kiln.base.field(report, "way")
+    if way is .Null { return lines }
+    let plain = kiln.play.explain_count(way, "overWebSocket")
+    let players = kiln.play.explain_count(report, "players")
+    let over = if plain == 0 { "QUIC" } else if plain == players { "WebSocket" } else { "QUIC, and $plain of them ended on WebSocket" }
+    let lost = if kiln.base.field(way, "lab").as_bool() ?? false { ". Linux dropped ${kiln.base.text(way, "lost")} of ${kiln.base.text(way, "packets")} packets, ${room_number_said(kiln.base.field(way, "lostPercent"))}%" } else { "" }
+    lines.push("  A server and $players players, each a process of its own, over $over$lost")
+    let outside = kiln.play.explain_count(way, "onMac")
+    if outside > 0 { lines.push("  $outside of them ran on this Mac, over the QUIC of its own system. Its clock and the lab's came ${room_number_said(kiln.base.field(way, "clocksApartMs"))} ms apart and are known to ${room_number_said(kiln.base.field(way, "clockUnsureMs"))} ms") }
+    if o.numbers.contains("nap") { lines.push("  Whoever slept was back in the picture ${room_number_said(kiln.base.field(way, "backMs"))} ms after waking up") }
+    let lives = kiln.base.field(report, "lives")
+    if lives.len() > 1 || (o.numbers.lookup("kill") is .Some(_)) {
+        for i in 0..lives.len() {
+            let l = lives.at(i) ?? .Null
+            let end = if kiln.base.field(l, "died").as_bool() ?? false { "died" } else { "ended as planned" }
+            lines.push("  Life ${kiln.base.text(l, "life")} of the server $end after ${kiln.base.text(l, "ticks")} ticks. ${kiln.base.text(l, "recordedTicks")} of them are recorded in ${kiln.base.text(l, "pieces")} pieces")
+        }
+        lines.push("  A restart begins a new match. What the store had confirmed is still there: ${kiln.base.text(kiln.base.field(report, "store"), "answersChecked")} answers are the ones that its books give")
+    }
+    let unknown = kiln.play.explain_count(kiln.base.field(report, "store"), "unknownWishes")
+    if unknown > 0 { lines.push("  $unknown wishes were under way when a room ended. Nobody was told how they went, and nobody sent them again") }
+    if kiln.base.field(kiln.base.field(report, "room"), "recordingEnded").as_str() is .Some(why) { lines.push("  The recording ended early and the match went on: $why") }
+    let calm = kiln.base.field(report, "computer")
+    lines.push("  This computer began ticks at most ${room_number_said(kiln.base.field(calm, "tickLateMs"))} ms late and pictures ${room_number_said(kiln.base.field(calm, "pictureLateMs"))} ms, but for the worst 1%")
+    lines
+}

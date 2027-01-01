@@ -1,6 +1,6 @@
 namespace @GAME@
 
-// What the searches of ./rend riftfall need from inside the game. tools/export/projects/src/single.blood stages this
+// What the searches of ./rend riftfall need from inside the game. tools/kiln/build/src/single.blood stages this
 // beside the session of the recorder. It opens the session as the players do, with Last Light's journal, and passes on
 // the choices of search.blood.
 

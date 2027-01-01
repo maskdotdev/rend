@@ -27,7 +27,7 @@ test "control: reject an invalid option or move before changing a world" {
         "encounter --tick 1", "save --fresh", "branch --target web", "worlds --save", "status --target ios",
         "retry test.rendcase", "retry test.rendcase --change 1:web:B", "replay test.rendcase --runs 100001",
     ] {
-        let refused = try { let _ = control(text.split(" "), true)?; false } catch { projects.Invalid { .. } => true }
+        let refused = try { let _ = control(text.split(" "), true)?; false } catch { kiln.base.Invalid { .. } => true }
         assert refused
     }
     let too_many = Vec.filled<str>(66, "B")
@@ -64,14 +64,14 @@ test "control: the report distinguishes absent inventories, expired stuns and ch
 
 test "control: only loopback sessions may receive the token and the token stays off the terminal" {
     for url in ["http://example.net:8000", "https://127.0.0.1:9", "http://127.0.0.1:8@elsewhere", "http://127.0.0.1:4/x", "http://0.0.0.0:81"] {
-        let refused = try { let _ = control_address(url)?; false } catch { projects.Invalid { .. } => true }
+        let refused = try { let _ = control_address(url)?; false } catch { kiln.base.Invalid { .. } => true }
         assert refused
     }
     assert control_address("http://[::1]:7000/")? == std.sys.SocketAddr.localhost_v6(7000)
     let at = control_address("http://127.0.0.1:7000")?
     let post = control_post(at, "example", control(["status"], false)?)?
     assert post.to_str()?.starts_with("POST /api HTTP/1.1\r\nHost: 127.0.0.1:7000\r\nAuthorization: Bearer example\r\n")
-    let refused = try { let _ = control_post(at, "x\r\n", .Null)?; false } catch { projects.Invalid { .. } => true }
+    let refused = try { let _ = control_post(at, "x\r\n", .Null)?; false } catch { kiln.base.Invalid { .. } => true }
     assert refused
     let raw = r#"{"ok":true,"token":"private","clients":[{"name":"web","token":"private"},{"name":"native"}]}"#
     let response = "HTTP/1.1 200 OK\r\nContent-Length: ${raw.len()}\r\n\r\n$raw"
@@ -89,7 +89,7 @@ test "control: a silent preview cannot hold a command past its deadline" {
         defer std.sys.Net.close_quiet(move listener)
         let session = obj([("url", string_value("http://127.0.0.1:${std.sys.Net.local_port(listener)?}")), ("token", string_value("test"))])
         let req = control(["status"], false)?
-        let error = try { let _ = request_api(session, req, 30)?; "" } catch { projects.Invalid { message } => message }
+        let error = try { let _ = request_api(session, req, 30)?; "" } catch { kiln.base.Invalid { message } => message }
         assert error.contains("did not answer")
     }
 }
@@ -113,7 +113,7 @@ test "control: one HTTP request reaches the preview and returns its partial play
                         d.reply(event.id, partial)
                     }
                 }
-                if received > 0 && !projects.serve_sending(d.server) { break }
+                if received > 0 && !kiln.host.serve_sending(d.server) { break }
             }
             let result = std.tasks.Task.join_ok(move client)
             assert received == 1 && result == partial

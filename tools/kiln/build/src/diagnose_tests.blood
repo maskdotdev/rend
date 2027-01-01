@@ -1,0 +1,146 @@
+namespace kiln.build
+
+const DIAGNOSE_BUILD: str = r#"Blood build failed
+[load] rejected unbound_name: missing_speed (games/nest/src/nest.blood) at games/nest/src/nest.blood:3:20
+  --> games/nest/src/nest.blood:3:20
+   |
+3 | const GLIDE: i32 = missing_speed
+[load] rejected unbound_name: PX (games/kit/src/kit.blood) at games/kit/src/kit.blood:9:1
+  --> games/kit/src/kit.blood:9:1
+[check] rejected x at games/nest/src/rend_session.blood:4:1"#
+
+priv fn diagnose_fixture() needs { std.sys.Fs } fails { std.sys.IoError } {
+    kiln.fixtures.put_games()?
+    kiln.fixtures.put_file("/games/Über mine/src/nest.blood", "")?
+    kiln.fixtures.put_file("/games/kit/src/kit.blood", "")?
+    kiln.fixtures.put_file("/games/Über mine/export.json", "{\n  \"width\": \"wide\",\n  \"keys\": 7,\n  \"odd\": { \"keys\": 1 }\n}\n")?
+}
+
+test "diagnose: compiler errors name the author's files, line and next step" {
+    provide { std.sys.MemFs } {
+        diagnose_fixture()?
+        let game = Found { name: "nest", home: "../games/Über mine" }
+        let text = diagnose_sources("/repo", game, DIAGNOSE_BUILD)
+        assert text.contains("  --> /games/Über mine/src/nest.blood:3:20\n")
+        assert text.contains("(/games/Über mine/src/nest.blood) at /games/Über mine/src/nest.blood:3:20")
+        assert text.contains("--> /games/kit/src/kit.blood:9:1")
+        // Nobody can open a generated file, so it keeps the name the compiler gave it.
+        assert text.contains("at games/nest/src/rend_session.blood:4:1")
+        assert diagnose_sources("/repo", game, text) == text
+        assert diagnose_sources("/repo", Found { name: "moth", home: "examples/moth" }, DIAGNOSE_BUILD) == DIAGNOSE_BUILD
+
+        let found = diagnose("/repo", "/games", "check", "./Über mine", text)
+        assert found.target == "/games/Über mine" && found.cause == "unbound_name: missing_speed"
+        let reply = std.json.Value.parse(diagnose_json(found))?
+        assert kiln.base.field(reply, "ok").as_bool() == .Some(false) && kiln.base.field(reply, "feature").as_str() == .Some("check")
+        assert kiln.base.field(reply, "file").as_str() == .Some("/games/Über mine/src/nest.blood")
+        assert kiln.base.field(reply, "line").as_u64() == .Some(3) && kiln.base.field(reply, "column").as_u64() == .Some(20)
+        assert kiln.base.field(reply, "next").as_str() == .Some("Correct /games/Über mine/src/nest.blood:3 and run the same command again")
+        assert diagnose_text(found).ends_with("\nNext: Correct /games/Über mine/src/nest.blood:3 and run the same command again")
+    }
+}
+
+test "diagnose: a message about a line of the rules names the author's file" {
+    provide { std.sys.MemFs } {
+        diagnose_fixture()?
+        kiln.fixtures.put_file("/games/Über mine/package.blood", "Package { name: \"nest\" }\n")?
+        kiln.fixtures.put_file("/games/Über mine/export.json", "{}")?
+        let found = diagnose("/repo", "/games", "tune", "./Über mine", "'GLIDE' in games/nest/src/nest.blood:17 is not a number")
+        let .Some(place) = found.place else { assert false; return }
+        assert place.file == "/games/Über mine/src/nest.blood" && place.line == 17
+        assert found.cause == "'GLIDE' in /games/Über mine/src/nest.blood:17 is not a number"
+        assert found.next == "Correct /games/Über mine/src/nest.blood:17 and run the same command again"
+    }
+}
+
+test "diagnose: settings give a line only when one key can be meant" {
+    provide { std.sys.MemFs } {
+        diagnose_fixture()?
+        for (message, line, column) in [
+            ("/games/Über mine/export.json needs a width from 16 to 4096", 2u64, 3u64),
+            ("nest: /games/Über mine/export.json needs a width from 16 to 4096", 2, 3),
+            ("/games/Über mine/export.json — unexpected '}' (line 4 column 17)", 4, 17),
+            ("/games/Über mine/export.json needs a keys mask from 1 to 7", 0, 0),
+            ("/games/Über mine/export.json needs a description", 0, 0),
+        ] {
+            let found = diagnose("/repo", "/games", "games", "", message)
+            let .Some(place) = found.place else { assert false; return }
+            assert place.file == "/games/Über mine/export.json" && place.line == line && place.column == column
+            assert found.cause == message
+        }
+        for message in ["/games/none/export.json needs a width", "The parent must exist", "Usage: ./rend games"] {
+            let found = diagnose("/repo", "/games", "games", "moth", message)
+            assert found.place.is_none() && found.next == "./rend help games" && diagnose_text(found) == message
+            assert !diagnose_json(found).contains("\"file\"")
+        }
+    }
+}
+
+test "diagnose: a recording of older rules says why it ends differently and how to go on" {
+    provide { std.sys.MemFs } {
+        diagnose_fixture()?
+        let found = diagnose("/repo", "/games", "replay", "./Über mine", DIAGNOSE_STALE)
+        assert found.cause.contains("changed since this run was recorded") && found.place.is_none()
+        assert found.next.contains("./rend playtest './Über mine' --policy NAME --save NEW_FILE")
+        assert diagnose_text(found) == "$DIAGNOSE_STALE\n${found.cause}\nNext: ${found.next}"
+    }
+}
+
+test "diagnose: a build that draws differently never blames the rules" {
+    // The words of parted_picture.
+    let cause = "$DIAGNOSE_STALE The native worker replays it as recorded, so the build that draws plays these inputs differently"
+    let next = "./rend devices moth --recording 'my run.moth'"
+    provide { std.sys.MemFs } {
+        let found = diagnose("/repo", "/games", "replay", "moth", "$cause\nCompare them with $next")
+        assert found.cause == cause && found.next == next && found.place.is_none()
+        assert diagnose_text(found) == "$cause\nCompare them with $next"
+    }
+}
+
+test "diagnose: a command that must come first is the next step" {
+    for (message, next) in [
+        ("No active preview for nest. Start ./rend dev '/games/Über mine' --paused first.", "./rend dev '/games/Über mine' --paused"),
+        ("No exports in /r/v2. Run ./rend export moth --version 2 first.", "./rend export moth --version 2"),
+        ("Close the first. Run ./rend dev moth", "./rend help live"),
+        ("Save the game first.", "./rend help live"),
+    ] {
+        provide { std.sys.MemFs } { assert diagnose("/repo", "/games", "live", "", message).next == next }
+    }
+}
+
+test "diagnose: --json reaches a command only if it knows the option" {
+    assert std.text.join(diagnose_args(["/r", "/", "playtest", "moth", "--json", "--seed", "1"]), " ") == "/r / playtest moth --seed 1"
+    assert diagnose_args(["/r", "/", "playtest", "moth", "--watch", "--json"]).len() == 6
+    assert diagnose_args(["/r", "/", "inspect", "moth", "--json"]).len() == 5
+    for command in ["run", "replay", "fork"] {
+        assert kiln.base.among(DIAGNOSE_COMMANDS, command)
+        assert diagnose_args(["/r", "/", command.clone(), "moth", "--json"]).len() == 4
+    }
+    assert diagnose_asked(["--json", "moth"]) == "moth" && diagnose_asked(["--seed", "1"]) == "" && diagnose_asked([]) == ""
+}
+
+test "diagnose: the game is found behind the options of a command" {
+    assert diagnose_asked(["--target", "web", "--demo", "../moth", "--json"]) == "../moth"
+    assert diagnose_asked(["--target=web", "../moth"]) == "../moth"
+    assert diagnose_asked(["--at", "3", "--keys", "none", "../moth", "lost"]) == "../moth"
+    // This could be the value of an option that nobody knows.
+    assert diagnose_asked(["--colour", "red", "../moth"]) == "" && diagnose_asked(["--target"]) == ""
+}
+
+test "diagnose: an unavailable development host points back to local practice" {
+    provide { std.sys.MemFs } {
+        let found = diagnose("/repo", "/games", "dev", "moth", "Moth has no development server.\nTry ./rend dev moth")
+        assert found.next == "./rend dev moth" && found.place.is_none()
+    }
+}
+
+test "diagnose: a missing tool is checked with the starter unless the starter works without it" {
+    for (message, next) in [
+        ("./tools/export/native failed with 1: export: install CMake 3.21 or newer", "Install CMake, then run the same command again"),
+        ("WebAssembly builds need wasm-ld, but wasm-ld is missing. Run: brew install llvm lld, or set BLOOD_WASM_LD to its path.", "Install the missing tool, then check with ./rend tools starter"),
+        ("WebAssembly builds need wasm-ld, but /nowhere/wasm-ld is missing. On Ubuntu 24.04 run: sudo apt-get install clang-19 lld-19.", "Install the missing tool, then check with ./rend tools starter"),
+        ("Install ffmpeg to build a web page with music.", "Install the missing tool, then check with ./rend tools starter"),
+    ] {
+        provide { std.sys.MemFs } { assert diagnose("/repo", "/games", "export", "", message).next == next }
+    }
+}

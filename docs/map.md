@@ -210,7 +210,7 @@ Painting takes a few milliseconds and a tile a few hundred. With 250 ms of delay
 
 ### Keep many pieces
 
-A piece of 512 × 512 pixels takes 1 MiB, and a screen needs dozens of them. `painted_blocks` in [Rend's block encoder](../tools/export/projects/src/blocks.blood) packs one in place to a quarter, as BC7 for desktops or as ASTC for phones and Apple's chips. `alpha_apart` moves the depth of water into a small texture of its own first, as BC4 or EAC. Together they take a byte and a half for a pixel with water and one without.
+A piece of 512 × 512 pixels takes 1 MiB, and a screen needs dozens of them. `painted_blocks` in [Rend's block encoder](../tools/kiln/codec/src/blocks.blood) packs one in place to a quarter, as BC7 for desktops or as ASTC for phones and Apple's chips. `alpha_apart` moves the depth of water into a small texture of its own first, as BC4 or EAC. Together they take a byte and a half for a pixel with water and one without.
 
 Pack both apart. In one block, color and depth would share a single line between two values, and piers and bridges get specks of water. The older BC3 and ETC2 keep too few colors for a dark ground and turn it blotchy.
 

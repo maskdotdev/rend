@@ -10,7 +10,7 @@ fn Host.warning(mut h: Host, reason: str) needs { std.sys.Stdio } {
     for seat in h.seats { if !seat.closed && seat.name.starts_with("web") { h.door.send(seat.key, message) } }
 }
 
-fn Host.reload(mut h: Host) needs { HostIo } fails { projects.Invalid } {
+fn Host.reload(mut h: Host) needs { HostIo } fails { kiln.base.Invalid } {
     h.generation += 1
     let start = std.sys.Clock.now()
     let before = forge_stamp(h.root)
@@ -23,7 +23,7 @@ fn Host.reload(mut h: Host) needs { HostIo } fails { projects.Invalid } {
     let errors: Vec<str> = []
     for key in keys {
         let i = h.index(key) ?? continue
-        if (try h.present(key, "load", next)) is .Err(projects.Invalid { message }) {
+        if (try h.present(key, "load", next)) is .Err(kiln.base.Invalid { message }) {
             if !h.seats[i].closed { errors.push("${h.seats[i].name} — $message") }
         }
     }
@@ -32,7 +32,7 @@ fn Host.reload(mut h: Host) needs { HostIo } fails { projects.Invalid } {
             let prior = h.manifest.clone()
             for key in keys {
                 let i = h.index(key) ?? continue
-                if (try h.present(key, "load", prior)) is .Err(projects.Invalid { message }) {
+                if (try h.present(key, "load", prior)) is .Err(kiln.base.Invalid { message }) {
                     errors.push("${h.seats[i].name} could not restore its previous revision. $message")
                 }
             }
@@ -51,7 +51,7 @@ fn Host.reload(mut h: Host) needs { HostIo } fails { projects.Invalid } {
     }
 }
 
-fn Host.open_native(mut h: Host) needs { HostIo } fails { projects.Invalid } {
+fn Host.open_native(mut h: Host) needs { HostIo } fails { kiln.base.Invalid } {
     if !h.desktop.is_empty() {
         if h.opened { return }
         let old = h.desktop.swap_remove(0) ?? fail invalid("The native window disappeared.")
@@ -77,7 +77,7 @@ fn Host.open_native(mut h: Host) needs { HostIo } fails { projects.Invalid } {
     }
 }
 
-fn Host.join(mut h: Host, key: str) needs { HostIo } fails { projects.Invalid } {
+fn Host.join(mut h: Host, key: str) needs { HostIo } fails { kiln.base.Invalid } {
     let names = Set.new<str>()
     for i in 0..h.seats.len() {
         if h.seats[i].closed { continue }
@@ -95,7 +95,7 @@ fn Host.join(mut h: Host, key: str) needs { HostIo } fails { projects.Invalid } 
     let _ = h.load_and_notify(key, msg)?
 }
 
-fn Host.serve(mut h: Host, signals: std.sys.SignalWatcher) needs { HostIo, std.sys.Signals } fails { projects.Invalid } {
+fn Host.serve(mut h: Host, signals: std.sys.SignalWatcher) needs { HostIo, std.sys.Signals } fails { kiln.base.Invalid } {
     loop {
         if (std.sys.Signals.try_recv(signals) ?? .None).is_some() { return }
         let turn = try h.advance(10000)
@@ -107,18 +107,18 @@ fn Host.serve(mut h: Host, signals: std.sys.SignalWatcher) needs { HostIo, std.s
             let stamp = forge_stamp(h.root)
             if stamp != h.stamp {
                 h.stamp = stamp
-                if (try h.reload()) is .Err(projects.Invalid { message }) { h.warning(message) }
+                if (try h.reload()) is .Err(kiln.base.Invalid { message }) { h.warning(message) }
             }
         }
         if !h.events.is_empty() {
             let event = h.events.remove(0) ?? continue
             if event.kind == "join" {
-                if (try h.join(event.key)) is .Err(projects.Invalid { message }) {
+                if (try h.join(event.key)) is .Err(kiln.base.Invalid { message }) {
                     h.leave(event.key)
                     h.warning("Web — $message")
                 }
             } else if event.kind == "api" {
-                let answer = try { h.drive(event.body)? } catch { projects.Invalid { message } => host_error(message) }
+                let answer = try { h.drive(event.body)? } catch { kiln.base.Invalid { message } => host_error(message) }
                 h.door.reply(event.id, answer)
             }
         }

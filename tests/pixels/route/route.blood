@@ -1,6 +1,6 @@
 namespace route
 
-// A fixed walk for tools/export/projects/src/flow_games.blood. Two places, five large
+// A fixed walk for benchmarks/streaming/src/flow_games.blood. Two places, five large
 // pages and one small one. The stops repeat what a player does: look into
 // the next room and leave, walk on, turn back, and run.
 @derive(Copy) @repr(C)

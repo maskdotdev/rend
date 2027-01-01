@@ -91,7 +91,7 @@ Riftfall's [asset list](../examples/riftfall/assets/pack.json) selects a [Blood 
 
 Each command prints a private folder under `.rend/art/riftfall/`. Both contain `riftfall.rpk` and an `inputs.json` listing the files read. Quads also produces `cast.png` and uses the WebP backgrounds listed in [the project](../examples/riftfall/export.json). Pixels packs the cast and chamber plates into its bank. Omitting `--renderer` chooses Quads. The next build with the same renderer and inputs can reuse the result. Leave these files in the printed folder.
 
-The [classic recipe](../examples/riftfall/assets/classic.json) lists the original paintings, sprites, fonts and sounds. The [fitter](../tools/export/projects/src/packet_fit.blood) trims silhouettes, centers each pose and mirrors right-facing creatures. The [painter](../examples/riftfall/art/painter/src) draws costumes, carpets, lights and embers, lays out the cast and builds the renderer's tables. The recipe uses bundled font strikes and compiles separately from the player. The game also supplies a [Mac icon](../examples/riftfall/assets/icon.icns).
+The [classic recipe](../examples/riftfall/assets/classic.json) lists the original paintings, sprites, fonts and sounds. The [fitter](../tools/kiln/art/src/fit.blood) trims silhouettes, centers each pose and mirrors right-facing creatures. The [painter](../examples/riftfall/art/painter/src) draws costumes, carpets, lights and embers, lays out the cast and builds the renderer's tables. The recipe uses bundled font strikes and compiles separately from the player. The game also supplies a [Mac icon](../examples/riftfall/assets/icon.icns).
 
 For the Fractara roster, set `FRACTARA_ROOT` to a local Fractara checkout with the runtime art, client and marketing images. The builder also looks under `~/code/games/fractara`. With no checkout it uses Riftfall's own enemy art for the same roles. Set `FRACTARA_ROOT=""` to test that fallback explicitly. Both share the same rules and recordings. Private creature sources stay outside this repository and generated atlases go into `.rend/`.
 
@@ -99,7 +99,7 @@ The six new arena paintings and the landmark sheet were generated for Riftfall. 
 
 In the pixels build the ten guardians use Rend’s tile codec and [compact sprite rows](../examples/riftfall/src/portraits.blood). The player keeps two color samples per word and expands the visible guardian for the same clipping, attack lighting and hit effects as other foes. The compact format preserves all four bits of each color and alpha channel. The replay journal still holds three seconds of inputs.
 
-The [twelve sound effects](../examples/riftfall/assets/audio) are edited game clips. To replace one, keep its name and export a plain, uncompressed 16-bit mono WAV at 22,050 Hz, at most two seconds long, with a 44-byte header. [The packer](../tools/export/projects/src/packet_recipe.blood) checks every header and measures the error before compressing a clip. The pickup and denial sounds come from Kenney's [Interface Sounds](https://kenney.nl/assets/interface-sounds) and the first victory cue from [Music Jingles](https://kenney.nl/assets/music-jingles), both CC0. The other nine are custom effects from Fractara.
+The [twelve sound effects](../examples/riftfall/assets/audio) are edited game clips. To replace one, keep its name and export a plain, uncompressed 16-bit mono WAV at 22,050 Hz, at most two seconds long, with a 44-byte header. [The packer](../tools/kiln/art/src/recipe.blood) checks every header and measures the error before compressing a clip. The pickup and denial sounds come from Kenney's [Interface Sounds](https://kenney.nl/assets/interface-sounds) and the first victory cue from [Music Jingles](https://kenney.nl/assets/music-jingles), both CC0. The other nine are custom effects from Fractara.
 
 ### Export a player
 
@@ -158,7 +158,7 @@ The timing report covers combat after two seconds of warm-up. The host's callbac
 
 For example, [the spectator](../examples/riftfall/src/spectator.blood) chooses the Duelist and waits 95 ticks at a draft. Neither player has to understand a draft. The [session](../engine/src/pixels.blood) calls the spectator, sends its inputs to the game and keeps the demo out of the player’s save. Changing the delay only changes Blood code.
 
-The [shared commands](games.md) work with either game. The `./rend riftfall` shortcuts add terms specific to this game, including drafts, cards and dodge searches. The [command](../tools/export/projects/src/riftfall.blood) and its [searches](../tools/riftfall/search.blood.in) are Blood. The [search decisions](../examples/riftfall/src/search.blood) and observations live in the game. Both games also support [live edits](pixels.md#edit-a-running-game) and [local signed updates](pixels.md#test-a-signed-update-locally).
+The [shared commands](games.md) work with either game. The `./rend riftfall` shortcuts add terms specific to this game, including drafts, cards and dodge searches. The [command](../tools/kiln/riftfall/src/riftfall.blood) and its [searches](../tools/riftfall/search.blood.in) are Blood. The [search decisions](../examples/riftfall/src/search.blood) and observations live in the game. Both games also support [live edits](pixels.md#edit-a-running-game) and [local signed updates](pixels.md#test-a-signed-update-locally).
 
 ## Inside one frame
 

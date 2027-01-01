@@ -1,0 +1,182 @@
+// Checks the pictures by name of a finished page for a site, see docs/drawing.md. Everything is read from what a player downloads:
+// the table and the paths in the program of the page, and the files beside it.
+namespace kiln.deliver
+
+/// What a page says about its library, in the order of its table. The `file` of a picture is its path beside the page.
+priv struct ExportLibrary { pictures: Vec<kiln.build.LibraryPicture>, colors: Vec<u32> }
+
+/// The settings that a page hands to its player. `from` and `to` enclose those of the library in the program.
+priv struct ExportSettings { all: std.json.Value, from: u64, to: u64 }
+
+/// Reads a value that tools/bundle wrote from JSON: names stand without quotes, true is !0 and a half is .5.
+priv struct ExportLiteral { text: str, at: u64, from: u64 = 0, to: u64 = 0 }
+
+priv fn export_unread() -> kiln.base.Invalid { kiln.base.Invalid { message: "the page has no readable settings for its player" } }
+
+priv fn ExportLiteral.takes(mut r: ExportLiteral, sign: str) -> bool {
+    if !r.text[r.at..].starts_with(sign) { return false }
+    r.at += sign.len()
+    true
+}
+
+/// Read one string from bundled settings without copying the rest of the page.
+priv fn export_quoted(text: str, from: u64) -> (str, u64) fails { kiln.base.Invalid } {
+    if from >= text.len() || text.byte(from) != 34 { fail export_unread() }
+    let at = from + 1
+    while at < text.len() && text.byte(at) != 34 { at += if text.byte(at) == 92 { 2 } else { 1 } }
+    if at >= text.len() { fail export_unread() }
+    let value = std.json.Value.parse(text[from..at + 1]) ?? fail export_unread()
+    (value.as_str() ?? fail export_unread(), at + 1)
+}
+
+priv fn ExportLiteral.string(mut r: ExportLiteral) -> str fails { kiln.base.Invalid } {
+    let (word, after) = export_quoted(r.text, r.at)?
+    r.at = after
+    word
+}
+
+priv fn ExportLiteral.name(mut r: ExportLiteral) -> str fails { kiln.base.Invalid } {
+    if r.at < r.text.len() && r.text.byte(r.at) == 34 { return r.string()? }
+    let from = r.at
+    while r.at < r.text.len() && kiln.build.html_word(r.text.byte(r.at)) { r.at += 1 }
+    if r.at == from { fail export_unread() }
+    r.text[from..r.at].clone()
+}
+
+priv fn ExportLiteral.number(mut r: ExportLiteral) -> std.json.Value fails { kiln.base.Invalid } {
+    let sign = if r.takes("-") { "-" } else { "" }
+    let from = r.at
+    while r.at < r.text.len() {
+        let c = r.text.byte(r.at)
+        if !std.text.is_ascii_digit(c) && c != '.' && c != 'e' && c != 'E' && c != '+' && c != '-' { break }
+        r.at += 1
+    }
+    let digits = r.text[from..r.at].clone()
+    std.json.Value.parse("$sign${if digits.starts_with(".") { "0" } else { "" }}$digits") ?? fail export_unread()
+}
+
+priv fn ExportLiteral.value(mut r: ExportLiteral, depth: u64) -> std.json.Value fails { kiln.base.Invalid } {
+    if r.at >= r.text.len() || depth > 16 { fail export_unread() }
+    if r.takes("!0") { return .Bool { value: true } }
+    if r.takes("!1") { return .Bool { value: false } }
+    if r.takes("null") { return .Null }
+    if r.text.byte(r.at) == 34 { return kiln.base.string_value(r.string()?) }
+    if r.takes("[") {
+        let out: Vec<std.json.Value> = []
+        if r.takes("]") { return kiln.base.list_value(move out) }
+        loop {
+            out.push(r.value(depth + 1)?)
+            if r.takes("]") { return kiln.base.list_value(move out) }
+            if !r.takes(",") { fail export_unread() }
+        }
+    }
+    if !r.takes("{") { return r.number()? }
+    let out = std.json.object()
+    if r.takes("}") { return (move out).finish() }
+    let seen = Map.new<str, bool>()
+    loop {
+        let name = r.name()?
+        if seen.contains(name) || !r.takes(":") { fail export_unread() }
+        seen.insert(name.clone(), true)
+        let from = r.at
+        out.push(name, r.value(depth + 1)?)
+        if depth == 0 && name == "library" { r.from = from; r.to = r.at }
+        if r.takes("}") { return (move out).finish() }
+        if !r.takes(",") { fail export_unread() }
+    }
+}
+
+/// They begin with the name and the title of the game, so no text of a game can pass for them.
+priv fn export_settings(program: str, project: std.json.Value) -> ExportSettings fails { kiln.base.Invalid } {
+    let start = "={name:${kiln.base.field(project, "name").encode()},title:${kiln.base.field(project, "title").encode()},"
+    if kiln.build.html_count(program, start) != 1 { fail export_unread() }
+    export_settings_at(program, kiln.build.html_find(program, start, 0) + 1)?
+}
+
+priv fn export_settings_at(program: str, start: u64) -> ExportSettings fails { kiln.base.Invalid } {
+    let reader = ExportLiteral { text: program.clone(), at: start }
+    let all = reader.value(0)?
+    ExportSettings { all, from: reader.from, to: reader.to }
+}
+
+/// The table and the paths, each entry of which has to be one that the player can use.
+priv fn export_library(project: std.json.Value, settings: std.json.Value) -> ExportLibrary fails { kiln.base.Invalid } {
+    let library = kiln.base.field(settings, "library")
+    let declared = kiln.base.field(project, "library")
+    export_need(library.is_object(), "the page has no library")?
+    for name in ["memoryMiB", "blocks"] {
+        export_need(export_same(kiln.base.field(library, name), kiln.base.field(declared, name)), "the page has another library.$name than the project")?
+    }
+    // Pictures by number may have brought the decoder.
+    let strips = if kiln.base.has(library, "strips") { kiln.base.field(library, "strips") } else { kiln.base.field(kiln.base.field(settings, "pictures"), "strips") }
+    let packed = kiln.base.unbase64(strips.as_str() ?? "") ?? []
+    export_need(!packed.is_empty(), "the page has no decoder for its library")?
+    export_need(kiln.build.html_inflate(packed, EXPORT_MODULE)?.used == packed.len(), "unexpected data after the decoder of the library")?
+
+    let table = kiln.base.unbase64(kiln.base.field(library, "table").as_str() ?? "") ?? fail kiln.base.Invalid { message: "the table of the library is damaged" }
+    let count = table.len() / 12
+    export_need(count > 0 && count <= kiln.build.LIBRARY_MOST && table.len() % 12 == 0, "the table of the library is damaged")?
+    let paths = kiln.base.field(library, "paths")
+    export_need(paths.is_array() && paths.len() == count, "the library has $count pictures and another number of paths")?
+    let out = ExportLibrary { pictures: [], colors: [] }
+    let before = 0u64
+    for i in 0..count {
+        let id = kiln.base.u32_at(table, 12 * i)
+        // The player searches the numbers by halves.
+        export_need(i == 0 || id > before, "the library has picture $id twice or out of order")?
+        before = id
+        let size = kiln.base.u32_at(table, 12 * i + 4)
+        let width = size & 65535
+        let height = size >> 16
+        export_need(width > 0 && height > 0 && width <= kiln.build.LIBRARY_SIDE && height <= kiln.build.LIBRARY_SIDE, "picture $id of the library has invalid sides")?
+        let file = kiln.base.item(paths, i).as_str() ?? ""
+        export_need(export_asked(file, ["png", "webp"]) == [file.clone()], "invalid path of picture $id of the library")?
+        out.pictures.push(kiln.build.LibraryPicture { file, name: "", id: id.to_u32(), width, height })
+        out.colors.push(kiln.base.u32_at(table, 12 * i + 8).to_u32())
+    }
+    kiln.build.library_fits(project, out.pictures)?
+    out
+}
+
+/// Opens every picture to its last pixel and compares it with its row of the table. Several may share a file.
+priv fn export_library_files(library: ExportLibrary, folder: str) needs { std.sys.Fs } fails { kiln.base.Invalid } {
+    let known = Map.new<str, (u64, u64, u32)>()
+    for i in 0..library.pictures.len() {
+        let one = library.pictures[i]
+        if !known.contains(one.file) {
+            let bytes = kiln.host.read_bytes("$folder/${one.file}")?
+            let sides = kiln.build.pages_header(bytes, one.file.ends_with(".png")) ?? fail kiln.base.Invalid { message: "${one.file} is not a still PNG or WebP" }
+            // The header says how much there is to unpack, so nothing larger than the table allows gets that far.
+            export_need(sides == (one.width, one.height), "${one.file} has another size than the library says")?
+            let shown = try { kiln.art.atlas_page(bytes)? } catch { kiln.base.Invalid { .. } => fail kiln.base.Invalid { message: "${one.file} is damaged" } }
+            export_need((shown.width, shown.height) == sides, "${one.file} is damaged")?
+            known.insert(one.file.clone(), (shown.width, shown.height, kiln.build.library_average(shown.pixels)))
+        }
+        let found = known.lookup(one.file) ?? (0u64, 0u64, 0u32)
+        export_need((found.0, found.1) == (one.width, one.height), "${one.file} has another size than the library says")?
+        export_need(found.2 == library.colors[i], "${one.file} has another color than the library says")?
+    }
+}
+
+/// A finished page cannot say which pictures it should have had. While it is made, the folder of the game can.
+priv fn export_library_source(root: str, project: std.json.Value, made: [kiln.build.LibraryPicture]) needs { std.sys.Fs } fails { kiln.base.Invalid } {
+    let wanted = kiln.build.library_pictures(root, project)?
+    wanted.sort_by_key(|one| one.id)
+    export_need(wanted.len() == made.len(), "the page has ${made.len()} of ${wanted.len()} pictures of the library")?
+    for i in 0..wanted.len() {
+        let one = wanted[i]
+        let file = export_file("", kiln.host.read_bytes("$root/${one.file}")?)
+        let path = "files/${file.sha256[0..24]}${one.file[one.file.rfind(".") ?? 0..]}"
+        export_need(one.id == made[i].id && path == made[i].file, "the page has another picture for ${one.file}")?
+    }
+}
+
+priv fn export_library_receipt(library: ExportLibrary) -> std.json.Value {
+    let files: Vec<str> = [one.file.clone() for one in library.pictures]
+    files.sort()
+    files.dedup()
+    let out = std.json.object()
+    out.push("pictures", std.json.Value.from_u64(library.pictures.len()))
+    out.push("files", std.json.Value.from_u64(files.len()))
+    (move out).finish()
+}

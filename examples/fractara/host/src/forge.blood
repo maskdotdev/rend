@@ -11,7 +11,7 @@ priv fn forge_command(exe: str, args: [str], cwd: str) -> std.sys.Command {
     command
 }
 
-priv fn forge_output(program: str, output: std.sys.Output) -> str needs { std.sys.Stdio } fails { projects.Invalid } {
+priv fn forge_output(program: str, output: std.sys.Output) -> str needs { std.sys.Stdio } fails { kiln.base.Invalid } {
     if output.status != .Code(0) {
         let reason = "${output.stderr.trim()}\n${output.stdout.trim()}".trim()
         fail invalid("$program failed\n$reason")
@@ -20,12 +20,12 @@ priv fn forge_output(program: str, output: std.sys.Output) -> str needs { std.sy
     output.stdout.clone()
 }
 
-priv fn forge_run(exe: str, args: Vec<str>, cwd: str) -> str needs { std.sys.Process, std.sys.Stdio } fails { projects.Invalid } {
+priv fn forge_run(exe: str, args: Vec<str>, cwd: str) -> str needs { std.sys.Process, std.sys.Stdio } fails { kiln.base.Invalid } {
     let output = std.sys.Process.run_status(forge_command(exe, args, cwd)) ?? fail invalid("Could not run $exe")
     forge_output("$exe ${std.text.join(args, " ")}", output)?
 }
 
-priv fn forge_library() -> str needs { std.sys.Env } fails { projects.Invalid } {
+priv fn forge_library() -> str needs { std.sys.Env } fails { kiln.base.Invalid } {
     let os = std.os.env("REND_OS") ?? ""
     match os {
         "darwin" => ".dylib",
@@ -36,7 +36,7 @@ priv fn forge_library() -> str needs { std.sys.Env } fails { projects.Invalid } 
 
 priv fn forge_target() -> str needs { std.sys.Env } { "${std.os.env("REND_OS") ?? ""}-${std.os.env("REND_ARCH") ?? ""}" }
 
-priv fn forge_module(path: str, wasm: bool) needs { std.sys.Fs } fails { projects.Invalid } {
+priv fn forge_module(path: str, wasm: bool) needs { std.sys.Fs } fails { kiln.base.Invalid } {
     let name = std.path.file_name(path) ?? path
     let info = std.sys.Fs.lstat(path) ?? fail invalid("The compiler did not write $name")
     if !(info.kind is .File) || info.len == 0 || info.len > 8 << 20 {
@@ -51,7 +51,7 @@ priv fn forge_module(path: str, wasm: bool) needs { std.sys.Fs } fails { project
 }
 
 priv fn forge_job(root: str, objects: str, compiler: str, sources: [ForgeSource], file: str, wasm: bool) -> std.sys.Command
-    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Stdio } fails { projects.Invalid } {
+    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Stdio } fails { kiln.base.Invalid } {
     let target = if wasm { "wasm" } else { "native" }
     let cwd = "$objects/.fractara/.$target"
     forge_sync(cwd, sources)?
@@ -73,7 +73,7 @@ priv fn forge_job(root: str, objects: str, compiler: str, sources: [ForgeSource]
 }
 
 /// Close both children before discarding a stage, even when a bad edit fails on both targets.
-priv fn forge_compile(jobs: [std.sys.Command]) needs { std.sys.Process, std.sys.Stdio } fails { projects.Invalid } {
+priv fn forge_compile(jobs: [std.sys.Command]) needs { std.sys.Process, std.sys.Stdio } fails { kiln.base.Invalid } {
     if jobs.is_empty() { return }
     let child = std.sys.spawn_stdin(jobs[0]) ?? fail invalid("Could not start the Blood compiler")
     child.close_stdin()
@@ -87,7 +87,7 @@ priv fn forge_compile(jobs: [std.sys.Command]) needs { std.sys.Process, std.sys.
 }
 
 priv fn forge_game(root: str, objects: str, stage: str, inputs: [ForgeInput], native: bool, mut files: Vec<str>) -> std.json.Value
-    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Stdio } fails { projects.Invalid } {
+    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Stdio } fails { kiln.base.Invalid } {
     let material = forge_material(inputs[4].path, forge_read(root, inputs[4], 128 << 10)?)?
     let compiler = std.os.env("REND_BLOOD") ?? ""
     if compiler.is_empty() { compiler = forge_run("$root/rend", ["blood-path", "--prepare"], root)?.trim() }
@@ -121,7 +121,7 @@ priv fn forge_game(root: str, objects: str, stage: str, inputs: [ForgeInput], na
 
 /// A save which overtook even a failed build gets a new attempt before we report a diagnostic.
 fn forge(root: str, objects: str, native: bool) -> std.json.Value
-    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Stdio, std.sys.Clock } fails { projects.Invalid } {
+    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Stdio, std.sys.Clock } fails { kiln.base.Invalid } {
     loop {
         let before = forge_snapshot(root, false)?
         let stage = forge_stage(objects)?

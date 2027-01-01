@@ -20,14 +20,14 @@ priv fn forge_flags(text: str) -> Vec<str> {
     flags
 }
 
-priv fn forge_package(root: str, pkg: str) -> (str, Vec<str>) needs { std.sys.Process, std.sys.Stdio } fails { projects.Invalid } {
+priv fn forge_package(root: str, pkg: str) -> (str, Vec<str>) needs { std.sys.Process, std.sys.Stdio } fails { kiln.base.Invalid } {
     let version = forge_run("pkg-config", ["--modversion", pkg.clone()], root)?
     let flags = forge_flags(forge_run("pkg-config", ["--cflags", "--libs", pkg.clone()], root)?)
     (version, flags)
 }
 
 priv fn forge_sdl(root: str, objects: str, stage: str, inputs: [ForgeInput]) -> str
-    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Stdio } fails { projects.Invalid } {
+    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Stdio } fails { kiln.base.Invalid } {
     let compiler = forge_run("cc", ["--version"], root)?
     let (sdl, libraries) = forge_package(root, "sdl3")?
     // SDL can save screenshots itself when the faster libpng is absent.
@@ -64,7 +64,7 @@ priv fn forge_sdl(root: str, objects: str, stage: str, inputs: [ForgeInput]) -> 
 }
 
 fn forge_desktop(root: str, objects: str) -> str
-    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Stdio, std.sys.Clock } fails { projects.Invalid } {
+    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Stdio, std.sys.Clock } fails { kiln.base.Invalid } {
     loop {
         let before = forge_snapshot(root, true)?
         let stage = forge_stage(objects)?

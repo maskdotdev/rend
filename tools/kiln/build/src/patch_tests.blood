@@ -1,0 +1,20 @@
+namespace kiln.build
+
+test "patches handle external paths, skipped lines and multiple hunks without a final newline" {
+    let files = Map.new<str, str>()
+    files.insert("games/fly/src/a", "zero\none\ntwo\nthree")
+    files.insert("games/fly/src/b", "other\n")
+    patch_apply(mut files, "fly", "games/fly/", "p", "--- a/src/a\n+++ b/src/a\n@@ -2,1 +2,2 @@\n one\n+new\n@@ -4,1 +5,1 @@\n-three\n+four\n--- a/src/b\n+++ b/src/b\n@@ -1,1 +1,1 @@\n-other\n+end\n")?
+    assert files.lookup("games/fly/src/a") == .Some("zero\none\nnew\ntwo\nfour")
+    assert files.lookup("games/fly/src/b") == .Some("end\n")
+}
+
+test "patches require matching sources and context" {
+    let files = Map.new<str, str>()
+    files.insert("src/a", "changed")
+    for text in ["", "--- a/other", "--- a/src/a\n@@ -1,1 +1,1 @@\n-old\n+new"] {
+        let refused = try { patch_apply(mut files, "fly", "", "p", text)?; false } catch { kiln.base.Invalid { .. } => true }
+        assert refused
+        assert files.lookup("src/a") == .Some("changed")
+    }
+}

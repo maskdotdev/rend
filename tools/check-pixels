@@ -72,10 +72,9 @@ check_phase 'Commands: devices, inspection, shared runs, a bad connection and tu
 BLOOD_TEST_TIMEOUT_MS=600000 ./rend blood test tests/commands --engine native --format=compact
 run_check tune-refusals
 check_phase 'Art and codecs'
-./rend blood test tools/export/projects/src/recipe_tests.blood tools/export/projects/src/webp_tests.blood \
-    tools/export/projects/src/pages_tests.blood tools/export/projects/src/painting_tests.blood \
-    tools/export/projects/src/palette_tests.blood tools/export/projects/src/distance_tests.blood tools/export/projects/src/packet_tests.blood \
-    tools/export/projects/src/art_tests.blood examples/foxfire/recipe examples/riftfall/recipe tools/checks/artwork --format=compact
+./rend blood test tools/kiln/art tools/kiln/codec \
+    tools/kiln/deliver/src/pages_tests.blood tools/kiln/build/src/painting_tests.blood tools/kiln/build/src/packet_tests.blood \
+    tools/kiln/build/src/art_tests.blood examples/foxfire/recipe examples/riftfall/recipe tools/checks/artwork --format=compact
 absent=none
 if [ ! -d tools/art/node_modules/@fontsource ]; then absent=$absent,fontsource; fi
 if [ ! -d tools/art/noto/node_modules ]; then absent=$absent,noto; fi
@@ -96,7 +95,7 @@ if [ "${1:-}" = --live ]; then
     export REND_OS
     if [ "$REND_OS" = darwin ]; then
         check_phase 'Water with Metal in Blood'
-        ./rend blood test tools/export/projects --tag metal --format=compact
+        ./rend blood test tools/kiln tests/players --tag metal --format=compact
     fi
     check_phase 'Live play'
     node tests/pixels/still.mjs

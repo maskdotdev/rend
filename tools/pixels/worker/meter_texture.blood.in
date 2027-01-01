@@ -1,6 +1,6 @@
 namespace worker_entry
 
-fn meter_page(path: str, atlas: bool) -> Texture needs { std.sys.Fs } fails { ProbeBroken } {
+fn meter_page(path: str, atlas: bool) -> kiln.art.Texture needs { std.sys.Fs } fails { ProbeBroken } {
     let image = meter_texture(path, atlas)?
     if atlas && (image.width % 8 != 0 || image.height % 8 != 0) {
         fail ProbeBroken { message: "Both sides of the atlas need a multiple of 8" }
@@ -18,7 +18,7 @@ fn meter_page(path: str, atlas: bool) -> Texture needs { std.sys.Fs } fails { Pr
     if atlas && worker_entry.quads.prepare(mut pixels, image.width.to_u32()) != 1 {
         fail ProbeBroken { message: "Cannot prepare atlas $path" }
     }
-    Texture { width: image.width, height: image.height, pixels }
+    kiln.art.Texture { width: image.width, height: image.height, pixels }
 }
 
 fn MeterLens.load(mut lens: MeterLens) needs { std.sys.Fs } fails { ProbeBroken } {

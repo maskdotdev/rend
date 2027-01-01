@@ -80,8 +80,10 @@ priv fn room_gate(root: str) needs { std.sys.Fs, std.sys.Env, std.sys.Process, s
     defer bench_close(whole)
     let blood = ran("$root/rend", ["blood-path"], root, [])?.out.trim().clone()
     let sound = whole.kept("sound")
-    write("$sound/workspace.blood", "Workspace { members: [\"gate\"] }\n")?
+    write("$sound/workspace.blood", "Workspace { members: [\"gate\", \"kiln/base\", \"kiln/host\"] }\n")?
     copied("$root/tools/room/gate", "$sound/gate")?
+    try { std.sys.Fs.make_dir_all("$sound/kiln")? } catch { e => fail file_trouble(e) }
+    for name in ["base", "host"] { copied("$root/tools/kiln/$name", "$sound/kiln/$name")? }
     let all = gate_asked(blood, sound, [])?
     need(all.code == 0, "The tests fail before anything is taken out:\n${all.out}${all.err}")?
     say("As it is, all tests pass.")
@@ -103,7 +105,7 @@ priv fn room_gate(root: str) needs { std.sys.Fs, std.sys.Env, std.sys.Process, s
     need(missed.is_empty(), "No test notices when these are missing: ${std.text.join(missed, "; ")}")?
 
     let b = room_checkout(mut whole, "checkout")?
-    let args = ["blood", "test", "tools/export/projects/src/room_pack_tests.blood", "-k", "room: ${GATE_PLAYED[0].finds}", "--format=compact"]
+    let args = ["blood", "test", "tools/kiln/deliver/src/room_pack_tests.blood", "-k", "room: ${GATE_PLAYED[0].finds}", "--format=compact"]
     let fine = ran("${b.root}/rend", args, b.root, ["BLOOD_NO_VERDICT_CACHE=1"])?
     need(fine.code == 0, "A public room fails before anything is taken out:\n${fine.out}${fine.err}")?
     for g in GATE_PLAYED {

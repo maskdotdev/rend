@@ -1,0 +1,1204 @@
+// Reads the part of GLSL ES 3.00 that a game's shaders may use and gives it types. The
+// rest is refused with its file and line. write.blood turns the result into Blood and metal.blood into Metal's
+// language.
+//
+// Expressions, statements, variables and functions live in lists and name each other by their place there.
+namespace kiln.shade
+
+pub const NONE: u64 = 0xffffffffffffffff
+
+@derive(Copy, Eq)
+priv enum Kind { Number, Name, Sampler, Pick, Item, One, Two, Choose, Make, Array, Diagonal, Sample, Call, Built }
+
+/// `a`, `b` and `c` are expressions, `var` a variable and `to` a function. `value` holds the bits of a number and
+/// `known` the index of an Item that is known while reading.
+priv struct Expr {
+    k: Kind,
+    of: Type,
+    at: At,
+    op: str = "",
+    a: u64 = NONE,
+    b: u64 = NONE,
+    c: u64 = NONE,
+    args: Vec<u64> = [],
+    picks: Vec<u64> = [],
+    value: u32 = 0,
+    var: u64 = NONE,
+    to: u64 = NONE,
+    known: Option<i32> = .None,
+}
+
+@derive(Copy, Eq)
+priv enum StepKind { Let, Set, Call, If, Loop, Return, Break, Continue, Discard, Block }
+
+/// Let has `var` and `e`, Set `to` and `e`, If `e`, `a` and `b`, Loop `first`, `e`, `list` for what follows a turn and
+/// `a`. `jumps` says that pixels may leave from inside.
+priv struct Step {
+    s: StepKind,
+    at: At,
+    e: u64 = NONE,
+    to: u64 = NONE,
+    var: u64 = NONE,
+    a: u64 = NONE,
+    b: u64 = NONE,
+    first: Vec<u64> = [],
+    list: Vec<u64> = [],
+    jumps: bool = false,
+}
+
+/// `known` is the value of a constant whole number, `init` the expression of a constant and `uses` the constants in it.
+/// `out` marks an output, `flat` one that keeps its value over a whole triangle and `buffer` the block of clips.
+priv struct Var {
+    name: str,
+    of: Type,
+    fixed: bool = false,
+    written: bool = false,
+    host: bool = false,
+    global: bool = false,
+    used: bool = false,
+    out: bool = false,
+    flat: bool = false,
+    buffer: bool = false,
+    known: Option<i32> = .None,
+    init: u64 = NONE,
+    uses: Vec<u64> = [],
+}
+
+/// A parameter that goes `into` the function, comes `out` of it, or both.
+@derive(Copy)
+priv struct Param { of: Type, into: bool, out: bool, var: u64 }
+
+/// What a function does itself or through its calls: `writes` changes something of its caller, `touches` reads or
+/// writes an output, `slopes` compares neighboring pixels and `powers` calls pow.
+priv struct Function {
+    name: str,
+    of: Type,
+    params: Vec<Param>,
+    at: At,
+    body: u64 = NONE,
+    writes: bool = false,
+    touches: bool = false,
+    discards: bool = false,
+    loops: bool = false,
+    slopes: bool = false,
+    powers: bool = false,
+    settled: bool = false,
+    calls: Vec<(At, u64)> = [],
+    uses: Vec<u64> = [],
+}
+
+priv struct Scope { names: Map<str, u64> }
+
+/// `inside` is the function that is being read, `loops` counts the loops around this place, and `uses` collects the
+/// constants outside every function that were named since it was last emptied.
+priv struct Reader {
+    files: Vec<str>,
+    tokens: Vec<Token>,
+    given: Given,
+    next: u64 = 0,
+    exprs: Vec<Expr> = [],
+    steps: Vec<Step> = [],
+    vars: Vec<Var> = [],
+    functions: Vec<Function> = [],
+    scopes: Vec<Scope> = [],
+    inside: u64 = NONE,
+    loops: u64 = 0,
+    uses: Vec<u64> = [],
+    main: u64 = NONE,
+}
+
+/// One thing that the host supplies. Without a `way` it may be declared as anything.
+pub struct Host { name: str, way: str, kind: str, flat: bool }
+
+/// What a shader may name. `ready` are the names of GLSL that it does not declare. With `open` it may have outputs that
+/// the host does not know, with `clips` the block of clips, and with `levels` its pictures have smaller copies. With `sized` it may ask how large a stack
+/// of pictures is.
+pub struct Given { hosts: Vec<Host>, ready: Vec<(str, Type)>, open: bool = false, clips: bool = false, levels: bool = false, sized: bool = false }
+
+/// The block of clips in quads.vert: its name, its member and how many uvec4 that has.
+priv const CLIPS: (str, str, u64) = ("Clips", "uBoxes", 255)
+
+/// The uniforms, then the inputs of stage.vert and sprites.vert, then the output.
+priv const HOSTS: [Host; 13] = [
+    Host { name: "uTime", way: "uniform", kind: "float", flat: false },
+    Host { name: "uMaterial", way: "uniform", kind: "vec4", flat: false },
+    Host { name: "uStage", way: "uniform", kind: "vec2", flat: false },
+    Host { name: "uLake", way: "uniform", kind: "sampler2D", flat: false },
+    Host { name: "uAtlas", way: "uniform", kind: "sampler2D", flat: false },
+    Host { name: "vLocal", way: "in", kind: "vec2", flat: false },
+    Host { name: "vTexel", way: "in", kind: "vec2", flat: false },
+    Host { name: "vKind", way: "in", kind: "int", flat: true },
+    Host { name: "vRegion", way: "in", kind: "ivec4", flat: true },
+    Host { name: "vColor", way: "in", kind: "vec4", flat: true },
+    Host { name: "vRadius", way: "in", kind: "vec2", flat: true },
+    Host { name: "vEffect", way: "in", kind: "vec2", flat: true },
+    Host { name: "oColor", way: "out", kind: "vec4", flat: false },
+]
+
+/// Reads the fragment shader of a game with packets, which draws without a graphics card.
+priv fn read(parts: [(str, str)]) -> Reader fails { kiln.base.Invalid } {
+    let hosts: Vec<Host> = []
+    for one in HOSTS { hosts.push(Host { name: one.name.clone(), way: one.way.clone(), kind: one.kind.clone(), flat: one.flat }) }
+    let r = read_with(parts, Given { hosts, ready: [("gl_FragCoord", shade_type(.Float, 4))] })?
+    if find(r, "oColor") == NONE { fail kiln.base.Invalid { message: "${r.files[0]}: there is no out vec4 oColor" } }
+    r
+}
+
+/// Reads a whole shader. Every name in the result is resolved and every expression has a type.
+pub fn read_with(parts: [(str, str)], move given: Given) -> Reader fails { kiln.base.Invalid } {
+    if parts.len() == 0 { fail kiln.base.Invalid { message: "A shader needs at least one file" } }
+    let scan = scan(parts)?
+    let Scan { files, tokens, .. } = move scan
+    let r = Reader { files, tokens, given: move given }
+    r.scopes.push(Scope { names: Map.new<str, u64>() })
+    for i in 0..r.given.ready.len() {
+        let name = r.given.ready[i].0.clone()
+        let of = r.given.ready[i].1
+        let place = new_var(mut r, Var { name: name.clone(), of, fixed: name != "gl_Position", host: true, global: true })
+        r.scopes[0].names.insert(name, place)
+    }
+    while !done(r) { outside(mut r)? }
+    let end = peek_at(r, 0)
+    for i in 0..r.functions.len() {
+        if r.functions[i].name == "main" && r.functions[i].body != NONE && r.main == NONE { r.main = i }
+    }
+    if r.main == NONE || r.functions[r.main].params.len() > 0 || r.functions[r.main].of.base != .Void {
+        fail wrong(r, end, "there is no void main()")
+    }
+    for i in 0..r.functions.len() { if r.functions[i].body != NONE { settle(mut r, i, [])? } }
+    r
+}
+
+/// Checks what the calls of a function lead to, and lets it inherit what they do.
+priv fn settle(mut r: Reader, own: u64, path: [u64]) fails { kiln.base.Invalid } {
+    if r.functions[own].settled { return }
+    let calls = r.functions[own].calls.clone()
+    for call in calls {
+        let to = call.1
+        let name = r.functions[to].name.clone()
+        if r.functions[to].body == NONE { fail wrong(r, call.0, "$name is announced and never written") }
+        let again = to == own || to == r.main
+        for one in path { again = again || one == to }
+        if again { fail wrong(r, call.0, "$name calls itself") }
+        let longer: Vec<u64> = [one for one in path]
+        longer.push(own)
+        settle(mut r, to, longer)?
+        r.functions[own].touches = r.functions[own].touches || r.functions[to].touches
+        r.functions[own].discards = r.functions[own].discards || r.functions[to].discards
+        r.functions[own].loops = r.functions[own].loops || r.functions[to].loops
+        r.functions[own].slopes = r.functions[own].slopes || r.functions[to].slopes
+        r.functions[own].powers = r.functions[own].powers || r.functions[to].powers
+    }
+    r.functions[own].settled = true
+}
+
+// ---- Tokens ----
+
+priv fn wrong(r: Reader, at: At, message: str) -> kiln.base.Invalid {
+    kiln.base.Invalid { message: "${place(r.files, at)}: $message" }
+}
+
+priv fn done(r: Reader) -> bool { r.next >= r.tokens.len() }
+
+priv fn peek_text(r: Reader, ahead: u64) -> str {
+    if r.next + ahead < r.tokens.len() { r.tokens[r.next + ahead].text.clone() } else { "the end" }
+}
+priv fn peek_mark(r: Reader, ahead: u64) -> Mark {
+    if r.next + ahead < r.tokens.len() { r.tokens[r.next + ahead].mark } else { .End }
+}
+/// The place of a token. What comes after the last one is on its line.
+priv fn peek_at(r: Reader, ahead: u64) -> At {
+    if r.tokens.len() == 0 { return At { file: 0, line: 1 } }
+    r.tokens[if r.next + ahead < r.tokens.len() { r.next + ahead } else { r.tokens.len() - 1 }].at
+}
+
+priv fn shade_is(r: Reader, text: str) -> bool {
+    r.next < r.tokens.len() && r.tokens[r.next].mark != .Number && r.tokens[r.next].text == text
+}
+priv fn accept(mut r: Reader, text: str) -> bool {
+    let found = shade_is(r, text)
+    if found { r.next = r.next + 1 }
+    found
+}
+priv fn expect(mut r: Reader, text: str) fails { kiln.base.Invalid } {
+    if !accept(mut r, text) {
+        fail wrong(r, peek_at(r, 0), "expected '$text' and found '${peek_text(r, 0)}'")
+    }
+}
+/// Words that GLSL ES 3.00 keeps for later. A browser refuses them as names, so nothing else may take them.
+priv const RESERVED: str = " active asm atomic_uint attribute cast class coherent common double dvec2 dvec3 dvec4 enum extern external filter fixed fvec2 fvec3 fvec4 goto half hvec2 hvec3 hvec4 inline input interface long namespace noinline noperspective output partition patch public readonly resource restrict sample short sizeof static subroutine superp template this typedef union unsigned using varying volatile writeonly "
+
+pub fn reserved(name: str) -> bool { RESERVED.contains(" $name ") }
+
+/// Takes the next token if it is a name for something new.
+priv fn take_name(mut r: Reader) -> str fails { kiln.base.Invalid } {
+    let text = peek_text(r, 0)
+    if peek_mark(r, 0) != .Name { fail wrong(r, peek_at(r, 0), "expected a name and found '$text'") }
+    if reserved(text) { fail wrong(r, peek_at(r, 0), "GLSL keeps '$text' for itself. Choose another name") }
+    r.next = r.next + 1
+    text
+}
+
+// ---- Types and names ----
+
+priv fn named_type(text: str) -> Option<Type> {
+    let bases = [
+        ("float", "vec", Base.Float), ("int", "ivec", Base.Int), ("uint", "uvec", Base.Uint), ("bool", "bvec", Base.Bool),
+    ]
+    for base in bases {
+        if text == base.0 { return .Some(shade_type(base.2, 1)) }
+        for n in 2u64..5 { if text == "${base.1}$n" { return .Some(shade_type(base.2, n)) } }
+    }
+    for side in 2u64..5 { if text == "mat$side" { return .Some(Type { base: .Float, n: side * side, side, count: 0 }) } }
+    match text {
+        "void" => .Some(shade_type(.Void, 1)),
+        "sampler2D" => .Some(shade_type(.Sampler, 1)),
+        "sampler2DArray" => .Some(shade_type(.Sampler, 2)),
+        _ => .None,
+    }
+}
+
+priv fn type_name(of: Type) -> str {
+    let one = if of.side > 0 { "mat${of.side}" } else {
+        let (alone, many) = match of.base {
+            .Void => ("void", "void"),
+            .Sampler => ("sampler2D", "sampler2D"),
+            .Float => ("float", "vec"),
+            .Int => ("int", "ivec"),
+            .Uint => ("uint", "uvec"),
+            .Bool => ("bool", "bvec"),
+        }
+        if of.n == 1 { alone.clone() } else if of.base == .Sampler { "sampler2DArray" } else { "$many${of.n}" }
+    }
+    if of.count > 0 { "$one[${of.count}]" } else { one }
+}
+
+/// Whether numbers make up this type, which a variable needs.
+priv fn numbers(of: Type) -> bool { of.base != .Void && of.base != .Sampler }
+priv fn whole(of: Type) -> bool { of.base == .Int || of.base == .Uint }
+priv fn plain(of: Type) -> bool { numbers(of) && of.side == 0 }
+
+/// Words of the language that Rend does not read, with what an author could do instead.
+priv fn refused(word: str) -> str {
+    match word {
+        "struct" => "structs",
+        "switch" => "switch. Use if",
+        "do" => "do loops. Use for",
+        "varying" => "varying. Use in",
+        "gl_FragColor" => "gl_FragColor. Write to oColor",
+        "layout" | "centroid" | "invariant" | "attribute" | "gl_FragDepth" | "gl_PointCoord" | "gl_FrontFacing" => word.clone(),
+        _ => "",
+    }
+}
+
+priv fn new_var(mut r: Reader, move v: Var) -> u64 {
+    r.vars.push(move v)
+    r.vars.len() - 1
+}
+
+priv fn declare(mut r: Reader, move v: Var, at: At) -> u64 fails { kiln.base.Invalid } {
+    let name = v.name.clone()
+    let top = r.scopes.len() - 1
+    if r.scopes[top].names.contains(name) { fail wrong(r, at, "$name is declared twice") }
+    if named_type(name) is .Some(_) || refused(name) != "" || name.starts_with("gl_") {
+        fail wrong(r, at, "$name cannot be a name")
+    }
+    let id = new_var(mut r, move v)
+    r.scopes[top].names.insert(name, id)
+    id
+}
+
+/// The variable that a name stands for here, or SHADE_NONE.
+pub fn find(r: Reader, name: str) -> u64 {
+    let level = r.scopes.len()
+    while level > 0 {
+        level = level - 1
+        if r.scopes[level].names.lookup(name) is .Some(id) { return id }
+    }
+    NONE
+}
+
+priv fn open(mut r: Reader) { r.scopes.push(Scope { names: Map.new<str, u64>() }) }
+priv fn close(mut r: Reader) { r.scopes.truncate(r.scopes.len() - 1) }
+
+/// Reads a type without a length, or nothing if the next word is no type.
+priv fn type_here(mut r: Reader) -> Option<Type> fails { kiln.base.Invalid } {
+    while shade_is(r, "highp") || shade_is(r, "mediump") || shade_is(r, "lowp") { r.next = r.next + 1 }
+    let text = peek_text(r, 0)
+    if peek_mark(r, 0) != .Name { return .None }
+    let at = peek_at(r, 0)
+    let instead = refused(text)
+    if instead != "" { fail wrong(r, at, "Rend cannot draw $instead outside a browser") }
+    if text.starts_with("mat2x") || text.starts_with("mat3x") || text.starts_with("mat4x") {
+        fail wrong(r, at, "Rend cannot draw $text outside a browser. Use a square matrix")
+    }
+    let found = named_type(text)
+    if found is .Some(_) { r.next = r.next + 1 }
+    found
+}
+priv fn type_needed(mut r: Reader) -> Type fails { kiln.base.Invalid } {
+    let found = type_here(mut r)?
+    found ?? fail wrong(r, peek_at(r, 0), "expected a type and found '${peek_text(r, 0)}'")
+}
+
+/// The length of an array in brackets, 0 without brackets and SHADE_NONE for empty ones.
+priv fn length(mut r: Reader) -> u64 fails { kiln.base.Invalid } {
+    if !accept(mut r, "[") { return 0 }
+    if accept(mut r, "]") { return NONE }
+    let at = peek_at(r, 0)
+    let size = expression(mut r)?
+    let count = constant(r, size) ?? 0
+    expect(mut r, "]")?
+    if count < 1 || count > 64 { fail wrong(r, at, "an array needs a constant length from 1 to 64") }
+    count.to_u64()
+}
+
+/// The value of a whole number that is known while reading.
+@overflow(wrap)
+priv fn constant(r: Reader, e: u64) -> Option<i32> {
+    if !whole(r.exprs[e].of) || r.exprs[e].of.n != 1 { return .None }
+    match r.exprs[e].k {
+        .Number => .Some(r.exprs[e].value.to_i32()),
+        .Name => r.vars[r.exprs[e].var].known,
+        .One => {
+            let a = constant(r, r.exprs[e].a) ?? return .None
+            if r.exprs[e].op == "-" { .Some(0 - a) } else { .None }
+        },
+        .Two => {
+            let a = constant(r, r.exprs[e].a) ?? return .None
+            let b = constant(r, r.exprs[e].b) ?? return .None
+            if r.exprs[e].op == "+" { .Some(a + b) }
+            else if r.exprs[e].op == "-" { .Some(a - b) }
+            else if r.exprs[e].op == "*" { .Some(a * b) }
+            else { .None }
+        },
+        _ => .None,
+    }
+}
+
+// ---- Expressions ----
+
+priv fn new(mut r: Reader, move e: Expr) -> u64 {
+    r.exprs.push(move e)
+    r.exprs.len() - 1
+}
+
+/// The expressions right inside another one.
+priv fn parts(r: Reader, e: u64) -> Vec<u64> {
+    let out: Vec<u64> = []
+    for one in [r.exprs[e].a, r.exprs[e].b, r.exprs[e].c] { if one != NONE { out.push(one) } }
+    for one in r.exprs[e].args { out.push(one) }
+    out
+}
+
+/// An expression that ends here. A function that changes something may only be called as the whole of it, since both
+/// sides of a choice are worked out.
+priv fn value(mut r: Reader) -> u64 fails { kiln.base.Invalid } {
+    let e = expression(mut r)?
+    calm(r, e)?
+    e
+}
+priv fn calm(r: Reader, e: u64) fails { kiln.base.Invalid } {
+    for part in parts(r, e) {
+        if r.exprs[part].k == .Call && r.functions[r.exprs[part].to].writes {
+            fail wrong(r, r.exprs[part].at, "${r.functions[r.exprs[part].to].name} changes something, so call it on a line of its own")
+        }
+        calm(r, part)?
+    }
+}
+
+priv fn assigns(text: str) -> bool {
+    match text { "=" | "+=" | "-=" | "*=" | "/=" | "%=" | "&=" | "|=" | "^=" | "<<=" | ">>=" => true, _ => false }
+}
+
+priv fn expression(mut r: Reader) -> u64 fails { kiln.base.Invalid } {
+    let c = binary(mut r, 0)?
+    let sign = peek_text(r, 0)
+    if peek_mark(r, 0) == .Sign && (assigns(sign) || sign == "++" || sign == "--") {
+        fail wrong(r, peek_at(r, 0), "an assignment inside an expression is not supported. Give it a line of its own")
+    }
+    if !accept(mut r, "?") { return c }
+    let at = r.exprs[c].at
+    let bool = shade_type(.Bool, 1)
+    if r.exprs[c].of != bool { fail wrong(r, at, "a condition must be a bool and this is ${type_name(r.exprs[c].of)}") }
+    let a = expression(mut r)?
+    expect(mut r, ":")?
+    let b = expression(mut r)?
+    let of = r.exprs[a].of
+    if of != r.exprs[b].of || of.count > 0 || !numbers(of) {
+        let names = "${type_name(of)} and ${type_name(r.exprs[b].of)}"
+        fail wrong(r, r.exprs[a].at, "both sides of ':' need one type and these are $names")
+    }
+    new(mut r, Expr { k: .Choose, of, at, a, b, c })
+}
+
+/// How tightly a sign binds, from 0 to 10, or 11 if it stands between no two values.
+priv fn level_of(sign: str) -> u64 {
+    match sign {
+        "||" => 0,
+        "^^" => 1,
+        "&&" => 2,
+        "|" => 3,
+        "^" => 4,
+        "&" => 5,
+        "==" | "!=" => 6,
+        "<" | ">" | "<=" | ">=" => 7,
+        "<<" | ">>" => 8,
+        "+" | "-" => 9,
+        "*" | "/" | "%" => 10,
+        _ => 11,
+    }
+}
+
+priv fn binary(mut r: Reader, level: u64) -> u64 fails { kiln.base.Invalid } {
+    if level == 11 { return unary(mut r)? }
+    let a = binary(mut r, level + 1)?
+    while peek_mark(r, 0) == .Sign && level_of(peek_text(r, 0)) == level {
+        let op = peek_text(r, 0)
+        r.next = r.next + 1
+        let b = binary(mut r, level + 1)?
+        let at = r.exprs[a].at
+        a = two(mut r, op, a, b, at)?
+    }
+    a
+}
+
+/// The type of `x op y`, or nothing if GLSL has no such operation.
+priv fn two_type(op: str, x: Type, y: Type) -> Option<Type> {
+    if x.count > 0 || y.count > 0 || !numbers(x) || !numbers(y) { return .None }
+    let float = shade_type(.Float, 1)
+    let bool = shade_type(.Bool, 1)
+    if x.side > 0 || y.side > 0 {
+        if x == y && (op == "+" || op == "-" || op == "*" || op == "/") { return .Some(x) }
+        if y == float && (op == "*" || op == "/") || x == float && op == "*" { return .Some(if x.side > 0 { x } else { y }) }
+        let vector = if x.side > 0 { y } else { x }
+        let side = if x.side > 0 { x.side } else { y.side }
+        return if op == "*" && vector.base == .Float && vector.side == 0 && vector.n == side { .Some(vector) } else { .None }
+    }
+    match op {
+        "&&" | "||" | "^^" => if x == bool && y == bool { .Some(bool) } else { .None },
+        "==" | "!=" => if x == y { .Some(bool) } else { .None },
+        "<" | ">" | "<=" | ">=" => if x == y && x.n == 1 && x != bool { .Some(bool) } else { .None },
+        "<<" | ">>" => if whole(x) && whole(y) && (y.n == 1 || y.n == x.n) { .Some(x) } else { .None },
+        _ => {
+            if (op == "%" || op == "&" || op == "|" || op == "^") && !whole(x) { return .None }
+            if x.base != y.base || x.base == .Bool || x.n != y.n && x.n != 1 && y.n != 1 { return .None }
+            .Some(if x.n > 1 { x } else { y })
+        },
+    }
+}
+
+priv fn two(mut r: Reader, op: str, a: u64, b: u64, at: At) -> u64 fails { kiln.base.Invalid } {
+    let x = r.exprs[a].of
+    let y = r.exprs[b].of
+    let of = two_type(op, x, y) ?? {
+        let hint = if x.base != y.base || (x.side > 0) != (y.side > 0) { ". Convert one of them" } else { "" }
+        fail wrong(r, at, "'$op' does not take ${type_name(x)} and ${type_name(y)}$hint")
+    }
+    new(mut r, Expr { k: .Two, of, at, op: op.clone(), a, b })
+}
+
+priv fn unary(mut r: Reader) -> u64 fails { kiln.base.Invalid } {
+    let op = peek_text(r, 0)
+    let at = peek_at(r, 0)
+    let sign = peek_mark(r, 0) == .Sign
+    if sign && (op == "++" || op == "--") {
+        fail wrong(r, at, "'$op' inside an expression is not supported. Give it a line of its own")
+    }
+    if !sign || op != "-" && op != "+" && op != "!" && op != "~" { return postfix(mut r)? }
+    r.next = r.next + 1
+    let a = unary(mut r)?
+    let of = r.exprs[a].of
+    let fits = of.count == 0 && match op {
+        "!" => of == shade_type(.Bool, 1),
+        "~" => whole(of),
+        _ => whole(of) || of.base == .Float,
+    }
+    if !fits { fail wrong(r, at, "'$op' does not take ${type_name(of)}") }
+    if op == "+" { return a }
+    new(mut r, Expr { k: .One, of, at, op, a })
+}
+
+/// The places that letters such as .xyz stand for, or nothing if a value of `n` numbers has none of them.
+priv fn picks(letters: str, n: u64) -> Option<Vec<u64>> {
+    for set in ["xyzw", "rgba", "stpq"] {
+        let picks: Vec<u64> = []
+        for i in 0..letters.len() {
+            for k in 0..n { if letters.byte(i) == set.byte(k) { picks.push(k) } }
+        }
+        if picks.len() == letters.len() && picks.len() > 0 && picks.len() <= 4 { return .Some(picks) }
+    }
+    .None
+}
+
+priv fn postfix(mut r: Reader) -> u64 fails { kiln.base.Invalid } {
+    let e = primary(mut r)?
+    loop {
+        let at = peek_at(r, 0)
+        let of = r.exprs[e].of
+        if accept(mut r, ".") {
+            let name = peek_text(r, 0)
+            r.next = r.next + 1
+            if of.count > 0 {
+                if name != "length" { fail wrong(r, at, "an array has no $name") }
+                expect(mut r, "(")?
+                expect(mut r, ")")?
+                e = new(mut r, Expr { k: .Number, of: shade_type(.Int, 1), at, value: of.count.to_u32() })
+                continue
+            }
+            let picks: Option<Vec<u64>> = if plain(of) && of.n > 1 { picks(name, of.n) } else { .None }
+            let places = picks ?? fail wrong(r, at, "${type_name(of)} has no .$name")
+            let start = r.exprs[e].at
+            e = new(mut r, Expr { k: .Pick, of: shade_type(of.base, places.len()), at: start, a: e, picks: places })
+        } else if accept(mut r, "[") {
+            let index = expression(mut r)?
+            expect(mut r, "]")?
+            let by = r.exprs[index].of
+            let size = if of.count > 0 { of.count } else if of.side > 0 { of.side } else { of.n }
+            if !whole(by) || by.n != 1 || by.count > 0 || size == 1 && of.count == 0 {
+                fail wrong(r, at, "${type_name(of)} cannot be read at ${type_name(by)}")
+            }
+            let known = constant(r, index)
+            if known is .Some(k) {
+                if k < 0 || k.to_u64() >= size {
+                    let shown = if by.base == .Uint { "${k.to_u32()}" } else { "$k" }
+                    fail wrong(r, at, "$shown is outside ${type_name(of)}")
+                }
+            }
+            let part = if of.count > 0 { shade_type(of.base, of.n) } else if of.side > 0 { shade_type(.Float, of.side) } else { shade_type(of.base, 1) }
+            let start = r.exprs[e].at
+            e = new(mut r, Expr { k: .Item, of: part, at: start, a: e, b: index, known })
+        } else {
+            return e
+        }
+    }
+}
+
+/// The values up to a closing parenthesis.
+priv fn list(mut r: Reader) -> Vec<u64> fails { kiln.base.Invalid } {
+    let found: Vec<u64> = []
+    if accept(mut r, ")") { return found }
+    found.push(expression(mut r)?)
+    while accept(mut r, ",") { found.push(expression(mut r)?) }
+    expect(mut r, ")")?
+    found
+}
+
+priv fn primary(mut r: Reader) -> u64 fails { kiln.base.Invalid } {
+    let at = peek_at(r, 0)
+    let text = peek_text(r, 0)
+    if peek_mark(r, 0) == .Number {
+        let of = r.tokens[r.next].of
+        let value = r.tokens[r.next].value
+        r.next = r.next + 1
+        return new(mut r, Expr { k: .Number, of, at, value })
+    }
+    if accept(mut r, "(") {
+        let e = expression(mut r)?
+        expect(mut r, ")")?
+        return e
+    }
+    if peek_mark(r, 0) != .Name { fail wrong(r, at, "expected a value and found '$text'") }
+    if text == "true" || text == "false" {
+        r.next = r.next + 1
+        return new(mut r, Expr { k: .Number, of: shade_type(.Bool, 1), at, value: if text == "true" { 1 } else { 0 } })
+    }
+    if type_here(mut r)? is .Some(made) {
+        let count = length(mut r)?
+        expect(mut r, "(")?
+        let args = list(mut r)?
+        return construct(mut r, made, count, args, at)?
+    }
+    r.next = r.next + 1
+    if accept(mut r, "(") {
+        let args = list(mut r)?
+        return call(mut r, text, args, at)?
+    }
+    let var = find(r, text)
+    if var == NONE { fail wrong(r, at, "nothing here is called $text") }
+    r.vars[var].used = true
+    let of = r.vars[var].of
+    if r.vars[var].global {
+        if r.inside == NONE && r.vars[var].host { fail unfixed(r, at, text) }
+        if !r.vars[var].host { r.uses.push(var) }
+        if r.vars[var].host && !r.vars[var].fixed && r.inside != NONE { r.functions[r.inside].touches = true }
+    }
+    new(mut r, Expr { k: if of.base == .Sampler { .Sampler } else { .Name }, of, at, var })
+}
+
+/// Only constants stand outside every function, and WebGL works them out once.
+priv fn unfixed(r: Reader, at: At, name: str) -> kiln.base.Invalid {
+    wrong(r, at, "$name is not constant, so nothing outside a function can depend on it")
+}
+
+priv fn construct(mut r: Reader, of: Type, count: u64, args: [u64], at: At) -> u64 fails { kiln.base.Invalid } {
+    let name = type_name(of)
+    if !numbers(of) || args.len() == 0 { fail wrong(r, at, "cannot make $name from nothing") }
+    let list: Vec<u64> = [one for one in args]
+    if count > 0 {
+        let alike = count == NONE || count == args.len()
+        for one in args { alike = alike && r.exprs[one].of == of }
+        let many = if count == NONE { "only" } else { "$count" }
+        if !alike || of.side > 0 { fail wrong(r, at, "$name[] needs $many values of $name") }
+        if args.len() > 64 { fail wrong(r, at, "an array needs a constant length from 1 to 64") }
+        return new(mut r, Expr { k: .Array, of: Type { count: args.len(), ..of }, at, args: list })
+    }
+    if of.side > 0 && args.len() == 1 && r.exprs[args[0]].of == shade_type(.Float, 1) {
+        return new(mut r, Expr { k: .Diagonal, of, at, args: list })
+    }
+    let total = 0u64
+    let last = 0u64
+    for one in args {
+        let part = r.exprs[one].of
+        // GLSL makes a matrix from a matrix in a way of its own, by place and not by order.
+        if !numbers(part) || part.count > 0 || part.side > 0 && (of.side > 0 || args.len() > 1) {
+            fail wrong(r, at, "cannot make $name from these")
+        }
+        total = total + part.n
+        last = part.n
+    }
+    if of.side > 0 && total != of.n { fail wrong(r, at, "$name needs ${of.n} numbers and these are $total") }
+    if !(args.len() == 1 && (of.n == 1 || total == 1)) && (total < of.n || total - last >= of.n) {
+        fail wrong(r, at, "$name cannot take $total numbers in ${args.len()} parts")
+    }
+    new(mut r, Expr { k: .Make, of, at, args: list })
+}
+
+/// Arguments and results of the built-in functions, or "" for any other name. A capital stands for any size, the same
+/// for every capital, and a small letter for one number. F is float, I int, U uint and B bool.
+priv fn builtin(name: str) -> str {
+    match name {
+        "radians" | "degrees" | "sin" | "cos" | "tan" | "asin" | "acos" | "exp" | "log" | "exp2" | "log2" | "sqrt" | "inversesqrt" | "floor"
+        | "ceil" | "trunc" | "round" | "roundEven" | "fract" | "normalize" | "dFdx" | "dFdy" | "fwidth" => "F:F",
+        "atan" => "F:F FF:F",
+        "pow" | "reflect" | "cross" => "FF:F",
+        "abs" | "sign" => "F:F I:I",
+        "mod" => "FF:F Ff:F",
+        "min" | "max" => "FF:F Ff:F II:I Ii:I UU:U Uu:U",
+        "clamp" => "FFF:F Fff:F III:I Iii:I UUU:U Uuu:U",
+        "mix" => "FFF:F FFf:F FFB:F",
+        "step" => "FF:F fF:F",
+        "smoothstep" => "FFF:F ffF:F",
+        "length" => "F:f",
+        "distance" | "dot" => "FF:f",
+        "any" | "all" => "B:b",
+        "not" => "B:B",
+        "lessThan" | "lessThanEqual" | "greaterThan" | "greaterThanEqual" => "FF:B II:B UU:B",
+        "equal" | "notEqual" => "FF:B II:B UU:B BB:B",
+        "floatBitsToInt" => "F:I",
+        "floatBitsToUint" => "F:U",
+        "intBitsToFloat" => "I:F",
+        "uintBitsToFloat" => "U:F",
+        _ => "",
+    }
+}
+/// Functions of GLSL that Rend does not have, apart from those with a capital inside their name.
+priv fn absent(name: str) -> bool {
+    match name {
+        "sinh" | "cosh" | "tanh" | "asinh" | "acosh" | "atanh" | "modf" | "refract" | "transpose" | "inverse" | "determinant"
+        | "faceforward" | "isnan" | "isinf" => true,
+        _ => {
+            for i in 1..name.len() { if name.byte(i) >= 'A' && name.byte(i) <= 'Z' && name.byte(0) >= 'a' { return true } }
+            false
+        },
+    }
+}
+
+priv fn letter(c: u8) -> Base {
+    if c == 'F' || c == 'f' { .Float } else if c == 'I' || c == 'i' { .Int } else if c == 'U' || c == 'u' { .Uint } else { .Bool }
+}
+
+/// The result of a built-in function for these arguments, or nothing if it does not take them.
+priv fn built_type(name: str, given: [Type]) -> Option<Type> {
+    let only = match name {
+        "any" | "all" | "not" | "lessThan" | "lessThanEqual" | "greaterThan" | "greaterThanEqual" | "equal" | "notEqual" => true,
+        _ => false,
+    }
+    for form in builtin(name).split(" ") {
+        let halves = form.split(":")
+        if halves.len() != 2 || halves[0].len() != given.len() { continue }
+        let n = 1u64
+        for i in 0..given.len() { if halves[0].byte(i) <= 'Z' && n == 1 { n = given[i].n } }
+        let fits = !(only && n == 1) && !(name == "cross" && n != 3)
+        for i in 0..given.len() {
+            let c = halves[0].byte(i)
+            fits = fits && plain(given[i]) && given[i].count == 0 && given[i].base == letter(c) && given[i].n == (if c <= 'Z' { n } else { 1 })
+        }
+        let c = halves[1].byte(0)
+        if fits { return .Some(shade_type(letter(c), if c <= 'Z' { n } else { 1 })) }
+    }
+    .None
+}
+
+priv fn call(mut r: Reader, name: str, args: [u64], at: At) -> u64 fails { kiln.base.Invalid } {
+    let given: Vec<Type> = [r.exprs[one].of for one in args]
+    let names: Vec<str> = [type_name(one) for one in given]
+    let shown = std.text.join(names, ", ")
+    let list: Vec<u64> = [one for one in args]
+    let own = false
+    let to = NONE
+    for i in 0..r.functions.len() {
+        if r.functions[i].name != name { continue }
+        own = true
+        if takes(r.functions[i].params, given) { to = i }
+    }
+    if own {
+        if to == NONE { fail wrong(r, at, "$name does not take ($shown)") }
+        if to == r.inside { fail wrong(r, at, "$name calls itself") }
+        if r.inside == NONE { fail unfixed(r, at, name) }
+        for i in 0..args.len() { if r.functions[to].params[i].out { writable(mut r, args[i])? } }
+        let of = r.functions[to].of
+        r.functions[r.inside].writes = r.functions[r.inside].writes || r.functions[to].writes
+        r.functions[r.inside].calls.push((at, to))
+        return new(mut r, Expr { k: .Call, of, at, to, args: list })
+    }
+    if name.starts_with("texture") || name.starts_with("texel") { return sample(mut r, name, list, at)? }
+    if builtin(name) == "" {
+        if absent(name) { fail wrong(r, at, "Rend cannot draw $name outside a browser") }
+        fail wrong(r, at, "no function here is called $name")
+    }
+    let of = built_type(name, given) ?? fail wrong(r, at, "$name does not take ($shown)")
+    let slopes = name == "dFdx" || name == "dFdy" || name == "fwidth"
+    if r.inside != NONE {
+        if slopes { r.functions[r.inside].slopes = true }
+        if name == "pow" { r.functions[r.inside].powers = true }
+    } else if slopes {
+        fail unfixed(r, at, name)
+    }
+    new(mut r, Expr { k: .Built, of, at, op: name.clone(), args: list })
+}
+
+priv fn takes(params: [Param], given: [Type]) -> bool {
+    if params.len() != given.len() { return false }
+    for i in 0..given.len() { if params[i].of != given[i] { return false } }
+    true
+}
+
+/// Reads a picture. `a` of the result is the place, `b` the smaller copy that it asks for, if any, and `var` the picture.
+/// A stack of pictures has two numbers for its type. Only textureLod reads it, so no renderer has to find the copy.
+priv fn sample(mut r: Reader, name: str, args: [u64], at: At) -> u64 fails { kiln.base.Invalid } {
+    let takes = match name {
+        "texture" => "vec2",
+        "textureLod" => "vec2, float",
+        "texelFetch" => "ivec2, int",
+        "textureSize" => "int",
+        _ => fail wrong(r, at, "Rend cannot draw $name outside a browser"),
+    }
+    let names: Vec<str> = []
+    for i in 1..args.len() { names.push(type_name(r.exprs[args[i]].of)) }
+    let stack = args.len() > 1 && r.exprs[args[0]].k == .Sampler && r.exprs[args[0]].of.n == 2
+    if stack {
+        if name == "textureSize" && r.given.sized && std.text.join(names, ", ") == "int" && r.exprs[args[1]].k == .Number && r.exprs[args[1]].value == 0 {
+            let var = r.exprs[args[0]].var
+            return new(mut r, Expr { k: .Sample, of: shade_type(.Int, 3), at, op: name.clone(), a: args[1], var })
+        }
+        if name != "textureLod" || std.text.join(names, ", ") != "vec3, float" || !r.given.levels {
+            fail wrong(r, at, "read a sampler2DArray with textureLod, a vec3 and a level")
+        }
+    } else if args.len() < 2 || r.exprs[args[0]].k != .Sampler || std.text.join(names, ", ") != takes {
+        fail wrong(r, at, "$name takes a sampler2D and ($takes)")
+    }
+    let last = args[args.len() - 1]
+    // How far neighboring pixels read apart chooses the smaller copy.
+    if r.given.levels && name == "texture" && r.inside != NONE { r.functions[r.inside].slopes = true }
+    if r.given.levels && name == "textureLod" {
+        let var = r.exprs[args[0]].var
+        return new(mut r, Expr { k: .Sample, of: shade_type(.Float, 4), at, op: name.clone(), a: args[1], b: last, var })
+    }
+    if name != "texture" && !(r.exprs[last].k == .Number && r.exprs[last].value == 0) {
+        fail wrong(r, at, "the pictures have no level but 0")
+    }
+    let of = if name == "textureSize" { shade_type(.Int, 2) } else { shade_type(.Float, 4) }
+    let var = r.exprs[args[0]].var
+    let op = if name == "textureLod" { "texture" } else { name.clone() }
+    new(mut r, Expr { k: .Sample, of, at, op, a: args[1], var })
+}
+
+// ---- Statements ----
+
+/// Checks that something can be assigned to and marks its variable.
+priv fn writable(mut r: Reader, e: u64) fails { kiln.base.Invalid } {
+    let at = r.exprs[e].at
+    let base = e
+    while r.exprs[base].k == .Pick || r.exprs[base].k == .Item {
+        if r.exprs[base].k == .Pick {
+            for i in 0..r.exprs[base].picks.len() {
+                for j in 0..i {
+                    if r.exprs[base].picks[i] == r.exprs[base].picks[j] { fail wrong(r, at, "the same part is assigned twice") }
+                }
+            }
+        }
+        base = r.exprs[base].a
+    }
+    if r.exprs[base].k != .Name { fail wrong(r, at, "this cannot be assigned to") }
+    let var = r.exprs[base].var
+    if r.vars[var].fixed { fail wrong(r, at, "${r.vars[var].name} cannot be changed") }
+    r.vars[var].written = true
+    if r.vars[var].global && r.inside != NONE { r.functions[r.inside].writes = true }
+}
+
+priv fn step(mut r: Reader, move s: Step) -> u64 {
+    r.steps.push(move s)
+    r.steps.len() - 1
+}
+
+/// Turns a++ and --a into an assignment.
+priv fn count(mut r: Reader, to: u64, sign: str, at: At) -> u64 fails { kiln.base.Invalid } {
+    writable(mut r, to)?
+    let of = r.exprs[to].of
+    if of.base != .Float && !whole(of) || of.count > 0 { fail wrong(r, at, "'$sign' does not take ${type_name(of)}") }
+    let value = if of.base == .Float { 1.0f32.to_bits() } else { 1u32 }
+    let one = new(mut r, Expr { k: .Number, of: shade_type(of.base, 1), at, value })
+    let e = two(mut r, if sign == "++" { "+" } else { "-" }, to, one, at)?
+    step(mut r, Step { s: .Set, at, to, e })
+}
+
+/// An assignment or a call, without what ends it.
+priv fn simple(mut r: Reader) -> u64 fails { kiln.base.Invalid } {
+    let at = peek_at(r, 0)
+    let text = peek_text(r, 0)
+    if accept(mut r, "++") || accept(mut r, "--") {
+        let to = postfix(mut r)?
+        return count(mut r, to, text, at)?
+    }
+    let to = binary(mut r, 0)?
+    let op = peek_text(r, 0)
+    let place = peek_at(r, 0)
+    if accept(mut r, "++") || accept(mut r, "--") { return count(mut r, to, op, at)? }
+    if peek_mark(r, 0) != .Sign || !assigns(op) {
+        if r.exprs[to].k != .Call {
+            fail wrong(r, at, if shade_is(r, "?") { "a choice on its own does nothing" } else { "this line does nothing" })
+        }
+        calm(r, to)?
+        return step(mut r, Step { s: .Call, at, e: to })
+    }
+    r.next = r.next + 1
+    writable(mut r, to)?
+    calm(r, to)?
+    let e = value(mut r)?
+    if op != "=" {
+        // The function would change what the old value is taken from.
+        if r.exprs[e].k == .Call && r.functions[r.exprs[e].to].writes {
+            fail wrong(r, r.exprs[e].at, "${r.functions[r.exprs[e].to].name} changes something, so call it on a line of its own")
+        }
+        e = two(mut r, op[0..op.len() - 1], to, e, place)?
+    }
+    if r.exprs[e].of != r.exprs[to].of {
+        fail wrong(r, place, "${type_name(r.exprs[to].of)} cannot hold ${type_name(r.exprs[e].of)}")
+    }
+    step(mut r, Step { s: .Set, at, to, e })
+}
+
+/// The variables of one declaration, after its type.
+priv fn variables(mut r: Reader, of: Type, fixed: bool) -> Vec<u64> fails { kiln.base.Invalid } {
+    let found: Vec<u64> = []
+    if !numbers(of) { fail wrong(r, peek_at(r, 0), "a variable cannot be ${type_name(of)}") }
+    let shared = length(mut r)?
+    let global = r.inside == NONE
+    loop {
+        let at = peek_at(r, 0)
+        let name = take_name(mut r)?
+        let own = length(mut r)?
+        if own > 0 && shared > 0 { fail wrong(r, at, "Rend cannot draw arrays of arrays outside a browser") }
+        let count = if shared > 0 { shared } else { own }
+        let e = NONE
+        if global { r.uses = [] }
+        if accept(mut r, "=") { e = value(mut r)? }
+        if count == NONE {
+            count = if e != NONE { r.exprs[e].of.count } else { 0 }
+            if count == 0 { fail wrong(r, at, "$name needs a length or a list of values") }
+        }
+        if of.side > 0 && count > 0 { fail wrong(r, at, "Rend cannot draw arrays of matrices outside a browser") }
+        let whole = Type { count, ..of }
+        if e != NONE && r.exprs[e].of != whole {
+            fail wrong(r, at, "$name is ${type_name(whole)} and cannot hold ${type_name(r.exprs[e].of)}")
+        }
+        if fixed && e == NONE { fail wrong(r, at, "$name is const and needs a value") }
+        let known: Option<i32> = if fixed { constant(r, e) } else { .None }
+        let uses = if global { r.uses.clone() } else { [] }
+        let init = if fixed { e } else { NONE }
+        let var = declare(mut r, Var { name, of: whole, fixed, global, known, init, uses }, at)?
+        found.push(step(mut r, Step { s: .Let, at, var, e }))
+        if !accept(mut r, ",") { break }
+    }
+    expect(mut r, ";")?
+    found
+}
+
+/// The variables that are declared here, or none if this is another statement.
+priv fn declaration(mut r: Reader) -> Vec<u64> fails { kiln.base.Invalid } {
+    if accept(mut r, "const") {
+        let of = type_needed(mut r)?
+        return variables(mut r, of, true)?
+    }
+    let start = r.next
+    if type_here(mut r)? is .Some(of) {
+        if peek_mark(r, 0) == .Name || shade_is(r, "[") { return variables(mut r, of, false)? }
+    }
+    r.next = start
+    []
+}
+
+priv fn condition(mut r: Reader) -> u64 fails { kiln.base.Invalid } {
+    let e = value(mut r)?
+    if r.exprs[e].of != shade_type(.Bool, 1) {
+        fail wrong(r, r.exprs[e].at, "a condition must be a bool and this is ${type_name(r.exprs[e].of)}")
+    }
+    e
+}
+
+/// Makes one statement of several.
+priv fn group(mut r: Reader, move list: Vec<u64>, at: At) -> u64 {
+    let jumps = false
+    for one in list { jumps = jumps || r.steps[one].jumps }
+    step(mut r, Step { s: .Block, at, list: move list, jumps })
+}
+
+/// One statement in a scope of its own.
+priv fn scoped(mut r: Reader) -> u64 fails { kiln.base.Invalid } {
+    let at = peek_at(r, 0)
+    open(mut r)
+    let list = statement(mut r)?
+    close(mut r)
+    group(mut r, move list, at)
+}
+
+/// Reads one statement, which may declare several variables.
+priv fn statement(mut r: Reader) -> Vec<u64> fails { kiln.base.Invalid } {
+    let at = peek_at(r, 0)
+    if accept(mut r, ";") { return [] }
+    if shade_is(r, "{") {
+        open(mut r)
+        let body = block(mut r)?
+        close(mut r)
+        return [body]
+    }
+    if accept(mut r, "if") {
+        expect(mut r, "(")?
+        let e = condition(mut r)?
+        expect(mut r, ")")?
+        let a = scoped(mut r)?
+        let b = NONE
+        if accept(mut r, "else") { b = scoped(mut r)? }
+        let jumps = r.steps[a].jumps || b != NONE && r.steps[b].jumps
+        return [step(mut r, Step { s: .If, at, e, a, b, jumps })]
+    }
+    if shade_is(r, "for") || shade_is(r, "while") {
+        open(mut r)
+        let turn = loop_turn(mut r)?
+        close(mut r)
+        return [turn]
+    }
+    if accept(mut r, "return") {
+        let e = NONE
+        if !shade_is(r, ";") { e = value(mut r)? }
+        expect(mut r, ";")?
+        let of = if e == NONE { shade_type(.Void, 1) } else { r.exprs[e].of }
+        let wanted = r.functions[r.inside].of
+        if of != wanted {
+            fail wrong(r, at, "${r.functions[r.inside].name} returns ${type_name(wanted)} and not ${type_name(of)}")
+        }
+        return [step(mut r, Step { s: .Return, at, e, jumps: true })]
+    }
+    for word in ["break", "continue"] {
+        if accept(mut r, word) {
+            expect(mut r, ";")?
+            if r.loops == 0 { fail wrong(r, at, "$word outside a loop") }
+            return [step(mut r, Step { s: if word == "break" { .Break } else { .Continue }, at, jumps: true })]
+        }
+    }
+    if accept(mut r, "discard") {
+        expect(mut r, ";")?
+        r.functions[r.inside].discards = true
+        return [step(mut r, Step { s: .Discard, at, jumps: true })]
+    }
+    let declared = declaration(mut r)?
+    if declared.len() > 0 { return declared }
+    let one = simple(mut r)?
+    expect(mut r, ";")?
+    [one]
+}
+
+priv fn block(mut r: Reader) -> u64 fails { kiln.base.Invalid } {
+    let at = peek_at(r, 0)
+    expect(mut r, "{")?
+    let list: Vec<u64> = []
+    while !shade_is(r, "}") {
+        if done(r) { fail wrong(r, peek_at(r, 0), "a '}' is missing") }
+        for one in statement(mut r)? { list.push(one) }
+    }
+    r.next = r.next + 1
+    group(mut r, move list, at)
+}
+
+priv fn loop_turn(mut r: Reader) -> u64 fails { kiln.base.Invalid } {
+    let at = peek_at(r, 0)
+    let counted = shade_is(r, "for")
+    r.next = r.next + 1
+    r.functions[r.inside].loops = true
+    let first: Vec<u64> = []
+    let after: Vec<u64> = []
+    let e = NONE
+    expect(mut r, "(")?
+    if counted {
+        if !accept(mut r, ";") {
+            first = declaration(mut r)?
+            if first.len() == 0 {
+                first.push(simple(mut r)?)
+                while accept(mut r, ",") { first.push(simple(mut r)?) }
+                expect(mut r, ";")?
+            }
+        }
+        if !shade_is(r, ";") { e = condition(mut r)? }
+        expect(mut r, ";")?
+        if !shade_is(r, ")") {
+            after.push(simple(mut r)?)
+            while accept(mut r, ",") { after.push(simple(mut r)?) }
+        }
+    } else {
+        e = condition(mut r)?
+    }
+    expect(mut r, ")")?
+    r.loops = r.loops + 1
+    let a = scoped(mut r)?
+    r.loops = r.loops - 1
+    let jumps = leaves(r, a)
+    step(mut r, Step { s: .Loop, at, first, e, list: after, a, jumps })
+}
+
+/// Whether a pixel may leave the function from inside a statement.
+priv fn leaves(r: Reader, s: u64) -> bool {
+    if s == NONE { return false }
+    if r.steps[s].s == .Return || r.steps[s].s == .Discard { return true }
+    for one in r.steps[s].list { if leaves(r, one) { return true } }
+    leaves(r, r.steps[s].a) || leaves(r, r.steps[s].b)
+}
+
+// ---- The file ----
+
+/// Reads one thing outside every function.
+priv fn outside(mut r: Reader) fails { kiln.base.Invalid } {
+    let at = peek_at(r, 0)
+    if accept(mut r, ";") { return }
+    if accept(mut r, "precision") {
+        let _ = type_needed(mut r)?
+        expect(mut r, ";")?
+        return
+    }
+    if shade_is(r, "const") {
+        let _ = declaration(mut r)?
+        return
+    }
+    if r.given.clips && accept(mut r, "layout") { return clips(mut r, at)? }
+    let word = peek_text(r, 0)
+    let flat = accept(mut r, "flat")
+    let rated = flat || accept(mut r, "smooth")
+    if shade_is(r, "uniform") || shade_is(r, "in") || shade_is(r, "out") { return supplied(mut r, flat)? }
+    if rated { fail wrong(r, at, "expected in or out after $word") }
+    let of = type_needed(mut r)?
+    let place = peek_at(r, 0)
+    let name = take_name(mut r)?
+    if !accept(mut r, "(") {
+        fail wrong(r, place, "Rend cannot draw a variable outside every function, such as $name, outside a browser. Make it const or pass it on")
+    }
+    define(mut r, of, name, place)?
+}
+
+/// Uniforms, inputs and outputs, each of which the host must know by name and type.
+priv fn supplied(mut r: Reader, flat: bool) fails { kiln.base.Invalid } {
+    let way = peek_text(r, 0)
+    r.next = r.next + 1
+    let of = type_needed(mut r)?
+    loop {
+        let at = peek_at(r, 0)
+        let name = take_name(mut r)?
+        let kind = ""
+        for host in r.given.hosts {
+            if host.name != name || host.way != "" && host.way != way { continue }
+            kind = host.kind.clone()
+            if kind != type_name(of) || shade_is(r, "[") { fail wrong(r, at, "$name must be $kind") }
+            if way == "in" && host.way == way && host.flat != flat {
+                fail wrong(r, at, "$name must be ${if host.flat { "flat" } else { "smooth" }}, as in the vertex shader")
+            }
+        }
+        if kind == "" && !(r.given.open && way == "out" && !shade_is(r, "[")) { fail wrong(r, at, "the host has no ${if way == "uniform" { "uniform" } else { "value" }} called $name") }
+        let _ = declare(mut r, Var { name, of, fixed: way != "out", host: true, global: true, out: way == "out", flat }, at)?
+        if !accept(mut r, ",") { break }
+    }
+    expect(mut r, ";")?
+}
+
+/// The block of clips after its first word. Four words for each clip lie the same way in std140 and in Metal.
+priv fn clips(mut r: Reader, at: At) fails { kiln.base.Invalid } {
+    let (block, member, count) = CLIPS
+    for word in ["(", "std140", ")", "uniform", block, "{", "uvec4", member.clone(), "["] { expect(mut r, word)? }
+    let size = expression(mut r)?
+    if constant(r, size) != .Some(count.to_i32()) { fail wrong(r, at, "$member needs $count entries") }
+    for word in ["]", ";", "}", ";"] { expect(mut r, word)? }
+    let of = Type { count, ..shade_type(.Uint, 4) }
+    let _ = declare(mut r, Var { name: member.clone(), of, fixed: true, host: true, global: true, buffer: true }, at)?
+}
+
+/// Reads a function after its name and opening parenthesis, or its announcement.
+priv fn define(mut r: Reader, of: Type, name: str, at: At) fails { kiln.base.Invalid } {
+    let params: Vec<Param> = []
+    let names: Vec<str> = []
+    let places: Vec<At> = []
+    if shade_is(r, "void") && peek_text(r, 1) == ")" { r.next = r.next + 1 }
+    if !shade_is(r, ")") {
+        loop {
+            let _ = accept(mut r, "const")
+            let both = accept(mut r, "inout")
+            let out = !both && accept(mut r, "out")
+            if !both && !out { let _ = accept(mut r, "in") }
+            let kind = type_needed(mut r)?
+            let place = peek_at(r, 0)
+            if kind.base == .Void { fail wrong(r, place, "a parameter cannot be void") }
+            let nameless = shade_is(r, ",") || shade_is(r, ")")
+            let word = if nameless { "" } else { take_name(mut r)? }
+            if length(mut r)? > 0 { fail wrong(r, place, "Rend cannot draw arrays as parameters outside a browser") }
+            if (both || out) && kind.base == .Sampler { fail wrong(r, place, "a ${type_name(kind)} can only go in") }
+            params.push(Param { of: kind, into: !out, out: both || out, var: NONE })
+            names.push(word)
+            places.push(place)
+            if !accept(mut r, ",") { break }
+        }
+    }
+    expect(mut r, ")")?
+    let given: Vec<Type> = [one.of for one in params]
+    let own = NONE
+    for i in 0..r.functions.len() { if r.functions[i].name == name && takes(r.functions[i].params, given) { own = i } }
+    let taken = own != NONE && r.functions[own].body != NONE
+    if taken || builtin(name) != "" || named_type(name) is .Some(_) { fail wrong(r, at, "$name is defined twice") }
+    if name.starts_with("gl_") || refused(name) != "" { fail wrong(r, at, "$name cannot be a name") }
+    let writes = false
+    for one in params { writes = writes || one.out }
+    let announced = own != NONE
+    if announced {
+        let same = r.functions[own].of == of
+        for i in 0..params.len() { same = same && params[i].out == r.functions[own].params[i].out && params[i].into == r.functions[own].params[i].into }
+        if !same { fail wrong(r, at, "$name differs from its announcement at ${place(r.files, r.functions[own].at)}") }
+    } else {
+        r.functions.push(Function { name: name.clone(), of, params: params.clone(), at, writes })
+        own = r.functions.len() - 1
+    }
+    if accept(mut r, ";") { return }
+    r.inside = own
+    r.uses = []
+    open(mut r)
+    for i in 0..params.len() {
+        // A space keeps a parameter without a name apart from every name.
+        let word = if names[i] == "" { " $i" } else { names[i].clone() }
+        params[i].var = declare(mut r, Var { name: word, of: params[i].of }, places[i])?
+    }
+    let body = block(mut r)?
+    close(mut r)
+    r.functions[own].params = params
+    r.functions[own].body = body
+    r.functions[own].uses = r.uses.clone()
+    // Calls that came before this were read without knowing it.
+    if announced && r.functions[own].writes != writes {
+        fail wrong(r, at, "$name changes something outside itself, so it cannot be announced. Move the function up instead")
+    }
+    r.inside = NONE
+}

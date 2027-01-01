@@ -1,0 +1,157 @@
+namespace kiln.deliver
+
+/// Says something to a port of this computer and returns what came back until the other side closed or said no more for a moment.
+priv fn pack_says(port: u64, text: str) -> str needs { std.sys.Net, std.sys.Clock } {
+    let fd = std.sys.Net.connect(std.sys.SocketAddr.localhost(port.to_u16()), .None) ?? return ""
+    defer std.sys.Net.close_quiet(move fd)
+    std.sys.Net.send(fd, std.bytes.of_str(text)) ?? return ""
+    std.sys.Net.set_nonblocking(fd, true) ?? return ""
+    let got = std.bytes.Bytes.new()
+    let end = std.sys.Clock.now() + 2_000_000_000
+    while std.sys.Clock.now() < end {
+        let n = try { std.sys.Net.recv_upto(fd, mut got, 65536)? } catch {
+            std.sys.IoError { kind, .. } => { if kind != .WouldBlock { break }; std.sys.Clock.sleep(std.time.millis(2)); continue }
+        }
+        if n == 0 || std.text.from_utf8_lossy(got.view_of()).starts_with("HTTP/1.1 101 ") { break }
+    }
+    std.text.from_utf8_lossy(got.view_of())
+}
+
+priv struct PackCall { port: u64, cookie: str = "" }
+
+/// One request as nginx passes it on. `post` comes from a page of the host itself.
+priv fn PackCall.asks(c: PackCall, method: str, path: str) -> str needs { std.sys.Net, std.sys.Clock } {
+    let more = if method == "POST" { "Origin: https://play.example\r\nContent-Length: 0\r\n" } else { "" }
+    let cookie = if c.cookie == "" { "" } else { "Cookie: __Host-room=${c.cookie}\r\n" }
+    pack_says(c.port, "$method $path HTTP/1.1\r\nHost: play.example\r\n$more${cookie}Connection: close\r\n\r\n")
+}
+
+/// What stands between two marks.
+priv fn pack_between(text: str, from: str, to: str) -> str {
+    let at = (text.find(from) ?? return "") + from.len()
+    let end = text[at..].find(to) ?? return ""
+    text[at..at + end].clone()
+}
+
+/// Opens Orchard to the public on this computer, without nginx, and visits it. Says what is wrong.
+priv fn pack_visit(root: str, home: str) -> str
+    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio, std.sys.Net } fails { kiln.base.Invalid, std.sys.IoError } {
+    let exe = kiln.build.kernel_built(root, room_gate(root, "rooms/gate")?)?
+    let room = room_live_built(root, room_game_in(root, "tests/games/orchard", "orchard")?)?
+    kiln.host.make_folder("$home/page/files")?
+    kiln.host.write_text("$home/page/index.html", "<title>the game</title>")?
+    kiln.host.write_text("$home/page/files/0a.bin", "picture")?
+    let first = 20000 + std.sys.Clock.now() / 1000 % 30000
+    let settings = "$home/settings.json"
+    kiln.host.write_text(settings, "{\"name\":\"play.example\",\"title\":\"Orchard\",\"home\":\"$home/state\",\"page\":\"$home/page\",\"room\":\"$room\",\"gate\":$first,\"line\":${first + 1},\"hall\":${first + 2}}")?
+    let command = std.sys.command(exe)
+    for word in ["serve", settings.clone()] { std.sys.arg(mut command, word) }
+    let child = std.sys.spawn_io(command, std.sys.SpawnOptions { stdin: .Null, stdout: .Capture, stderr: .Capture, own_group: true, reset_sigpipe: true })?
+    // It answers soon, or it has ended and says why.
+    let until = std.sys.Clock.now() + 10_000_000_000
+    let wrong = "it does not answer"
+    let caller = PackCall { port: first }
+    while std.sys.Clock.now() < until && (std.sys.IoChild.wait_within(mut child, 20_000_000) ?? .None).is_none() {
+        if caller.asks("GET", "/").starts_with("HTTP/1.1 200 OK") { wrong = pack_steps(exe, settings, first, home); break }
+    }
+    let _ = std.sys.Process.kill(std.sys.IoChild.pid(child).to_u64(), 15) ?? ()
+    let exit = std.sys.IoChild.wait_within(mut child, 10_000_000_000) ?? .None
+    let output = std.sys.IoChild.close(move child)?
+    if wrong != "" { return "$wrong. It said: ${output.stdout}${output.stderr}" }
+    if exit != .Some(.Code { code: 0 }) { return "it did not end well: ${output.stderr}" }
+    // The room ended with it, and a room without players leaves no recording.
+    if !(std.sys.Fs.list("$home/state/rooms")?).is_empty() || !(std.sys.Fs.list("$home/state/played")?).is_empty() { return "a room was left" }
+    if pack_says(first + 1, "GET / HTTP/1.1\r\n\r\n") != "" { return "the room still listens" }
+    ""
+}
+
+priv fn pack_steps(exe: str, settings: str, first: u64, home: str) -> str needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Net } {
+    let c = PackCall { port: first }
+    if !c.asks("GET", "/play/").starts_with("HTTP/1.1 303 See Other") { return "a stranger got the page" }
+    let command = std.sys.command(exe)
+    for word in ["invite", settings.clone(), "Ada"] { std.sys.arg(mut command, word) }
+    let ran = std.sys.Process.run_status(command) ?? return "no invitation"
+    if !ran.stdout.starts_with("Ada: https://play.example/i/") { return "the invitation says ${ran.stdout}${ran.stderr}" }
+    let link = ran.stdout.trim()["Ada: https://play.example".len()..].clone()
+    if !c.asks("GET", link).contains("You are invited to play Orchard") { return "the link leads nowhere" }
+    let in_ = c.asks("POST", link)
+    if !in_.contains("\r\nLocation: /play/\r\n") { return "the button says $in_" }
+    c.cookie = pack_between(in_, "Set-Cookie: __Host-room=", ";")
+    if !c.asks("GET", "/play/").ends_with("<title>the game</title>") || !c.asks("GET", "/play/files/0a.bin").ends_with("picture") { return "the page does not come" }
+    let got = ""
+    let until = std.sys.Clock.now() + 15_000_000_000
+    while !got.starts_with("HTTP/1.1 200 OK") {
+        if std.sys.Clock.now() > until { return "no ticket: $got" }
+        std.sys.Clock.sleep(std.time.millis(150))
+        got = c.asks("POST", "/play/room")
+    }
+    if !kiln.base.is_hex(pack_between(got, "\r\n\r\nticket ", "\nsocket wss://play.example/line\n"), 32) { return "the ticket is $got" }
+    // The room listens where nginx sends the WebSockets, and wants to hear where somebody is.
+    let hello = "GET /line HTTP/1.1\r\nHost: play.example\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n"
+    if !pack_says(first + 1, "${hello}X-Rend-From: 203.0.113.7\r\n\r\n").starts_with("HTTP/1.1 101 ") { return "the room takes no WebSocket" }
+    if pack_says(first + 1, "$hello\r\n") != "" { return "the room takes callers whose address nobody knows" }
+    // Files that hold keys belong to this user alone.
+    for one in std.sys.Fs.list("$home/state/rooms") ?? [] {
+        let stat = std.sys.Fs.stat("$home/state/rooms/${one.name}") ?? return "no folder"
+        if stat.mode & 0x3f != 0 { return "others can read the key of the room" }
+    }
+    ""
+}
+
+@tag("gate") @timeout(ms: 600000)
+test "room: a public room lets in who is invited and ends with its program" {
+    provide { std.sys.Host } {
+        let root = std.sys.Fs.resolve(".")?
+        let home = "${std.sys.temp_dir()}/gate-${std.sys.Process.pid()}"
+        kiln.host.make_folder(home)?
+        defer { std.sys.Fs.remove_tree(home) ?? () }
+        let wrong = try { pack_visit(root, home)? } catch { kiln.base.Invalid { message } => message, std.sys.IoError { kind, .. } => "$kind" }
+        if wrong != "" { let _ = std.dbg(wrong.clone(), std.dbg_site()) }
+        assert wrong == ""
+    }
+}
+
+test "room: an archive for a server is one that every tar reads" {
+    provide { std.sys.Host } {
+        let home = "${std.sys.temp_dir()}/pack-${std.sys.Process.pid()}"
+        kiln.host.make_folder("$home/out")?
+        defer { std.sys.Fs.remove_tree(home) ?? () }
+        let files: Vec<PackFile> = [
+            PackFile { name: "setup", bytes: std.bytes.of_str("#!/bin/sh\necho set up\n"), program: true },
+            PackFile { name: "page/files/0a.bin", bytes: Vec.filled(70000, 7u8), program: false },
+            PackFile { name: "page/empty", bytes: [], program: false }
+        ]
+        std.sys.Fs.write("$home/a.tar", pack_tar(files)?.into_vec())?
+        let ran = kiln.host.run("tar", ["xf", "$home/a.tar", "-C", "$home/out"], home)?
+        assert ran.err == "" && ran.status == 0
+        for file in files { assert std.sys.Fs.read("$home/out/${file.name}")? == file.bytes }
+        assert kiln.host.run("$home/out/setup", [], home)?.out == "set up\n"
+        assert std.sys.Fs.stat("$home/out/page/empty")?.mode & 73 == 0
+        // The same files are the same archive.
+        assert pack_tar(files)?.view_of() == std.sys.Fs.read("$home/a.tar")?.view_of()
+    }
+    assert pack_octal(8, 4) == "0010"
+}
+
+priv fn pack_refused(args: [str]) -> str needs { std.sys.Fs } { try { let _ = room_options("/", args)?; "" } catch { kiln.base.Invalid { message } => message } }
+
+test "room: --pack wants to know the processor and plays no match" {
+    provide { std.sys.Host } {
+        assert pack_refused(["vigil", "--pack", "a.tar", "--cpu", "arm64"]) == ""
+        assert pack_refused(["vigil", "--pack", "a.tar"]).contains("--cpu x86-64|arm64")
+        assert pack_refused(["vigil", "--cpu", "arm64"]).contains("--pack")
+        assert pack_refused(["vigil", "--pack", "a.tar", "--cpu", "arm64", "--sockets"]).contains("plays no match")
+    }
+    assert pack_cpu("x86-64")? == ("x64", "x86_64")
+    assert (try { pack_cpu("x86")? }) is .Err(_)
+    let settings = std.json.Value.parse(pack_settings("Two \"words\""))?
+    assert kiln.base.text(settings, "title") == "Two \"words\"" && kiln.base.text(settings, "name") == "@NAME@"
+}
+
+test "room: a Docker that runs only its own processor says so" {
+    let said = "ERROR: failed to solve: process \"/bin/sh -c apt-get update\" did not complete successfully: exit code: 255"
+    assert room_unbuilt(said, "x64", false).contains("no programs for x86-64")
+    assert room_unbuilt(said, "arm64", false).contains("no programs for ARM")
+    assert room_unbuilt(said, "x64", true).contains(said)
+    assert room_unbuilt("no space left", "x64", false) == "The lab could not be built\nno space left"
+}

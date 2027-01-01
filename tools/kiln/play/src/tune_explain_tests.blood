@@ -1,0 +1,93 @@
+namespace kiln.play
+
+priv const TUNE_NOW: str = r#"[{"goal":"hands wins 40..60%","value":0.1,"range":[0.08,0.1234],"miss":0.3,"over":false,"sure":false}]"#
+priv const TUNE_END: str = "12.3 s. These are bots. Only playing tells you whether it is better."
+
+/// A report with two knobs and more of its fields.
+priv fn tune_report(status: str, more: str) -> str fails { std.json.Bad } {
+    let knobs = r#"[{"name":"SPEED","now":100},{"name":"REACH","now":-4}]"#
+    let text = "{\"game\":\"g\",\"status\":\"$status\",\"knobs\":$knobs,\"fresh\":{\"seed\":1,\"runs\":1000},\"current\":{\"results\":$TUNE_NOW},"
+    text.push("\"timing\":{\"total\":12340},$more}")
+    tune_explain(std.json.Value.parse(text)?)
+}
+
+test "tune text: a goal that is already met" {
+    assert tune_report("met", r#""answers":[],"notes":[]"#)?
+        == "g already meets the goal on 1,000 fresh seeds. Nothing was changed.\n  misses 'hands wins 40..60%' with 10%, 95% range 8% to 12.3%\n\n12.3 s"
+}
+
+test "tune text: an answer with everything there is to say" {
+    let answer = r#"{"values":{"SPEED":120,"REACH":-4},"results":[
+        {"goal":"hands wins 40..60%","value":0.4567,"range":[0.40004,0.51],"miss":0},
+        {"goal":"hands gold ..2000","value":1234.5,"range":[-12.345,null],"miss":0}],"sure":false,
+        "moved":{"hands":{"runs":1000,"wins":{"before":1.5,"after":45.67,"margin":3.21,"sure":true},
+            "seconds":{"before":3,"after":3,"margin":0.1,"sure":false},"gold":{"before":1000000,"after":99.96,"margin":0.05,"sure":true}},
+          "bot":{"runs":200,"wins":{"before":0,"after":0,"margin":0,"sure":false}}},
+        "problems":[{"id":"end","title":"It can end","problem":"Seed 3 never ends."}],
+        "already":[{"title":"A"},{"title":"A"},{"title":"B"}],
+        "recording":{"policy":"hands","seed":7,"outcome":"win","seconds":12.3},
+        "commands":{"play":"P","watch":"W","compare":"C","apply":"Y"}}"#
+    let text = tune_report("found", "\"answers\":[$answer],\"notes\":[\"One.\",\"Two.\"],\"settings\":1234,\"runs\":1234567")?
+    let expected = r#"g: 1 setting meets the goal on 1,000 seeds the search never saw. Play them before you choose.
+
+Now, SPEED 100, REACH -4
+  misses 'hands wins 40..60%' with 10%, 95% range 8% to 12.3%
+
+1. SPEED 100 -> 120, REACH stays -4
+  meets 'hands wins 40..60%' with 45.7%, 95% range 40% to 51%
+  meets 'hands gold ..2000' with 1,235, 95% range -12.3 to ∞
+  The range reaches past the goal, so other seeds could miss it.
+  What else moved, per run
+    hands, 1000 runs. wins 1.5% to 45.7% ± 3.21, gold 1,000,000 to 100 ± 0.05
+    bot, 200 runs. Nothing for sure.
+  ! ./rend check would now fail "It can end". Seed 3 never ends.
+  ./rend check still fails "A", "B", as it does now.
+  Play     P
+  Watch    W
+           a typical win, since it lost none of hands, seed 7, 12.3 s
+  Compare  C
+  Apply    Y
+
+One.
+Two.
+
+1,234 settings, 1,234,567 runs, "#
+    assert text == "$expected$TUNE_END"
+}
+
+test "tune text: answers without problems or a recording" {
+    let answer = r#"{"values":{"SPEED":100,"REACH":3},"results":[],"sure":true,"moved":{},"problems":[],"commands":{"play":"P","compare":"C","apply":"Y"}}"#
+    let text = tune_report("found", "\"answers\":[$answer,$answer],\"notes\":[],\"settings\":1,\"runs\":1")?
+    assert text.starts_with("g: 2 settings meet the goal on 1,000 seeds")
+    let part = ". SPEED stays 100, REACH -4 -> 3\n  What else moved, per run\n  ./rend check finds nothing broken.\n  Play     P\n  Compare  C\n  Apply    Y\n\n"
+    assert text.ends_with("\n\n1${part}2${part}1 setting, 1 run, $TUNE_END")
+}
+
+test "tune text: a loss and an unfinished run are named" {
+    for (outcome, kind) in [("loss", "loss"), ("unfinished", "run")] {
+        let answer = "{\"values\":{},\"recording\":{\"policy\":\"p\",\"seed\":7,\"outcome\":\"$outcome\",\"seconds\":240},\"commands\":{}}"
+        assert tune_report("found", "\"answers\":[$answer]")?.contains("\n           a typical $kind of p, seed 7, 240 s\n")
+    }
+}
+
+test "tune text: the closest setting and the limits in its way" {
+    let limits = r#"[{"name":"SPEED","limit":900,"side":"highest"},{"name":"REACH","limit":1,"side":"lowest"}]"#
+    let closest = r#""answers":[],"notes":[],"settings":2,"runs":64,"closest":{"values":{"SPEED":900,"REACH":1},"results":[],"limits":"#
+    let head = "g: nothing in these ranges meets the goal.\n\nNow, SPEED 100, REACH -4\n  misses 'hands wins 40..60%' with 10%, 95% range 8% to 12.3%\n\nClosest, SPEED 100 -> 900, REACH -4 -> 1\n"
+    let tail = "\n\n2 settings, 64 runs, $TUNE_END"
+    assert tune_report("unmet", "$closest$limits}")?
+        == "$head  It pushes against SPEED 900, the highest you allowed, and REACH 1, the lowest you allowed.$tail"
+    assert tune_report("unmet", "$closest[]}")?
+        == "$head  No limit is in the way. These knobs cannot do it, or the goals pull against each other.$tail"
+}
+
+test "tune text: every setting stopped the game" {
+    let text = tune_report("unmet", r#""answers":[],"notes":["Every setting stopped the game."],"settings":9,"runs":0"#)?
+    assert text.ends_with("12.3%\n\nEvery setting stopped the game.\n\n9 settings, 0 runs, $TUNE_END")
+}
+
+test "tune text: a number has about three digits" {
+    let cases: Vec<(f64, str)> = [(0.0, "0"), (0.126, "0.13"), (9.999, "10"), (12.34, "12.3"), (99.96, "100"), (999.4, "999"),
+        (999.5, "1,000"), (1234567.8, "1,234,568"), (-1234.0, "-1,234"), (-0.001, "-0"), (std.f64.NEG_INFINITY, "-∞")]
+    for (value, text) in cases { assert tune_brief(value) == text }
+}

@@ -8,8 +8,8 @@ pub fn rgba(color: u32, alpha: u32) -> u32 {
 
 pub fn rgb(color: u32) -> u32 { rgba(color, 255) }
 
-pub fn sheet(w: u64, h: u64) -> projects.Texture {
-    projects.Texture { width: w, height: h, pixels: Vec.filled(w*h, 0u32) }
+pub fn sheet(w: u64, h: u64) -> kiln.art.Texture {
+    kiln.art.Texture { width: w, height: h, pixels: Vec.filled(w*h, 0u32) }
 }
 
 /// Source over. Keep the full product of the two alphas until division.
@@ -27,14 +27,14 @@ pub fn over(bottom: u32, top: u32) -> u32 {
     pixel
 }
 
-pub fn blend(mut dst: projects.Texture, x: i64, y: i64, p: u32) {
+pub fn blend(mut dst: kiln.art.Texture, x: i64, y: i64, p: u32) {
     if x < 0 || y < 0 || x.to_u64() >= dst.width || y.to_u64() >= dst.height { return }
     let at = y.to_u64()*dst.width+x.to_u64()
     dst.pixels[at] = over(dst.pixels[at], p)
 }
 
 /// Source atop, across the whole silhouette.
-pub fn tint(mut dst: projects.Texture, p: u32) {
+pub fn tint(mut dst: kiln.art.Texture, p: u32) {
     let a = p >> 24
     for i in 0..dst.pixels.len() {
         let old = dst.pixels[i]
@@ -52,7 +52,7 @@ priv fn clipped(pos: i64, extent: u64) -> u64 {
     std.num.min(std.num.max(0i64, pos).to_u64(), extent)
 }
 
-pub fn draw(mut dst: projects.Texture, src: projects.Texture, x: i64, y: i64) {
+pub fn draw(mut dst: kiln.art.Texture, src: kiln.art.Texture, x: i64, y: i64) {
     let x0 = clipped(x, dst.width)
     let x1 = clipped(x+src.width.to_i64(), dst.width)
     for j in clipped(y, dst.height)..clipped(y+src.height.to_i64(), dst.height) {
@@ -115,7 +115,7 @@ pub fn sample(paint: Paint, x: f64, y: f64) -> u32 {
     a
 }
 
-pub fn fill(mut dst: projects.Texture, x: i64, y: i64, w: u64, h: u64, paint: Paint) {
+pub fn fill(mut dst: kiln.art.Texture, x: i64, y: i64, w: u64, h: u64, paint: Paint) {
     let x0 = clipped(x, dst.width)
     let x1 = clipped(x+w.to_i64(), dst.width)
     for j in clipped(y, dst.height)..clipped(y+h.to_i64(), dst.height) {
@@ -127,6 +127,6 @@ pub fn fill(mut dst: projects.Texture, x: i64, y: i64, w: u64, h: u64, paint: Pa
     }
 }
 
-pub fn rect(mut dst: projects.Texture, x: i64, y: i64, w: u64, h: u64, p: u32) {
+pub fn rect(mut dst: kiln.art.Texture, x: i64, y: i64, w: u64, h: u64, p: u32) {
     fill(mut dst, x, y, w, h, solid(p))
 }

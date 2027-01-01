@@ -1,0 +1,258 @@
+// Cuts the shaders of a game into words, numbers and signs for read.blood.
+namespace kiln.shade
+
+@derive(Copy, Eq)
+priv enum Base { Void, Sampler, Float, Int, Uint, Bool }
+
+/// A type of GLSL. `n` numbers make one value, `side` is that of a matrix or 0, and `count` the length of an array or 0.
+/// A matrix is a float with its columns one after another.
+@derive(Copy, Eq)
+priv struct Type { base: Base, n: u64, side: u64, count: u64 }
+
+/// A line of one of the parts.
+@derive(Copy)
+priv struct At { file: u64, line: u64 }
+
+@derive(Copy, Eq)
+priv enum Mark { Number, Name, Sign, End }
+
+/// `value` holds the bits of a number of this type.
+priv struct Token { mark: Mark, text: str, at: At, of: Type, value: u32 }
+
+priv struct Scan { files: Vec<str>, tokens: Vec<Token>, defines: Map<str, str>, open: Vec<Open> = [] }
+
+/// An #ifdef that is still open, and whether its lines count.
+@derive(Copy)
+priv struct Open { at: At, on: bool }
+
+priv const SIGNS: [str; 21] = [
+    "<<=", ">>=", "++", "--", "&&", "||", "^^", "==", "!=", "<=", ">=", "+=", "-=", "*=", "/=", "%=", "&=", "|=", "^=", "<<", ">>",
+]
+
+pub fn shade_type(base: Base, n: u64) -> Type { Type { base, n, side: 0, count: 0 } }
+
+priv fn place(files: [str], at: At) -> str { "${files[at.file]}:${at.line}" }
+
+/// The tokens of all parts. A #define of one part holds in those after it, an #ifdef can end in a later one, and a line counts
+/// within its own part.
+pub fn scan(parts: [(str, str)]) -> Scan fails { kiln.base.Invalid } {
+    let s = Scan { files: [], tokens: [], defines: Map.new<str, str>() }
+    for part in parts {
+        s.files.push(part.0.clone())
+        scan_part(mut s, part.1)?
+    }
+    if s.open.len() > 0 { fail kiln.base.Invalid { message: "${place(s.files, s.open[0].at)}: this has no #endif" } }
+    s
+}
+
+priv fn scan_part(mut s: Scan, text: str) fails { kiln.base.Invalid } {
+    let file = s.files.len() - 1
+    let line = 0u64
+    for raw in uncommented(text).split("\n") {
+        line = line + 1
+        let at = At { file, line }
+        let on = true
+        for one in s.open { on = on && one.on }
+        let bare = raw.trim()
+        if !bare.starts_with("#") {
+            if on { scan_line(mut s, raw, at, [])? }
+            continue
+        }
+        if !directive(mut s, bare, on, at) {
+            fail kiln.base.Invalid {
+                message: "${place(s.files, at)}: Rend cannot draw '$bare' outside a browser. It reads #ifdef, #ifndef, #else, #endif, #undef NAME and #define NAME VALUE"
+            }
+        }
+    }
+}
+
+/// Follows a line that starts with '#', or returns false if it is not one of the few that Rend reads.
+priv fn directive(mut s: Scan, line: str, on: bool, at: At) -> bool {
+    let from = 1u64
+    while from < line.len() && blank(line.byte(from)) { from = from + 1 }
+    let end = word_end(line, from)
+    let word = line[from..end].clone()
+    let start = end
+    while start < line.len() && blank(line.byte(start)) { start = start + 1 }
+    let stop = word_end(line, start)
+    // A name stands apart from the word before it and from the value after it, unlike the one of a macro with arguments.
+    let named = start > end && stop > start && !digit(line.byte(start)) && (stop == line.len() || blank(line.byte(stop)))
+    let name = if named { line[start..stop].clone() } else { "" }
+    if (word == "ifdef" || word == "ifndef") && named {
+        s.open.push(Open { at, on: s.defines.contains(name) == (word == "ifdef") })
+    } else if word == "else" && s.open.len() > 0 {
+        let last = s.open.len() - 1
+        s.open[last] = Open { at: s.open[last].at, on: !s.open[last].on }
+    } else if word == "endif" && s.open.len() > 0 {
+        s.open.truncate(s.open.len() - 1)
+    } else if word == "undef" && named && stop == line.len() {
+        if on { let _ = s.defines.shift_remove(name) }
+    } else if word == "define" && named {
+        let value = line[stop..].trim().clone()
+        // A second meaning would be an error in WebGL too.
+        if on && s.defines.contains(name) && (s.defines.lookup(name) ?? "") != value { return false }
+        if on { s.defines.insert(name, value) }
+    } else {
+        return false
+    }
+    true
+}
+
+/// The text with every comment as spaces, so that each line keeps its number.
+pub fn uncommented(text: str) -> str {
+    let out = std.bytes.Bytes.new()
+    let i = 0u64
+    let kept = 0u64
+    while i + 1 < text.len() {
+        let long = text.byte(i + 1) == '*'
+        if text.byte(i) != '/' || !long && text.byte(i + 1) != '/' {
+            i = i + 1
+            continue
+        }
+        let end = i + 2
+        if long {
+            while end + 1 < text.len() && (text.byte(end) != '*' || text.byte(end + 1) != '/') { end = end + 1 }
+            // A comment that never ends is no comment, and its first sign is refused later.
+            if end + 1 >= text.len() { break }
+            end = end + 2
+        } else {
+            while end < text.len() && text.byte(end) != '\n' { end = end + 1 }
+        }
+        out.push_str(text[kept..i])
+        for at in i..end { out.push_byte(if text.byte(at) == '\n' { '\n' } else { ' ' }) }
+        i = end
+        kept = end
+    }
+    out.push_str(text[kept..])
+    out.into_str_lossy()
+}
+
+priv fn blank(c: u8) -> bool { c == ' ' || c == '\t' || c == '\r' }
+priv fn digit(c: u8) -> bool { c >= '0' && c <= '9' }
+pub fn word(c: u8) -> bool { digit(c) || c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c == '_' }
+
+priv fn word_end(text: str, from: u64) -> u64 {
+    let end = from
+    while end < text.len() && word(text.byte(end)) { end = end + 1 }
+    end
+}
+
+priv fn digits_end(text: str, from: u64) -> u64 {
+    let end = from
+    while end < text.len() && digit(text.byte(end)) { end = end + 1 }
+    end
+}
+
+/// The end of an exponent such as e-3 at `from`, or `from` if there is none.
+priv fn exponent_end(text: str, from: u64) -> u64 {
+    if from >= text.len() || text.byte(from) != 'e' && text.byte(from) != 'E' { return from }
+    let digits = from + 1
+    if digits < text.len() && (text.byte(digits) == '+' || text.byte(digits) == '-') { digits = digits + 1 }
+    let end = digits_end(text, digits)
+    if end > digits { end } else { from }
+}
+
+/// Reads one line, or the value of a #define. `within` names the defines that are being read, which do not repeat.
+priv fn scan_line(mut s: Scan, text: str, at: At, within: [str]) fails { kiln.base.Invalid } {
+    let i = 0u64
+    while i < text.len() {
+        let c = text.byte(i)
+        if blank(c) {
+            i = i + 1
+            continue
+        }
+        if digit(c) || c == '.' && i + 1 < text.len() && digit(text.byte(i + 1)) {
+            i = scan_number(mut s, text, i, at)?
+            continue
+        }
+        if word(c) {
+            let end = word_end(text, i)
+            let name = text[i..end].clone()
+            i = end
+            let again = false
+            for one in within { again = again || one == name }
+            if s.defines.contains(name) && !again {
+                let inner: Vec<str> = [one.clone() for one in within]
+                inner.push(name.clone())
+                let value = s.defines.lookup(name) ?? ""
+                scan_line(mut s, value, at, inner)?
+            } else {
+                s.tokens.push(Token { mark: .Name, text: name, at, of: shade_type(.Void, 1), value: 0 })
+            }
+            continue
+        }
+        let sign = ""
+        for one in SIGNS { if sign == "" && text[i..].starts_with(one) { sign = one.clone() } }
+        if sign == "" && c < 128 && "+-*/%<>=!~&|^?:;,.(){}[]".contains(text[i..i + 1]) { sign = text[i..i + 1].clone() }
+        if sign == "" {
+            let odd = if c < 128 { text[i..i + 1].clone() } else { "a letter outside ASCII" }
+            fail kiln.base.Invalid { message: "${place(s.files, at)}: cannot read '$odd'" }
+        }
+        i = i + sign.len()
+        s.tokens.push(Token { mark: .Sign, text: sign, at, of: shade_type(.Void, 1), value: 0 })
+    }
+}
+
+/// Reads the number at `from` and returns its end.
+priv fn scan_number(mut s: Scan, text: str, from: u64, at: At) -> u64 fails { kiln.base.Invalid } {
+    let whole = digits_end(text, from)
+    let end = whole
+    let float = false
+    if end < text.len() && text.byte(end) == '.' {
+        float = true
+        end = digits_end(text, end + 1)
+    }
+    let digits = end
+    end = exponent_end(text, end)
+    float = float || end > digits
+    if float {
+        // Blood wants a digit on both sides of the point.
+        let left = if whole > from { text[from..whole].clone() } else { "0" }
+        let right = if digits > whole + 1 { text[whole + 1..digits].clone() } else { "0" }
+        let value = std.num.parse_f64("$left.$right${text[digits..end]}") ?? 0.0
+        if end < text.len() && (text.byte(end) == 'f' || text.byte(end) == 'F') { end = end + 1 }
+        number_ends(s, text, from, end, at)?
+        s.tokens.push(Token { mark: .Number, text: text[from..end].clone(), at, of: shade_type(.Float, 1), value: value.to_f32().to_bits() })
+        return end
+    }
+    let radix = 10u8
+    let first = from
+    if whole == from + 1 && text.byte(from) == '0' && whole < text.len() && (text.byte(whole) == 'x' || text.byte(whole) == 'X') {
+        radix = 16
+        first = whole + 1
+        end = first
+        while end < text.len() && digit_value(text.byte(end)) < 16 { end = end + 1 }
+        if end == first { end = whole }
+    } else if whole > from + 1 && text.byte(from) == '0' {
+        radix = 8
+    }
+    let value = 0u64
+    let good = true
+    for i in first..end {
+        let digit = digit_value(text.byte(i))
+        good = good && digit < radix.to_u64()
+        value = if value > 0xffffffff { value } else { value * radix.to_u64() + digit }
+    }
+    let unsigned = end < text.len() && (text.byte(end) == 'u' || text.byte(end) == 'U')
+    if unsigned { end = end + 1 }
+    number_ends(s, text, from, end, at)?
+    if !good { fail kiln.base.Invalid { message: "${place(s.files, at)}: cannot read the number '${text[from..end]}'" } }
+    if value > 0xffffffff { fail kiln.base.Invalid { message: "${place(s.files, at)}: ${text[from..end]} does not fit in 32 bits" } }
+    let of = shade_type(if unsigned { .Uint } else { .Int }, 1)
+    s.tokens.push(Token { mark: .Number, text: text[from..end].clone(), at, of, value: value.to_u32() })
+    end
+}
+
+priv fn digit_value(c: u8) -> u64 {
+    if digit(c) { (c - '0').to_u64() }
+    else if c >= 'a' && c <= 'f' { (c - 'a').to_u64() + 10 }
+    else if c >= 'A' && c <= 'F' { (c - 'A').to_u64() + 10 }
+    else { 99 }
+}
+
+/// Refuses a letter, digit or point right after a number.
+priv fn number_ends(s: Scan, text: str, from: u64, end: u64, at: At) fails { kiln.base.Invalid } {
+    if end < text.len() && (word(text.byte(end)) || text.byte(end) == '.') {
+        fail kiln.base.Invalid { message: "${place(s.files, at)}: cannot read the number '${text[from..end + 1]}'" }
+    }
+}

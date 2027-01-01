@@ -41,7 +41,7 @@ The HTML file already works offline. For a smaller download, give Rend a fresh o
 unzip Emberfall.zip -d extracted
 ```
 
-Open `extracted/Emberfall.html` directly. The [ZIP builder](../tools/export/projects/src/siege_pages.blood) packs the embedded program and field again with a [slower compressor](../tools/squeeze/src/deflate.blood) and compares them with the original bytes. It requires the whole archive to fit below 1 MiB (1,048,576 bytes). Players need only a modern browser.
+Open `extracted/Emberfall.html` directly. The [ZIP builder](../tools/kiln/siege/src/siege_pages.blood) packs the embedded program and field again with a [slower compressor](../tools/squeeze/src/deflate.blood) and compares them with the original bytes. It requires the whole archive to fit below 1 MiB (1,048,576 bytes). Players need only a modern browser.
 
 ### Static website
 

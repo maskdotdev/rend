@@ -22,7 +22,7 @@ test "Riftfall standalone cast and guardian banks match both original renderers"
                 assert digest(raw) == "865e56a133e7a69a612f97ea7eeaf2aa5290138637faab681c120a9274ea0c73"
                 assert atlas.inputs.len() == 22
                 for input in atlas.inputs { assert !input.ends_with(".mrl") }
-                let image = projects.texture_png(atlas.cast, "cast.png")?
+                let image = kiln.art.texture_png(atlas.cast, "cast.png")?
                 let rgba = std.bytes.Bytes.new()
                 for pixel in image.pixels { rgba.push_u32_le(pixel) }
                 assert digest(rgba.view_of()) == "9347ace1d82650dfe8453369b424bd83f3b51f3cb0d2b8755ce4cd8e7cf2f69f"
@@ -42,11 +42,11 @@ test "Riftfall classic six-plate recipe still packs as a standard atlas" {
         let root = std.sys.Fs.resolve(".")?
         let assets = "$root/examples/riftfall/assets"
         let path = "$assets/classic.json"
-        let classic = std.json.Value.parse_bytes(projects.recipe_read(path)?)?
+        let classic = std.json.Value.parse_bytes(kiln.art.recipe_read(path)?)?
         let game = std.json.Value.parse(r#"{"width":960,"height":540,"audio":{"rate":22050,"count":12,"table":24}}"#)?
         let inputs: Vec<str> = []
-        let raw = projects.recipe_data(root, assets, path, classic, game, [], false, mut inputs)?
-        assert digest(projects.packet_compress(raw)) == "4c17f743e10a2ae42bd15e84057438f25f893a61fb071ad38984646294b55ef5"
+        let raw = kiln.art.recipe_data(root, assets, path, classic, game, [], false, mut inputs)?
+        assert digest(kiln.art.compress(raw)) == "4c17f743e10a2ae42bd15e84057438f25f893a61fb071ad38984646294b55ef5"
     }
 }
 
@@ -55,7 +55,7 @@ test "Riftfall local portraits follow the map and face left" {
         let approved = "/local/assets/runtime-source/mob-atlases/source/approved/dungeon"
         std.sys.Fs.make_dir_all(approved)?
         std.sys.Fs.make_dir_all("/local/other")?
-        let portrait = projects.sheet_rows(2, 2, [0,255,0,0,0,0,255, 0,255,0,0,0,0,255], 3)
+        let portrait = kiln.art.sheet_rows(2, 2, [0,255,0,0,0,0,255, 0,255,0,0,0,0,255], 3)
         std.sys.Fs.write("$approved/scout.png", portrait)?
         std.sys.Fs.write("/local/other/guard.png", portrait)?
         let row = Row { width: 4, height: 4, fallback: 0, names: ["scout", "other/guard.png"] }

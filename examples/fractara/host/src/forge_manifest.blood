@@ -40,7 +40,7 @@ priv fn forge_manifest(names: [str], material: std.json.Value) -> std.json.Value
     (move out).finish()
 }
 
-priv fn forge_material(path: str, data: [u8]) -> std.json.Value fails { projects.Invalid } {
+priv fn forge_material(path: str, data: [u8]) -> std.json.Value fails { kiln.base.Invalid } {
     let object = try { std.json.Value.parse_bytes(data)? } catch { bad => fail invalid("$path: ${bad.format()}") }
     let .Object { keys, values } = object else { fail invalid("$path must be an object") }
     let map = Map.new<str, std.json.Value>()
@@ -64,7 +64,7 @@ priv fn forge_material(path: str, data: [u8]) -> std.json.Value fails { projects
 }
 
 // Refuse a partly written image before either player sees it.
-priv fn forge_image(path: str, data: [u8], atlas: bool) fails { projects.Invalid } {
+priv fn forge_image(path: str, data: [u8], atlas: bool) fails { kiln.base.Invalid } {
     let n = data.len()
     if n < 45 || std.bytes.load_u64_be(data, 0) != 0x89504e470d0a1a0a || std.bytes.load_u64_be(data, 8) != 0x0000000d49484452 ||
         std.bytes.load_u32_be(data, n - 12) != 0 || std.bytes.load_u64_be(data, n - 8) != 0x49454e44ae426082 {
@@ -90,7 +90,7 @@ priv fn forge_cached(objects: str, note: str, stamp: str) -> Option<str> needs {
 }
 
 priv fn forge_art(root: str, objects: str, stage: str, input: ForgeInput, index: u64, mut files: Vec<str>) -> str
-    needs { std.sys.Fs } fails { projects.Invalid } {
+    needs { std.sys.Fs } fails { kiln.base.Invalid } {
     let image = index >= 2
     let note = "$objects/.fractara/image-$index"
     if image {

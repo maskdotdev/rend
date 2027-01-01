@@ -1,7 +1,7 @@
 namespace brush
 
 pub struct Typeface { priv face: fonts.Print }
-pub fn typeface(path: str) -> Typeface needs { std.sys.Fs } fails { projects.Invalid } {
+pub fn typeface(path: str) -> Typeface needs { std.sys.Fs } fails { kiln.base.Invalid } {
     Typeface { face:fonts.print_face(path)? }
 }
 
@@ -11,7 +11,7 @@ pub fn advance(face: Typeface, code: u64, size: f64) -> f64 {
 
 // A clipped grid cell, with one clear pixel before the pen. A narrow
 // advance fits the outline horizontally without changing its height.
-pub fn glyph(mut dst: projects.Texture, face: Typeface, code: u64, size: f64,
+pub fn glyph(mut dst: kiln.art.Texture, face: Typeface, code: u64, size: f64,
              x: u64, y: u64, w: u64, h: u64, baseline: u64, width: u64) {
     if width == 0 || size <= 0.0 { return }
     let squeeze = std.num.min(1.0f64,width.to_f64()/advance(face,code,size))
@@ -24,7 +24,7 @@ pub fn glyph(mut dst: projects.Texture, face: Typeface, code: u64, size: f64,
     }
 }
 
-priv fn impression(mut dst: projects.Texture, face: Typeface, mark: fonts.Stamp, paint: Paint, soft: f64) {
+priv fn impression(mut dst: kiln.art.Texture, face: Typeface, mark: fonts.Stamp, paint: Paint, soft: f64) {
     let x0 = clipped(std.f64.floor(mark.left).to_i64(),dst.width)
     let y0 = clipped(std.f64.floor(mark.top).to_i64(),dst.height)
     let x1 = clipped(std.f64.ceil(mark.left+mark.w).to_i64(),dst.width)
@@ -44,7 +44,7 @@ priv fn impression(mut dst: projects.Texture, face: Typeface, mark: fonts.Stamp,
 
 /// One line with a middle baseline. Paint all shadows before any foreground
 /// letters, so the shadow of the next letter cannot darken the last one.
-pub fn label(mut dst: projects.Texture, face: Typeface, text: str, x: f64, y: f64, size: f64,
+pub fn label(mut dst: kiln.art.Texture, face: Typeface, text: str, x: f64, y: f64, size: f64,
              paint: Paint, center: bool, spacing: f64, shadow: u32 = 0, offset: f64 = 0.0, soft: f64 = 0.0) {
     if size <= 0.0 { return }
     let pens: Vec<(u64,f64)> = []

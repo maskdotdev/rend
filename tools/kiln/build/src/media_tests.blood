@@ -1,0 +1,217 @@
+namespace kiln.build
+
+// Each row is a manifest, the files in the game's folder and what media answers, without the
+// manifest's name in front. The answers are written from gameProject in tools/pixels/project.mjs.
+
+priv fn media_answer(manifest: str, home: str) -> str needs { std.sys.Fs } fails { std.json.Bad } {
+    media_answer_in("/work", manifest, home)?
+}
+
+priv fn media_answer_in(root: str, manifest: str, home: str) -> str needs { std.sys.Fs } fails { std.json.Bad } {
+    let project = kiln.base.canonical(std.json.Value.parse(manifest)?)
+    try { media(project, "export.json", root, home)?.encode() } catch { kiln.base.Invalid { message } => message }
+}
+
+/// Writes a file whose JSON value is its text, or a string that is its text as it stands.
+priv fn media_put(folder: str, files: str) needs { std.sys.Fs } fails { std.json.Bad, std.sys.IoError } {
+    let listed = std.json.Value.parse(files)?
+    std.sys.Fs.make_dir_all(folder)?
+    for name in kiln.base.keys(listed) {
+        let content = listed.get(name) ?? .Null
+        let path = std.path.join(folder, name)
+        std.sys.Fs.make_dir_all(std.path.parent(path) ?? ".")?
+        std.sys.Fs.write(path, std.bytes.of_str(content.as_str() ?? content.encode()))?
+    }
+}
+
+priv fn media_expect(rows: [(str, str, str)]) needs { std.test.Asserts } fails { std.json.Bad, std.sys.IoError } {
+    for (manifest, files, wanted) in rows {
+        provide { std.sys.MemFs } {
+            media_put("/work/examples/case", files)?
+            let whole = if wanted.starts_with("{") || wanted.starts_with("/") || wanted.starts_with("project.home") {
+                wanted.clone()
+            } else { "export.json ${wanted}" }
+            assert media_answer(manifest, "examples/case")? == whole
+        }
+    }
+}
+
+test "missing settings stay missing and empty sounds stay as they are" {
+    media_expect([
+        (r#"{}"#, r#"{}"#, r#"{}"#),
+        (r#"{"sounds":null}"#, r#"{}"#, r#"{"sounds":null}"#),
+        (r#"{"sounds":false}"#, r#"{}"#, r#"{"sounds":false}"#),
+        (r#"{"sounds":0}"#, r#"{}"#, r#"{"sounds":0}"#),
+        (r#"{"sounds":""}"#, r#"{}"#, r#"{"sounds":""}"#),
+        (r#"{"sounds":true}"#, r#"{}"#, r#"needs an object for sound setting"#),
+        (r#"{"sounds":[]}"#, r#"{}"#, r#"needs an object for sound setting"#),
+        (r#"{"vibration":null}"#, r#"{}"#, r#"needs an object for vibration"#),
+        (r#"{"music":null}"#, r#"{}"#, r#"needs an object for music setting"#),
+        (r#"{"audio":false}"#, r#"{}"#, r#"needs an object for audio setting"#),
+        (r#"{"reader":null}"#, r#"{}"#, r#"needs an object for reader setting"#),
+        (r#"{"settings":null}"#, r#"{}"#, r#"takes only "game" for settings"#),
+    ])?
+}
+
+test "a sound table and its recordings resolve from the repository" {
+    media_expect([
+        (r#"{"sounds":{"table":"sound.mjs"}}"#, r#"{}"#, r#"{"sounds":{"table":"examples/case/sound.mjs","recordings":{}}}"#),
+        (r#"{"sounds":{"table":"@examples/foxfire/sound.mjs","recordings":{"b":"mp3/b.mp3","a-1":"@examples/foxfire/a.mp3"}}}"#, r#"{}"#, r#"{"sounds":{"table":"examples/foxfire/sound.mjs","recordings":{"b":"examples/case/mp3/b.mp3","a-1":"examples/foxfire/a.mp3"}}}"#),
+        (r#"{"sounds":{}}"#, r#"{}"#, r#"needs a sound table that ends in .json or .mjs, from the game's folder or from @examples/NAME"#),
+        (r#"{"sounds":{"table":"../sound.json"}}"#, r#"{}"#, r#"needs a sound table that ends in .json or .mjs, from the game's folder or from @examples/NAME"#),
+        (r#"{"sounds":{"table":"s.mjs","voice":1}}"#, r#"{}"#, r#"has an unsupported sound setting 'voice'"#),
+        (r#"{"sounds":{"table":"s.mjs","recordings":null}}"#, r#"{}"#, r#"needs an object for recordings"#),
+        (r#"{"sounds":{"table":"s.mjs","recordings":{"Hit":"a.mp3"}}}"#, r#"{}"#, r#"has an invalid recording name 'Hit'"#),
+        (r#"{"sounds":{"table":"s.mjs","recordings":{"z":1,"7":"a.mp3"}}}"#, r#"{}"#, r#"has an invalid recording name '7'"#),
+        (r#"{"sounds":{"table":"s.mjs","recordings":{"hit":"a.wav"}}}"#, r#"{}"#, r#"needs a recording for hit that ends in .mp3, from the game's folder or from @examples/NAME"#),
+    ])?
+}
+
+test "a table of cues names its first mistake" {
+    media_expect([
+        (r#"{"sounds":{"table":"s.json","recordings":{"hit":"a.mp3"}}}"#, r#"{"s.json":{"cues":{"1":{"sound":"hit","gain":0.5},"31":[{"tone":[440,220],"wave":"sine","time":0.1,"after":0,"pitch":[1,2]},{"noise":[900],"band":2},{"sound":["hit"]}]}}}"#, r#"{"sounds":{"table":"examples/case/s.json","recordings":{"hit":"examples/case/a.mp3"}}}"#),
+        (r#"{"sounds":{"table":"s.json"}}"#, r#"{}"#, r#"/work/examples/case/s.json — ENOENT: no such file or directory, open '/work/examples/case/s.json'"#),
+        (r#"{"sounds":{"table":"s.json"}}"#, r#"{"s.json":[]}"#, r#"/work/examples/case/s.json needs { "cues": { ... } } and nothing else. Only a .mjs table can have a voice"#),
+        (r#"{"sounds":{"table":"s.json"}}"#, r#"{"s.json":{"cues":{},"voice":1}}"#, r#"/work/examples/case/s.json needs { "cues": { ... } } and nothing else. Only a .mjs table can have a voice"#),
+        (r#"{"sounds":{"table":"s.json"}}"#, r#"{"s.json":{"cues":{"32":{"tone":[1]}}}}"#, r#"/work/examples/case/s.json has a cue '32'. Events have ids from 1 to 31"#),
+        (r#"{"sounds":{"table":"s.json"}}"#, r#"{"s.json":{"cues":{"01":{"tone":[1]},"5":[]}}}"#, r#"/work/examples/case/s.json needs at least one part in cue 5"#),
+        (r#"{"sounds":{"table":"s.json"}}"#, r#"{"s.json":{"cues":{"1":{"tone":[1],"noise":[1]}}}}"#, r#"/work/examples/case/s.json needs one of sound, tone and noise in each part of cue 1"#),
+        (r#"{"sounds":{"table":"s.json"}}"#, r#"{"s.json":{"cues":{"1":null}}}"#, r#"/work/examples/case/s.json needs one of sound, tone and noise in each part of cue 1"#),
+        (r#"{"sounds":{"table":"s.json"}}"#, r#"{"s.json":{"cues":{"1":{"loud":1,"tone":[1]}}}}"#, r#"/work/examples/case/s.json has an unsupported 'loud' in cue 1"#),
+        (r#"{"sounds":{"table":"s.json"}}"#, r#"{"s.json":{"cues":{"1":{"sound":"hit"}}}}"#, r#"/work/examples/case/s.json needs the name of a recording in export.json, or a list of them for sound in cue 1"#),
+        (r#"{"sounds":{"table":"s.json"}}"#, r#"{"s.json":{"cues":{"1":{"tone":[1,2,3]}}}}"#, r#"/work/examples/case/s.json needs one or two numbers above 0 in a list, in hertz for tone in cue 1"#),
+        (r#"{"sounds":{"table":"s.json"}}"#, r#"{"s.json":{"cues":{"1":{"tone":[1],"wave":"round"}}}}"#, r#"/work/examples/case/s.json needs sine, square, sawtooth or triangle for wave in cue 1"#),
+        (r#"{"sounds":{"table":"s.json"}}"#, r#"{"s.json":{"cues":{"1":{"tone":[1],"gain":0}}}}"#, r#"/work/examples/case/s.json needs a number above 0 for gain in cue 1"#),
+        (r#"{"sounds":{"table":"s.json"}}"#, r#"{"s.json":{"cues":{"1":{"tone":[1],"time":"1"}}}}"#, r#"/work/examples/case/s.json needs seconds above 0 for time in cue 1"#),
+        (r#"{"sounds":{"table":"s.json"}}"#, r#"{"s.json":{"cues":{"1":{"tone":[1],"after":-0.1}}}}"#, r#"/work/examples/case/s.json needs seconds from 0 for after in cue 1"#),
+        (r#"{"sounds":{"table":"s.json"}}"#, r#"{"s.json":{"cues":{"1":{"tone":[1],"pitch":[]}}}}"#, r#"/work/examples/case/s.json needs a list of numbers above 0 for pitch in cue 1"#),
+    ])?
+}
+
+test "vibration keeps patterns in the order of their events" {
+    media_expect([
+        (r#"{"vibration":{"12":[20.0,40,2e1],"2":[120]}}"#, r#"{}"#, r#"{"vibration":{"2":[120],"12":[20,40,20]}}"#),
+        (r#"{"vibration":{"2":[1],"2":[9]}}"#, r#"{}"#, r#"{"vibration":{"2":[9]}}"#),
+        (r#"{"vibration":{}}"#, r#"{}"#, r#"needs at least one vibration pattern"#),
+        (r#"{"vibration":{"0":[1]}}"#, r#"{}"#, r#"needs vibration event ids from 1 to 31"#),
+        (r#"{"vibration":{"1":[1,2]}}"#, r#"{}"#, r#"needs vibration 1 as one to three pulses in ms with gaps between them, such as [20, 40, 20]"#),
+        (r#"{"vibration":{"1":[1.5]}}"#, r#"{}"#, r#"needs whole ms in vibration 1 from 1 to 120"#),
+        (r#"{"vibration":{"1":[120,120,61]}}"#, r#"{}"#, r#"needs vibration 1 to last at most 300 ms including gaps"#),
+    ])?
+}
+
+test "music fills in its defaults and refuses bad loops" {
+    media_expect([
+        (r#"{"music":{"tracks":[{"file":"a.mp3"},{"file":"@examples/foxfire/b.wav","volume":0.5,"loopStart":1.5,"loopEnd":2}]}}"#, r#"{}"#, r#"{"music":{"fade":1,"tracks":[{"file":"examples/case/a.mp3","volume":1,"loopStart":0},{"file":"examples/foxfire/b.wav","volume":0.5,"loopStart":1.5,"loopEnd":2}]}}"#),
+        (r#"{"music":{"tracks":[{"file":"a.mp3"}]},"words":4}"#, r#"{}"#, r#"needs a typed world for music. See docs/worlds.md"#),
+        (r#"{"music":{"tracks":[{"file":"a.mp3"}],"fade":0}}"#, r#"{}"#, r#"needs a music fade from 0.01 to 60 seconds"#),
+        (r#"{"music":{"tracks":[{"file":"a.mp3"}],"fade":null}}"#, r#"{}"#, r#"needs a music fade from 0.01 to 60 seconds"#),
+        (r#"{"music":{"tracks":[]}}"#, r#"{}"#, r#"needs a list of music tracks numbered from 1"#),
+        (r#"{"music":{"tracks":[{"file":"a.mp3"},7]}}"#, r#"{}"#, r#"needs an object for music track 2"#),
+        (r#"{"music":{"tracks":[{"file":"a.mp3","loop":1}]}}"#, r#"{}"#, r#"has an unsupported music track 1 'loop'"#),
+        (r#"{"music":{"tracks":[{"file":"a.ogg"}]}}"#, r#"{}"#, r#"needs a .wav, .flac or .mp3 file for music track 1 in the game's folder or @examples/NAME"#),
+        (r#"{"music":{"tracks":[{"file":"a.mp3","volume":1.1}]}}"#, r#"{}"#, r#"needs a volume from 0 to 1 for music track 1"#),
+        (r#"{"music":{"tracks":[{"file":"a.mp3","loopStart":2,"loopEnd":2}]}}"#, r#"{}"#, r#"needs loopStart at or above zero and loopEnd after it in seconds for music track 1"#),
+        (r#"{"music":{"tracks":[{"file":"a.mp3","loopEnd":null}]}}"#, r#"{}"#, r#"needs loopStart at or above zero and loopEnd after it in seconds for music track 1"#),
+    ])?
+}
+
+test "settings and the reader need a typed world" {
+    media_expect([
+        (r#"{"settings":"game","vibration":{"1":[9]}}"#, r#"{}"#, r#"{"vibration":{"1":[9]},"settings":"game"}"#),
+        (r#"{"settings":"game"}"#, r#"{}"#, r#"needs a typed world with music, vibration or presentation.detail for settings"#),
+        (r#"{"settings":"game","vibration":{"1":[9]},"words":4}"#, r#"{}"#, r#"needs a typed world with music, vibration or presentation.detail for settings"#),
+        (r#"{"reader":{"entries":4096,"bytes":1048576}}"#, r#"{}"#, r#"{"reader":{"entries":4096,"bytes":1048576}}"#),
+        (r#"{"reader":{"entries":1,"bytes":1},"words":4}"#, r#"{}"#, r#"needs a typed world for reader"#),
+        (r#"{"reader":{"entries":0,"bytes":1}}"#, r#"{}"#, r#"needs reader.entries from 1 to 4096"#),
+        (r#"{"reader":{"entries":1}}"#, r#"{}"#, r#"needs reader.bytes from 1 to 1048576"#),
+        (r#"{"reader":{"entries":1,"bytes":1,"x":1}}"#, r#"{}"#, r#"has an unsupported reader setting 'x'"#),
+    ])?
+}
+
+test "a development server needs its adapter and named seats" {
+    media_expect([
+        (r#"{"server":{"seats":["b","a_1-x"]}}"#, r#"{"host/package.blood":""}"#, r#"{"server":{"seats":["b","a_1-x"]}}"#),
+        (r#"{"server":null}"#, r#"{}"#, r#"needs a local server in host/package.blood without links"#),
+        (r#"{"server":null}"#, r#"{"host/package.blood":""}"#, r#"needs an object for server setting"#),
+        (r#"{"server":{"seats":["a"],"port":1}}"#, r#"{"host/package.blood":""}"#, r#"has an unsupported server setting 'port'"#),
+        (r#"{"server":{"seats":["a","a"]}}"#, r#"{"host/package.blood":""}"#, r#"needs 1 to 32 unique server seat names"#),
+        (r#"{"server":{"seats":[]}}"#, r#"{"host/package.blood":""}"#, r#"needs 1 to 32 unique server seat names"#),
+        (r#"{"server":{"seats":["A"]}}"#, r#"{"host/package.blood":""}"#, r#"needs 1 to 32 unique server seat names"#),
+    ])?
+}
+
+test "audio counts the sounds of the recipe" {
+    media_expect([
+        (r#"{"audio":{"rate":44100},"art":true}"#, r#"{"assets/pack.json":{"sounds":["a.wav","b/c.wav"]}}"#, r#"{"audio":{"rate":44100,"count":2,"table":24}}"#),
+        (r#"{"audio":{"rate":8000},"art":true}"#, r#"{"assets/pack.json":{"prepared":{"from":"siege","art":"a.rpk","icon":"a.icns","cues":7}}}"#, r#"{"audio":{"rate":8000,"count":7,"table":24}}"#),
+        (r#"{"audio":{"rate":7999},"art":true}"#, r#"{}"#, r#"needs an audio rate from 8000 to 48000"#),
+        (r#"{"audio":{"rate":44100}}"#, r#"{}"#, r#"needs art to hold its audio"#),
+        (r#"{"audio":{"rate":44100},"art":true}"#, r#"{}"#, r#"needs a sound list when audio is enabled"#),
+        (r#"{"audio":{"rate":44100},"art":true}"#, r#"{"assets/pack.json":{"prepared":{"from":"siege","art":"a.rpk"}}}"#, r#"needs a sound list when audio is enabled"#),
+        (r#"{"audio":{"rate":44100},"art":true}"#, r#"{"assets/a.wav":""}"#, r#"/work/examples/case/assets/pack.json is missing. Use {} for a game without packed assets."#),
+        (r#"{"audio":{"rate":44100},"art":true}"#, r#"{"assets/pack.json":null}"#, r#"/work/examples/case/assets/pack.json must be an object"#),
+        (r#"{"audio":{"rate":44100},"art":true}"#, r#"{"assets/pack.json":{"music":[]}}"#, r#"/work/examples/case/assets/pack.json has an unknown field "music""#),
+        (r#"{"audio":{"rate":44100},"art":true}"#, r#"{"assets/pack.json":{"prepared":null}}"#, r#"/work/examples/case/assets/pack.json: prepared must be an object"#),
+        (r#"{"audio":{"rate":44100},"art":true}"#, r#"{"assets/pack.json":{"prepared":{"from":"siege"}}}"#, r#"/work/examples/case/assets/pack.json: prepared needs "art""#),
+        (r#"{"audio":{"rate":44100},"art":true}"#, r#"{"assets/pack.json":{"prepared":{"from":"siege","art":"a.rpk","cues":13}}}"#, r#"/work/examples/case/assets/pack.json: prepared.cues must be a whole number from 1 to 12"#),
+        (r#"{"audio":{"rate":44100},"art":true}"#, r#"{"assets/pack.json":{"prepared":{"from":"../x","art":"a.rpk"}}}"#, r#"/work/examples/case/assets/pack.json: prepared.from must be the name of a folder under examples/"#),
+        (r#"{"audio":{"rate":44100},"art":true}"#, r#"{"assets/pack.json":{"prepared":{"from":"siege","art":"a.b.rpk"}}}"#, r#"/work/examples/case/assets/pack.json: prepared.art must be a plain .rpk file name"#),
+        (r#"{"audio":{"rate":44100},"art":true}"#, r#"{"assets/pack.json":{"sounds":{}}}"#, r#"/work/examples/case/assets/pack.json: sounds must be a list"#),
+        (r#"{"audio":{"rate":44100},"art":true}"#, r#"{"assets/pack.json":{"sounds":[1,2,3,4,5,6,7,8,9,10,11,12,13]}}"#, r#"/work/examples/case/assets/pack.json: sounds has 13 entries. The limit is 12."#),
+        (r#"{"audio":{"rate":44100},"art":true}"#, r#"{"assets/pack.json":{"sounds":["a.wav",1]}}"#, r#"/work/examples/case/assets/pack.json: sounds[1] must be a file name"#),
+        (r#"{"audio":{"rate":44100},"art":true}"#, r#"{"assets/pack.json":{"sounds":["x/../a.wav"]}}"#, r#"/work/examples/case/assets/pack.json: sounds[0] must stay inside assets: x/../a.wav"#),
+        (r#"{"audio":{"rate":44100},"art":true}"#, r#"{"assets/pack.json":{"sounds":["x/.wav"]}}"#, r#"/work/examples/case/assets/pack.json: sounds[0] must be a .wav file: x/.wav"#),
+    ])?
+}
+
+test "damaged JSON names its file" {
+    provide { std.sys.MemFs } {
+        media_put("/work/examples/case", r#"{"s.json":"{","assets/pack.json":"{\"sounds\":"}"#)?
+        let table = media_answer(r#"{"sounds":{"table":"s.json"}}"#, "examples/case")?
+        assert table.starts_with("/work/examples/case/s.json — ")
+        let recipe = media_answer(r#"{"audio":{"rate":44100},"art":true}"#, "examples/case")?
+        assert recipe.starts_with("/work/examples/case/assets/pack.json is not valid JSON: ")
+    }
+}
+
+test "a game outside the repository keeps its own paths" {
+    provide { std.sys.MemFs } {
+        media_put("/games/moth", r#"{"s.json":{"cues":{}},"assets/pack.json":{"sounds":["a.wav"]}}"#)?
+        let wanted = r#"{"sounds":{"table":"../games/moth/s.json","recordings":{}},"audio":{"rate":8000,"count":1,"table":24},"music":{"fade":1,"tracks":[{"file":"../games/moth/a.mp3","volume":1,"loopStart":0}]}}"#
+        assert media_answer(r#"{"sounds":{"table":"s.json"},"audio":{"rate":8000},"art":true,"music":{"tracks":[{"file":"a.mp3"}]}}"#, "../games/moth")? == wanted
+        assert media_answer(r#"{"audio":{"rate":8000},"art":true}"#, "../games/gone")? == "project.home cannot be found: /games/gone"
+    }
+}
+
+priv fn media_linked(root: str) -> Vec<str> needs { std.sys.Fs } fails { std.json.Bad, std.sys.IoError } {
+    media_put("${root}/shared", r#"{"package.blood":"","pack.json":{"sounds":["a.wav"]}}"#)?
+    media_put("${root}/case", r#"{"host/other.blood":"","assets/a.wav":""}"#)?
+    media_put("${root}/linked", "{}")?
+    media_put("${root}/broken", "{}")?
+    std.sys.Fs.symlink("${root}/shared/package.blood", "${root}/case/host/package.blood")?
+    std.sys.Fs.symlink("${root}/shared/pack.json", "${root}/case/assets/pack.json")?
+    std.sys.Fs.symlink("${root}/shared", "${root}/linked/assets")?
+    std.sys.Fs.symlink("${root}/gone", "${root}/broken/assets")?
+    let audio = r#"{"audio":{"rate":8000},"art":true}"#
+    let answers = [media_answer_in(root, r#"{"server":{"seats":["a"]}}"#, "case")?]
+    for home in ["case", "linked", "broken"] { answers.push(media_answer_in(root, audio, home)?) }
+    answers
+}
+
+test "links cannot stand in for the adapter or leave the assets" {
+    // MemFs cannot read through a linked folder, so this uses a real one.
+    provide { std.sys.Host } {
+        let temp = std.r#test.TempDir.with_prefix("rend-media")?
+        let root = temp.path().clone()
+        let tried: Option<Vec<str>> = try media_linked(root)
+        (move temp).close()?
+        let answers = tried ?? []
+        assert answers.len() == 4
+        assert answers[0] == "export.json needs a local server in host/package.blood without links"
+        assert answers[1] == "${root}/case/assets/pack.json must stay inside assets: pack.json"
+        // A linked assets folder is fine as long as the recipe stays in it, and a broken one is no folder.
+        assert answers[2] == r#"{"audio":{"rate":8000,"count":1,"table":24}}"#
+        assert answers[3] == "export.json needs a sound list when audio is enabled"
+    }
+}

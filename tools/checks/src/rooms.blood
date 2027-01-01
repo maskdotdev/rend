@@ -322,7 +322,7 @@ priv fn room_without(b: Bench, blood: str, sound: str, job: u64, home: str) -> R
 
 /// The room beside a preview. Its tests are those of the project tool, which takes longer to compile.
 priv const PREVIEW_GUARDS: [Guard; 26] = [
-    Guard { name: "rules alone change the page revision", file: "dev_build", from: "    if room != \"\" { hash.update(path_relative(root, room)) }\n", to: "", finds: "either half of an edit" },
+    Guard { name: "rules alone change the page revision", file: "dev_build", from: "    if room != \"\" { hash.update(kiln.base.path_relative(root, room)) }\n", to: "", finds: "either half of an edit" },
     Guard { name: "a window edit starts another match", file: "dev", from: "s.party.edited = true", to: "s.party.edited = false", finds: "either half of an edit" },
     Guard { name: "bots need seats too", file: "dev_room", from: "p.players + p.bots > seats", to: "p.players > seats", finds: "windows and bots share" },
     Guard { name: "a recorded moment has a file and a tick", file: "preview_options", from: "given.values.contains(\"--from\") != given.values.contains(\"--at\") || ", to: "", finds: "windows and bots share" },
@@ -331,14 +331,14 @@ priv const PREVIEW_GUARDS: [Guard; 26] = [
     Guard { name: "an incompatible recording is not tried again", file: "dev_room", from: "            s.party.tries = DEV_TRIES\n", to: "", finds: "an incompatible recording" },
     Guard { name: "the preview holds the pipe of the room and bots", file: "dev", from: "kind == .Windows || kind == .Room || kind == .Line", to: "kind == .Windows || kind == .Line", finds: "the bots and server end" },
     Guard { name: "again closes the room and its bots", file: "dev_room", from: " || s.party.again || ", to: " || ", finds: "the bots and server end" },
-    Guard { name: "a door is only for the pages of this preview", file: "dev", from: "        if request.origin.is_none() { return .Some(serve_plain(403, \"Refused.\")) }\n        s.party", to: "        s.party", finds: "only the page of a player gets" },
+    Guard { name: "a door is only for the pages of this preview", file: "dev", from: "        if request.origin.is_none() { return .Some(kiln.host.serve_plain(403, \"Refused.\")) }\n        s.party", to: "        s.party", finds: "only the page of a player gets" },
     Guard { name: "nobody knocks for a player who is not there", file: "dev_room", from: "who == 0 || who > p.players || ", to: "who == 0 || ", finds: "an address says which player" },
-    Guard { name: "a page belongs to a player", file: "dev", from: "        if s.party.players > 0 && who == 0 { return .Some(serve_plain(404, \"Not found.\")) }\n", to: "", finds: "every player has a page" },
+    Guard { name: "a page belongs to a player", file: "dev", from: "        if s.party.players > 0 && who == 0 { return .Some(kiln.host.serve_plain(404, \"Not found.\")) }\n", to: "", finds: "every player has a page" },
     Guard { name: "a ticket is a whole line", file: "dev_room", from: "if line.ends_with(\"\\n\") {", to: "if line != \"\" {", finds: "a ticket is what the desk gave" },
     Guard { name: "a room that fails at its start is counted", file: "dev_room", from: "if now < s.party.began + DEV_LASTS { s.party.tries + 1 } else { 1 }", to: "1", finds: "a match that ends and a room that breaks" },
     Guard { name: "a room that always fails is left alone", file: "dev_room", from: "} else if s.party.tries < DEV_TRIES { dev_room_start", to: "} else { dev_room_start", finds: "a room that always fails" },
     Guard { name: "only the last recordings stay", file: "dev_room", from: "    while numbers.len() >= DEV_KEEPS {", to: "    while false {", finds: "only the last recordings stay" },
-    Guard { name: "the ports of the life before do not count", file: "dev_room", from: "    if !path_exists(\"$${p.dir}/room-$${p.life}\") { return }\n", to: "", finds: "a room is ready when this life" },
+    Guard { name: "the ports of the life before do not count", file: "dev_room", from: "    if !kiln.host.exists(\"$${p.dir}/room-$${p.life}\") { return }\n", to: "", finds: "a room is ready when this life" },
     Guard { name: "an address that is half written does not count", file: "dev_room", from: "said.find(\" \") ?? return \"\"", to: "said.find(\" \") ?? said.len()", finds: "a room is ready when this life" },
     Guard { name: "whoever has the app gets no page", file: "dev_room", from: "for who in 1..s.party.players - (if s.native { 1u64 } else { 0 }) + 1", to: "for who in 1..s.party.players + 1", finds: "the last window can be the Mac app" },
     Guard { name: "the app begins again with the rules of its room", file: "dev", from: "if s.party.players > 0 { s.packs = s.app } else if s.app {", to: "if s.app {", finds: "an edit makes another app" },
@@ -355,18 +355,21 @@ priv fn room_previews(root: str) needs { std.sys.Fs, std.sys.Env, std.sys.Proces
     defer bench_close(whole)
     let blood = ran("$root/rend", ["blood-path"], root, [])?.out.trim().clone()
     let place = whole.kept("tools")
-    let from = "$root/tools/export/projects"
-    copied(from, place)?
-    write("$place/workspace.blood", "Workspace { members: [\".\"] }\n")?
+    let home = "tools/kiln/deliver"
+    for path in ["tools/kiln", "tests/kiln"] {
+        try { std.sys.Fs.make_dir_all(std.path.parent("$place/$path") ?? ".")? } catch { e => fail file_trouble(e) }
+        copied("$root/$path", "$place/$path")?
+    }
+    write("$place/workspace.blood", "Workspace { members: [${kiln_members(root)?}] }\n")?
     for g in PREVIEW_GUARDS {
-        let file = "src/${g.file}.blood"
-        let args = ["test", ".", "-k", "dev room: ${g.finds}", "--format=compact"]
+        let file = "$home/src/${g.file}.blood"
+        let args = ["test", home.clone(), "-k", "dev room: ${g.finds}", "--format=compact"]
         edited("$place/$file", g.from, g.to)?
         let done = ran(blood, args, place, ["BLOOD_NO_VERDICT_CACHE=1"])?
         need(piece_noticed(g, done)?, "No test notices when this is missing: ${g.name}\n${done.out}${done.err}")?
-        copied_over("$from/$file", "$place/$file")?
+        copied_over("$root/$file", "$place/$file")?
     }
-    let sound = ran(blood, ["test", ".", "-k", "dev room:", "--skip-tag", "browser,app", "--format=compact"], place, ["BLOOD_NO_VERDICT_CACHE=1"])?
+    let sound = ran(blood, ["test", home.clone(), "-k", "dev room:", "--skip-tag", "browser,app", "--format=compact"], place, ["BLOOD_NO_VERDICT_CACHE=1"])?
     need(sound.code == 0, "The tests fail although nothing is missing:\n${sound.out}${sound.err}")?
     say("The tests noticed all ${PREVIEW_GUARDS.len} missing safeguards of a preview's room, and pass with them.")
 }
@@ -379,7 +382,7 @@ priv const LIVE_GUARDS: [(str, str, str, str, str); 2] = [
 
 priv fn room_checkout(mut whole: Bench, name: str) -> Bench needs { std.sys.Fs, std.sys.Process } fails { Wrong } {
     whole.home = whole.root.clone()
-    whole.checkout(name, ["rend", "package.lock", "packages/net", "packages/rooms", "platform/net", "tools/room", "tools/bootstrap", "benchmarks/net/lab", "tools/export/projects", "tests/games/orchard"], "\"packages/net\", \"packages/rooms\", \"tools/export/projects\"")?
+    whole.checkout(name, ["rend", "package.lock", "packages/net", "packages/rooms", "platform/net", "tools/room", "tools/bootstrap", "benchmarks/net/lab", "tools/kiln", "tests/games/orchard"], "\"packages/net\", \"packages/rooms\"")?
 }
 
 /// Plays matches of real processes in which the server dies, first as it is and then without each of these.

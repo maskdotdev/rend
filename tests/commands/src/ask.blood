@@ -23,7 +23,7 @@ fn run(exe: str, args: [str], home: str = "/", limit: u64 = 0) -> Said needs { s
 /// This repository, which is the folder of the test or one above it.
 fn home() -> str needs { std.sys.Fs, std.sys.Process } fails { Broken } {
     let at = run("/bin/pwd", ["-P"])?.out.trim().clone()
-    while (try { std.sys.Fs.read("$at/tools/export/projects/package.blood")? }) is .Err(_) {
+    while (try { std.sys.Fs.read("$at/tools/kiln/cli/package.blood")? }) is .Err(_) {
         at = at[..at.rfind("/") ?? fail broken("run this in the repository")].clone()
     }
     at

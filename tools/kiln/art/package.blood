@@ -1,0 +1,1 @@
+Package { name: "kiln.art", caps: [], test_caps: [.Fs, .Env, .Process, .Clock, .Stdio], deps: [Dep { name: "kiln.base" }, Dep { name: "kiln.codec" }], test_deps: [Dep { name: "kiln.fixtures" }] }

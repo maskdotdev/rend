@@ -1,0 +1,130 @@
+// Measures and looks at the first visit of a page with a large picture. The package in benchmarks/opening/ starts it, so the
+// shipped tools do not contain it. This file has the command and makes the page.
+namespace opening
+
+priv const OPENING_USAGE: str = r#"REND_OS=darwin ./rend blood run opening.main -- COMMAND ...     (REND_OS=linux on Linux)
+
+  page CHECKOUT OUT.html [--crop | --fine]
+      Writes one adaptive Walk page with ./rend export of that checkout and without any measurement inside, so one stopwatch
+      can compare several revisions. The left half shows all of a generated 2048 x 2048 picture, the right one a picture of
+      8 x 8 that arrives on its own. --crop shows 8 x 8 of the first. Walk draws both like pixel art, from the finest level
+      it has. --fine filters them between texels and levels, as another engine does by default.
+
+  compare NAME=PAGE.html... [options]
+      Compares pages by page and pixi with one stopwatch.
+      --rounds 12                 fresh browser processes per page and row
+      --browsers chromium,webkit  also chromium-4x (CPU slowdown) and swiftshader (with 4x)
+      --from file,http,8          a local file, gzip over loopback, or gzip at so many Mbit/s
+      --delay 0                   milliseconds between the attached input and the press
+      --reload                    measure a second visit in the same process too
+      --memory                    sample the renderer of Chromium instead of the clock
+      --idle 50                   wait up to 20 s before a launch until this much of the processor rests
+      --raw FILE.jsonl            keep every sample
+
+  quality NAME=PAGE.html... [--browser webkit] [--out DIR]
+      Looks at what the pages show in the end, outside any timing. Compares the browser's own picture of the page with the
+      source averaged by covered area at the size on the screen, and with the first page.
+
+  pixi REND_PAGE.html PIXI.min.js OUT_PREFIX
+      Writes OUT_PREFIX-preview.html and OUT_PREFIX-refine.html, two PixiJS clients for the page. Neither belongs to a
+      shipment.
+"#
+
+priv const OPENING_SIDE: u64 = 2048
+
+priv struct OpeningPage { name: str, file: str, html: str = "" }
+
+priv fn opening_wrong(message: str) -> kiln.base.Invalid { kiln.base.Invalid { message: message.clone() } }
+
+/// The generated picture. Color, detail and alpha differ in every corner.
+priv fn opening_pixels() -> Vec<u8> {
+    let side = OPENING_SIDE
+    let data: Vec<u8> = Vec.filled(side * side * 4, 0u8)
+    for y in 0..side { for x in 0..side {
+        let at = 4 * (y * side + x)
+        data[at] = (x >> 3).to_u8()
+        data[at + 1] = (y >> 3).to_u8()
+        data[at + 2] = ((x ^ y) & 255).to_u8()
+        data[at + 3] = ((x + y) & 255).to_u8()
+    } }
+    data
+}
+
+/// Changes one place of a text, or says that it is no longer there.
+priv fn opening_edit(text: str, old: str, new: str) -> str fails { kiln.base.Invalid } {
+    if kiln.build.html_count(text, old) != 1 { fail opening_wrong("Walk is written in another way now. It has no single $old") }
+    text.replace(old, new)
+}
+
+/// Copies Walk into `home` with a picture that is worth streaming.
+priv fn opening_walk(root: str, home: str, crop: bool, fine: bool) needs { std.sys.Fs } fails { kiln.base.Invalid } {
+    let walk = "$root/tests/games/walk"
+    kiln.host.make_folder("$home/src")?
+    for entry in (try { std.sys.Fs.list(walk)? } catch { std.sys.IoError { kind, .. } => fail kiln.base.path_failure(kind, "scandir", walk) }) {
+        if entry.name != "src" { kiln.host.publish("$home/${entry.name}", kiln.host.read_bytes("$walk/${entry.name}")?)? }
+    }
+    let rules = kiln.host.read_text("$walk/src/walk.blood")?
+    let draw = "c.sprite(area, rend.Rect { x: 0, y: 0, w: 8, h: 8 }, 0xffffffff)"
+    if !crop {
+        let how = if fine { "c.put(rend.Rect { x: 0, y: 0, w: side, h: side }, rend.Put { x: area.x + area.w / 2, y: area.y + area.h / 2, scale: 64 * 256 / side })" }
+            else { "c.sprite(area, rend.Rect { x: 0, y: 0, w: side, h: side }, 0xffffffff)" }
+        rules = opening_edit(rules, draw, "let side = if i == 0 { ${OPENING_SIDE} } else { 8 }\n            $how")?
+    }
+    kiln.host.write_text("$home/src/walk.blood", rules)?
+    let config = kiln.host.read_text("$walk/export.json")?
+    config = opening_edit(config, "\"width\": 128,", "\"downloadLimit\": 3145728, \"width\": 128,")?
+    kiln.host.write_text("$home/export.json", opening_edit(config, "\"places\": 2,", "\"places\": 2, \"blocks\": true, \"bake\": \"smaller\", \"mipFirst\": true, \"prefetch\": [1, 2], \"residencyMiB\": 4,")?)?
+    kiln.host.publish("$home/one.png", kiln.play.sheet_png(OPENING_SIDE, OPENING_SIDE, opening_pixels(), 4))?
+}
+
+/// Writes the page of another checkout with the tools of that checkout.
+priv fn opening_page(cwd: str, args: [str]) needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { kiln.base.Invalid } {
+    let words: Vec<str> = []
+    let crop = false
+    let fine = false
+    for arg in args { match arg {
+        "--crop" => crop = true,
+        "--fine" => fine = true,
+        other => if other.starts_with("--") { fail opening_wrong("Unknown option $other") } else { words.push(other.clone()) },
+    } }
+    if words.len() != 2 || crop && fine { fail opening_wrong("opening.main page CHECKOUT OUT.html [--crop | --fine]") }
+    let root = kiln.base.path_resolve(cwd, words[0])
+    let out = kiln.base.path_resolve(cwd, words[1])
+    let dir = "$root/.rend/qa/opening-${std.sys.Process.pid()}-${std.sys.Clock.now()}"
+    let made = try {
+        opening_walk(root, "$dir/walk", crop, fine)?
+        let run = kiln.host.run("$root/rend", ["export", "$dir/walk", "--target", "web", "--out", "$dir/out"], root)?
+        if run.status != 0 { fail opening_wrong("$root cannot export this page. ${run.err.trim()}") }
+        let page = kiln.host.read_bytes("$dir/out/walk/v1/web/index.html")?
+        kiln.host.publish(out, page)?
+        page.len()
+    }
+    kiln.host.remove(dir)?
+    match made {
+        .Ok(size) => kiln.deliver.share_print("$out $size bytes"),
+        .Err(kiln.base.Invalid { message }) => fail kiln.base.Invalid { message },
+    }
+}
+
+priv fn opening_number(text: str, option: str) -> u64 fails { kiln.base.Invalid } { std.num.parse_u64(text) ?? fail opening_wrong("$option needs a whole number") }
+
+/// NAME=FILE of the commands that open pages.
+priv fn opening_named(cwd: str, word: str) -> OpeningPage fails { kiln.base.Invalid } {
+    let cut = word.find("=") ?? 0
+    if cut == 0 { fail opening_wrong("Give each page a name, like base=PAGE.html, instead of $word") }
+    let file = word[cut + 1..].clone()
+    OpeningPage { name: word[..cut].clone(), file: kiln.base.path_resolve(cwd, file) }
+}
+
+/// Starts one command.
+pub fn measure(args: [str]) needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio, std.sys.Net, std.sys.Poll, std.tasks.Tasks } fails { kiln.base.Invalid, std.sys.IoError } {
+    let cwd = std.sys.Fs.resolve(".")?
+    match if args.is_empty() { "" } else { args[0].clone() } {
+        "page" => opening_page(cwd, args[1..])?,
+        "compare" => opening_compare(cwd, args[1..])?,
+        "quality" => opening_quality(cwd, args[1..])?,
+        "pixi" => opening_pixi(cwd, args[1..])?,
+        "" => std.sys.Stdio.write_out(OPENING_USAGE)?,
+        other => fail opening_wrong("There is no command $other\n\n$OPENING_USAGE"),
+    }
+}

@@ -35,7 +35,7 @@ typedef struct {
     uint8_t texels[TEXELS];
 } Atlas;
 _Static_assert(sizeof(Atlas) == 132096, "atlas layout");
-_Static_assert(SURFACES * MAX_SURFACE_BYTES == 737280, "update the display budget in tools/export/projects/src/cartridge_light.blood");
+_Static_assert(SURFACES * MAX_SURFACE_BYTES == 737280, "update the display budget in tools/kiln/deliver/src/cartridge_light.blood");
 
 static NSView *stage;
 static CALayer *picture; // Covers the viewport. The black layer behind it shows as bars.

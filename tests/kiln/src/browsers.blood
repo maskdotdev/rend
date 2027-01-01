@@ -1,0 +1,55 @@
+// What tests do in a page: open it, press keys, read its picture and wait for its words.
+namespace kiln.fixtures
+
+/// A clock of our own in place of the one of the screen.
+pub const PAGE_CLOCK: str = r#"{ let next, now = 100
+window.requestAnimationFrame = call => { next = call; return 1 }
+window.cancelAnimationFrame = () => { next = null }
+window.advance = (ticks, ms = 1000 / 60) => { for (; ticks > 0; ticks--) next(now += ms) } }"#
+
+pub const PAGE_READY: str = r#"window.old ? "" : window.rendTest ? "ready" : document.getElementById("failure")?.hidden === false ? document.getElementById("failure").textContent : "" "#
+
+pub const PAGE_CARD: str = r#"document.getElementById("game").getContext("webgl2")"#
+
+pub const PAGE_SMALL: str = r#"<!doctype html><title>x</title><body style="margin:0;background:#1a3c5e"><canvas id="game"></canvas><script>window.seen = [window.early, innerWidth, innerHeight, !!document.getElementById("game").getContext("webgl2")].join()
+addEventListener("keydown", event => { window.key = [event.code, event.key, event.isTrusted].join(); const a = document.createElement("a"); a.href = URL.createObjectURL(new Blob(["saved"])); a.download = "x.txt"; a.click() })
+if (location.search) setTimeout(() => { throw Error("on purpose") })</script>"#
+
+/// Opens an address as somebody who was never there, and waits until its game can start.
+pub fn visit(mut c: kiln.host.Chrome, url: str, size: [u64], clock: bool, still: bool = false, sharp: u64 = 1) -> str needs { std.sys.Process, std.sys.Clock } fails { kiln.base.Invalid } {
+    let tab = c.open(size, if clock { PAGE_CLOCK } else { "" }, still)?
+    if sharp != 1 { c.size(tab, size, sharp)? }
+    c.go(tab, url)?
+    c.until(tab, PAGE_READY, "ready")?
+    tab
+}
+
+pub fn hold(mut c: kiln.host.Chrome, tab: str, code: str) needs { std.sys.Process } fails { kiln.base.Invalid } { key(mut c, tab, code, if c.kit { "keyDown" } else { "rawKeyDown" })? }
+
+pub fn release(mut c: kiln.host.Chrome, tab: str, code: str) needs { std.sys.Process } fails { kiln.base.Invalid } { key(mut c, tab, code, "keyUp")? }
+
+pub fn key(mut c: kiln.host.Chrome, tab: str, code: str, kind: str) needs { std.sys.Process } fails { kiln.base.Invalid } {
+    let more = if c.kit { ",\"modifiers\":0,\"windowsVirtualKeyCode\":0" } else { "" }
+    let _ = c.order(tab, "Input.dispatchKeyEvent", "{\"type\":\"$kind\",\"code\":\"$code\",\"key\":\"$code\"$more}")?
+}
+
+/// The picture that the page shows, in RGBA.
+pub fn look(mut c: kiln.host.Chrome, tab: str) -> Vec<u8> needs { std.sys.Process } fails { kiln.base.Invalid } {
+    kiln.base.unbase64(c.say(tab, "new Uint8Array(rendTest.pixels()).toBase64()")?) ?? fail kiln.base.Invalid { message: "The page shows nothing" }
+}
+
+/// The next line that `./rend dev` prints.
+pub fn next_line(mut h: kiln.host.Talk) -> str needs { std.sys.Process } fails { kiln.base.Invalid } {
+    loop {
+        let rest = h.got.view_of()[h.cursor..]
+        for i in 0..rest.len() {
+            if rest[i] != 10 { continue }
+            let line = std.text.from_utf8_lossy(rest[..i]).clone()
+            h.cursor += i + 1
+            return line
+        }
+        if (h.child.read_stdout_some(mut h.got) ?? 0) == 0 { fail kiln.base.Invalid { message: "./rend dev ended by itself" } }
+    }
+}
+
+pub fn want(what: str, got: str, good: str) fails { kiln.base.Invalid } { if got != good { fail kiln.base.Invalid { message: "$what is $got and not $good" } } }

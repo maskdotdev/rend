@@ -1,1 +1,1 @@
-Package { name: "gate", caps: [.Clock, .Fs, .Net, .Process, .Random, .Stdio], test_caps: [.Env] }
+Package { name: "gate", caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Stdio], entry: "gate.main", deps: [Dep { name: "kiln.host" }] }

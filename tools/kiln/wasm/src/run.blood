@@ -1,0 +1,607 @@
+// Plays the register code of a WebAssembly module. A module can only touch its own memory, and everything that
+// would stop it in a browser stops it here with a sentence.
+namespace kiln.wasm
+
+// Room for the frames of a run, and how deep its functions may call each other.
+priv const SLOTS: u64 = 262144
+priv const DEPTH: u64 = 20000
+// How many times one call may go back to earlier code or into a function. A game needs far less, and a module that
+// never returns would otherwise keep a command waiting forever.
+pub const FUEL: u64 = 100000000000
+
+// Why the machine stopped.
+priv const DONE: u32 = 0
+priv const GROW: u32 = 1
+priv const UNREACHABLE: u32 = 2
+priv const OUTSIDE: u32 = 3
+priv const ZERO: u32 = 4
+priv const LARGE: u32 = 5
+priv const NUMBER: u32 = 6
+priv const PLACE: u32 = 7
+priv const OTHER: u32 = 8
+priv const DEEP: u32 = 9
+pub const ENDLESS: u32 = 10
+
+@derive(Copy) priv struct Return { pc: u64, base: u64 }
+
+/// Where a run is, kept while the memory grows.
+@derive(Copy) priv struct State { pc: u64, base: u64, depth: u64, fuel: u64 }
+
+/// The memory and the values of one running module. Several can share the module itself.
+pub struct Machine {
+    pub fuel: u64,
+    memory: Vec<u8>,
+    globals: Vec<u64>,
+    slots: Vec<u64>,
+    calls: Vec<Return>,
+}
+
+/// Starts a module whose bytes were read into `m`.
+pub fn open(m: Module, bytes: [u8]) -> Machine fails { kiln.base.Invalid } {
+    open_with_fuel(m, bytes, FUEL)?
+}
+
+/// A shorter budget for a host that must remain responsive, including during
+/// the module's start function. Every subsequent call gets this same budget.
+pub fn open_with_fuel(m: Module, bytes: [u8], fuel: u64) -> Machine fails { kiln.base.Invalid } {
+    let machine = Machine {
+        fuel,
+        memory: std.Vec.zeroed_u8(m.pages * PAGE),
+        globals: [],
+        slots: Vec.filled(SLOTS, 0u64),
+        calls: Vec.filled(DEPTH, Return { pc: 0, base: 0 }),
+    }
+    for one in m.globals { machine.globals.push(one.value) }
+    for one in m.data { machine.memory.copy_from_slice(one.at, bytes, one.from, one.to - one.from) }
+    if m.begin is .Some(index) { let _ = play(m, mut machine, index, [])? }
+    machine
+}
+
+/// The number of an exported function, or nothing.
+pub fn function(m: Module, name: str) -> Option<u64> {
+    let .Some(at) = find(m, name) else { return .None }
+    if m.exports[at].kind == 0 { .Some(m.exports[at].index) } else { .None }
+}
+
+/// Calls an exported function and gives back its result, or 0 if it has none.
+pub fn call(m: Module, mut machine: Machine, name: str, given: [u64]) -> u64 fails { kiln.base.Invalid } {
+    let .Some(index) = function(m, name) else { fail kiln.base.Invalid { message: "The module does not export $name" } }
+    play(m, mut machine, index, given) catch {
+        kiln.base.Invalid { message } => fail kiln.base.Invalid { message: "The module stopped in $name: $message" }
+    }
+}
+
+/// The value of an exported global, or nothing.
+priv fn value(m: Module, machine: Machine, name: str) -> Option<u64> {
+    let .Some(at) = find(m, name) else { return .None }
+    if m.exports[at].kind == 3 { .Some(machine.globals[m.exports[at].index]) } else { .None }
+}
+
+/// Calls a function by its number. A vector counts as two values.
+pub fn play(m: Module, mut machine: Machine, index: u64, given: [u64]) -> u64 fails { kiln.base.Invalid } {
+    let f = m.functions[index]
+    if given.len() != f.params.to_u64() { fail kiln.base.Invalid { message: "it takes ${f.params} values, not ${given.len()}" } }
+    // The first frame. The rest of a call is the same as inside the module.
+    for i in 0..given.len() { machine.slots[i] = given[i] }
+    let state = State { pc: f.start.to_u64(), base: 0, depth: 0, fuel: machine.fuel }
+    if !enter(f, m.pool, mut machine.slots, 0) { fail kiln.base.Invalid { message: reason(DEEP) } }
+    loop {
+        let stop = run(m.functions, m.ops, m.pool, m.table, mut machine.globals, mut machine.slots, mut machine.calls, mut machine.memory, mut state)
+        if stop == DONE { break if f.gives == 0 { 0u64 } else { machine.slots[0] } }
+        if stop != GROW { fail kiln.base.Invalid { message: reason(stop) } }
+        // The op before this one asked for more memory.
+        let op = m.ops[state.pc - 1]
+        let before = machine.memory.len() / PAGE
+        let more = machine.slots[state.base + op.b.to_u64()] & 0xffff_ffff
+        let answer: u64 = 0xffff_ffff
+        if before + more <= m.most {
+            answer = before
+            if more > 0 { machine.memory.resize_u8((before + more) * PAGE, 0) }
+        }
+        machine.slots[state.base + op.a.to_u64()] = answer
+    }
+}
+
+pub fn reason(stop: u32) -> str {
+    match stop {
+        2 => "it reached a place that it calls unreachable",
+        3 => "it read or wrote outside its memory",
+        4 => "it divided by zero",
+        5 => "a division has no answer that fits",
+        6 => "it turned a number into a whole one that cannot hold it",
+        7 => "it called an empty place of its table",
+        8 => "it called a function of another type",
+        9 => "its functions called each other too deeply",
+        _ => "it did not come to an end",
+    }
+}
+
+/// Prepares a frame whose parameters are in place: the other locals are zero, and the constants follow them.
+@inline(always) @overflow(wrap) priv fn enter(f: Function, pool: [u64], mut slots: [u64], base: u64) -> bool {
+    let end = base + f.frame.to_u64()
+    if end > slots.len() { return false }
+    let zero = base + f.params.to_u64()
+    let locals = f.locals.to_u64()
+    for i in 0..locals { slots[zero + i] = 0 }
+    let first = f.pool.to_u64()
+    let count = f.constants.to_u64()
+    let _ = std.slice.copy_from(mut slots[zero + locals..zero + locals + count], pool[first..first + count])
+    true
+}
+
+@inline(always) @overflow(wrap) priv fn get(slots: [u64], base: u64, at: u32) -> u64 { slots[base + at.to_u64()] }
+@inline(always) @overflow(wrap) priv fn low(slots: [u64], base: u64, at: u32) -> u32 { slots[base + at.to_u64()].to_u32() }
+@inline(always) @overflow(wrap) priv fn set(mut slots: [u64], base: u64, at: u32, value: u64) { slots[base + at.to_u64()] = value }
+@inline(always) priv fn float(slots: [u64], base: u64, at: u32) -> f32 { std.f32.from_bits(low(slots, base, at)) }
+@inline(always) priv fn double(slots: [u64], base: u64, at: u32) -> f64 { std.f64.from_bits(get(slots, base, at)) }
+@inline(always) priv fn set_float(mut slots: [u64], base: u64, at: u32, value: f32) { set(mut slots, base, at, std.f32.to_bits(value).to_u64()) }
+@inline(always) priv fn set_double(mut slots: [u64], base: u64, at: u32, value: f64) { set(mut slots, base, at, std.f64.to_bits(value)) }
+@inline(always) priv fn truth(is: bool) -> u64 { if is { 1 } else { 0 } }
+
+/// Goes to another op. Going back uses up fuel, and without any left the answer is false.
+@inline(always) @overflow(wrap) priv fn jump(mut pc: u64, mut fuel: u64, to: u32) -> bool {
+    let back = to.to_u64() < pc
+    pc = to.to_u64()
+    if back { fuel = fuel - 1 }
+    fuel != 0
+}
+
+/// A number without its fraction, as 32 or 64 bits with or without a sign, or nothing if it does not fit.
+/// `kind` is 0 and 1 for 32 bits with and without a sign, 2 and 3 for 64.
+priv fn whole(x: f64, kind: u32) -> Option<u64> {
+    match kind {
+        0 => if x > -2147483649.0 && x < 2147483648.0 { .Some(x.to_i64().to_u64() & 0xffff_ffff) } else { .None },
+        1 => if x > -1.0 && x < 4294967296.0 { .Some(x.to_i64().to_u64()) } else { .None },
+        2 => if x >= -9223372036854775808.0 && x < 9223372036854775808.0 { .Some(x.to_i64().to_u64()) } else { .None },
+        _ => if x > -1.0 && x < 18446744073709551616.0 { .Some(if x < 1.0 { 0u64 } else { x.to_u64() }) } else { .None },
+    }
+}
+
+/// The same with the nearest number that fits, and 0 for what is not a number.
+priv fn nearest(x: f64, kind: u32) -> u64 {
+    if whole(x, kind) is .Some(value) { return value }
+    if x.is_nan() { return 0 }
+    match kind {
+        0 => if x < 0.0 { 0x8000_0000 } else { 0x7fff_ffff },
+        1 => if x < 0.0 { 0 } else { 0xffff_ffff },
+        2 => if x < 0.0 { 0x8000_0000_0000_0000 } else { 0x7fff_ffff_ffff_ffff },
+        _ => if x < 0.0 { 0 } else { 0xffff_ffff_ffff_ffff },
+    }
+}
+
+/// Runs until the first function returns or something stops it. Every op reads all it needs before it writes,
+/// because a value may replace one that it was made from.
+@overflow(wrap) priv fn run(functions: [Function], ops: [Op], pool: [u64], table: [u32], mut globals: [u64],
+    mut slots: [u64], mut calls: [Return], mut memory: [u8], mut state: State) -> u32 {
+    let pc = state.pc
+    let base = state.base
+    let depth = state.depth
+    let fuel = state.fuel
+    let stop: u32 = loop {
+        let o = ops[pc]
+        pc = pc + 1
+        match o.op {
+            0x00 => break UNREACHABLE,
+            0x0c => { if !jump(mut pc, mut fuel, o.c) { break ENDLESS } }
+            0x0e => {
+                let place = std.num.min(low(slots, base, o.a), o.b)
+                pc = pc + place.to_u64()
+            }
+            0x0f => {
+                if o.b != 0 {
+                    let first = get(slots, base, o.a)
+                    if o.b == 2 { let second = get(slots, base, o.a + 1); slots[base + 1] = second }
+                    slots[base] = first
+                }
+                if depth == 0 { break DONE }
+                depth = depth - 1
+                let back = calls[depth]
+                pc = back.pc
+                base = back.base
+            }
+            0x10 | 0x11 => {
+                let which = o.b
+                if o.op == 0x11 {
+                    let place = low(slots, base, o.a).to_u64()
+                    if place >= table.len() || table[place] == 0 { break PLACE }
+                    which = table[place] - 1
+                    if functions[which.to_u64()].kind != o.b { break OTHER }
+                }
+                let f = functions[which.to_u64()]
+                let next = base + o.c.to_u64()
+                fuel = fuel - 1
+                if fuel == 0 { break ENDLESS }
+                if depth >= calls.len() || !enter(f, pool, mut slots, next) { break DEEP }
+                calls[depth] = Return { pc, base }
+                depth = depth + 1
+                base = next
+                pc = f.start.to_u64()
+            }
+            0x1b => {
+                let from = if low(slots, base, ops[pc].a) != 0 { o.b } else { o.c }
+                pc = pc + 1
+                let value = get(slots, base, from)
+                set(mut slots, base, o.a, value)
+            }
+            0x23 => set(mut slots, base, o.a, globals[o.b.to_u64()]),
+            0x24 => { globals[o.a.to_u64()] = get(slots, base, o.b) }
+
+            0x28 => {
+                let at = low(slots, base, o.b).to_u64() + o.c.to_u64()
+                if at + 4 > memory.len() { break OUTSIDE }
+                set(mut slots, base, o.a, std.bytes.load_u32_le(memory, at).to_u64())
+            }
+            0x29 => {
+                let at = low(slots, base, o.b).to_u64() + o.c.to_u64()
+                if at + 8 > memory.len() { break OUTSIDE }
+                set(mut slots, base, o.a, std.bytes.load_u64_le(memory, at))
+            }
+            0x2c => {
+                let at = low(slots, base, o.b).to_u64() + o.c.to_u64()
+                if at >= memory.len() { break OUTSIDE }
+                set(mut slots, base, o.a, spread(memory[at].to_u64(), 56) & 0xffff_ffff)
+            }
+            0x2d => {
+                let at = low(slots, base, o.b).to_u64() + o.c.to_u64()
+                if at >= memory.len() { break OUTSIDE }
+                set(mut slots, base, o.a, memory[at].to_u64())
+            }
+            0x2e => {
+                let at = low(slots, base, o.b).to_u64() + o.c.to_u64()
+                if at + 2 > memory.len() { break OUTSIDE }
+                set(mut slots, base, o.a, spread(std.bytes.load_u16_le(memory, at).to_u64(), 48) & 0xffff_ffff)
+            }
+            0x2f => {
+                let at = low(slots, base, o.b).to_u64() + o.c.to_u64()
+                if at + 2 > memory.len() { break OUTSIDE }
+                set(mut slots, base, o.a, std.bytes.load_u16_le(memory, at).to_u64())
+            }
+            0x30 => {
+                let at = low(slots, base, o.b).to_u64() + o.c.to_u64()
+                if at >= memory.len() { break OUTSIDE }
+                set(mut slots, base, o.a, spread(memory[at].to_u64(), 56))
+            }
+            0x32 => {
+                let at = low(slots, base, o.b).to_u64() + o.c.to_u64()
+                if at + 2 > memory.len() { break OUTSIDE }
+                set(mut slots, base, o.a, spread(std.bytes.load_u16_le(memory, at).to_u64(), 48))
+            }
+            0x34 => {
+                let at = low(slots, base, o.b).to_u64() + o.c.to_u64()
+                if at + 4 > memory.len() { break OUTSIDE }
+                set(mut slots, base, o.a, spread(std.bytes.load_u32_le(memory, at).to_u64(), 32))
+            }
+            0x36 => {
+                let at = low(slots, base, o.a).to_u64() + o.c.to_u64()
+                if at + 4 > memory.len() { break OUTSIDE }
+                std.bytes.store_u32_le_slice(mut memory, at, low(slots, base, o.b))
+            }
+            0x37 => {
+                let at = low(slots, base, o.a).to_u64() + o.c.to_u64()
+                if at + 8 > memory.len() { break OUTSIDE }
+                std.bytes.store_u64_le_slice(mut memory, at, get(slots, base, o.b))
+            }
+            0x3a => {
+                let at = low(slots, base, o.a).to_u64() + o.c.to_u64()
+                if at >= memory.len() { break OUTSIDE }
+                memory[at] = low(slots, base, o.b).to_u8()
+            }
+            0x3b => {
+                let at = low(slots, base, o.a).to_u64() + o.c.to_u64()
+                if at + 2 > memory.len() { break OUTSIDE }
+                std.bytes.store_u16_le_slice(mut memory, at, low(slots, base, o.b).to_u16())
+            }
+            0x3f => set(mut slots, base, o.a, memory.len() / PAGE),
+            0x40 => break GROW,
+
+            // Comparisons in their reduced form. 0x51, 0x52, 0x54 and 0x58 serve both sizes.
+            0x48 => set(mut slots, base, o.a, truth(low(slots, base, o.b).to_i32() < low(slots, base, o.c).to_i32())),
+            0x4c => set(mut slots, base, o.a, truth(low(slots, base, o.b).to_i32() <= low(slots, base, o.c).to_i32())),
+            0x51 => set(mut slots, base, o.a, truth(get(slots, base, o.b) == get(slots, base, o.c))),
+            0x52 => set(mut slots, base, o.a, truth(get(slots, base, o.b) != get(slots, base, o.c))),
+            0x53 => set(mut slots, base, o.a, truth(get(slots, base, o.b).to_i64() < get(slots, base, o.c).to_i64())),
+            0x54 => set(mut slots, base, o.a, truth(get(slots, base, o.b) < get(slots, base, o.c))),
+            0x57 => set(mut slots, base, o.a, truth(get(slots, base, o.b).to_i64() <= get(slots, base, o.c).to_i64())),
+            0x58 => set(mut slots, base, o.a, truth(get(slots, base, o.b) <= get(slots, base, o.c))),
+            0x5b => set(mut slots, base, o.a, truth(float(slots, base, o.b) == float(slots, base, o.c))),
+            0x5c => set(mut slots, base, o.a, truth(float(slots, base, o.b) != float(slots, base, o.c))),
+            0x5d => set(mut slots, base, o.a, truth(float(slots, base, o.b) < float(slots, base, o.c))),
+            0x5f => set(mut slots, base, o.a, truth(float(slots, base, o.b) <= float(slots, base, o.c))),
+            0x61 => set(mut slots, base, o.a, truth(double(slots, base, o.b) == double(slots, base, o.c))),
+            0x62 => set(mut slots, base, o.a, truth(double(slots, base, o.b) != double(slots, base, o.c))),
+            0x63 => set(mut slots, base, o.a, truth(double(slots, base, o.b) < double(slots, base, o.c))),
+            0x65 => set(mut slots, base, o.a, truth(double(slots, base, o.b) <= double(slots, base, o.c))),
+
+            0x448 => { if low(slots, base, o.a).to_i32() < low(slots, base, o.b).to_i32() && !jump(mut pc, mut fuel, o.c) { break ENDLESS } }
+            0x44c => { if low(slots, base, o.a).to_i32() <= low(slots, base, o.b).to_i32() && !jump(mut pc, mut fuel, o.c) { break ENDLESS } }
+            0x451 => { if get(slots, base, o.a) == get(slots, base, o.b) && !jump(mut pc, mut fuel, o.c) { break ENDLESS } }
+            0x452 => { if get(slots, base, o.a) != get(slots, base, o.b) && !jump(mut pc, mut fuel, o.c) { break ENDLESS } }
+            0x453 => { if get(slots, base, o.a).to_i64() < get(slots, base, o.b).to_i64() && !jump(mut pc, mut fuel, o.c) { break ENDLESS } }
+            0x454 => { if get(slots, base, o.a) < get(slots, base, o.b) && !jump(mut pc, mut fuel, o.c) { break ENDLESS } }
+            0x457 => { if get(slots, base, o.a).to_i64() <= get(slots, base, o.b).to_i64() && !jump(mut pc, mut fuel, o.c) { break ENDLESS } }
+            0x458 => { if get(slots, base, o.a) <= get(slots, base, o.b) && !jump(mut pc, mut fuel, o.c) { break ENDLESS } }
+
+            // Whole numbers of 32 bits.
+            0x67 => set(mut slots, base, o.a, std.u32.leading_zeros(low(slots, base, o.b)).to_u64()),
+            0x68 => set(mut slots, base, o.a, std.u32.trailing_zeros(low(slots, base, o.b)).to_u64()),
+            0x69 => set(mut slots, base, o.a, std.u32.popcount(low(slots, base, o.b)).to_u64()),
+            0x6a => set(mut slots, base, o.a, (low(slots, base, o.b) + low(slots, base, o.c)).to_u64()),
+            0x6b => set(mut slots, base, o.a, (low(slots, base, o.b) - low(slots, base, o.c)).to_u64()),
+            0x6c => set(mut slots, base, o.a, (low(slots, base, o.b) * low(slots, base, o.c)).to_u64()),
+            0x6d => {
+                let x = low(slots, base, o.b).to_i32()
+                let y = low(slots, base, o.c).to_i32()
+                if y == 0 { break ZERO }
+                if y == -1 {
+                    if x == -2147483648 { break LARGE }
+                    set(mut slots, base, o.a, (0 - x).to_u32().to_u64())
+                } else { set(mut slots, base, o.a, (x / y).to_u32().to_u64()) }
+            }
+            0x6e => {
+                let y = low(slots, base, o.c)
+                if y == 0 { break ZERO }
+                set(mut slots, base, o.a, (low(slots, base, o.b) / y).to_u64())
+            }
+            0x6f => {
+                let y = low(slots, base, o.c).to_i32()
+                if y == 0 { break ZERO }
+                let left: i32 = if y == -1 { 0 } else { low(slots, base, o.b).to_i32() % y }
+                set(mut slots, base, o.a, left.to_u32().to_u64())
+            }
+            0x70 => {
+                let y = low(slots, base, o.c)
+                if y == 0 { break ZERO }
+                set(mut slots, base, o.a, (low(slots, base, o.b) % y).to_u64())
+            }
+            0x74 => set(mut slots, base, o.a, (low(slots, base, o.b) << (low(slots, base, o.c) & 31)).to_u64()),
+            0x75 => set(mut slots, base, o.a, (low(slots, base, o.b).to_i32() >> (low(slots, base, o.c) & 31).to_i32()).to_u32().to_u64()),
+            0x76 => set(mut slots, base, o.a, (low(slots, base, o.b) >> (low(slots, base, o.c) & 31)).to_u64()),
+            0x77 => set(mut slots, base, o.a, std.u32.rotate_left(low(slots, base, o.b), low(slots, base, o.c) & 31).to_u64()),
+            0x78 => set(mut slots, base, o.a, std.u32.rotate_right(low(slots, base, o.b), low(slots, base, o.c) & 31).to_u64()),
+
+            // Whole numbers of 64 bits. The three with bits alone serve both sizes.
+            0x79 => set(mut slots, base, o.a, std.u64.leading_zeros(get(slots, base, o.b))),
+            0x7a => set(mut slots, base, o.a, std.u64.trailing_zeros(get(slots, base, o.b))),
+            0x7b => set(mut slots, base, o.a, std.u64.popcount(get(slots, base, o.b))),
+            0x7c => set(mut slots, base, o.a, get(slots, base, o.b) + get(slots, base, o.c)),
+            0x7d => set(mut slots, base, o.a, get(slots, base, o.b) - get(slots, base, o.c)),
+            0x7e => set(mut slots, base, o.a, get(slots, base, o.b) * get(slots, base, o.c)),
+            0x7f => {
+                let x = get(slots, base, o.b).to_i64()
+                let y = get(slots, base, o.c).to_i64()
+                if y == 0 { break ZERO }
+                if y == -1 {
+                    if x.to_u64() == 0x8000_0000_0000_0000 { break LARGE }
+                    set(mut slots, base, o.a, (0 - x).to_u64())
+                } else { set(mut slots, base, o.a, (x / y).to_u64()) }
+            }
+            0x80 => {
+                let y = get(slots, base, o.c)
+                if y == 0 { break ZERO }
+                set(mut slots, base, o.a, get(slots, base, o.b) / y)
+            }
+            0x81 => {
+                let y = get(slots, base, o.c).to_i64()
+                if y == 0 { break ZERO }
+                let left: i64 = if y == -1 { 0 } else { get(slots, base, o.b).to_i64() % y }
+                set(mut slots, base, o.a, left.to_u64())
+            }
+            0x82 => {
+                let y = get(slots, base, o.c)
+                if y == 0 { break ZERO }
+                set(mut slots, base, o.a, get(slots, base, o.b) % y)
+            }
+            0x83 => set(mut slots, base, o.a, get(slots, base, o.b) & get(slots, base, o.c)),
+            0x84 => set(mut slots, base, o.a, get(slots, base, o.b) | get(slots, base, o.c)),
+            0x85 => set(mut slots, base, o.a, get(slots, base, o.b) ^ get(slots, base, o.c)),
+            0x86 => set(mut slots, base, o.a, get(slots, base, o.b) << (get(slots, base, o.c) & 63)),
+            0x87 => set(mut slots, base, o.a, (get(slots, base, o.b).to_i64() >> (get(slots, base, o.c) & 63).to_i64()).to_u64()),
+            0x88 => set(mut slots, base, o.a, get(slots, base, o.b) >> (get(slots, base, o.c) & 63)),
+            0x89 => set(mut slots, base, o.a, std.u64.rotate_left(get(slots, base, o.b), get(slots, base, o.c) & 63)),
+            0x8a => set(mut slots, base, o.a, std.u64.rotate_right(get(slots, base, o.b), get(slots, base, o.c) & 63)),
+
+            // Numbers with a fraction, of 32 and of 64 bits. Signs change as bits, which also holds for what is not a number.
+            0x8b => set(mut slots, base, o.a, get(slots, base, o.b) & 0x7fff_ffff),
+            0x8c => set(mut slots, base, o.a, get(slots, base, o.b) ^ 0x8000_0000),
+            0x8d => set_float(mut slots, base, o.a, std.f32.ceil(float(slots, base, o.b))),
+            0x8e => set_float(mut slots, base, o.a, std.f32.floor(float(slots, base, o.b))),
+            0x8f => set_float(mut slots, base, o.a, std.f32.trunc(float(slots, base, o.b))),
+            0x90 => set_float(mut slots, base, o.a, std.f32.round_ties_even(float(slots, base, o.b))),
+            0x91 => set_float(mut slots, base, o.a, std.f32.sqrt(float(slots, base, o.b))),
+            0x92 => set_float(mut slots, base, o.a, float(slots, base, o.b) + float(slots, base, o.c)),
+            0x93 => set_float(mut slots, base, o.a, float(slots, base, o.b) - float(slots, base, o.c)),
+            0x94 => set_float(mut slots, base, o.a, float(slots, base, o.b) * float(slots, base, o.c)),
+            0x95 => set_float(mut slots, base, o.a, float(slots, base, o.b) / float(slots, base, o.c)),
+            0x96 => set_float(mut slots, base, o.a, std.f32.minimum(float(slots, base, o.b), float(slots, base, o.c))),
+            0x97 => set_float(mut slots, base, o.a, std.f32.maximum(float(slots, base, o.b), float(slots, base, o.c))),
+            0x98 => set(mut slots, base, o.a, get(slots, base, o.b) & 0x7fff_ffff | get(slots, base, o.c) & 0x8000_0000),
+            0x99 => set(mut slots, base, o.a, get(slots, base, o.b) & 0x7fff_ffff_ffff_ffff),
+            0x9a => set(mut slots, base, o.a, get(slots, base, o.b) ^ 0x8000_0000_0000_0000),
+            0x9b => set_double(mut slots, base, o.a, std.f64.ceil(double(slots, base, o.b))),
+            0x9c => set_double(mut slots, base, o.a, std.f64.floor(double(slots, base, o.b))),
+            0x9d => set_double(mut slots, base, o.a, std.f64.trunc(double(slots, base, o.b))),
+            0x9e => set_double(mut slots, base, o.a, std.f64.round_ties_even(double(slots, base, o.b))),
+            0x9f => set_double(mut slots, base, o.a, std.f64.sqrt(double(slots, base, o.b))),
+            0xa0 => set_double(mut slots, base, o.a, double(slots, base, o.b) + double(slots, base, o.c)),
+            0xa1 => set_double(mut slots, base, o.a, double(slots, base, o.b) - double(slots, base, o.c)),
+            0xa2 => set_double(mut slots, base, o.a, double(slots, base, o.b) * double(slots, base, o.c)),
+            0xa3 => set_double(mut slots, base, o.a, double(slots, base, o.b) / double(slots, base, o.c)),
+            0xa4 => set_double(mut slots, base, o.a, std.f64.minimum(double(slots, base, o.b), double(slots, base, o.c))),
+            0xa5 => set_double(mut slots, base, o.a, std.f64.maximum(double(slots, base, o.b), double(slots, base, o.c))),
+            0xa6 => set(mut slots, base, o.a, get(slots, base, o.b) & 0x7fff_ffff_ffff_ffff | get(slots, base, o.c) & 0x8000_0000_0000_0000),
+
+            // From one type to another.
+            0xa7 => set(mut slots, base, o.a, get(slots, base, o.b) & 0xffff_ffff),
+            0xa8 | 0xa9 | 0xaa | 0xab | 0xae | 0xaf | 0xb0 | 0xb1 => {
+                let n = if o.op < 0xac { o.op - 0xa8 } else { o.op - 0xae + 4 }
+                let x = if n % 4 < 2 { float(slots, base, o.b).to_f64() } else { double(slots, base, o.b) }
+                let .Some(value) = whole(x, n / 4 * 2 + n % 2) else { break NUMBER }
+                set(mut slots, base, o.a, value)
+            }
+            0x100 | 0x101 | 0x102 | 0x103 | 0x104 | 0x105 | 0x106 | 0x107 => {
+                let n = o.op - 0x100
+                let x = if n % 4 < 2 { float(slots, base, o.b).to_f64() } else { double(slots, base, o.b) }
+                set(mut slots, base, o.a, nearest(x, n / 4 * 2 + n % 2))
+            }
+            0xac | 0xc4 => set(mut slots, base, o.a, spread(get(slots, base, o.b), 32)),
+            0xb2 => set_float(mut slots, base, o.a, low(slots, base, o.b).to_i32().to_f32()),
+            0xb3 => set_float(mut slots, base, o.a, low(slots, base, o.b).to_f32()),
+            0xb4 => set_float(mut slots, base, o.a, get(slots, base, o.b).to_i64().to_f32()),
+            0xb5 => set_float(mut slots, base, o.a, get(slots, base, o.b).to_f32()),
+            0xb6 => set_float(mut slots, base, o.a, double(slots, base, o.b).to_f32()),
+            0xb7 => set_double(mut slots, base, o.a, low(slots, base, o.b).to_i32().to_f64()),
+            0xb8 => set_double(mut slots, base, o.a, low(slots, base, o.b).to_f64()),
+            0xb9 => set_double(mut slots, base, o.a, get(slots, base, o.b).to_i64().to_f64()),
+            0xba => set_double(mut slots, base, o.a, get(slots, base, o.b).to_f64()),
+            0xbb => set_double(mut slots, base, o.a, float(slots, base, o.b).to_f64()),
+            0xc0 => set(mut slots, base, o.a, spread(get(slots, base, o.b), 56) & 0xffff_ffff),
+            0xc1 => set(mut slots, base, o.a, spread(get(slots, base, o.b), 48) & 0xffff_ffff),
+            0xc2 => set(mut slots, base, o.a, spread(get(slots, base, o.b), 56)),
+            0xc3 => set(mut slots, base, o.a, spread(get(slots, base, o.b), 48)),
+
+            0x10a => {
+                let to = low(slots, base, o.a).to_u64()
+                let from = low(slots, base, o.b).to_u64()
+                let count = low(slots, base, o.c).to_u64()
+                if to + count > memory.len() || from + count > memory.len() { break OUTSIDE }
+                std.slice.copy_within(mut memory, to, from, count)
+            }
+            0x10b => {
+                let to = low(slots, base, o.a).to_u64()
+                let count = low(slots, base, o.c).to_u64()
+                if to + count > memory.len() { break OUTSIDE }
+                std.slice.fill(mut memory[to..to + count], low(slots, base, o.b).to_u8())
+            }
+
+            0x500 => set(mut slots, base, o.a, get(slots, base, o.b)),
+            0x501 => {
+                let first = get(slots, base, o.b)
+                let second = get(slots, base, o.b + 1)
+                set(mut slots, base, o.a, first)
+                set(mut slots, base, o.a + 1, second)
+            }
+            0x502 => {
+                let from = if low(slots, base, ops[pc].a) != 0 { o.b } else { o.c }
+                pc = pc + 1
+                let first = get(slots, base, from)
+                let second = get(slots, base, from + 1)
+                set(mut slots, base, o.a, first)
+                set(mut slots, base, o.a + 1, second)
+            }
+            // The most common work with vectors is copying them.
+            0x200 => {
+                let at = low(slots, base, o.b).to_u64() + o.c.to_u64()
+                if at + 16 > memory.len() { break OUTSIDE }
+                let first = std.bytes.load_u64_le(memory, at)
+                let second = std.bytes.load_u64_le(memory, at + 8)
+                set(mut slots, base, o.a, first)
+                set(mut slots, base, o.a + 1, second)
+            }
+            0x20b => {
+                let at = low(slots, base, o.b).to_u64() + o.c.to_u64()
+                if at + 16 > memory.len() { break OUTSIDE }
+                std.bytes.store_u64_le_slice(mut memory, at, get(slots, base, o.a))
+                std.bytes.store_u64_le_slice(mut memory, at + 8, get(slots, base, o.a + 1))
+            }
+            // So are four lanes of 32 bits and whole vectors of bits. These do the same as wasm_wide, only sooner.
+            0x211 => {
+                let twice = low(slots, base, o.b).to_u64() * 0x1_0000_0001
+                set(mut slots, base, o.a, twice)
+                set(mut slots, base, o.a + 1, twice)
+            }
+            0x21b => set(mut slots, base, o.a, get(slots, base, o.b + (o.c >> 1)) >> ((o.c & 1) << 5).to_u64() & 0xffff_ffff),
+            0x31c => {
+                let lane = ops[pc].a
+                pc = pc + 1
+                let value = low(slots, base, o.c).to_u64()
+                let v = get_wide(slots, base, o.b)
+                set_wide(mut slots, base, o.a, v)
+                let away = ((lane & 1) << 5).to_u64()
+                let old = if lane < 2 { v.low } else { v.high }
+                set(mut slots, base, o.a + (lane >> 1), old & 0xffff_ffff_0000_0000 >> away | value << away)
+            }
+            0x24e => halves(mut slots, base, o.a, o.b, o.c, { x, y => x & y }),
+            0x250 => halves(mut slots, base, o.a, o.b, o.c, { x, y => x | y }),
+            0x251 => halves(mut slots, base, o.a, o.b, o.c, { x, y => x ^ y }),
+            0x2ab => { let by = low(slots, base, o.c) & 31; fours(mut slots, base, o.a, o.b, o.b, { x, _ => x << by }) }
+            0x2ac => { let by = low(slots, base, o.c) & 31; fours(mut slots, base, o.a, o.b, o.b, { x, _ => (x.to_i32() >> by.to_i32()).to_u32() }) }
+            0x2ad => { let by = low(slots, base, o.c) & 31; fours(mut slots, base, o.a, o.b, o.b, { x, _ => x >> by }) }
+            0x2ae => fours(mut slots, base, o.a, o.b, o.c, { x, y => x + y }),
+            0x2b1 => fours(mut slots, base, o.a, o.b, o.c, { x, y => x - y }),
+            0x2b5 => fours(mut slots, base, o.a, o.b, o.c, { x, y => x * y }),
+            // The op stays in its list. Handing it over would make every other op take a detour through the stack.
+            _ => {
+                let from = pc - 1
+                if o.op >= 0x300 { pc = pc + 1 }
+                if !wide(ops, from, base, mut slots, mut memory) { break OUTSIDE }
+            }
+        }
+    }
+    state.pc = pc
+    state.base = base
+    state.depth = depth
+    state.fuel = fuel
+    stop
+}
+
+/// A vector made from two others, 64 bits at a time.
+@inline(always) @overflow(wrap) priv fn halves(mut slots: [u64], base: u64, a: u32, b: u32, c: u32, make: (u64, u64) -> u64) {
+    let v = get_wide(slots, base, b)
+    let u = get_wide(slots, base, c)
+    set_wide(mut slots, base, a, lanes(64, { i => make(lane_at(v, 64, i), lane_at(u, 64, i)) }))
+}
+
+/// The same with 32 bits at a time.
+@inline(always) @overflow(wrap) priv fn fours(mut slots: [u64], base: u64, a: u32, b: u32, c: u32, make: (u32, u32) -> u32) {
+    let v = get_wide(slots, base, b)
+    let u = get_wide(slots, base, c)
+    set_wide(mut slots, base, a, lanes(32, { i => make(lane_at(v, 32, i).to_u32(), lane_at(u, 32, i).to_u32()).to_u64() }))
+}
+
+/// Repeats the sign of a smaller number above it. `away` is how many bits it does not have.
+@inline(always) @overflow(wrap) priv fn spread(value: u64, away: i64) -> u64 { ((value << away.to_u64()).to_i64() >> away).to_u64() }
+
+priv struct Call { name: str, given: Vec<u64> }
+
+/// Plays modules for a comparison with another machine. The input repeats the length of a module, the module, how
+/// many calls follow and for each the length of its name, the name, how many values it takes and these. Every module
+/// answers with a line: what each call gave or what stopped it, a hash of the memory and the globals.
+pub fn batch(input: [u8]) -> str fails { kiln.base.Invalid } {
+    let lines: Vec<str> = []
+    let at: u64 = 0
+    while at < input.len() {
+        let length = fixed(input, mut at, 4)?
+        if length > input.len() - at { fail kiln.base.Invalid { message: "A module ends too early" } }
+        let bytes = input[at..at + length]
+        at = at + length
+        let calls: Vec<Call> = []
+        for _ in 0..fixed(input, mut at, 4)? {
+            let count = byte(input, mut at)?.to_u64()
+            if count > input.len() - at { fail kiln.base.Invalid { message: "A name ends too early" } }
+            let name = std.text.from_utf8_slice(input[at..at + count]) ?? fail kiln.base.Invalid { message: "A name is not text" }
+            at = at + count
+            let given: Vec<u64> = []
+            for _ in 0..byte(input, mut at)? { given.push(fixed(input, mut at, 8)?) }
+            calls.push(Call { name, given })
+        }
+        lines.push(answers(bytes, calls) catch { kiln.base.Invalid { message } => "!$message" })
+    }
+    std.text.join(lines, "\n")
+}
+
+priv fn answers(bytes: [u8], calls: [Call]) -> str fails { kiln.base.Invalid } {
+    let m = read(bytes)?
+    let machine = open(m, bytes)?
+    let answers: Vec<str> = []
+    for one in calls {
+        let .Some(index) = function(m, one.name) else { answers.push("!no ${one.name}"); continue }
+        try {
+            let first = play(m, mut machine, index, one.given)?
+            let gives = m.functions[index].gives
+            answers.push(if gives == 0 { "-" } else if gives == 1 { "$first" } else { "$first:${machine.slots[1]}" })
+        } catch { kiln.base.Invalid { message } => answers.push("!$message") }
+    }
+    answers.push("#${kiln.base.short_hex(std.crypto.sha256(machine.memory))}")
+    for one in machine.globals { answers.push("=$one") }
+    std.text.join(answers, "\t")
+}

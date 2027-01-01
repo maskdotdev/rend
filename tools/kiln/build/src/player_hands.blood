@@ -1,0 +1,73 @@
+// The rules for fingers, the wheel and the size of the window inside a build for the Mac player. A page has them in its own script,
+// and the other players send none of these.
+namespace kiln.build
+
+priv const HANDS_HOME: str = "engine/hands"
+// Each of these answers 0 only when Blood stopped, so a length comes with one more.
+priv const HANDS_BRIDGE: str = r#"
+@export("rend_hands_open")
+pub fn rend_hands_open(mut h: [hands.Hands], plan: [hands.Plan], view: [hands.View], first: [u32], mut batch: [u32]) -> u32 {
+    1 + hands.open(mut h[0], plan[0], view[0], first, mut batch)
+}
+
+@export("rend_hands_shown")
+pub fn rend_hands_shown(h: [hands.Hands], mut batch: [u32]) -> u32 { 1 + hands.shown(h[0], mut batch) }
+
+@export("rend_hands_follow")
+pub fn rend_hands_follow(mut h: [hands.Hands], plan: [hands.Plan], first: [u32]) -> u32 { hands.follow(mut h[0], plan[0], first); 1 }
+
+@export("rend_hands_changed")
+pub fn rend_hands_changed(mut h: [hands.Hands], now: f64) -> u32 { hands.changed(mut h[0], now); 1 }
+
+@export("rend_hands_resize")
+pub fn rend_hands_resize(mut h: [hands.Hands], plan: [hands.Plan], view: [hands.View], now: f64, live: u32) -> u32 {
+    if hands.resize(mut h[0], plan[0], view[0], now, live != 0) { 2 } else { 1 }
+}
+
+@export("rend_hands_finger")
+pub fn rend_hands_finger(mut h: [hands.Hands], plan: [hands.Plan], who: u64, touch: u32, x: u32, y: u32) -> u32 {
+    let touch: hands.Touch = match touch { 0 => .Lands, 1 => .Moves, 2 => .Lifts, _ => .Vanishes }
+    hands.finger(mut h[0], plan[0], who, touch, x, y)
+    1
+}
+
+@export("rend_hands_turn")
+pub fn rend_hands_turn(mut h: [hands.Hands], pinch: u32, x: u32, y: u32, across: f64, down: f64) -> u32 {
+    hands.turn(mut h[0], pinch != 0, x, y, across, down)
+    1
+}
+
+@export("rend_hands_interrupt")
+pub fn rend_hands_interrupt(mut h: [hands.Hands]) -> u32 { hands.interrupt(mut h[0]); 1 }
+
+@export("rend_hands_take")
+pub fn rend_hands_take(mut h: [hands.Hands], live: u32, mut batch: [u32]) -> u32 { 1 + hands.take(mut h[0], live != 0, mut batch) }
+
+@export("rend_hands_heard")
+pub fn rend_hands_heard(mut h: [hands.Hands], batch: [u32], recorded: u32) -> u32 { hands.heard(mut h[0], batch, recorded != 0); 1 }
+"#
+
+/// A game that follows the size of its window, several fingers or the wheel.
+priv fn hands_wanted(project: std.json.Value) -> bool {
+    for key in ["screen", "fingers", "wheel"] { if kiln.base.truthy(kiln.base.field(project, key)) { return true } }
+    false
+}
+
+priv fn player_hands(job: PlayerJob) -> bool { job.target == "native" && hands_wanted(job.project) }
+
+/// Adds the package beside the game, whose own package depends on it.
+priv fn player_hands_files(job: PlayerJob, mut files: Map<str, str>) needs { std.sys.Fs } fails { kiln.base.Invalid } {
+    files.insert("$HANDS_HOME/package.blood", player_manifest("hands", [], ""))
+    let path = "$HANDS_HOME/src/hands.blood"
+    files.insert(path.clone(), kiln.host.read_text(kiln.base.path_join(job.root, path))?)
+}
+
+/// What the project asks for, as the C code of the Mac player hands it to the package. Without a screen the largest size is 0.
+priv fn hands_plan(project: std.json.Value) -> str {
+    let screen = kiln.base.field(project, "screen")
+    let sides: Vec<str> = [app_number(project, "width", 0), app_number(project, "height", 0)]
+    for side in ["min", "max"] { for i in 0..2 { sides.push("${typed_at(kiln.base.field(screen, side), i)}") } }
+    sides.push(app_number(screen, "pixel", 1))
+    sides.push(app_number(project, "fingers", 0))
+    "{${std.text.join(sides, ", ")}}"
+}

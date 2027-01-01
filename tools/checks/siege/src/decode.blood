@@ -2,7 +2,7 @@ namespace siege_check
 
 // Independent FLD5/FLD6 reader. Compare every overlay and sprite pixel,
 // including clipped margins and the parts no particular playthrough sees.
-priv fn unpack(raw: [u32]) -> Vec<u32> fails { projects.Invalid } {
+priv fn unpack(raw: [u32]) -> Vec<u32> fails { kiln.base.Invalid } {
     let pixels = Vec.filled<u32>(1536*1888, 0)
     let palette = raw[2].to_u64()
     let indices = palette+raw[3].to_u64()
@@ -83,7 +83,7 @@ priv fn light(c: u32) -> f64 {
 
 // The fixed quality gates use non-overlapping eight-pixel squares, so a
 // badly quantized tile cannot hide in a good average for the whole field.
-priv fn fidelity(a: [u32], b: [u32]) -> std.json.Value fails { projects.Invalid } {
+priv fn fidelity(a: [u32], b: [u32]) -> std.json.Value fails { kiln.base.Invalid } {
     let sum = 0.0f64
     let worst = 1.0f64
     let squared = 0.0f64

@@ -1,6 +1,6 @@
 namespace @GAME@
 
-// Written by tools/export/projects/src/single.blood. It opens the same session as the headless module, inside the
+// Written by tools/kiln/build/src/single.blood. It opens the same session as the headless module, inside the
 // namespace of the game, so its functions need not be public. worker_entry owns the files, the loop and the tape.
 
 struct RendSession { unused: u32 = 0 }

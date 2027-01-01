@@ -56,11 +56,11 @@ priv fn saves_part(mut b: Bench, part: str, games: [str]) -> str needs { std.sys
 
 /// Opens the folder. A program that another lane starts at this moment holds a copy of every open lock until it runs, so a folder
 /// that was just closed can still be locked for an instant.
-priv fn sack(dir: str, game: str = SATCHEL) -> projects.Saves needs { std.sys.Fs } fails { Wrong } {
+priv fn sack(dir: str, game: str = SATCHEL) -> kiln.deliver.Saves needs { std.sys.Fs } fails { Wrong } {
     for _ in 0..100 {
-        match try { projects.saves_open(dir, game)? } {
+        match try { kiln.deliver.saves_open(dir, game)? } {
             .Ok(s) => return move s,
-            .Err(projects.Invalid { message }) => if !message.contains("already open") { fail Wrong { message: message.clone() } },
+            .Err(kiln.base.Invalid { message }) => if !message.contains("already open") { fail Wrong { message: message.clone() } },
         }
         let _ = try {
             let held = std.sys.Fs.open("$dir/lock", .Read)?
@@ -72,16 +72,16 @@ priv fn sack(dir: str, game: str = SATCHEL) -> projects.Saves needs { std.sys.Fs
 }
 
 /// `saved 7`, or why not.
-priv fn put_in(s: projects.Saves, slot: str, head: u64, words: [u32]) -> str needs { std.sys.Fs } {
-    try { "saved ${projects.saves_commit(s, slot, head, words)?}" } catch {
-        projects.Invalid { message } => message
-        projects.Stale { message } => "Stale. $message"
+priv fn put_in(s: kiln.deliver.Saves, slot: str, head: u64, words: [u32]) -> str needs { std.sys.Fs } {
+    try { "saved ${kiln.deliver.saves_commit(s, slot, head, words)?}" } catch {
+        kiln.base.Invalid { message } => message
+        kiln.deliver.Stale { message } => "Stale. $message"
     }
 }
 
 /// `5 of 6: 2 4 9` and what was skipped, `nothing`, or why not.
-priv fn taken(s: projects.Saves, slot: str, through: u32) -> str needs { std.sys.Fs } {
-    let found = try { projects.saves_load(s, slot, through)? } catch { projects.Invalid { message } => return message }
+priv fn taken(s: kiln.deliver.Saves, slot: str, through: u32) -> str needs { std.sys.Fs } {
+    let found = try { kiln.deliver.saves_load(s, slot, through)? } catch { kiln.base.Invalid { message } => return message }
     let .Some(save) = found else { return "nothing" }
     let lines: Vec<str> = [full(save.generation, save.head, save.words)]
     for line in save.skipped { lines.push(line.clone()) }
@@ -91,13 +91,13 @@ priv fn taken(s: projects.Saves, slot: str, through: u32) -> str needs { std.sys
 /// The same with the folder opened for this alone.
 priv fn put_at(dir: str, slot: str, head: u64, words: [u32]) -> str needs { std.sys.Fs } fails { Wrong } {
     let s = sack(dir)?
-    defer projects.saves_close(move s)
+    defer kiln.deliver.saves_close(move s)
     put_in(s, slot, head, words)
 }
 
 priv fn taken_at(dir: str, slot: str, through: u32, game: str = SATCHEL) -> str needs { std.sys.Fs } fails { Wrong } {
     let s = sack(dir, game)?
-    defer projects.saves_close(move s)
+    defer kiln.deliver.saves_close(move s)
     taken(s, slot, through)
 }
 
@@ -132,14 +132,14 @@ priv fn untouched(dir: str, before: [(str, Vec<u8>)], what: str) needs { std.sys
 /// Six generations: the first in the old schema, then five with the number before their own as gold.
 priv fn six(dir: str) needs { std.sys.Fs } fails { Wrong } {
     let s = sack(dir)?
-    defer projects.saves_close(move s)
+    defer kiln.deliver.saves_close(move s)
     same(put_in(s, "one", 0, SMALL), "saved 1", "The first save")?
     for head in 1u64..6 { same(put_in(s, "one", head, big(head.to_u32())), "saved ${head + 1}", "The next save")? }
 }
 
 /// What becomes of the save `7` in a build that gives these answers.
 priv fn upgrade_of(ask: Vec<u32> -> Vec<u32>) -> str {
-    try { shown(projects.saves_upgrade([7], ask)?) } catch { projects.Invalid { message } => message }
+    try { shown(kiln.deliver.saves_upgrade([7], ask)?) } catch { kiln.base.Invalid { message } => message }
 }
 
 // ---- The parts ----
@@ -148,7 +148,7 @@ priv fn saves_kept(home: str) -> str needs { std.sys.Fs } fails { Wrong } {
     let dir = "$home/saves"
     {
         let s = sack(dir)?
-        defer projects.saves_close(move s)
+        defer kiln.deliver.saves_close(move s)
         same(taken(s, "one", EVERY), "nothing", "An unwritten slot")?
         let none: Vec<u32> = []
         for bad in [none, Vec.filled(1024, 0u32)] { same(put_in(s, "one", 0, bad), "A save needs 1 to 1023 words.", "A save of ${bad.len()} words")? }
@@ -164,9 +164,9 @@ priv fn saves_kept(home: str) -> str needs { std.sys.Fs } fails { Wrong } {
         let stale = "Stale. The slot is at generation 2, not 1. Load it before saving again."
         same(put_in(s, "one", 1, SMALL), stale, "The slower window")?
         same(taken(s, "one", EVERY), full(2, 2, BIG), "What the faster window saved")?
-        match try { projects.saves_open(dir, SATCHEL)? } {
-            .Ok(other) => { projects.saves_close(move other); fail Wrong { message: "The saves were opened twice" } }
-            .Err(projects.Invalid { message }) => need(message.contains("already open"), message)?
+        match try { kiln.deliver.saves_open(dir, SATCHEL)? } {
+            .Ok(other) => { kiln.deliver.saves_close(move other); fail Wrong { message: "The saves were opened twice" } }
+            .Err(kiln.base.Invalid { message }) => need(message.contains("already open"), message)?
         }
         same(put_in(s, "two", 0, BIG), "saved 1", "Another slot")?
     }
@@ -405,7 +405,7 @@ priv layer HaltFs(move plan: Halt): std.sys.Fs needs { std.sys.Fs, std.sys.Proce
 priv fn saves_writer(dir: str, stop: str, when: str) needs { std.sys.Fs, std.sys.Process } fails { Wrong } {
     let plan = Halt { stop: std.num.parse_u64(stop) ?? 0, when: when.clone(), seen: std.sync.Atomic.new(0u64) }
     let s = sack(dir)?
-    defer projects.saves_close(move s)
+    defer kiln.deliver.saves_close(move s)
     provide { HaltFs(move plan) } { let _ = put_in(s, "one", 3, big(40)) }
 }
 
@@ -467,10 +467,10 @@ priv fn carried(mut m: Machine, start: [u32], dir: str) -> Carried needs { std.s
     let outcome = 0u32
     while outcome == 0 {
         let keys = m.agent(0)?
-        let mail = if tape.ticks.is_empty() && !start.is_empty() { projects.saves_starting(start) } else { none.clone() }
+        let mail = if tape.ticks.is_empty() && !start.is_empty() { kiln.deliver.saves_starting(start) } else { none.clone() }
         m.tick(keys, 0, 0, mail)?
         tape.add(keys, 0, 0, mail)?
-        if projects.saves_saved(m.request()) is .Some(words) {
+        if kiln.deliver.saves_saved(m.request()) is .Some(words) {
             if dir != "" {
                 same(put_at(dir, "one", head, words)?, "saved ${head + 1}", "The save in tick ${tape.ticks.len()}")?
                 head += 1
@@ -485,8 +485,8 @@ priv fn carried(mut m: Machine, start: [u32], dir: str) -> Carried needs { std.s
 /// The words of a save in this release, or why it refuses them.
 priv fn upgraded(mut m: Machine, words: [u32]) -> str {
     try {
-        shown(projects.saves_upgrade(words, { batch => m.reset(0, [])?; m.tick(0, 0, 0, batch)?; m.request() })?)
-    } catch { projects.Invalid { message } => message, Wrong { message } => message }
+        shown(kiln.deliver.saves_upgrade(words, { batch => m.reset(0, [])?; m.tick(0, 0, 0, batch)?; m.request() })?)
+    } catch { kiln.base.Invalid { message } => message, Wrong { message } => message }
 }
 
 priv fn saves_played(mut b: Bench, home: str, older: str, newer: str) -> str
@@ -543,14 +543,14 @@ priv fn saves_played(mut b: Bench, home: str, older: str, newer: str) -> str
     let child = "$empty/child.sat"
     let _ = b.rend(["fork", newer.clone(), tape.clone(), "--recorded", "--at", "4", "--keys", "KeyD", "--save", child.clone()])?
     let branch = tape_read(now, bytes_of(child)?)?
-    need(branch.ticks[0].mail == projects.saves_starting(BIG), "The fork lost its starting save")?
+    need(branch.ticks[0].mail == kiln.deliver.saves_starting(BIG), "The fork lost its starting save")?
     same(count(b.report(["replay", newer.clone(), child.clone(), "--json"])?, "hash")?, branch.hash.to_u64(), "The world after the fork")?
     let _ = b.rend(["playtest", newer.clone(), "--policy", "keeper", "--seed", "1"])?
     same([one.0.clone() for one in everything(empty)?], ["child.sat", "won.sat"].to_vec(), "The files after a replay, a fork and a bot")?
 
     // The same inputs from an empty bag, or from another save, are another run.
     let none: Vec<u32> = []
-    for start in [none, projects.saves_starting(big(0))] {
+    for start in [none, kiln.deliver.saves_starting(big(0))] {
         let other = tape_new(now, 1)?
         for i in 0..recorded.ticks.len() {
             let one = recorded.ticks[i]
@@ -565,7 +565,7 @@ priv fn saves_played(mut b: Bench, home: str, older: str, newer: str) -> str
     let archive = bytes_of("$kept/game.wasm")?
     try { std.sys.Fs.remove_tree(older)? } catch { e => fail file_trouble(e) }
     let old = tape_read(before_it, stuck.tape)?
-    need(old.ticks[0].mail == projects.saves_starting(SMALL), "The old recording lost its starting save")?
+    need(old.ticks[0].mail == kiln.deliver.saves_starting(SMALL), "The old recording lost its starting save")?
     let play = machine_of(before_it, archive, false)?
     play.replay(old)?
     let file = b.kept("stuck.sat")

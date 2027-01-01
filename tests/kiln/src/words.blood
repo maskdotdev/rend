@@ -1,0 +1,46 @@
+// Short texts, bytes and settings that the tests of several packages share.
+namespace kiln.fixtures
+
+pub fn json(text: str) -> std.json.Value { std.json.Value.parse(text) ?? .Null }
+
+/// Why something failed, so that a test can show it.
+pub fn said(done: Result<(), kiln.base.Invalid>) -> str { match done { .Ok(_) => "", .Err(kiln.base.Invalid { message }) => message.clone() } }
+
+pub fn noise(size: u64) -> Vec<u8> {
+    let out = std.Vec.zeroed_u8(size)
+    let x = 0x5f56799u32
+    for i in 0..size {
+        x = x.wrapping_mul(1664525).wrapping_add(1013904223)
+        out[i] = (x >> 24).to_u8()
+    }
+    out
+}
+
+pub fn split_args(line: str) -> Vec<str> {
+    let args: Vec<str> = []
+    if line != "" { for arg in line.split(" ") { args.push(arg.clone()) } }
+    args
+}
+
+/// Options as name, value, name, value.
+pub fn option_map(words: [str]) -> Map<str, str> {
+    let out = Map.new<str, str>()
+    for i in 0..words.len() / 2 { out.insert(words[2 * i].clone(), words[2 * i + 1].clone()) }
+    out
+}
+
+/// Someone chose a second renderer for wasp and for no other game.
+pub layer NoPlayer: std.sys.Env {
+    fn var(name: str) -> std.Option<str> {
+        if name == "REND_RENDERER_GAME" { return .Some("wasp") }
+        if name == "REND_RENDERER" { return .Some("pixels") }
+        if name == "PATH" { return .Some(":bin:/none:/folder:/shims:/usual") }
+        .None
+    }
+    fn var_bytes(name: str) -> std.Option<std.bytes.Bytes> { .None }
+    fn vars_bytes() -> std.Vec<std.sys.EnvEntryBytes> { [] }
+    fn arg(i: u64) -> std.Option<str> { .None }
+    fn arg0_bytes() -> std.Option<std.bytes.Bytes> { .None }
+    fn arg_bytes(i: u64) -> std.Option<std.bytes.Bytes> { .None }
+    fn hostname() -> str fails { std.sys.IoError } { "test" }
+}

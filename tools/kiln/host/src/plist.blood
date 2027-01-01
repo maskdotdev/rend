@@ -1,0 +1,116 @@
+// Reads a property list of Apple's as XML, which is how the player's build writes it. Dates, data and numbers that are not whole
+// become null.
+namespace kiln.host
+
+priv const PLIST_DEPTH: u64 = 32
+
+pub fn plist_read(text: str) -> std.json.Value fails { kiln.base.Invalid } {
+    let at = 0u64
+    let first = plist_tag(text, mut at)?
+    if first != "plist" { fail kiln.base.Invalid { message: "it does not begin with <plist>" } }
+    let tag = plist_tag(text, mut at)?
+    let value = plist_value(text, mut at, tag, 0)?
+    if plist_tag(text, mut at)? != "/plist" || text[at..].trim() != "" { fail kiln.base.Invalid { message: "it goes on after its end" } }
+    value
+}
+
+/// The name in the next tag, with the slash that ends an element. Skips comments and what stands before the list.
+priv fn plist_tag(text: str, mut at: u64) -> str fails { kiln.base.Invalid } {
+    loop {
+        let from = std.text.find_from(text, "<", at) ?? fail kiln.base.Invalid { message: "it ends too early" }
+        if text[at..from].trim() != "" { fail kiln.base.Invalid { message: "it has text between its elements" } }
+        let note = text[from..].starts_with("<!--")
+        let end = std.text.find_from(text, if note { "-->" } else { ">" }, from + 1) ?? fail kiln.base.Invalid { message: "it ends too early" }
+        at = end + (if note { 3 } else { 1 })
+        let inner = text[from + 1..end]
+        if note || inner.starts_with("?") || inner.starts_with("!") { continue }
+        let words = std.text.split_whitespace(inner)
+        if words.is_empty() { fail kiln.base.Invalid { message: "it has an empty tag" } }
+        return if words.len() > 1 && inner.ends_with("/") && !words[0].ends_with("/") { "${words[0]}/" } else { words[0].clone() }
+    }
+}
+
+/// The element that begins with `tag`.
+priv fn plist_value(text: str, mut at: u64, tag: str, depth: u64) -> std.json.Value fails { kiln.base.Invalid } {
+    if depth > PLIST_DEPTH { fail kiln.base.Invalid { message: "it is too deep" } }
+    match tag {
+        "true/" => .Bool { value: true },
+        "false/" => .Bool { value: false },
+        "string/" => kiln.base.string_value(""),
+        "array/" => kiln.base.list_value([]),
+        "dict/" => std.json.object().finish(),
+        "string" => kiln.base.string_value(plist_text(text, mut at, tag)?),
+        "integer" => std.json.Value.parse(plist_text(text, mut at, tag)?.trim()) ?? .Null,
+        "real" | "date" | "data" => { let _ = plist_text(text, mut at, tag)?; .Null },
+        "array" => {
+            let items: Vec<std.json.Value> = []
+            loop {
+                let next = plist_tag(text, mut at)?
+                if next == "/array" { break }
+                items.push(plist_value(text, mut at, next, depth + 1)?)
+            }
+            kiln.base.list_value(move items)
+        },
+        "dict" => {
+            let seen: Vec<str> = []
+            let out = std.json.object()
+            loop {
+                let next = plist_tag(text, mut at)?
+                if next == "/dict" { break }
+                if next != "key" { fail kiln.base.Invalid { message: "it has <$next> where a key belongs" } }
+                let key = plist_text(text, mut at, next)?
+                if kiln.base.among(seen, key) { fail kiln.base.Invalid { message: "it repeats $key" } }
+                let kind = plist_tag(text, mut at)?
+                out.push(key, plist_value(text, mut at, kind, depth + 1)?)
+                seen.push(key)
+            }
+            (move out).finish()
+        },
+        _ => fail kiln.base.Invalid { message: "it has an unknown <$tag>" },
+    }
+}
+
+/// The text up to the end of an element.
+priv fn plist_text(text: str, mut at: u64, tag: str) -> str fails { kiln.base.Invalid } {
+    let end = std.text.find_from(text, "<", at) ?? fail kiln.base.Invalid { message: "it ends too early" }
+    if !text[end..].starts_with("</$tag>") { fail kiln.base.Invalid { message: "<$tag> has no end" } }
+    let raw = text[at..end].clone()
+    at = end + tag.len() + 3
+    if !raw.contains("&") { return raw }
+    let out = ""
+    let parts = raw.split("&")
+    for i in 0..parts.len() {
+        if i == 0 { out = parts[0].clone(); continue }
+        let pair = std.text.split_once(parts[i], ";") ?? fail kiln.base.Invalid { message: "it has a broken character" }
+        out = "$out${plist_letter(pair.before)?}${pair.after}"
+    }
+    out
+}
+
+/// The letter behind a name like "amp" or a number like "#x41".
+priv fn plist_letter(name: str) -> str fails { kiln.base.Invalid } {
+    for one in [("amp", "&"), ("lt", "<"), ("gt", ">"), ("quot", "\""), ("apos", "'")] { if one.0 == name { return one.1.clone() } }
+    let hex = name.starts_with("#x")
+    let digits = if hex { name[2..].clone() } else if name.starts_with("#") { name[1..].clone() } else { "" }
+    let number = 0u64
+    for i in 0..digits.len() {
+        let byte = std.text.lower(digits).byte(i)
+        let digit = if byte >= '0' && byte <= '9' { (byte - '0').to_u64() } else if hex && byte >= 'a' && byte <= 'f' { (byte - 'a').to_u64() + 10 } else { 99 }
+        if digit == 99 || number > 0x10ffff { fail kiln.base.Invalid { message: "it has a broken character" } }
+        number = number * (if hex { 16 } else { 10 }) + digit
+    }
+    if digits == "" || number == 0 || number > 0x10ffff || number >= 0xd800 && number < 0xe000 { fail kiln.base.Invalid { message: "it has a broken character" } }
+    plist_utf8(number)
+}
+
+priv fn plist_utf8(n: u64) -> str {
+    let out = std.bytes.Bytes.new()
+    if n < 0x80 { out.push_byte(n.to_u8()) }
+    else if n < 0x800 { out.push_byte((0xc0 | n >> 6).to_u8()); out.push_byte((0x80 | n & 63).to_u8()) }
+    else if n < 0x10000 { out.push_byte((0xe0 | n >> 12).to_u8()); out.push_byte((0x80 | n >> 6 & 63).to_u8()); out.push_byte((0x80 | n & 63).to_u8()) }
+    else {
+        out.push_byte((0xf0 | n >> 18).to_u8())
+        for shift in [12u64, 6, 0] { out.push_byte((0x80 | n >> shift & 63).to_u8()) }
+    }
+    (move out).into_str_lossy()
+}

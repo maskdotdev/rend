@@ -1,0 +1,1 @@
+Package { name: "kiln.shade", caps: [], deps: [Dep { name: "kiln.base" }], test_deps: [Dep { name: "kiln.fixtures" }] }

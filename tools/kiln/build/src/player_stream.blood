@@ -1,0 +1,122 @@
+// The decoder of streamed pictures inside a player build. Native games link it into the same Blood library. Hosts
+// without a machine-code target get the same decoder in a private Wasm instance.
+namespace kiln.build
+
+priv const STREAM_HOME: str = "platform/stream"
+priv const BUILD_CODE: str = "tools/kiln/build/src"
+priv const STREAM_BRIDGE: str = r#"
+@export("rend_unstrip")
+pub fn rend_unstrip(data: [u8], mut state: [u8], mut out: [u32], w: u32, h: u32, row: u32, codec: u32) -> u32 {
+    image_stream.unpack(data,mut state,mut out,w,h,row,codec)
+}
+"#
+priv const STREAM_BLOCKS: str = r#"
+@export("rend_blocks")
+pub fn rend_blocks(mut pixels: [u32], w: u32, h: u32, y: u32, format: u32) -> u32 {
+    kiln.codec.blocks(mut pixels,w,h,y,format)
+}
+"#
+priv const STREAM_OPENING: str = r#"
+@export("rend_opening")
+pub fn rend_opening(words: [u32], mut plan: [u32], w: u32, h: u32) -> u32 {
+    image_stream.opening(words,mut plan,w,h)
+}
+"#
+priv const STREAM_SCHEDULE: str = r#"
+@export("rend_upload")
+pub fn rend_upload(state: u32, bytes: u32, busy: u32, gap: u32, blocks: u32) -> u32 {
+    image_stream.upload(state,bytes,busy,gap,blocks)
+}
+
+@export("rend_detail_wait")
+pub fn rend_detail_wait(pending: u32, frames: u32) -> u32 { image_stream.detail_wait(pending,frames) }
+
+@export("rend_residency")
+pub fn rend_residency(mut plan: [u32]) -> u32 { image_stream.residency(mut plan) }
+"#
+priv const STREAM_WEB: str = r#"
+@export("rend_take_waiting")
+pub fn rend_take_waiting(elapsed: f64, mut p: [u32]) -> u32 {
+    rend.pacing.take_waiting(elapsed,mut p)
+}
+
+@export("rend_link_wait")
+pub fn rend_link_wait(polls: u32, query: u32) -> u32 { image_stream.link_wait(polls,query) }
+
+@export("rend_opening_refresh")
+pub fn rend_opening_refresh(frame: u32, preserved: u32, antialias: u32, current: u32, lost: u32, hidden: u32,
+    w: u32, h: u32, across: u32, down: u32) -> u32 {
+    image_stream.opening_refresh(frame,preserved,antialias,current,lost,hidden,w,h,across,down)
+}
+
+@export("rend_black_page")
+pub fn rend_black_page(file: [u8]) -> u32 { image_stream.black_page(file) }
+"#
+priv const STREAM_DETAIL: str = r#"
+@export("rend_detail")
+pub fn rend_detail(mut pixels: [u32], w: u32, h: u32, row: u32, format: u32, base: u32) -> u32 {
+    image_stream.detail(mut pixels,w,h,row,format,base)
+}
+"#
+
+/// Whether a game keeps only some of its pictures at full size on the graphics card.
+priv fn player_adaptive(project: std.json.Value) -> bool { player_asks(kiln.base.field(project, "pictures"), "residencyMiB") }
+
+/// Whether this build decodes pictures itself. A page has a worker for that.
+priv fn player_streams(job: PlayerJob) -> bool { !player_module(job.target) && player_asks(job.project, "pictures") }
+
+priv fn player_module(target: str) -> bool { target == "web" || target == "portable" }
+
+/// Adds the package image_stream. The game's own package depends on it.
+priv fn player_stream_files(job: PlayerJob, mut files: Map<str, str>) needs { std.sys.Fs } fails { kiln.base.Invalid } {
+    let pictures = kiln.base.field(job.project, "pictures")
+    let adaptive = player_adaptive(job.project)
+    let uses: Vec<str> = if player_streams(job) { ["kiln.codec"] } else { [] }
+    files.insert("$STREAM_HOME/package.blood", player_manifest("image_stream", uses, ""))
+    if player_streams(job) {
+        let baked = player_asks(pictures, "bake")
+        let found: Vec<str> = ["$STREAM_HOME/src/decode.blood", "$STREAM_HOME/src/inflate.blood"]
+        if adaptive { found.push("$STREAM_HOME/src/residency.blood"); found.push("$STREAM_HOME/src/detail.blood") }
+        if baked { found.push("$STREAM_HOME/src/unbake.blood") }
+        for path in found { files.insert("$STREAM_HOME/src/${player_base(path)}", player_stream_text(job.root, path, "image_stream", baked)?) }
+    }
+    if !adaptive { return }
+    // Stage complete files under image_stream. Private helper names must never become declarations in a game's
+    // namespace. The native decoder already includes the planner and the refinement encoder.
+    let shared: Vec<str> = ["clears"]
+    if job.target != "portable" { shared.push("upload") }
+    if job.target == "web" { shared.push("opening"); shared.push("residency") }
+    for name in shared {
+        let path = "$STREAM_HOME/src/$name.blood"
+        files.insert(path.clone(), kiln.host.read_text(kiln.base.path_join(job.root, path))?)
+    }
+}
+
+/// A file of the decoder in the package that it is built in.
+priv fn player_stream_text(root: str, path: str, package: str, baked: bool) -> str needs { std.sys.Fs } fails { kiln.base.Invalid } {
+    let text = kiln.host.read_text(kiln.base.path_join(root, path))?
+    let load = if baked { "if codec == 17 || codec == 19 { return baked_strip(data,mut out,w,h,index,codec) }" } else { "" }
+    stage_first(text, "// @BAKED@", load)
+}
+
+pub fn player_base(path: str) -> str {
+    let parts = path.split("/")
+    parts[parts.len() - 1].clone()
+}
+
+/// The exports that a host calls for pictures.
+priv fn player_stream_tail(job: PlayerJob) -> str {
+    let out = ""
+    if player_streams(job) {
+        out.push(STREAM_BRIDGE)
+        if player_asks(kiln.base.field(job.project, "pictures"), "blocks") { out.push(STREAM_BLOCKS) }
+    }
+    if player_adaptive(job.project) {
+        out.push(STREAM_OPENING)
+        if job.target != "portable" {
+            out.push(STREAM_SCHEDULE)
+            out.push(if job.target == "web" { STREAM_WEB } else { STREAM_DETAIL })
+        }
+    }
+    out
+}

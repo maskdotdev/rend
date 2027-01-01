@@ -1,7 +1,7 @@
 namespace encounter_host
 
 /// Only ever send the private session header directly to a loopback socket. No DNS or redirects.
-priv fn control_address(url: str) -> std.sys.SocketAddr fails { projects.Invalid } {
+priv fn control_address(url: str) -> std.sys.SocketAddr fails { kiln.base.Invalid } {
     let problem = invalid("The preview session needs a local HTTP address.")
     if !url.starts_with("http://") { fail problem }
     let end = if url.len() > 7 && url.ends_with("/") { url.len() - 1 } else { url.len() }
@@ -12,7 +12,7 @@ priv fn control_address(url: str) -> std.sys.SocketAddr fails { projects.Invalid
     at
 }
 
-priv fn control_post(at: std.sys.SocketAddr, token: str, req: std.json.Value) -> std.bytes.Bytes fails { projects.Invalid } {
+priv fn control_post(at: std.sys.SocketAddr, token: str, req: std.json.Value) -> std.bytes.Bytes fails { kiln.base.Invalid } {
     if token.is_empty() || token.len() > 1024 { fail invalid("Invalid preview session.") }
     for i in 0..token.len() {
         if token.byte(i) < 33 || token.byte(i) > 126 { fail invalid("Invalid preview session.") }
@@ -27,7 +27,7 @@ priv fn control_post(at: std.sys.SocketAddr, token: str, req: std.json.Value) ->
 
 /// One connection and one deadline. Never resend an action, even if its reply is lost.
 priv fn control_exchange(at: std.sys.SocketAddr, request: std.bytes.Bytes, ms: u64) -> str
-    needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { std.sys.IoError, projects.Invalid } {
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { std.sys.IoError, kiln.base.Invalid } {
     let deadline = std.sys.Clock.now() + ms * 1000000
     let limit = std.os.Timespec { sec: (ms / 1000).to_i64(), nsec: (ms % 1000).to_i64() * 1000000 }
     let fd = std.sys.Net.connect(at, .Some(limit))?
@@ -81,7 +81,7 @@ priv fn control_public(v: std.json.Value) -> std.json.Value {
 
 // An already running service may stream its response. Require a complete
 // sequence of chunks, just as a fixed-size reply must match its length.
-priv fn control_chunks(text: str) -> str fails { projects.Invalid } {
+priv fn control_chunks(text: str) -> str fails { kiln.base.Invalid } {
     let bad = invalid("Incomplete preview reply.")
     let bytes = std.bytes.of_str(text)
     let body = std.bytes.Bytes.new()
@@ -109,7 +109,7 @@ priv fn control_chunks(text: str) -> str fails { projects.Invalid } {
     }
 }
 
-priv fn control_read(text: str) -> std.json.Value fails { projects.Invalid } {
+priv fn control_read(text: str) -> std.json.Value fails { kiln.base.Invalid } {
     let wrong = invalid("This address is not the running preview for this checkout.")
     let end = text.find("\r\n\r\n") ?? fail wrong
     let head = text[..end].clone()
@@ -189,12 +189,12 @@ priv fn control_result(req: std.json.Value, answer: std.json.Value) -> std.json.
     answer.clone()
 }
 
-fn request_api(session: std.json.Value, req: std.json.Value, timeout_ms: u64) -> std.json.Value needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { projects.Invalid } {
+fn request_api(session: std.json.Value, req: std.json.Value, timeout_ms: u64) -> std.json.Value needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { kiln.base.Invalid } {
     let at = control_address(txt(session, "url"))?
     let request = control_post(at, txt(session, "token"), req)?
     let op = txt(req, "op")
     let text = try { control_exchange(at, request, timeout_ms)? } catch {
-        projects.Invalid { message } => fail invalid(message),
+        kiln.base.Invalid { message } => fail invalid(message),
         std.sys.IoError { kind: .TimedOut, .. } => fail invalid("The preview did not answer '$op' within $timeout_ms ms. See .rend/preview/server.log"),
         std.sys.IoError { kind, .. } => fail invalid("Could not reach the preview during '$op'. ${kind.message()}. See .rend/preview/server.log"),
     }

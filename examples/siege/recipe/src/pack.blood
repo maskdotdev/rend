@@ -12,7 +12,7 @@ priv struct FieldSprites { rows: Vec<u32> = [], pixels: Vec<u32> = [] }
 priv struct FieldPanels { rows: Vec<u32> = [0], colors: Vec<u32> = [], tokens: Vec<u16> = [] }
 
 // Retain the full premultiplied color of each span down to its faintest pixel.
-priv fn field_sprites(sheet: [u32], legion: bool) -> FieldSprites fails { projects.Invalid } {
+priv fn field_sprites(sheet: [u32], legion: bool) -> FieldSprites fails { kiln.base.Invalid } {
     let out = FieldSprites {}
     for sprite in 0..FIELD_SPRITES {
         let at = (FIELD_HEIGHT + sprite / 30 * 32) * FIELD_WIDTH + sprite % 30 * 32
@@ -32,7 +32,7 @@ priv fn field_sprites(sheet: [u32], legion: bool) -> FieldSprites fails { projec
                 let inset = if (sprite - 30) % 18 >= 14 { 8u64 } else { 10u64 }
                 let active = y >= inset && y < 32 - inset
                 if end > 0 && (!active || left < inset || end > 32 - inset) {
-                    fail projects.Invalid { message: "Miniature $sprite exceeds its tile at row $y" }
+                    fail kiln.base.Invalid { message: "Miniature $sprite exceeds its tile at row $y" }
                 }
                 if active { left = inset; end = 32 - inset }
             }
@@ -54,7 +54,7 @@ priv fn field_run(row: [u32], y: u64, x: u64) -> (u32, u64) {
     (color, end - x)
 }
 
-priv fn field_panels(sheet: [u32]) -> FieldPanels fails { projects.Invalid } {
+priv fn field_panels(sheet: [u32]) -> FieldPanels fails { kiln.base.Invalid } {
     let panels = FieldPanels {}
     let hits = Map.new<u32, u64>()
     for y in 0..FIELD_ROWS {
@@ -63,7 +63,7 @@ priv fn field_panels(sheet: [u32]) -> FieldPanels fails { projects.Invalid } {
         while x < FIELD_WIDTH {
             let (color, count) = field_run(row, y, x)
             if !hits.contains(color) {
-                if panels.colors.len() == FIELD_PALETTE { fail projects.Invalid { message: "The siege overlay palette is full" } }
+                if panels.colors.len() == FIELD_PALETTE { fail kiln.base.Invalid { message: "The siege overlay palette is full" } }
                 panels.colors.push(color)
                 hits.insert(color, 0)
             }
@@ -85,7 +85,7 @@ priv fn field_panels(sheet: [u32]) -> FieldPanels fails { projects.Invalid } {
         let start = panels.tokens.len()
         while x < FIELD_WIDTH {
             let (color, count) = field_run(row, y, x)
-            let id = index.lookup(color) ?? fail projects.Invalid { message: "Missing siege overlay color" }
+            let id = index.lookup(color) ?? fail kiln.base.Invalid { message: "Missing siege overlay color" }
             if count == 1 { panels.tokens.push(id) }
             else if count <= 8 && id < 2048 { panels.tokens.push(0xc000 + (count - 2).to_u16() * 2048 + id) }
             else { panels.tokens.push((0xf800 + count - 1).to_u16()); panels.tokens.push(id) }
@@ -96,9 +96,9 @@ priv fn field_panels(sheet: [u32]) -> FieldPanels fails { projects.Invalid } {
     panels
 }
 
-pub fn pack_field(sheet: [u32], legion: bool, compact: bool) -> Vec<u8> fails { projects.Invalid } {
+pub fn pack_field(sheet: [u32], legion: bool, compact: bool) -> Vec<u8> fails { kiln.base.Invalid } {
     if sheet.len() != FIELD_WIDTH * (FIELD_HEIGHT + FIELD_ROWS) {
-        fail projects.Invalid { message: "Expected the complete 1536 by 1888 siege sheet" }
+        fail kiln.base.Invalid { message: "Expected the complete 1536 by 1888 siege sheet" }
     }
     let stamps = field_sprites(sheet, legion)?
     let panels = field_panels(sheet)?
@@ -106,7 +106,7 @@ pub fn pack_field(sheet: [u32], legion: bool, compact: bool) -> Vec<u8> fails { 
     let palette = 10 + tiles * 12 + stamps.pixels.len()
     let table = palette + panels.colors.len() + tiles * 32
     let words = table + stamps.rows.len() + panels.rows.len() + (panels.tokens.len() + 1) / 2
-    if words > 524288 { fail projects.Invalid { message: "The siege field exceeds 2 MiB in memory" } }
+    if words > 524288 { fail kiln.base.Invalid { message: "The siege field exceeds 2 MiB in memory" } }
     let ground = encode_terrain(sheet[0..FIELD_WIDTH * FIELD_HEIGHT], FIELD_WIDTH, FIELD_HEIGHT)?
     let encoded: Vec<u16> = if legion && compact { compact_indices(ground)? } else { [] }
     let raw = std.bytes.Bytes.with_capacity(words * 4)

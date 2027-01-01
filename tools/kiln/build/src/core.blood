@@ -1,0 +1,512 @@
+// The settings every game and player shares. Every bound is checked here, before a compiler runs or a
+// player allocates from these numbers. Keep recording validation in step with tapeFormat in tools/pixels/tape.mjs.
+namespace kiln.build
+
+priv const CORE_AREA: u64 = 8388608
+priv const CORE_WORDS: u64 = 4194304
+// Words a bot may keep. They take the place of a history. The same as rend.play.NOTES
+priv const CORE_NOTES: u64 = 32
+priv const CORE_TAPE_UNITS: u64 = 2048
+
+priv const CORE_SETTINGS: [str; 48] = ["title", "id", "renderer", "display", "description", "width", "height", "words",
+    "history", "keys", "bindings", "controls", "audio", "save", "policies", "metrics", "tape", "observations",
+    "downloadLimit", "compactWeb", "presentation", "presentations", "server", "sounds", "music", "vibration", "settings", "buttons",
+    "reader", "odds", "waits", "messages", "screen", "fingers", "wheel", "typing", "pictures", "pieces", "library", "art", "icon", "demo",
+    "pad", "touch", "backdrop", "recordedReplies", "recorder", "room"]
+priv const CORE_SWITCHES: [str; 7] = ["art", "icon", "demo", "pad", "touch", "backdrop", "recordedReplies"]
+priv const CORE_ACTIONS: [str; 9] = ["primary", "secondary", "point", "blur", "confirm", "left", "right", "up", "down"]
+// Buttons on a touch screen, in the order a thumb finds them, with the labels of a typed game that names none.
+priv const CORE_BUTTONS: [str; 6] = ["left", "right", "up", "down", "secondary", "primary"]
+priv const CORE_LABELS: [str; 6] = ["←", "→", "↑", "↓", "B", "A"]
+
+/// Checks and completes the settings every project has. `config` names the file in errors. The title, id and
+/// renderer were checked by the caller, which also adds media, messages and the presentation afterwards.
+priv fn core(raw: std.json.Value, config: str) -> std.json.Value fails { kiln.base.Invalid } {
+    core_record(raw, "setting", CORE_SETTINGS, config)?
+    // The compiler knows the size of a typed world, so only a world of words says how large it is.
+    let typed = !kiln.base.has(raw, "words")
+    for name in ["history", "backdrop", "observations"] {
+        if typed && kiln.base.has(raw, name) { fail kiln.base.Invalid { message: "$config has $name, which needs a world of words" } }
+    }
+    let tape = core_tape(core_or_empty(raw, "tape"), config)?
+
+    // The display name is also the folder of the Mac app.
+    let display = core_text(kiln.base.field(raw, "display"), "a display name", 60, config)?
+    if !core_names_folder(display) {
+        fail kiln.base.Invalid { message: "$config needs a display name that can also name a folder" }
+    }
+    let description = core_text(kiln.base.field(raw, "description"), "a description", 400, config)?
+    let width = core_whole(kiln.base.field(raw, "width"), "a width", 16, 4096, config)?
+    let height = core_whole(kiln.base.field(raw, "height"), "a height", 16, 4096, config)?
+    if width * height > CORE_AREA { fail kiln.base.Invalid { message: "$config needs at most $CORE_AREA pixels" } }
+    let words: u64 = if typed { 0 } else { core_whole(kiln.base.field(raw, "words"), "words", 1, CORE_WORDS, config)? }
+    let history: u64 = if typed { CORE_NOTES }
+        else if kiln.base.has(raw, "history") { core_whole(kiln.base.field(raw, "history"), "history words", 0, CORE_WORDS, config)? }
+        else { 0 }
+
+    // Hosts combine masks with 32-bit signed operators, so the top bit is never an input.
+    let keys = core_whole(kiln.base.field(raw, "keys"), "a keys mask", 1, 2147483647, config)?
+    let bindings = kiln.base.field(raw, "bindings")
+    core_record(bindings, "bindings", [], config)?
+    if bindings.len() > 128 { fail kiln.base.Invalid { message: "$config needs at most 128 bindings" } }
+    for key in kiln.base.keys(bindings) {
+        core_key_code(key)?
+        core_mask(kiln.base.field(bindings, key), "a mask for $key", 1, keys, config)?
+    }
+    let controls = core_controls(core_or_empty(raw, "controls"), keys, config)?
+    let buttons = core_buttons(raw, typed, controls, config)?
+
+    let out = std.json.object()
+    out.push("typed", .Bool { value: typed })
+    for name in ["title", "id"] { if kiln.base.has(raw, name) { out.push(name, kiln.base.field(raw, name)) } }
+    out.push("display", .Str { value: display })
+    out.push("description", .Str { value: description })
+    out.push("width", std.json.Value.from_u64(width))
+    out.push("height", std.json.Value.from_u64(height))
+    if !typed { out.push("words", std.json.Value.from_u64(words)) }
+    out.push("history", std.json.Value.from_u64(history))
+    out.push("keys", std.json.Value.from_u64(keys))
+    out.push("bindings", bindings)
+    out.push("controls", controls)
+    let policies = if kiln.base.has(raw, "policies") { kiln.base.field(raw, "policies") } else { core_list([]) }
+    for name in CORE_SWITCHES {
+        let given = kiln.base.field(raw, name)
+        let on = match given {
+            .Bool { value } => value,
+            .Null => if name == "demo" { policies.is_array() && policies.len() > 0 }
+                else { typed && (name == "pad" || name == "touch") },
+            _ => fail kiln.base.Invalid { message: "$config needs true or false for $name" },
+        }
+        out.push(name, .Bool { value: on })
+    }
+
+    if kiln.base.has(raw, "save") {
+        let save = kiln.base.field(raw, "save")
+        core_record(save, "save setting", ["mac", "web", "words", "schema"], config)?
+        if kiln.base.has(save, "words") || kiln.base.has(save, "schema") {
+            require_typed(typed, "bounded saves", config)?
+            let _ = core_whole(kiln.base.field(save, "words"), "save.words", 1, 1023, config)?
+            let _ = core_whole(kiln.base.field(save, "schema"), "save.schema", 1, 4294967295, config)?
+            if (kiln.base.field(tape, "profile").as_u64() ?? 0) != 0 {
+                fail kiln.base.Invalid { message: "$config needs a zero tape.profile with bounded saves" }
+            }
+        }
+        for key in ["mac", "web"] {
+            if !core_word(core_coerced(kiln.base.field(save, key)), CORE_LETTER, CORE_LETTER | CORE_DIGIT | CORE_MARKS, 120) {
+                fail kiln.base.Invalid { message: "$config needs a $key save key" }
+            }
+        }
+        out.push("save", save)
+    }
+    if buttons is .Some(shown) { out.push("buttons", shown) }
+    if !core_different(policies, 32, CORE_LOWER, CORE_LOWER | CORE_DIGIT | CORE_DASH, 1) {
+        fail kiln.base.Invalid { message: "$config needs policies as at most 32 different lowercase names" }
+    }
+    out.push("policies", policies)
+    out.push("metrics", core_metrics(raw, config)?)
+    core_tape_outline(tape, typed, config)?
+    out.push("tape", tape)
+
+    let odds = core_odds(core_or_empty(raw, "odds"), kiln.base.field(tape, "profile"), config)?
+    let waits = kiln.base.field(raw, "waits")
+    if kiln.base.has(raw, "waits") { core_text(waits, "a reason why it waits", 200, config)? }
+    let limit = kiln.base.field(raw, "downloadLimit")
+    let download: u64 = if limit.is_null() { 1000000 }
+        else { core_whole(limit, "download limit in bytes", 1, 33554432, config)? }
+    let version = kiln.base.field(raw, "observations")
+    let observations: u64 = if version.is_null() { 1 }
+        else { core_whole(version, "observation version", 1, 4294967295, config)? }
+    core_tape_format(tape)?
+    out.push("observations", std.json.Value.from_u64(observations))
+    out.push("downloadLimit", std.json.Value.from_u64(download))
+    // Keep the serialized settings of an ordinary build unchanged.
+    if kiln.base.has(raw, "compactWeb") {
+        let compact = kiln.base.field(raw, "compactWeb").as_bool() ?? fail kiln.base.Invalid { message: "$config needs true or false for compactWeb" }
+        if compact { out.push("compactWeb", .Bool { value: true }) }
+    }
+    out.push("odds", odds)
+    if kiln.base.has(raw, "waits") { out.push("waits", waits) }
+    out.finish()
+}
+
+priv fn core_controls(named: std.json.Value, keys: u64, config: str) -> std.json.Value fails { kiln.base.Invalid } {
+    core_record(named, "control", CORE_ACTIONS, config)?
+    let out = std.json.object()
+    for name in CORE_ACTIONS {
+        let value = kiln.base.field(named, name)
+        let bits: u64 = if value.is_null() { 0 } else { core_mask(value, "a $name mask", 0, keys, config)? }
+        out.push(name, std.json.Value.from_u64(bits))
+    }
+    out.finish()
+}
+
+// A world of words without buttons keeps whatever empty value it wrote, and `.None` when it wrote nothing.
+priv fn core_buttons(raw: std.json.Value, typed: bool, controls: std.json.Value, config: str)
+    -> Option<std.json.Value> fails { kiln.base.Invalid } {
+    let given = kiln.base.field(raw, "buttons")
+    if !typed && core_empty(given) {
+        return if kiln.base.has(raw, "buttons") { .Some(given) } else { .None }
+    }
+    if given.is_null() {
+        let named = std.json.object()
+        for i in 0..CORE_BUTTONS.len() {
+            if core_pressed(controls, CORE_BUTTONS[i]) { named.push(CORE_BUTTONS[i], .Str { value: CORE_LABELS[i].clone() }) }
+        }
+        return .Some(named.finish())
+    }
+    core_record(given, "button", CORE_BUTTONS, config)?
+    for name in kiln.base.keys(given) {
+        if !core_pressed(controls, name) {
+            fail kiln.base.Invalid { message: "$config has a button for $name, which has no mask in controls" }
+        }
+        core_text(kiln.base.field(given, name), "a label for $name", 12, config)?
+    }
+    let shown = std.json.object()
+    for name in CORE_BUTTONS { if kiln.base.has(given, name) { shown.push(name, kiln.base.field(given, name)) } }
+    .Some(shown.finish())
+}
+
+priv fn core_pressed(controls: std.json.Value, name: str) -> bool { (kiln.base.field(controls, name).as_u64() ?? 0) != 0 }
+
+priv fn core_metrics(raw: std.json.Value, config: str) -> std.json.Value fails { kiln.base.Invalid } {
+    if !kiln.base.has(raw, "metrics") { return std.json.object().finish() }
+    let metrics = kiln.base.field(raw, "metrics")
+    core_record(metrics, "metrics", [], config)?
+    for name in kiln.base.keys(metrics) {
+        if !core_word(name, CORE_LOWER, CORE_LETTER | CORE_DIGIT, 32) {
+            fail kiln.base.Invalid { message: "$config has an invalid metric name '$name'" }
+        }
+        let reduce = kiln.base.field(metrics, name).as_str() ?? ""
+        if !kiln.base.among(["sum", "max", "last"], reduce) {
+            fail kiln.base.Invalid { message: "$config needs sum, max or last for $name" }
+        }
+    }
+    if metrics.len() > 32 { fail kiln.base.Invalid { message: "$config needs at most 32 metrics" } }
+    metrics
+}
+
+// What `./rend check` cannot know. Each mask of profile bits that changes the odds.
+priv fn core_odds(odds: std.json.Value, profile: std.json.Value, config: str) -> std.json.Value fails { kiln.base.Invalid } {
+    core_record(odds, "odds", [], config)?
+    let most: f64 = match profile {
+        .Number { .. } => profile.as_f64() ?? 0.0,
+        .Bool { value } => if value { 1.0 } else { 0.0 },
+        _ => 0.0,
+    }
+    let allowed = core_low32(most)
+    for bits in kiln.base.keys(odds) {
+        let within = false
+        if kiln.base.plain_digits(bits) {
+            let number = std.json.Value.Number { value: std.json.Number { text: bits.clone() } }.as_f64()
+            if number is .Some(n) {
+                let low = core_low32(n)
+                within = n <= most && (low & allowed) == low
+            }
+        }
+        if !within { fail kiln.base.Invalid { message: "$config has odds for '$bits', which is no mask within tape.profile" } }
+        core_text(kiln.base.field(odds, bits), "a description of odds $bits", 200, config)?
+    }
+    odds.clone()
+}
+
+// Fills in the defaults of a tape. Its fields are checked by core_tape_outline and core_tape_format.
+priv fn core_tape(given: std.json.Value, config: str) -> std.json.Value fails { kiln.base.Invalid } {
+    core_record(given, "tape", [], config)?
+    let out = std.json.object()
+    out.push("magic", if kiln.base.has(given, "magic") { kiln.base.field(given, "magic") } else { core_list(["RND1"]) })
+    out.push("extension", if kiln.base.has(given, "extension") { kiln.base.field(given, "extension") } else { .Str { value: "tape" } })
+    out.push("profile", if kiln.base.has(given, "profile") { kiln.base.field(given, "profile") } else { std.json.Value.from_u64(0) })
+    for key in kiln.base.keys(given) {
+        if !kiln.base.among(["magic", "extension", "profile"], key) { out.push(key, kiln.base.field(given, key)) }
+    }
+    out.finish()
+}
+
+priv fn core_tape_outline(tape: std.json.Value, typed: bool, config: str) fails { kiln.base.Invalid } {
+    if !core_word(core_coerced(kiln.base.field(tape, "extension")), CORE_LOWER, CORE_LOWER | CORE_DIGIT, 8) {
+        fail kiln.base.Invalid { message: "$config needs a tape extension such as tape" }
+    }
+    if core_json_units(tape) > CORE_TAPE_UNITS { fail kiln.base.Invalid { message: "$config has tape settings over 2 KiB" } }
+    // Any field added to a typed world changes its hash, so old rules cannot live beside new ones in one build.
+    if typed && !core_single(kiln.base.field(tape, "magic")) {
+        fail kiln.base.Invalid {
+            message: "$config needs exactly one tape magic. Rename it when an edit should refuse older recordings"
+        }
+    }
+}
+
+// The part of tapeFormat that reads the tape settings. The size and keys of a project were checked before.
+priv fn core_tape_format(tape: std.json.Value) fails { kiln.base.Invalid } {
+    for key in kiln.base.keys(tape) {
+        if !kiln.base.among(["magic", "profile", "extension", "retired", "pieces"], key) {
+            fail kiln.base.Invalid { message: "Recordings have an unsupported setting '$key'" }
+        }
+    }
+    let magic = kiln.base.field(tape, "magic")
+    if magic.len() == 0 || !core_different(magic, 32, CORE_UPPER, CORE_UPPER | CORE_DIGIT, 4) {
+        fail kiln.base.Invalid { message: "Recordings need a different magic for each rule version, such as ABC1" }
+    }
+    if !core_retired(kiln.base.field(tape, "retired"), magic) {
+        fail kiln.base.Invalid {
+            message: "Recordings need tape.retired to give a reason for each older magic that is no longer played"
+        }
+    }
+    let given = core_integer(kiln.base.field(tape, "profile"))
+    let .Some(profile) = given else {
+        fail kiln.base.Invalid { message: "Recordings need tape.profile from 0 to 4294967295" }
+    }
+    if profile > 4294967295 { fail kiln.base.Invalid { message: "Recordings need tape.profile from 0 to 4294967295" } }
+    // Low bits only, so the largest value also tells the players which bits are reserved.
+    if (profile & (profile + 1)) != 0 {
+        fail kiln.base.Invalid { message: "Recordings need tape.profile to be one less than a power of two" }
+    }
+}
+
+priv fn core_retired(retired: std.json.Value, magic: std.json.Value) -> bool {
+    match retired {
+        .Object { .. } => {
+            for name in kiln.base.keys(retired) {
+                if !core_magic(name) || core_lists(magic, name) { return false }
+                if core_blank(kiln.base.field(retired, name).as_str() ?? "") { return false }
+            }
+            true
+        },
+        // JavaScript finds no entries in a number or a boolean, and one for each element or letter.
+        .List { .. } | .Str { .. } => retired.len() == 0,
+        _ => true,
+    }
+}
+
+priv fn core_magic(name: str) -> bool { name.len() == 4 && core_word(name, CORE_UPPER, CORE_UPPER | CORE_DIGIT, 4) }
+
+// Whether a JavaScript `length` of this value is 1.
+priv fn core_single(value: std.json.Value) -> bool {
+    match value {
+        .List { items } => items.len() == 1,
+        .Str { value: text } => core_units(text) == 1,
+        .Object { .. } => (core_integer(kiln.base.field(value, "length")) ?? 0) == 1,
+        _ => false,
+    }
+}
+
+// Names a mistake in one value.
+
+priv fn core_record(value: std.json.Value, name: str, allowed: [str], config: str) fails { kiln.base.Invalid } {
+    if !value.is_object() { fail kiln.base.Invalid { message: "$config needs an object for $name" } }
+    if allowed.len() == 0 { return }
+    let .Object { keys, .. } = value else { return }
+    for key in keys.view_of() {
+        if !kiln.base.among(allowed, key) { fail kiln.base.Invalid { message: "$config has an unsupported $name '$key'" } }
+    }
+}
+
+priv fn core_whole(value: std.json.Value, name: str, min: u64, max: u64, config: str) -> u64 fails { kiln.base.Invalid } {
+    if core_integer(value) is .Some(n) { if n >= min && n <= max { return n } }
+    fail kiln.base.Invalid { message: "$config needs $name from $min to $max" }
+}
+
+priv fn core_mask(value: std.json.Value, name: str, min: u64, keys: u64, config: str) -> u64 fails { kiln.base.Invalid } {
+    let bits = core_whole(value, name, min, keys, config)?
+    if (bits & keys) != bits { fail kiln.base.Invalid { message: "$config has $name outside the keys mask" } }
+    bits
+}
+
+priv fn core_text(value: std.json.Value, name: str, max: u64, config: str) -> str fails { kiln.base.Invalid } {
+    if value.as_str() is .Some(text) {
+        if !core_blank(text) && core_units(text) <= max && core_printable(text) { return text.clone() }
+    }
+    fail kiln.base.Invalid { message: "$config needs $name of 1 to $max printable characters" }
+}
+
+pub fn core_integer(value: std.json.Value) -> Option<u64> {
+    let .Some(n) = value.as_f64() else { return .None }
+    if n >= 0.0 && n < 9007199254740992.0 && std.f64.floor(n) == n { .Some(n.to_u64()) } else { .None }
+}
+
+// The low 32 bits that a JavaScript bit operator sees.
+priv fn core_low32(n: f64) -> u64 {
+    let whole = std.f64.trunc(n)
+    (whole - std.f64.floor(whole / 4294967296.0) * 4294967296.0).to_u64()
+}
+
+// What a regular expression sees, or nothing when no name in these settings could match it.
+priv fn core_coerced(value: std.json.Value) -> str {
+    match value {
+        .Str { value: text } => text.clone(),
+        .Bool { value: on } => if on { "true" } else { "false" },
+        .Number { .. } => if value.as_f64().is_none() { "Infinity" } else { "" },
+        .List { items } => if items.len() == 1 { core_coerced(items.get(0)) } else { "" },
+        _ => "",
+    }
+}
+
+pub fn core_empty(value: std.json.Value) -> bool {
+    match value {
+        .Null => true,
+        .Bool { value: on } => !on,
+        .Str { value: text } => text.is_empty(),
+        .Number { .. } => (value.as_f64() ?? 1.0) == 0.0,
+        _ => false,
+    }
+}
+
+priv fn core_or_empty(value: std.json.Value, key: str) -> std.json.Value {
+    let found = kiln.base.field(value, key)
+    if found.is_null() { std.json.object().finish() } else { found }
+}
+
+pub fn core_list(names: [str]) -> std.json.Value {
+    let items = std.buf.new<std.json.Value>()
+    for name in names { items.push(.Str { value: name.clone() }) }
+    .List { items }
+}
+
+// Text
+
+pub const CORE_LOWER: u64 = 1
+priv const CORE_UPPER: u64 = 2
+priv const CORE_LETTER: u64 = 3
+pub const CORE_DIGIT: u64 = 4
+priv const CORE_DASH: u64 = 8
+priv const CORE_MARKS: u64 = 24 // a dash, a dot or an underscore
+
+pub fn core_kind(c: u8) -> u64 {
+    if c >= 97 && c <= 122 { CORE_LOWER }
+    else if c >= 65 && c <= 90 { CORE_UPPER }
+    else if c >= 48 && c <= 57 { CORE_DIGIT }
+    else if c == 45 { CORE_DASH }
+    else if c == 46 || c == 95 { 16 }
+    else { 0 }
+}
+
+// One letter of the first kinds, then others up to `max` in all.
+pub fn core_word(text: str, first: u64, rest: u64, max: u64) -> bool {
+    if text.is_empty() || text.len() > max || (core_kind(text.byte(0)) & first) == 0 { return false }
+    for i in 1..text.len() { if (core_kind(text.byte(i)) & rest) == 0 { return false } }
+    true
+}
+
+// A list of at most `most` different words. `least` is the shortest one. A magic has four letters exactly.
+priv fn core_different(list: std.json.Value, most: u64, first: u64, rest: u64, least: u64) -> bool {
+    if !list.is_array() || list.len() > most { return false }
+    let longest: u64 = if least == 4 { 4 } else { 32 }
+    let seen = Set.new<str>()
+    for i in 0..list.len() {
+        let .Some(item) = list.at_view(i) else { return false }
+        let .Some(name) = item.as_str() else { return false }
+        if name.len() < least || !core_word(name, first, rest, longest) { return false }
+        if !seen.insert(name.clone()) { return false }
+    }
+    true
+}
+
+priv fn core_lists(list: std.json.Value, name: str) -> bool {
+    for i in 0..list.len() {
+        if list.at_view(i) is .Some(item) { if (item.as_str() ?? "") == name { return true } }
+    }
+    false
+}
+
+// JavaScript counts UTF-16 units, so a character outside the first plane counts twice.
+pub fn core_units(text: str) -> u64 {
+    let n: u64 = 0
+    for c in text.chars() { n = n + (if c > 65535 { 2 } else { 1 }) }
+    n
+}
+
+/// The length of what JSON.stringify writes.
+priv fn core_json_units(value: std.json.Value) -> u64 {
+    match value {
+        .Null => 4,
+        .Bool { value: on } => if on { 4 } else { 5 },
+        .Number { value: number } => if value.as_f64().is_none() { 4 } else { number.text.len() },
+        .Str { value: text } => core_quoted_units(text),
+        .List { items } => {
+            let n: u64 = 2
+            for i in 0..items.len() { n = n + core_json_units(items.get(i)) + (if i > 0 { 1 } else { 0 }) }
+            n
+        },
+        .Object { keys, values } => {
+            let n: u64 = 2
+            for i in 0..keys.len() {
+                n = n + core_quoted_units(keys.get(i)) + 1 + core_json_units(values.get(i)) + (if i > 0 { 1 } else { 0 })
+            }
+            n
+        },
+    }
+}
+
+priv fn core_quoted_units(text: str) -> u64 {
+    let n: u64 = 2
+    for c in text.chars() {
+        n = n + (if c == 34 || c == 92 || (c >= 8 && c <= 13 && c != 11) { 2 }
+            else if c < 32 { 6 }
+            else if c > 65535 { 2 }
+            else { 1 })
+    }
+    n
+}
+
+// The white space of `trim` and \s. It leaves out U+0085 and has the byte order mark.
+pub fn core_space(c: u32) -> bool {
+    c == 32 || (c >= 9 && c <= 13) || c == 160 || c == 5760 || (c >= 8192 && c <= 8202) || c == 8232 || c == 8233
+        || c == 8239 || c == 8287 || c == 12288 || c == 65279
+}
+
+priv fn core_blank(text: str) -> bool {
+    for c in text.chars() { if !core_space(c) { return false } }
+    true
+}
+
+// No slash, backslash or colon, and neither a dot nor a space at an end.
+pub fn core_names_folder(text: str) -> bool {
+    let first = true
+    let edge = false
+    for c in text.chars() {
+        if c == 47 || c == 92 || c == 58 { return false }
+        edge = c == 46 || core_space(c)
+        if first && edge { return false }
+        first = false
+    }
+    !edge
+}
+
+pub fn core_printable(text: str) -> bool {
+    for c in text.chars() { if core_hidden(c) { return false } }
+    true
+}
+
+/// The Shift keys. They change what a platform's own shortcuts mean, so a player treats them unlike other keys.
+priv const CORE_SHIFTS: [str; 2] = ["ShiftLeft", "ShiftRight"]
+
+// KeyboardEvent.code to the macOS virtual key at the same position of the keyboard.
+priv const CORE_KEYS: [(str, u64); 96] = [
+    ("KeyA", 0), ("KeyS", 1), ("KeyD", 2), ("KeyF", 3), ("KeyH", 4), ("KeyG", 5), ("KeyZ", 6), ("KeyX", 7), ("KeyC", 8), ("KeyV", 9),
+    ("IntlBackslash", 10), ("KeyB", 11), ("KeyQ", 12), ("KeyW", 13), ("KeyE", 14), ("KeyR", 15), ("KeyY", 16),
+    ("KeyT", 17), ("Digit1", 18), ("Digit2", 19), ("Digit3", 20), ("Digit4", 21), ("Digit6", 22), ("Digit5", 23),
+    ("Equal", 24), ("Digit9", 25), ("Digit7", 26), ("Minus", 27), ("Digit8", 28), ("Digit0", 29), ("BracketRight", 30),
+    ("KeyO", 31), ("KeyU", 32), ("BracketLeft", 33), ("KeyI", 34), ("KeyP", 35), ("Enter", 36), ("KeyL", 37),
+    ("KeyJ", 38), ("Quote", 39), ("KeyK", 40), ("Semicolon", 41), ("Backslash", 42), ("Comma", 43), ("Slash", 44),
+    ("KeyN", 45), ("KeyM", 46), ("Period", 47), ("Tab", 48), ("Space", 49), ("Backquote", 50), ("Backspace", 51),
+    ("Escape", 53), ("ShiftLeft", 56), ("ShiftRight", 60), ("NumpadDecimal", 65), ("NumpadMultiply", 67), ("NumpadAdd", 69), ("NumLock", 71),
+    ("NumpadDivide", 75), ("NumpadEnter", 76), ("NumpadSubtract", 78), ("NumpadEqual", 81), ("Numpad0", 82),
+    ("Numpad1", 83), ("Numpad2", 84), ("Numpad3", 85), ("Numpad4", 86), ("Numpad5", 87), ("Numpad6", 88),
+    ("Numpad7", 89), ("Numpad8", 91), ("Numpad9", 92), ("IntlYen", 93), ("IntlRo", 94), ("F5", 96), ("F6", 97),
+    ("F7", 98), ("F3", 99), ("F8", 100), ("F9", 101), ("F11", 103), ("F10", 109), ("F12", 111), ("Home", 115),
+    ("PageUp", 116), ("Delete", 117), ("F4", 118), ("End", 119), ("F2", 120), ("PageDown", 121), ("F1", 122),
+    ("ArrowLeft", 123), ("ArrowRight", 124), ("ArrowDown", 125), ("ArrowUp", 126)
+]
+
+/// Whether a game binds a Shift key. Only then does a player listen to them.
+priv fn core_shift(project: std.json.Value) -> bool {
+    for code in CORE_SHIFTS { if kiln.base.has(kiln.base.field(project, "bindings"), code) { return true } }
+    false
+}
+
+/// Whether a game takes V, which otherwise saves the recording. Its players then show another way to save.
+priv fn core_saver(project: std.json.Value) -> bool { kiln.base.has(kiln.base.field(project, "bindings"), "KeyV") }
+
+pub fn core_key_code(code: str) -> u64 fails { kiln.base.Invalid } {
+    for key in CORE_KEYS { if key.0 == code { return key.1 } }
+    fail kiln.base.Invalid { message: "$code is not a key every player can bind" }
+}

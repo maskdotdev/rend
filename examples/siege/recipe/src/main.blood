@@ -4,8 +4,8 @@ namespace siege_recipe
 // so a change to a guard, a spell or a typeface invalidates the cached field.
 priv struct Emblems {
     title: brush.Typeface, body: brush.Typeface,
-    guards: projects.Texture, beasts: projects.Texture, tower: projects.Texture,
-    skull: projects.Texture, banner: projects.Texture, fire: projects.Texture, ice: projects.Texture
+    guards: kiln.art.Texture, beasts: kiln.art.Texture, tower: kiln.art.Texture,
+    skull: kiln.art.Texture, banner: kiln.art.Texture, fire: kiln.art.Texture, ice: kiln.art.Texture
 }
 
 priv fn tracked(mut inputs: Vec<str>, path: str) -> str {
@@ -15,7 +15,7 @@ priv fn tracked(mut inputs: Vec<str>, path: str) -> str {
 
 // A single sample from a 560 pixel source loses the thin blades. Reduce by
 // steps of two and keep the registration of all four frames of a swing.
-priv fn reduce(src: projects.Texture, x: u64, y: u64, w: u64, h: u64, size: u64) -> projects.Texture {
+priv fn reduce(src: kiln.art.Texture, x: u64, y: u64, w: u64, h: u64, size: u64) -> kiln.art.Texture {
     let longest = std.num.max(w, h)
     let width = std.num.max(1u64, (w*size + longest/2)/longest)
     let height = std.num.max(1u64, (h*size + longest/2)/longest)
@@ -29,13 +29,13 @@ priv fn reduce(src: projects.Texture, x: u64, y: u64, w: u64, h: u64, size: u64)
     result
 }
 
-priv fn sprite(src: projects.Texture, size: u64) -> projects.Texture fails { projects.Invalid } {
+priv fn sprite(src: kiln.art.Texture, size: u64) -> kiln.art.Texture fails { kiln.base.Invalid } {
     let (x, y, w, h) = brush.trim(src, 24)?
     reduce(src, x, y, w, h, size)
 }
 
-priv fn emblem(mut inputs: Vec<str>, path: str, size: u64) -> projects.Texture
-    needs { std.sys.Fs } fails { projects.Invalid } {
+priv fn emblem(mut inputs: Vec<str>, path: str, size: u64) -> kiln.art.Texture
+    needs { std.sys.Fs } fails { kiln.base.Invalid } {
     sprite(brush.load(tracked(mut inputs, path))?, size)?
 }
 
@@ -46,20 +46,20 @@ priv fn icon_chunk(mut out: std.bytes.Bytes, kind: str, bytes: [u8]) {
     out.push_bytes(bytes)
 }
 
-priv fn icon(tower: projects.Texture) -> Vec<u8> fails { projects.Invalid } {
+priv fn icon(tower: kiln.art.Texture) -> Vec<u8> fails { kiln.base.Invalid } {
     let entries = std.bytes.Bytes.new()
     for (kind, size) in [("icp5", 32u64), ("icp6", 64), ("ic07", 128), ("ic08", 256)] {
         let image = brush.sheet(size, size)
         let building = sprite(tower, size)?
         brush.draw(mut image, building, ((size-building.width)/2).to_i64(), ((size-building.height)/2).to_i64())
-        icon_chunk(mut entries, kind, projects.png_file(image)?)
+        icon_chunk(mut entries, kind, kiln.art.png_file(image)?)
     }
     let result = std.bytes.Bytes.new()
     icon_chunk(mut result, "icns", entries.view_of())
     std.bytes.Bytes.into_vec(move result)
 }
 
-priv fn premultiply(mut sheet: projects.Texture) {
+priv fn premultiply(mut sheet: kiln.art.Texture) {
     for i in 0..sheet.pixels.len() {
         let p = sheet.pixels[i]
         let a = p >> 24
@@ -71,24 +71,24 @@ priv fn premultiply(mut sheet: projects.Texture) {
 }
 
 // The first game and the shared recipe both name the original field.
-priv fn legion_field(from: str) -> bool fails { projects.Invalid } {
+priv fn legion_field(from: str) -> bool fails { kiln.base.Invalid } {
     match from {
         "siege" | "emberfall" => false,
         "legions" | "grand_siege" => true,
-        _ => fail projects.Invalid { message: "Unknown siege roster $from" },
+        _ => fail kiln.base.Invalid { message: "Unknown siege roster $from" },
     }
 }
 
 // Leave the premultiplied sheet available to the independent reader in tests/siege.
-pub fn paint_field(root: str, from: str, mut inputs: Vec<str>) -> (projects.Texture, projects.Texture)
-    needs { std.sys.Fs, std.sys.Env } fails { projects.Invalid } {
+pub fn paint_field(root: str, from: str, mut inputs: Vec<str>) -> (kiln.art.Texture, kiln.art.Texture)
+    needs { std.sys.Fs, std.sys.Env } fails { kiln.base.Invalid } {
     let legion = legion_field(from)?
     let grand = from == "grand_siege"
     let folder = std.os.env("FRACTARA_ROOT") ?? ""
     if folder == "" { folder = "${std.os.env("HOME") ?? ""}/code/games/fractara" }
     let home = std.sys.Fs.resolve(folder) ?? ""
     if home == "" || !(std.sys.Fs.exists("$home/assets/runtime-source") ?? false) {
-        fail projects.Invalid { message: "Set FRACTARA_ROOT to a prepared local Fractara checkout. Missing $folder/assets/runtime-source" }
+        fail kiln.base.Invalid { message: "Set FRACTARA_ROOT to a prepared local Fractara checkout. Missing $folder/assets/runtime-source" }
     }
     let source = "$home/assets/runtime-source"
     let client = "$home/packages/client/public"
@@ -119,7 +119,7 @@ pub fn paint_field(root: str, from: str, mut inputs: Vec<str>) -> (projects.Text
     (c, tower)
 }
 
-priv fn make_field(root: str, out: str, from: str) needs { std.sys.Fs, std.sys.Env } fails { projects.Invalid, std.sys.IoError } {
+priv fn make_field(root: str, out: str, from: str) needs { std.sys.Fs, std.sys.Env } fails { kiln.base.Invalid, std.sys.IoError } {
     let inputs: Vec<str> = []
     let (c, tower) = paint_field(root, from, mut inputs)?
     let legion = legion_field(from)?
@@ -133,11 +133,11 @@ priv fn make_field(root: str, out: str, from: str) needs { std.sys.Fs, std.sys.E
 
 priv fn run(args: [str]) -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio } {
     try {
-        if args.len() != 4 { fail projects.Invalid { message: "Expected ROOT OUTPUT RENDERER ROSTER" } }
+        if args.len() != 4 { fail kiln.base.Invalid { message: "Expected ROOT OUTPUT RENDERER ROSTER" } }
         make_field(std.sys.Fs.resolve(args[0])?, args[1], args[3])?
         0
     } catch {
-        projects.Invalid { message } => { std.sys.Stdio.eprintln(message); 1 },
+        kiln.base.Invalid { message } => { std.sys.Stdio.eprintln(message); 1 },
         std.sys.IoError { kind, path } => { std.sys.Stdio.eprintln("$path: ${kind.message()}"); 2 }
     }
 }

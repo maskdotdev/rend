@@ -4,7 +4,7 @@ namespace encounter_host
 
 priv const HUNT_PLAYERS: [str; 2] = ["native", "web"]
 
-priv fn hunt_proof(raw: std.json.Value) -> std.json.Value fails { projects.Invalid } {
+priv fn hunt_proof(raw: std.json.Value) -> std.json.Value fails { kiln.base.Invalid } {
     if raw.is_null() { return .Null }
     if txt(raw, "id") == "" { fail invalid("The server described a world without an id.") }
     let out = std.json.object()
@@ -37,7 +37,7 @@ priv fn hunt_proof(raw: std.json.Value) -> std.json.Value fails { projects.Inval
     (move out).finish()
 }
 
-priv fn hunt_worlds(raw: std.json.Value) -> std.json.Value fails { projects.Invalid } {
+priv fn hunt_worlds(raw: std.json.Value) -> std.json.Value fails { kiln.base.Invalid } {
     let active = txt(raw, "active")
     let out = std.json.object()
     out.push("active", string_value(active))

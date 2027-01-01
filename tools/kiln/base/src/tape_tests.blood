@@ -1,0 +1,88 @@
+namespace kiln.base
+
+priv const TAPE_FINE: str = "16 0 1 0 17 0" // two messages of a game around a screen
+
+/// Three rules, x below 800 and y below 600, seven keys, and up to two messages of four words in a tick beside a screen.
+priv fn tape_example() -> TapeFormat {
+    TapeFormat {
+        magics: [0x3148544d, 0x3248544d, 0x3348544d], names: "MTH1, MTH2 or MTH3",
+        retired: [TapeRetired { magic: 0x3048544d, why: "This is a MTH0 recording. It had other rules." }],
+        keys: 7, profile: 255, width: 800, height: 600, down: 10, run: 20,
+        hears: true, queue: 2, words: 4, engine: [if kind == 1 { 2u32 } else if kind == 7 { 9 } else { 0 } for kind in 0..16u64], first: 1
+    }
+}
+
+/// What the reader says about a file: why it refuses, or nothing.
+priv fn tape_said(format: TapeFormat, bytes: [u8]) -> str {
+    try { let _ = tape_open(format, bytes)?; "" } catch { Invalid { message } => message }
+}
+
+test "a recording gives back every tick and its messages" {
+    let words = kiln.fixtures.tape_file(0x3248544d, 5, [[4, 799, 599, 1], [0, 0, 1, 130], [1, 5, 6, 2]], [(0, "1 2 640 360"), (131, "16 1 77 20 0")])
+    let tape = tape_open(tape_example(), word_bytes(words))?
+    assert tape.seed == 99 && tape.profile == 5 && tape.version == 2 && tape.length == 133 && tape.final_hash == 0xfeedbeef
+    let seen: Vec<str> = []
+    for tick in [0u32, 1, 63, 64, 130, 131, 132] {
+        let p = tape.input(tick)
+        let heard = [tape.data[i] for i in p.start..p.end]
+        seen.push("$tick ${p.keys} ${p.x} ${p.y} $heard")
+    }
+    assert seen == ["0 4 799 599 [1, 2, 640, 360]", "1 0 0 1 []", "63 0 0 1 []", "64 0 0 1 []", "130 0 0 1 []", "131 1 5 6 [16, 1, 77, 20, 0]", "132 1 5 6 []"]
+    assert [tape.data[i] for i in tape.first..tape.until] == [1u32, 2, 640, 360]
+    let quiet = tape_open(tape_example(), word_bytes(kiln.fixtures.tape_file(0x3148544d, 0, [[0, 0, 0, 4096], [0, 0, 0, 3]], [])))?
+    assert quiet.length == 4099 && quiet.version == 1 && quiet.until == 0 && quiet.input(4098).end == 0
+}
+
+test "a damaged recording says what is wrong with it" {
+    let format = tape_example()
+    let good = kiln.fixtures.tape_file(0x3348544d, 0, [[1, 2, 3, 4]], [])
+    assert tape_said(format, word_bytes(good)) == ""
+    let bytes = word_bytes(good)
+    assert tape_said(format, bytes[..28]) == "Replay file is too short" && tape_said(format, []) == "Replay file is too short"
+    assert tape_said(format, std.Vec.zeroed_u8(4 * (6 + 2 * 216000) + 8)) == "Replay file is too long"
+    assert tape_said(format, std.Vec.zeroed_u8(36)) == "Replay file ends with an incomplete run"
+    assert tape_said(format, word_bytes(kiln.fixtures.tape_file(0x3048544d, 0, [[1, 2, 3, 4]], []))) == "This is a MTH0 recording. It had other rules."
+    assert tape_said(format, word_bytes(kiln.fixtures.tape_file(0x3448544d, 0, [[1, 2, 3, 4]], []))) == "Replay file is not in MTH1, MTH2 or MTH3 format"
+    bytes[4] = 1
+    assert tape_said(format, bytes) == "Replay checksum does not match"
+    // One wrong word each, with a checksum that fits.
+    for (at, word, says) in [
+        (2u64, 256u32, "Replay profile is out of range"), (3, 0, "Replay tick count is out of range"), (3, 216001, "Replay tick count is out of range"),
+        (3, 3, "Replay runs exceed the tick count"), (3, 5, "Replay runs do not fill the tick count"), (6, 8, "Replay run 0 uses reserved key bits"),
+        (7, 3 << 20 | 800, "Replay run 0 has x out of range"), (7, 3 << 20 | 600 << 10, "Replay run 0 has y out of range")
+    ] {
+        let words = good.clone()
+        words[at] = word
+        assert tape_said(format, word_bytes(kiln.fixtures.tape_signed(words))) == says
+    }
+}
+
+test "messages in a recording have an order, a kind and a size" {
+    let runs: [[u32; 4]; 1] = [[0, 0, 0, 5]]
+    for (ticks, batch, says) in [
+        ([0u32, 4], TAPE_FINE, ""), ([4, 4], TAPE_FINE, "Invalid replay message tick or length."), ([3, 2], TAPE_FINE, "Invalid replay message tick or length."),
+        ([0, 5], TAPE_FINE, "Invalid replay message tick or length."), ([0, 1], "", "Invalid replay message tick or length."),
+        ([0, 1], "16 5 1 2 3 4 5", "Replay message is too long or incomplete."), ([0, 1], "16 2 1", "Replay message is too long or incomplete."),
+        ([0, 1], "16 0 17 0 18 0", "Replay has too many messages in one tick."), ([0, 1], "1 0 1 0", "Invalid engine message."), ([0, 1], "2 0", "Invalid engine message.")
+    ] { assert tape_said(tape_example(), word_bytes(kiln.fixtures.tape_file(0x3148544d, 0, runs, [(ticks[0], batch.clone()), (ticks[1], batch.clone())]))) == says }
+    let words = kiln.fixtures.tape_file(0x3148544d, 0, runs, [(0, TAPE_FINE)])
+    let last = words.len() - 1
+    for size in [0u32, 9, 0xffffffff] {
+        let wrong = words.clone()
+        wrong[last] = size
+        assert tape_said(tape_example(), word_bytes(kiln.fixtures.tape_signed(wrong))) == "Invalid replay message block."
+    }
+    words[1] += 1
+    assert tape_said(tape_example(), word_bytes(words)) == "Replay checksum does not match."
+    // A game that hears nothing reads the flag as a length.
+    let deaf = tape_example()
+    deaf.hears = false
+    assert tape_said(deaf, word_bytes(kiln.fixtures.tape_file(0x3148544d, 0, runs, [(0, "16 1 5")]))) == "Replay tick count is out of range"
+    // A save stands alone at the start.
+    let saved = tape_example()
+    saved.first = 7
+    assert tape_said(saved, word_bytes(kiln.fixtures.tape_file(0x3148544d, 0, runs, [(0, "7 1 5")]))) == ""
+    for (tick, batch) in [(1u32, "7 1 5"), (0, "7 0"), (0, TAPE_FINE)] {
+        assert tape_said(saved, word_bytes(kiln.fixtures.tape_file(0x3148544d, 0, runs, [(tick, batch.clone())]))) == "A save belongs only at the start of a recording."
+    }
+}

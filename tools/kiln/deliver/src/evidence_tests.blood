@@ -1,0 +1,165 @@
+// What an export and its check leave behind for ./rend proof: a digest of the game, the computer, and a receipt that
+// belongs to exact packages.
+namespace kiln.deliver
+
+priv const EVIDENCE_GAME: str = r#"{"sounds":{"table":"g/sounds.json","recordings":{"coin":"g/coin.ogg","bell":"g/bell.ogg"}},"music":{"tracks":[{"name":"calm","file":"g/calm.ogg","volume":0.5,"loopStart":2.0}]},"pictures":{"files":["g/a.webp"]}}"#
+
+priv fn evidence_files() needs { std.sys.Fs } fails { kiln.base.Invalid } {
+    for (name, text) in [("sounds.json", "table"), ("coin.ogg", "coin"), ("bell.ogg", "bell"), ("calm.ogg", "calm"), ("a.webp", "picture")] {
+        proof_test_write("/r/g/$name", text)?
+    }
+}
+
+priv fn evidence_digest(game: str, module: str, art: Option<Vec<u8>>) -> str needs { std.sys.Fs } fails { kiln.base.Invalid } {
+    kiln.build.content_hash("/r", kiln.fixtures.json(game), std.bytes.of_str(module), art)?
+}
+
+// The digest comes from Node, by the definition that receipts had before this moved to Blood.
+test "the digest of a game covers its rules, art, sounds, music and pictures" {
+    provide { std.sys.MemFs } {
+        evidence_files()?
+        let art: Vec<u8> = [97, 114, 116]
+        let known = evidence_digest(EVIDENCE_GAME, "rules", .Some(art.clone()))?
+        assert known == "4d5e8a654ebd3d815da8df9f898f6ff775a42d5e340e09a907a545dadefb00dd"
+        assert evidence_digest(EVIDENCE_GAME.replace("2.0", "2"), "rules", .Some(art.clone()))? == known
+        let seen: Vec<str> = [known, evidence_digest(EVIDENCE_GAME, "rulez", .Some(art.clone()))?, evidence_digest(EVIDENCE_GAME, "rules", .None)?,
+            evidence_digest(EVIDENCE_GAME.replace("0.5", "0.6"), "rules", .Some(art.clone()))?]
+        for name in ["sounds.json", "bell.ogg", "calm.ogg", "a.webp"] {
+            let before = kiln.host.read_text("/r/g/$name")?
+            kiln.host.write_text("/r/g/$name", "another")?
+            seen.push(evidence_digest(EVIDENCE_GAME, "rules", .Some(art.clone()))?)
+            kiln.host.write_text("/r/g/$name", before)?
+        }
+        for i in 0..seen.len() { for j in 0..i { assert seen[i] != seen[j] } }
+        proof_test_write("/r/g/a.webp", "picture")?
+        std.sys.Fs.remove("/r/g/a.webp")?
+        assert (try { evidence_digest(EVIDENCE_GAME, "rules", .None)?; "" } catch { kiln.base.Invalid { message } => message }) != ""
+    }
+}
+
+// A computer whose programs say what this test wants. "gone" is not installed and "broken" fails.
+priv layer EvidenceMac: std.sys.Process {
+    fn run_status(cmd: std.sys.Command) -> std.sys.Output fails { std.sys.IoError } {
+        let line = "${cmd.program} ${std.text.join(cmd.args, " ")}"
+        let said = match line {
+            "sysctl -n hw.logicalcpu" => "15\n", "sysctl -n machdep.cpu.brand_string" => "Apple M5 Pro\n", "sysctl -n hw.model" => "Mac17,9\n",
+            "sysctl -n kern.hv_vmm_present" => "0\n", "sw_vers -productVersion" => "26.7.2\n", "sw_vers -buildVersion" => "25H1\n",
+            "pmset -g" => "System-wide power settings:\nCurrently in use:\n standby              1\n powermode            2\n", "pmset -g batt" => "Now drawing from 'Battery Power'\n -InternalBattery-0 (id=1)\n",
+            "git -C /r rev-parse HEAD" => "0c08b769\n", "git -C /r status --porcelain --untracked-files=no" => " M rend\n",
+            _ => "",
+        }
+        if said == "" { fail std.sys.io(.NotFound, cmd.program) }
+        std.sys.Output { status: .Code { code: 0 }, stdout: said.clone(), stderr: "" }
+    }
+    fn self_path() -> str fails { std.sys.IoError } { "" }
+    fn pid() -> u32 { 1 }
+    fn kill(pid: u64, sig: i32) fails { std.os.Errno } { }
+    fn ignore_sigpipe() { }
+    fn exit(code: u8) { }
+}
+
+priv layer EvidenceLinux: std.sys.Process {
+    fn run_status(cmd: std.sys.Command) -> std.sys.Output fails { std.sys.IoError } {
+        let line = "${cmd.program} ${std.text.join(cmd.args, " ")}"
+        let said = match line {
+            "nproc " => "8\n", "cat /proc/cpuinfo" => "processor\t: 0\nmodel name\t: AMD Custom APU 0405\nprocessor\t: 1\nmodel name\t: other\n",
+            "cat /sys/class/dmi/id/product_name" => "Jupiter\n", "cat /etc/os-release" => "NAME=\"SteamOS\"\nPRETTY_NAME=\"SteamOS 3.8\"\n",
+            "cat /sys/class/power_supply/ACAD/type" => "Mains\n", "cat /sys/class/power_supply/ACAD/online" => "0\n", "cat /sys/class/power_supply/BAT1/type" => "Battery\n",
+            "cat /sys/firmware/acpi/platform_profile" => "balanced\n", "sh -c systemd-detect-virt || true" => "none\n",
+            _ => "",
+        }
+        if said == "" { return std.sys.Output { status: .Code { code: 1 }, stdout: "not an answer", stderr: "" } }
+        std.sys.Output { status: .Code { code: 0 }, stdout: said.clone(), stderr: "" }
+    }
+    fn self_path() -> str fails { std.sys.IoError } { "" }
+    fn pid() -> u32 { 1 }
+    fn kill(pid: u64, sig: i32) fails { std.os.Errno } { }
+    fn ignore_sigpipe() { }
+    fn exit(code: u8) { }
+}
+
+test "a computer says what it is, how it is powered and what it built" {
+    provide { EvidenceMac } {
+        assert kiln.host.computer_mac().encode() == r#"{"platform":"darwin","local":true,"cores":15,"processor":"Apple M5 Pro","model":"Mac17,9","os":"macOS 26.7.2 (25H1)","physical":true,"power":{"source":"Battery Power","mode":"high"}}"#
+        assert kiln.host.computer_revision("/r").encode() == r#"{"commit":"0c08b769","edited":true}"#
+    }
+    provide { std.sys.MemFs } {
+        for name in ["ACAD", "BAT1"] { kiln.host.make_folder("/sys/class/power_supply/$name")? }
+        provide { EvidenceLinux } {
+            assert kiln.host.computer_linux().encode() == r#"{"platform":"linux","local":true,"cores":8,"processor":"AMD Custom APU 0405","model":"Jupiter","os":"SteamOS 3.8","physical":true,"power":{"source":"Battery Power","mode":"balanced"}}"#
+            // Nothing that a program did not say counts, least of all that this is a real computer.
+            let bare = kiln.host.computer_mac()
+            assert kiln.base.field(bare, "physical").as_bool() == .Some(false) && kiln.base.text(bare, "model") == "" && kiln.base.field(bare, "cores").as_u64() == .Some(0)
+        }
+    }
+}
+
+test "settings are read from their own line" {
+    assert kiln.host.computer_after(" lowpowermode         1\n powermode 0", "powermode", "") == "0"
+    assert kiln.host.computer_after("powermodes 3", "powermode", "") == "" && kiln.host.computer_after("", "powermode", "") == ""
+    assert kiln.host.computer_after("model name\t: A: B", "model name", ":") == "A: B"
+    assert kiln.host.computer_between("from 'AC Power' now", "'", "'") == "AC Power" && kiln.host.computer_between("from 'AC", "'", "'") == ""
+}
+
+priv fn evidence_check() -> std.json.Value needs { std.sys.Fs, std.sys.Env, std.sys.Process } fails { kiln.base.Invalid } {
+    let options = export_options("/r", "/r", ["check", "coin", "--version", "3"], ExportHost { system: "darwin", arch: "arm64" })? ?? fail kiln.base.Invalid { message: "help" }
+    let project = kiln.fixtures.json(r#"{"name":"coin","title":"Coin"}"#)
+    let job = ExportJob { root: "/r", project: project.clone(), source: project, called: "coin", options, release: "/r/.rend/exports/coin/v3", bundle: "" }
+    let own = kiln.host.read_text("/r/.rend/exports/coin/v3/macos-arm64/receipt.json")?
+    let sha = kiln.fixtures.json("[{\"target\":\"macos-arm64\",\"sha256\":\"${kiln.base.text(kiln.fixtures.json(own), "sha256")}\"}]")
+    export_replayed(job, "2026-12-29T10:00:00.123Z", kiln.fixtures.json(r#"{"runs":2,"ticks":7200,"rules":1,"hash":"37a6059bda710618"}"#), sha)
+}
+
+test "a check proves the replay of exactly the packages it played" {
+    provide { std.sys.MemFs, kiln.fixtures.NoPlayer, EvidenceMac } {
+        proof_test_release()?
+        let kept = kiln.host.computer_keep("/r", "coin", "2026-12-29T10:00:00.123Z", evidence_check()?, [])?
+        assert kept.starts_with(".rend/proof/coin/2026-12-29T10-00-00-123Z-") && !kiln.host.exists("/r/$kept.tape")
+        let (report, open) = proof_test_open("macos:built,macos:replayed", [])?
+        assert open && proof_test_state(report, "replayed") == "proven" && kiln.base.field(report, "rejected").len() == 0
+        // It says nothing about how a device plays.
+        for stage in ["launched", "played", "sustained", "recovered"] { assert !(proof_test_open("macos:$stage", [])?).1 }
+        assert !(proof_test_open("web:replayed", [])?).1
+        // Neither a package that somebody changed nor another build of the same version is what was played.
+        let bytes: [u8] = "game2"
+        proof_test_write("/r/.rend/exports/coin/v3/macos-arm64/Coin.zip", "game2")?
+        let (damaged, wrong) = proof_test_open("macos:replayed", [])?
+        assert !wrong && proof_test_state(damaged, "replayed") == "stale" && proof_test_state(damaged, "built") == "failed"
+        proof_test_write("/r/.rend/exports/coin/v3/macos-arm64/receipt.json", "{\"file\":\"Coin.zip\",\"sha256\":\"${kiln.base.sha256_hex(bytes)}\",\"content\":\"$PROOF_C\"}")?
+        let (later, still) = proof_test_open("macos:replayed", [])?
+        assert !still && proof_test_state(later, "replayed") == "stale"
+    }
+}
+
+test "a site is intact as long as all of its files are" {
+    provide { std.sys.MemFs } {
+        let picture: [u8] = "picture"
+        let page: [u8] = "page"
+        let site = "/r/.rend/exports/coin/v3/online/site"
+        let beside = "$site/files/${kiln.base.sha256_hex(picture)[..24]}.webp"
+        proof_test_write("$site/index.html", "page")?
+        proof_test_write(beside, "picture")?
+        let files = export_files(export_site(site)?).encode()
+        proof_test_write("/r/.rend/exports/coin/v3/online/receipt.json", "{\"file\":\"site\",\"sha256\":\"${kiln.base.sha256_hex(page)}\",\"site\":$files,\"content\":\"$PROOF_C\"}")?
+        assert (proof_test_open("web:built", [])?).1
+        proof_test_write("$site/index.html", "pagf")?
+        assert !(proof_test_open("web:built", [])?).1
+        proof_test_write("$site/index.html", "page")?
+        std.sys.Fs.remove(beside)?
+        assert !(proof_test_open("web:built", [])?).1
+    }
+}
+
+priv fn evidence_timed(project: str) -> str {
+    try { export_timed(kiln.fixtures.json(project))?.encode() } catch { kiln.base.Invalid { message } => message }
+}
+
+test "a package with a stopwatch installs beside the game" {
+    assert evidence_timed(r#"{"id":"org.example.moth","title":"Moth","display":"Moth & Co","demo":true}"#) ==
+        r#"{"demo":true,"id":"org.example.moth.pace","title":"Moth Pace","display":"Moth & Co Pace"}"#
+    assert evidence_timed(r#"{"id":"org.example.moth","title":"Moth","demo":false}"#) == "Moth has no bot that plays it, so nothing could be measured"
+    provide { std.sys.Random.Fixed } {
+        let one = export_stopwatch(1200, PROOF_C)?
+        assert kiln.base.text(one, "id").len() == 32 && kiln.base.text(one, "content") == PROOF_C && kiln.base.field(one, "seconds").as_u64() == .Some(1200)
+    }
+}

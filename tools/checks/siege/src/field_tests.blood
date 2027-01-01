@@ -16,10 +16,10 @@ test "the independent field reader restores mixed spans, repeat controls and eve
     let packed = siege_recipe.pack_field(pixels, false, false)?
     let words = raw(packed, 0x35444c46)?
     assert unpack(words)? == pixels
-    assert try { let _ = raw(packed, 0x37444c46)?; false } catch { projects.Invalid { .. } => true }
+    assert try { let _ = raw(packed, 0x37444c46)?; false } catch { kiln.base.Invalid { .. } => true }
     let offset = words[2].to_u64()+words[3].to_u64()+1536*864/8
     words[offset] = 33*32
-    assert try { let _ = unpack(words)?; false } catch { projects.Invalid { .. } => true }
+    assert try { let _ = unpack(words)?; false } catch { kiln.base.Invalid { .. } => true }
 }
 
 test "the terrain score catches one damaged eight-pixel square" {
@@ -28,5 +28,5 @@ test "the terrain score catches one damaged eight-pixel square" {
     altered[0] = 0xff818181
     let _ = fidelity(good, altered)?
     for y in 0..8 { for x in 0..8 { altered[y*1536+x] = 0xffffffff } }
-    assert try { let _ = fidelity(good, altered)?; false } catch { projects.Invalid { .. } => true }
+    assert try { let _ = fidelity(good, altered)?; false } catch { kiln.base.Invalid { .. } => true }
 }

@@ -1,0 +1,114 @@
+namespace kiln.art
+
+// RPI2: dimensions, codec, then sequential (length, CRC32, payload)
+// records. No expanded mip levels, image container or color profile.
+pub fn stream_record(data: [u8], mut out: std.bytes.Bytes) {
+    out.push_u32_le(data.len().to_u32())
+    out.push_u32_le(std.hash.crc32(data))
+    out.push_bytes(data)
+}
+
+pub fn stream_zlib(raw: [u8]) -> Vec<u8> {
+    let data: Vec<u8> = []
+    let _ = std.compress.deflate.deflate_zlib_level_into(raw,6,mut data)
+    data
+}
+
+priv fn stream_strip(pixels: [u32], width: u64, height: u64, mask: bool, mut out: std.bytes.Bytes) fails { kiln.base.Invalid } {
+    let w = if mask { width/4 } else { width }
+    let raw = std.bytes.Bytes.with_capacity(8+w*height*4)
+    raw.push_u32_le(w.to_u32())
+    raw.push_u32_le(height.to_u32())
+    for pixel in pixels {
+        if mask { raw.push_byte((pixel>>24).to_u8()) }
+        else { raw.push_u32_le(kiln.codec.multiply(pixel)) }
+    }
+    let rows = png_rows(raw.view_of())?
+    let data = stream_zlib(rows)
+    stream_record(data,mut out)
+}
+
+// A VP8 page carries one shared probability header and one record per
+// macroblock row. Alpha, when present, remains lossless and row-local.
+priv fn stream_vp(image: Texture, chunks: [Vec<u8>], mut out: std.bytes.Bytes) -> bool {
+    if chunks.len() == 0 || chunks[0].len() > 4096 { return false }
+    out.push_u32_le(8)
+    stream_record(chunks[0],mut out)
+    for i in 1..chunks.len() {
+        let row = std.bytes.Bytes.new()
+        let start = (i-1)*16*image.width
+        let end = std.num.min(start+16*image.width,image.pixels.len())
+        let alpha = false
+        for k in start..end { if image.pixels[k]>>24 != 255 { alpha = true; break } }
+        if alpha {
+            let bytes = Vec.filled<u8>(end-start,0)
+            // Horizontal alpha deltas preserve ramps without carrying any
+            // state across bands. The first value of each line is absolute.
+            for y in 0..(end-start)/image.width {
+                let left = 0u32
+                for x in 0..image.width {
+                    let k = y*image.width+x
+                    let value = image.pixels[start+k]>>24
+                    bytes[k] = ((256+value-left)&255).to_u8()
+                    left = value
+                }
+            }
+            let packed = stream_zlib(bytes)
+            row.push_u32_le(packed.len().to_u32())
+            row.push_bytes(packed)
+        } else { row.push_u32_le(0) }
+        row.push_bytes(chunks[i])
+        if row.view_of().len() > 280000 { return false }
+        stream_record(row.view_of(),mut out)
+    }
+    true
+}
+
+pub fn native_page(input: [u8], mask: bool) -> Vec<u8> fails { kiln.base.Invalid } {
+    let chunks: Vec<Vec<u8>> = []
+    let image = stream_opened(input,mask,mut chunks)?
+    stream_image(image,chunks,mask)?
+}
+
+pub fn library_page(input: [u8]) -> Vec<u8> fails { kiln.base.Invalid } {
+    let chunks: Vec<Vec<u8>> = []
+    let image = stream_opened(input,false,mut chunks)?
+    stream_page(image,chunks,false)?
+}
+
+priv fn stream_opened(input: [u8], mask: bool, mut chunks: Vec<Vec<u8>>) -> Texture fails { kiln.base.Invalid } {
+    if input.len() >= 4 && kiln.base.has_text(input,0,"RIFF") {
+        web_chunks("Streamed picture",input,!mask,mut chunks)?
+    } else { texture_png(input,"Streamed picture")? }
+}
+
+pub fn stream_image(image: Texture, chunks: [Vec<u8>], mask: bool) -> Vec<u8> fails { kiln.base.Invalid } {
+    let w = image.width
+    let h = image.height
+    if w == 0 || h == 0 || w > 4096 || h > 4096 || w%8 != 0 || h%8 != 0 {
+        fail kiln.base.invalid("Picture dimensions must be multiples of 8 up to 4096")
+    }
+    stream_page(image,chunks,mask)?
+}
+
+// The same for any sides up to 4096, which only opener.blood reads.
+priv fn stream_page(image: Texture, chunks: [Vec<u8>], mask: bool) -> Vec<u8> fails { kiln.base.Invalid } {
+    let w = image.width
+    let h = image.height
+    let out = std.bytes.Bytes.new()
+    out.push_str("RPI2")
+    out.push_u32_le(w.to_u32())
+    out.push_u32_le(h.to_u32())
+    if stream_vp(image,chunks,mut out) { return std.bytes.Bytes.into_vec(move out) }
+    // Even an exceptionally dense VP8 row fits the bounded lossless path.
+    out.truncate(12)
+    out.push_u32_le(if mask { 1 } else { 4 })
+    let step = if mask { 262144/w } else { 49152/w/8*8 }
+    let y = 0u64
+    while y < h {
+        let rows = std.num.min(step,h-y)
+        stream_strip(image.pixels[y*w..(y+rows)*w],w,rows,mask,mut out)?
+        y += rows
+    }
+    std.bytes.Bytes.into_vec(move out)
+}

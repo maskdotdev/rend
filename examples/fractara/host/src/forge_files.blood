@@ -11,7 +11,7 @@ priv const FORGE_WORKSPACE: str = "Workspace { members: [\"engine\", \"examples/
 priv struct ForgeInput { path: str, size: u64, stamp: str }
 priv struct ForgeSource { path: str, bytes: Vec<u8> }
 
-priv fn forge_sources(root: str, tree: str, recursive: bool) -> Vec<str> needs { std.sys.Fs } fails { projects.Invalid } {
+priv fn forge_sources(root: str, tree: str, recursive: bool) -> Vec<str> needs { std.sys.Fs } fails { kiln.base.Invalid } {
     let paths: Vec<str> = []
     let entries = std.sys.Fs.list("$root/$tree") ?? fail invalid("Cannot list $tree")
     for entry in entries {
@@ -25,7 +25,7 @@ priv fn forge_sources(root: str, tree: str, recursive: bool) -> Vec<str> needs {
     paths
 }
 
-priv fn forge_snapshot(root: str, desktop: bool) -> Vec<ForgeInput> needs { std.sys.Fs } fails { projects.Invalid } {
+priv fn forge_snapshot(root: str, desktop: bool) -> Vec<ForgeInput> needs { std.sys.Fs } fails { kiln.base.Invalid } {
     let paths: Vec<str> = []
     if desktop { paths = forge_sources(root, "platform/desktop", false)? }
     else {
@@ -45,7 +45,7 @@ priv fn forge_snapshot(root: str, desktop: bool) -> Vec<ForgeInput> needs { std.
 
 /// Poll only metadata. An editor may temporarily remove a file, including during a failed build.
 fn forge_stamp(root: str) -> str needs { std.sys.Fs } {
-    let files = try { forge_snapshot(root, false)? } catch { projects.Invalid { message } => return "missing: $message" }
+    let files = try { forge_snapshot(root, false)? } catch { kiln.base.Invalid { message } => return "missing: $message" }
     std.text.join([file.stamp.clone() for file in files], "\0")
 }
 
@@ -56,12 +56,12 @@ priv fn forge_changed(root: str, desktop: bool, before: [ForgeInput]) -> bool ne
     false
 }
 
-priv fn forge_read(root: str, input: ForgeInput, limit: u64) -> Vec<u8> needs { std.sys.Fs } fails { projects.Invalid } {
+priv fn forge_read(root: str, input: ForgeInput, limit: u64) -> Vec<u8> needs { std.sys.Fs } fails { kiln.base.Invalid } {
     if input.size == 0 || input.size > limit { fail invalid("${input.path} is ${input.size} bytes, expected 1 to $limit") }
     std.sys.Fs.read("$root/${input.path}") ?? fail invalid("Cannot read ${input.path}")
 }
 
-priv fn forge_load(root: str, inputs: [ForgeInput], mut hash: std.crypto.Sha256) -> Vec<ForgeSource> needs { std.sys.Fs } fails { projects.Invalid } {
+priv fn forge_load(root: str, inputs: [ForgeInput], mut hash: std.crypto.Sha256) -> Vec<ForgeSource> needs { std.sys.Fs } fails { kiln.base.Invalid } {
     let sources: Vec<ForgeSource> = []
     for input in inputs {
         let bytes = forge_read(root, input, 4 << 20)?
@@ -72,11 +72,11 @@ priv fn forge_load(root: str, inputs: [ForgeInput], mut hash: std.crypto.Sha256)
     sources
 }
 
-priv fn forge_dir(path: str) needs { std.sys.Fs } fails { projects.Invalid } {
+priv fn forge_dir(path: str) needs { std.sys.Fs } fails { kiln.base.Invalid } {
     std.sys.Fs.make_dir_all(path) ?? fail invalid("Cannot create $path")
 }
 
-priv fn forge_stage(objects: str) -> str needs { std.sys.Fs, std.sys.Process, std.sys.Clock } fails { projects.Invalid } {
+priv fn forge_stage(objects: str) -> str needs { std.sys.Fs, std.sys.Process, std.sys.Clock } fails { kiln.base.Invalid } {
     forge_dir(std.path.parent(objects) ?? ".")?
     try { std.sys.Fs.create_dir_mode(objects, 0x1c0)? } catch {
         std.sys.IoError { kind: .Exists, .. } => {
@@ -96,7 +96,7 @@ priv fn forge_exists(path: str) -> bool needs { std.sys.Fs } {
 }
 
 /// Only publish complete files. Even a second writer cannot replace a loaded library.
-priv fn forge_publish(stage: str, objects: str, files: [str]) needs { std.sys.Fs } fails { projects.Invalid } {
+priv fn forge_publish(stage: str, objects: str, files: [str]) needs { std.sys.Fs } fails { kiln.base.Invalid } {
     for name in files {
         let path = "$objects/$name"
         try { std.sys.Fs.link_os(std.path.OsPath.from_str("$stage/$name"), std.path.OsPath.from_str(path))? } catch {
@@ -106,7 +106,7 @@ priv fn forge_publish(stage: str, objects: str, files: [str]) needs { std.sys.Fs
 }
 
 /// Preserve the compiler's cache and the mtimes of unchanged files. A deleted rule must disappear too.
-priv fn forge_sync(cwd: str, sources: [ForgeSource]) needs { std.sys.Fs } fails { projects.Invalid } {
+priv fn forge_sync(cwd: str, sources: [ForgeSource]) needs { std.sys.Fs } fails { kiln.base.Invalid } {
     let wanted = Set.new<str>()
     for source in sources { wanted.insert(source.path.clone()) }
     for tree in FORGE_TREES {

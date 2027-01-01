@@ -1,0 +1,83 @@
+namespace kiln.fixtures
+
+pub struct TextureChunk { kind: str, body: Vec<u8> }
+
+pub fn texture_chunk(kind: str, body: [u8]) -> TextureChunk { TextureChunk { kind: kind.clone(), body: body.to_vec() } }
+
+/// A file of these chunks with correct checksums.
+pub fn texture_wrap(chunks: [TextureChunk]) -> Vec<u8> {
+    let out: Vec<u8> = [0x89u8, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]
+    for chunk in chunks {
+        out.push_u32_be(chunk.body.len().to_u32())
+        let from = out.len()
+        out.push_str(chunk.kind)
+        out.push_bytes(chunk.body)
+        let sum = std.hash.crc32(out.view_of()[from..out.len()])
+        out.push_u32_be(sum)
+    }
+    out
+}
+
+pub fn texture_header(width: u64, height: u64, depth: u8, kind: u8) -> Vec<u8> {
+    let out: Vec<u8> = []
+    out.push_u32_be(width.to_u32())
+    out.push_u32_be(height.to_u32())
+    out.push_bytes([depth, kind, 0u8, 0u8, 0u8])
+    out
+}
+
+/// A file with these unpacked rows. `extra` goes in front of the pixels.
+pub fn texture_file(width: u64, height: u64, depth: u8, kind: u8, extra: [TextureChunk], rows: [u8]) -> Vec<u8> {
+    let chunks: Vec<TextureChunk> = [texture_chunk("IHDR", texture_header(width, height, depth, kind))]
+    for chunk in extra { chunks.push(texture_chunk(chunk.kind, chunk.body)) }
+    chunks.push(texture_chunk("IDAT", std.compress.deflate.deflate_zlib(rows)))
+    chunks.push(texture_chunk("IEND", []))
+    texture_wrap(chunks)
+}
+
+pub fn texture_nearest(a: i64, b: i64, c: i64) -> i64 {
+    let p = a + b - c
+    let (pa, pb, pc) = ((p - a).abs(), (p - b).abs(), (p - c).abs())
+    if pa <= pb && pa <= pc { a } else if pb <= pc { b } else { c }
+}
+
+pub fn webp_head(width: u64, height: u64) -> Vec<u8> {
+    let b = std.bytes.Bytes.new()
+    b.push_str("RIFF")
+    b.push_u32_le(32)
+    b.push_str("WEBPVP8 ")
+    b.push_bytes([20, 0, 0, 0, 0, 0, 0, 0x9d, 0x01, 0x2a])
+    // The two highest bits of a side ask for a scale.
+    b.push_bytes([(width & 255).to_u8(), (width >> 8 | 64).to_u8(), (height & 255).to_u8(), (height >> 8 | 128).to_u8()])
+    b.push_bytes([0, 0, 0, 0, 0, 0, 0, 0, 0, 0])
+    b.view_of().to_vec()
+}
+
+/// A picture of noise in four channels. Every fourth pixel is clear, where `hidden` is the color that nobody sees.
+pub fn noise_png(width: u64, height: u64, hidden: u8) -> Vec<u8> {
+    let rows = noise((width * 4 + 1) * height)
+    for y in 0..height {
+        let row = y * (width * 4 + 1)
+        rows[row] = 0
+        for x in 0..width {
+            if x % 4 != 0 { rows[row + 4 + x * 4] = 255; continue }
+            for i in 1..4u64 { rows[row + i + x * 4] = hidden }
+            rows[row + 4 + x * 4] = 0
+        }
+    }
+    let head = std.bytes.Bytes.new()
+    head.push_u32_be(width.to_u32())
+    head.push_u32_be(height.to_u32())
+    head.push_bytes([8, 6, 0, 0, 0])
+    texture_wrap([texture_chunk("IHDR", head.view_of()), texture_chunk("IDAT", kiln.base.deflated(rows)), texture_chunk("IEND", [])])
+}
+
+/// An unpacked block of artwork: what comes before the atlas, the atlas, the backdrops and eleven words about them.
+pub fn sheet_block(before: str, atlas: [u8], backdrop: [u8], sharp: u32) -> Vec<u8> {
+    let out = std.bytes.Bytes.new()
+    out.push_str(before)
+    out.push_bytes(atlas)
+    out.push_bytes(backdrop)
+    for word in [0u32, before.len().to_u32(), 0, 0, 0, atlas.len().to_u32(), backdrop.len().to_u32(), sharp, 0, 0, 0] { out.push_u32_le(word) }
+    std.bytes.Bytes.into_vec(move out)
+}

@@ -1,0 +1,131 @@
+namespace kiln.build
+
+priv fn configured(source: str) -> str needs { std.sys.Fs } fails { std.json.Bad } {
+    let raw = kiln.base.canonical(std.json.Value.parse(source)?)
+    let base = std.json.Value.parse(r#"{"typed":true,"width":320,"height":200,"history":32}"#)?
+    try { inputs(raw, base, "game", "/work", "games/x")?.encode() } catch { kiln.base.Invalid { message } => message }
+}
+
+test "the inbox accounts for every engine and game message and picture place" {
+    provide { std.sys.MemFs } {
+        let answer = configured(r#"{"renderer":"quads","messages":{"words":4,"queue":2},"screen":{"min":[16,20],"max":[640,400]},"fingers":3,"wheel":true,"typing":{"fields":2,"bytes":9},"pictures":{"places":2,"files":["a.png"]}}"#)?
+        let got = std.json.Value.parse(answer)?
+        assert kiln.base.field(got,"history").as_u64() == .Some(85)
+        assert kiln.base.field(got,"messages").encode() == r#"{"words":4,"queue":2,"continuous":false,"engineWords":33}"#
+        assert kiln.base.field(got,"typing").encode() == r#"{"fields":2,"bytes":9,"kind":3,"words":6}"#
+        assert kiln.base.field(got,"pictures").encode() == r#"{"places":2,"first":1,"kind":4,"files":["games/x/a.png"]}"#
+        assert configured(r#"{"renderer":"quads","pictures":{"places":1,"files":["a.webp"],"fonts":true}}"#)? ==
+            "game needs presentation.squares for pictures.fonts"
+        assert configured(r#"{"renderer":"quads","pictures":{"places":1,"files":["a.webp"],"fonts":1}}"#)? ==
+            "game needs true or false for pictures.fonts"
+        assert configured(r#"{"renderer":"quads","pictures":{"places":1,"files":["a.webp"],"bake":true}}"#)? ==
+            "game needs pictures.blocks for pictures.bake"
+        let compact = configured(r#"{"renderer":"quads","pictures":{"places":1,"files":["a.webp"],"blocks":true,"bake":"smaller"}}"#)?
+        assert kiln.base.field(kiln.base.field(std.json.Value.parse(compact)?,"pictures"),"bake").as_str() == .Some("smaller")
+        assert configured(r#"{"renderer":"quads","pictures":{"places":1,"files":["a.webp"],"blocks":true,"bake":"anything"}}"#)? ==
+            "game needs true, false or smaller for pictures.bake"
+        assert configured(r#"{"renderer":"quads","pictures":{"places":1,"files":["a.webp"],"blocks":1}}"#)? ==
+            "game needs true or false for pictures.blocks"
+        assert configured(r#"{"renderer":"quads","pictures":{"places":1,"files":["a.webp"],"fonts":true,"blocks":true}}"#)? ==
+            "game cannot use pictures.blocks for font masks"
+        assert configured(r#"{"wheel":false}"#)? == r#"{"history":32}"#
+        // 32 words of its own, 2 + 4 of the inbox, 23 of the facts with their heading of 2, and what a server keeps in the history.
+        kiln.fixtures.put_file("/work/games/x/page.mjs", "adapter")?
+        let served = std.json.Value.parse(configured(r#"{"messages":{"words":4,"queue":2,"adapter":"page.mjs","connection":true,"requests":3,"facts":{"goods":{"rows":5,"words":2},"openGate":{"words":1}}}}"#)?)?
+        let server = kiln.base.field(kiln.base.field(served, "messages"), "server")
+        assert kiln.base.field(kiln.base.field(served, "messages"), "engineWords").as_u64() == .Some(25)
+        assert kiln.base.field(kiln.base.field(served, "messages"), "connection").as_bool() == .Some(true)
+        assert kiln.base.field(server, "part").as_u64() == .Some(56)
+        assert kiln.base.field(served, "history").as_u64() == .Some(32 + 2 + 4 + 2 * 6 + 25 + 56)
+        // A codec has nothing to do with the world, so it takes no room beside it.
+        let coded = std.json.Value.parse(configured(r#"{"messages":{"words":4,"queue":2,"adapter":"page.mjs","codec":{"output":1048576,"input":9}}}"#)?)?
+        assert kiln.base.field(kiln.base.field(coded, "messages"), "codec").encode() == r#"{"input":9,"output":1048576}"#
+        assert kiln.base.field(coded, "history").as_u64() == .Some(32 + 2 + 4 + 2 * 6)
+        for (codec, wanted) in [(r#"{"input":0,"output":9}"#, "game needs messages.codec.input from 1 to 1048576"),
+            (r#"{"input":9,"output":1048577}"#, "game needs messages.codec.output from 1 to 1048576"),
+            (r#"{"input":9}"#, "game needs messages.codec.output from 1 to 1048576")] {
+            assert configured("{\"messages\":{\"words\":4,\"queue\":2,\"adapter\":\"page.mjs\",\"codec\":$codec}}")? == wanted
+        }
+        for codec in ["true", r#"{"input":9,"output":9,"size":9}"#] {
+            assert configured("{\"messages\":{\"words\":4,\"queue\":2,\"adapter\":\"page.mjs\",\"codec\":$codec}}")?.contains("messages.codec setting")
+        }
+    }
+}
+
+test "refuse overfull inputs and settings the selected renderer cannot use" {
+    provide { std.sys.MemFs } {
+        assert configured(r#"{"renderer":"pixels","screen":{}}"#)? == "game needs a typed world and the quads renderer for screen"
+        assert configured(r#"{"fingers":11}"#)? == "game needs fingers from 1 to 10"
+        assert configured(r#"{"messages":{"queue":65,"words":4}}"#)? == "game needs messages.queue from 1 to 64"
+        assert configured(r#"{"messages":{"queue":2,"words":4,"connection":true}}"#)?.starts_with("game needs ")
+        assert configured(r#"{"messages":{"queue":2,"words":4,"codec":{"input":9,"output":9}}}"#)? == "game needs messages.adapter for messages.codec"
+        assert configured(r#"{"typing":{"bytes":1.1,"fields":2}}"#)? == "game needs typing.bytes from 1 to 4096"
+        assert configured(r#"{"renderer":"quads","presentation":{"atlas":["a.png","b.png"]},"pictures":{"places":13}}"#)? == "game needs at most 14 atlas pages and picture places together"
+    }
+}
+
+test "prefetch compiles a bounded route without changing the history" {
+    provide { std.sys.MemFs } {
+        let a = configured(r#"{"renderer":"quads","pictures":{"places":1,"files":["a.png","b.png","c.png"],"blocks":true,"bake":"smaller","mipFirst":true,"prefetch":[3,1,2]}}"#)?
+        let game = std.json.Value.parse(a)?
+        assert kiln.base.field(kiln.base.field(game,"pictures"),"forecast").encode() == "[3,2,0,1]"
+        assert kiln.base.field(game,"history").as_u64() == .Some(39)
+        assert configured(r#"{"renderer":"quads","pictures":{"places":1,"files":["a.png"],"mipFirst":true}}"#)? ==
+            "game needs pictures.bake for pictures.mipFirst"
+        assert configured(r#"{"renderer":"quads","pictures":{"places":1,"files":["a.png","b.png"],"blocks":true,"bake":true,"mipFirst":true,"prefetch":[1,1]}}"#)? ==
+            "game repeats a file in pictures.prefetch"
+    }
+}
+
+test "residency budgets only apply to mip-first color pages" {
+    provide { std.sys.MemFs } {
+        let data = configured(r#"{"renderer":"quads","pictures":{"places":1,"files":["a.png"],"blocks":true,"bake":true,"mipFirst":true,"residencyMiB":16}}"#)?
+        assert kiln.base.field(kiln.base.field(std.json.Value.parse(data)?,"pictures"),"residencyMiB").as_u64() == .Some(16)
+        assert configured(r#"{"renderer":"quads","pictures":{"places":1,"files":["a.png"],"residencyMiB":8}}"#)? ==
+            "game needs pictures.mipFirst for pictures.residencyMiB"
+    }
+}
+
+priv fn recorder_kept(text: str) -> str needs { std.sys.Fs } fails { std.json.Bad } {
+    kiln.base.field(std.json.Value.parse(configured("{\"recorder\":$text}")?)?, "recorder").encode()
+}
+
+test "the bug recorder is a setting of typed games with limits of its own" {
+    provide { std.sys.MemFs } {
+        assert recorder_kept("{}")? == r#"{"minutes":3,"memoryKiB":1024}"#
+        assert recorder_kept(r#"{"minutes":60,"memoryKiB":65536}"#)? == r#"{"minutes":60,"memoryKiB":65536}"#
+        assert recorder_kept(r#"{"minutes":1,"memoryKiB":16}"#)? == r#"{"minutes":1,"memoryKiB":16}"#
+        // Nothing of it is there unless a game asks.
+        assert configured("{}")? == r#"{"history":32}"#
+        for text in [r#"{"minutes":0}"#, r#"{"minutes":61}"#, r#"{"minutes":1.5}"#, r#"{"memoryKiB":15}"#, r#"{"memoryKiB":65537}"#, r#"{"private":["name"]}"#, "true"] {
+            let said = configured("{\"recorder\":$text}")?
+            assert said.starts_with("game ") && said.contains("recorder")
+        }
+        let words = std.json.Value.parse(r#"{"typed":false,"width":320,"height":200,"words":8,"history":32}"#)?
+        let raw = std.json.Value.parse(r#"{"recorder":{}}"#)?
+        let old = try { inputs(raw, words, "old", "/work", "games/x")?.encode() } catch { kiln.base.Invalid { message } => message }
+        assert old.contains("recorder") && !old.starts_with("{")
+    }
+}
+
+test "recordings come in pieces for a game that hears enough to fill one" {
+    provide { std.sys.MemFs } {
+        let heard = r#""renderer":"quads","messages":{"words":4,"queue":2}"#
+        assert kiln.base.field(std.json.Value.parse(configured("{$heard}")?)?, "tape").encode() == "null"
+        for (tape, good) in [(r#""tape":{"pieces":10}"#, "10"), (r#""tape":{"pieces":600}"#, "600")] {
+            assert kiln.base.field(std.json.Value.parse(reeling_said("{$heard,$tape}")?)?, "tape").encode() == "{\"pieces\":$good}"
+        }
+        assert reeling_said("{$heard,\"tape\":{\"pieces\":9}}")? == "game needs tape.pieces from 10 to 600"
+        assert reeling_said("{$heard,\"tape\":{\"pieces\":601}}")? == "game needs tape.pieces from 10 to 600"
+        assert reeling_said(r#"{"tape":{"pieces":60}}"#)? == "game needs messages beside tape.pieces. Without them an hour fits into one recording"
+    }
+}
+
+/// Like `configured`, with the recordings of the settings, which are checked before the inbox.
+priv fn reeling_said(source: str, root: str = "/work", home: str = "games/x") -> str needs { std.sys.Fs } fails { std.json.Bad } {
+    let raw = kiln.base.canonical(std.json.Value.parse(source)?)
+    let base = std.json.object()
+    for (key, value) in [("typed", std.json.Value.parse("true")?), ("history", std.json.Value.from_u64(32)), ("width", std.json.Value.from_u64(320)), ("height", std.json.Value.from_u64(200))] { base.push(key, value) }
+    if kiln.base.has(raw, "tape") { base.push("tape", kiln.base.field(raw, "tape")) }
+    try { inputs(raw, base.finish(), "game", root, home)?.encode() } catch { kiln.base.Invalid { message } => message }
+}

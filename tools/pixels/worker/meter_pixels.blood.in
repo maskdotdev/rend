@@ -13,5 +13,5 @@ fn ProbeMeter.expose(mut m: ProbeMeter, mut run: @PREFIX@RendRun)@NEEDS@ fails {
 }
 
 fn ProbeMeter.measure(mut m: ProbeMeter) -> Option<std.json.Value> {
-    flash_read(mut m.detector, [], m.frame, true)
+    kiln.art.flash_read(mut m.detector, [], m.frame, true)
 }

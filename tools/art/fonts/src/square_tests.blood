@@ -10,7 +10,7 @@ priv fn square_cells(source: str) -> Vec<Square> {
 }
 
 priv fn square_refusal(root: str, options: str) -> Option<str> needs { std.sys.Fs } {
-    try { let _ = album(root, font_options(options))?; .None } catch { projects.Invalid { message } => .Some(message) }
+    try { let _ = album(root, font_options(options))?; .None } catch { kiln.base.Invalid { message } => .Some(message) }
 }
 
 @tag("noto")
@@ -70,7 +70,7 @@ test "every letter has an outline of its own with a clear rim" {
             let cells = square_cells(source)
             assert cells.len() == 3
             for c in letters.chars() { assert cells.any(|cell| cell.code == c.to_u64()) }
-            let image = projects.recipe_webp(lang, album_page(a, 0)?)?
+            let image = kiln.art.recipe_webp(lang, album_page(a, 0)?)?
             // Three letters need 156 by 52 pixels, and a page has multiples of eight.
             assert image.width == 160 && image.height == 56
             let looks: Vec<str> = []
@@ -102,7 +102,7 @@ test "square letters stand upright and are not mirrored" {
         // The long line of 上 is at its foot and the stem of ト on its left.
         for (letter, more, less) in [("上", 1u64, 0u64), ("ト", 2, 3)] {
             let a = album(root, font_options("{\"language\":\"jp\",\"letters\":\"$letter\"}"))?
-            let image = projects.recipe_webp(letter, album_page(a, 0)?)?
+            let image = kiln.art.recipe_webp(letter, album_page(a, 0)?)?
             assert image.width == 56 && image.height == 56
             let sums = [0u64; 4]
             for y in 0..52 {
@@ -152,5 +152,5 @@ priv fn square_page(face: Face, sets: [Vec<u64>], em: u32, columns: u32) -> Opti
     let batch = std.bytes.Bytes.new()
     for n in [1u32, em, columns] { batch.push_u32_le(n) }
     for codes in sets { group(mut batch, face, codes, false) }
-    try { .Some(projects.glyph_batch(batch.view_of())?) } catch { projects.Invalid { .. } => .None }
+    try { .Some(kiln.art.glyph_batch(batch.view_of())?) } catch { kiln.base.Invalid { .. } => .None }
 }

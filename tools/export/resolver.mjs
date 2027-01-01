@@ -10,17 +10,18 @@ import { fileURLToPath } from "node:url"
 const root = fileURLToPath(new URL("../../", import.meta.url)).slice(0, -1)
 let binary
 
-// Mirror projects_key in the launcher to avoid starting a shell and three utilities for
+// Mirror sources_key in the launcher to avoid starting a shell and three utilities for
 // each warm playtest. Only the launcher can build a missing executable or select a compiler.
 export function cachedResolver() {
-  const folder = join(root, "tools/export/projects")
   const version = readFileSync(join(root, "rend"), "utf8").match(/^blood_version=(\S+)$/m)?.[1]
   if (!version) return
-  const files = readdirSync(join(folder, "src")).filter(name =>
-    !name.startsWith(".") && name.endsWith(".blood") && !name.endsWith("_tests.blood")).sort()
+  const list = folder => existsSync(join(root, folder)) ? readdirSync(join(root, folder)).filter(name => !name.startsWith(".")).sort() : []
+  const homes = list("tools/kiln").map(name => "tools/kiln/" + name)
+    .filter(home => existsSync(join(root, home, "package.blood")))
   const hash = data => createHash("sha256").update(data).digest("hex")
-  const sources = ["package.blood", ...files.map(name => "src/" + name), "entry.blood.in"]
-    .map(file => hash(readFileSync(join(folder, file))) + "  " + file).join("\n")
+  const files = homes.flatMap(home => [home + "/package.blood",
+    ...list(home + "/src").filter(name => name.endsWith(".blood") && !name.endsWith("_tests.blood")).map(name => `${home}/src/${name}`)])
+  const sources = files.map(file => hash(readFileSync(join(root, file))) + "  " + file).join("\n")
   const key = hash(`${type()} ${machine()}\n${version}\n${sources}\n`)
   const file = join(root, ".rend/projects", key, "projects")
   if (existsSync(file)) return file

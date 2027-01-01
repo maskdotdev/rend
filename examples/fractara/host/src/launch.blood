@@ -7,7 +7,7 @@ priv fn running(pid: u64) -> bool needs { std.sys.Process } {
     try { std.sys.Process.kill(pid, 0)?; true } catch { std.os.Errno { .. } => false }
 }
 
-priv fn session_at(dir: str) -> std.json.Value needs { HostIo } fails { projects.Invalid } {
+priv fn session_at(dir: str) -> std.json.Value needs { HostIo } fails { kiln.base.Invalid } {
     let file = "$dir/session.json"
     if !forge_exists(file) { return .Null }
     let raw = std.sys.Fs.read_text(file) ?? fail invalid("Cannot read $file.")
@@ -24,12 +24,12 @@ priv fn session_at(dir: str) -> std.json.Value needs { HostIo } fails { projects
     v
 }
 
-priv fn host_write(file: str, v: std.json.Value) needs { std.sys.Fs } fails { projects.Invalid } {
+priv fn host_write(file: str, v: std.json.Value) needs { std.sys.Fs } fails { kiln.base.Invalid } {
     std.sys.Fs.write_atomic(file, v.encode()) ?? fail invalid("Cannot write $file.")
 }
 
 priv fn host_daemon(root: str, opts: std.json.Value, ready: str)
-    needs { HostIo, std.sys.Signals } fails { projects.Invalid } {
+    needs { HostIo, std.sys.Signals } fails { kiln.base.Invalid } {
     let dir = "$root/.rend/preview"
     let objects = "$dir/objects"
     let lock = std.sys.Fs.open_mode_os(std.path.OsPath.from_str("$dir/lock"), .ReadWriteCreateNoFollow, 384)
@@ -50,7 +50,7 @@ priv fn host_daemon(root: str, opts: std.json.Value, ready: str)
     let token = host_secret(32)?
     let door = door_open(root, objects, token, num(opts, "port"), web)?
     let driver = try { start_fixture(root, duo)? } catch {
-        projects.Invalid { message } => { door_shut(move door); fail invalid(message) }
+        kiln.base.Invalid { message } => { door_shut(move door); fail invalid(message) }
     }
     let h = Host { root: root.clone(), objects, native, web, duo, paused: flag(opts, "paused"),
         door: move door, driver: move driver }
@@ -71,7 +71,7 @@ priv fn host_daemon(root: str, opts: std.json.Value, ready: str)
     if !cleaned { fail invalid("The local fixture did not shut down cleanly.") }
 }
 
-priv fn host_start(root: str, opts: std.json.Value) -> std.json.Value needs { HostIo } fails { projects.Invalid } {
+priv fn host_start(root: str, opts: std.json.Value) -> std.json.Value needs { HostIo } fails { kiln.base.Invalid } {
     let dir = "$root/.rend/preview"
     host_dir(dir)?
     let exe = std.sys.Process.self_path() ?? fail invalid("Cannot locate the preview program.")
@@ -102,7 +102,7 @@ echo $!"#
     }
 }
 
-priv fn host_stop(dir: str, session: std.json.Value) -> std.json.Value needs { HostIo } fails { projects.Invalid } {
+priv fn host_stop(dir: str, session: std.json.Value) -> std.json.Value needs { HostIo } fails { kiln.base.Invalid } {
     if !session.is_null() {
         let answer = request_api(session, obj([("op", string_value("stop"))]), 120000)?
         if !flag(answer, "ok") { fail invalid(txt(answer, "error")) }

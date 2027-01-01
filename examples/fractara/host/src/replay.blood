@@ -4,20 +4,20 @@ namespace encounter_host
 
 priv const PROOF_LIMIT: u64 = 12582912
 
-priv fn proof_frame(v: std.json.Value, what: str) -> CaseFrame fails { projects.Invalid } {
+priv fn proof_frame(v: std.json.Value, what: str) -> CaseFrame fails { kiln.base.Invalid } {
     if txt(v, "type") != "frame" { fail invalid("$what is not a frame receipt") }
     if !forge_hash(txt(v, "revision")) { fail invalid("$what has a bad revision") }
     case_frame(v, what)?
 }
 
-priv fn proof_compare(what: str, actual: CaseFrame, expected: CaseFrame) fails { projects.Invalid } {
+priv fn proof_compare(what: str, actual: CaseFrame, expected: CaseFrame) fails { kiln.base.Invalid } {
     if case_difference(actual, expected, false) is .Some(diff) {
         fail invalid("$what ${diff.0}: replay ${diff.1}, expected ${diff.2}")
     }
 }
 
-priv fn proof_play(mut game: projects.Cartridge, before: std.json.Value, call: std.json.Value, after: std.json.Value)
-    -> std.json.Value fails { projects.Invalid } {
+priv fn proof_play(mut game: kiln.deliver.Cartridge, before: std.json.Value, call: std.json.Value, after: std.json.Value)
+    -> std.json.Value fails { kiln.base.Invalid } {
     let first = proof_frame(before, "before")?
     let last = proof_frame(after, "after")?
     if txt(before, "revision") != txt(after, "revision") { fail invalid("revision changed during verification") }
@@ -25,11 +25,11 @@ priv fn proof_play(mut game: projects.Cartridge, before: std.json.Value, call: s
     let words = history_calls(call, .Null, first.paused)?[0]
     let expected = case_uint(field(call, "expected"), "call.expected")?
     let redraw = try { case_call(mut game, first, [0u32, 0, 0, 0, 0, if first.paused { 1u32 } else { 0 }], false)? } catch {
-        projects.Invalid { message } => fail invalid("before replay was refused: $message")
+        kiln.base.Invalid { message } => fail invalid("before replay was refused: $message")
     }
     proof_compare("before", redraw, first)?
     let shown = try { case_call(mut game, first, words, false, expected)? } catch {
-        projects.Invalid { message } => fail invalid("after replay was refused: $message")
+        kiln.base.Invalid { message } => fail invalid("after replay was refused: $message")
     }
     proof_compare("after", shown, last)?
     let width = shown.header[36]
@@ -48,14 +48,14 @@ priv fn proof_play(mut game: projects.Cartridge, before: std.json.Value, call: s
 }
 
 fn verify_frame(dir: str, manifest: std.json.Value, before: std.json.Value, call: std.json.Value, after: std.json.Value)
-    -> std.json.Value needs { std.sys.Fs, std.sys.Random } fails { projects.Invalid } {
+    -> std.json.Value needs { std.sys.Fs, std.sys.Random } fails { kiln.base.Invalid } {
     let image = txt(after, "file")
     let game = txt(manifest, "game")
     if !forge_hash(game) || txt(after, "revision") != txt(manifest, "revision") { fail invalid("Target has a different revision. Reload first.") }
     let bytes = case_read("$dir/$game.wasm", CASE_MODULE)?
     let module = case_module(bytes)
     let recorded = case_without(after, "file")
-    let guest = projects.cartridge_open(move bytes)?
+    let guest = kiln.deliver.cartridge_open(move bytes)?
     let proof = proof_play(mut guest, before, call, recorded)?
     let screenshot = case_asset(case_read(image, CASE_IMAGE)?)
     let v = obj([("version", number(1)), ("before", before.clone()), ("call", call.clone()), ("after", recorded),
@@ -64,19 +64,19 @@ fn verify_frame(dir: str, manifest: std.json.Value, before: std.json.Value, call
     proof
 }
 
-fn replay_evidence(path: str) -> std.json.Value needs { std.sys.Fs } fails { projects.Invalid } {
+fn replay_evidence(path: str) -> std.json.Value needs { std.sys.Fs } fails { kiln.base.Invalid } {
     let (frame, _) = proof_open(path)?
     frame
 }
 
-priv fn proof_open(path: str) -> (std.json.Value, projects.Cartridge) needs { std.sys.Fs } fails { projects.Invalid } {
+priv fn proof_open(path: str) -> (std.json.Value, kiln.deliver.Cartridge) needs { std.sys.Fs } fails { kiln.base.Invalid } {
     let image = case_absolute(if path.ends_with(".json") { path[..path.len() - 5].clone() } else { path.clone() })?
     try { proof_read(image)? } catch {
-        projects.Invalid { message } => fail invalid("Could not replay $image: $message")
+        kiln.base.Invalid { message } => fail invalid("Could not replay $image: $message")
     }
 }
 
-priv fn proof_read(image: str) -> (std.json.Value, projects.Cartridge) needs { std.sys.Fs } fails { projects.Invalid } {
+priv fn proof_read(image: str) -> (std.json.Value, kiln.deliver.Cartridge) needs { std.sys.Fs } fails { kiln.base.Invalid } {
     let v = case_document("$image.json", PROOF_LIMIT)?
     if num(v, "version") != 1 { fail invalid("the recording is not version 1. Save a new one with ./rend live verify") }
     let screenshot = field(v, "screenshot")
@@ -90,7 +90,7 @@ priv fn proof_read(image: str) -> (std.json.Value, projects.Cartridge) needs { s
         let c = name.byte(i)
         if !(c >= 'a' && c <= 'z' || c >= '0' && c <= '9' || c == '-') { fail bad }
     }
-    let game = projects.cartridge_open(move bytes)?
+    let game = kiln.deliver.cartridge_open(move bytes)?
     let proof = proof_play(mut game, field(v, "before"), field(v, "call"), after)?
     let stored = field(v, "proof")
     for key in ["ok", "revision", "tick", "hash", "draws", "width", "height"] {

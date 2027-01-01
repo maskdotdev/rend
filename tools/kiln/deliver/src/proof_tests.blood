@@ -1,0 +1,155 @@
+namespace kiln.deliver
+
+priv const PROOF_A: str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+priv const PROOF_B: str = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+priv const PROOF_C: str = "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
+
+priv fn proof_test_candidate() -> ProofCandidate {
+    let packages: Vec<ProofPackage> = []
+    for (key, sha) in [("ios-arm64", PROOF_A), ("ios-simulator-arm64", PROOF_B)] {
+        packages.push(ProofPackage { key: key.clone(), target: proof_target(key), sha256: sha.clone(), intact: true, content: PROOF_C.clone() })
+    }
+    ProofCandidate { game: "coin", called: "coin", version: 3, content: PROOF_C.clone(), quads: true, packages }
+}
+
+priv fn proof_test_note() -> str {
+    r#"{"schema":"rend.session.1","game":"coin","target":"ios-arm64","artifact":"@A@","at":"2026-12-29T10:00:00Z","by":"tester","input":"person","hardware":"physical",
+        "device":{"model":"iPhone 8","os":"iOS 16.7","renderer":"GLES 3","screen":"1334x750@60","power":"battery"},
+        "saw":["launched","controls","audio","round","focus","interruption","resume","reopen","save"],"failed":[],
+        "recording":{"sha256":"@A@","hash":7,"ticks":480,"outcome":"win"}}"#.replace("@A@", PROOF_A)
+}
+
+// The cells of ios after these notes, oldest first.
+priv fn proof_test_cells(notes: [str], stage: str) -> ProofCell fails { kiln.base.Invalid } {
+    let sessions: Vec<ProofSession> = []
+    for note in notes { sessions.push(proof_session(kiln.base.parse_settings(note)?, proof_test_candidate(), "note.json")?) }
+    proof_cell(proof_sessions(sessions), "ios", stage)
+}
+
+test "a whole session on hardware proves a launch, a round and a recovery" {
+    let note = proof_test_note()
+    for stage in ["launched", "played", "recovered"] { assert proof_test_cells([note.clone()], stage)?.state == .Proven }
+    // Nobody touched the update.
+    assert proof_test_cells([note.clone()], "updated")?.state == .Missing
+    assert proof_test_cells([note.clone()], "sustained")?.state == .Missing
+}
+
+test "a simulator and a script never prove physical play" {
+    let simulator = proof_test_note().replace("\"physical\"", "\"simulator\"")
+    for stage in ["launched", "played", "recovered"] {
+        let cell = proof_test_cells([simulator.clone()], stage)?
+        assert cell.state == .Incomplete && cell.text.contains("simulator")
+    }
+    // Calling it physical does not help a package that only a simulator can run.
+    let claimed = proof_test_note().replace("ios-arm64", "ios-simulator-arm64").replace("\"artifact\":\"$PROOF_A\"", "\"artifact\":\"$PROOF_B\"")
+    let session = proof_session(kiln.base.parse_settings(claimed)?, proof_test_candidate(), "note.json")?
+    assert !session.physical && session.target == "ios-simulator"
+    let script = proof_test_note().replace("\"person\"", "\"automated\"")
+    assert proof_test_cells([script.clone()], "launched")?.state == .Proven
+    let played = proof_test_cells([script.clone()], "played")?
+    assert played.state == .Incomplete && played.text.contains("no person")
+}
+
+test "a round needs a finished recording and every item" {
+    let note = proof_test_note()
+    let running = proof_test_cells([note.replace("\"win\"", "\"running\"")], "played")?
+    assert running.state == .Incomplete && running.text.contains("recording")
+    let silent = proof_test_cells([note.replace("\"audio\",", "")], "played")?
+    assert silent.state == .Incomplete && silent.text.contains("audio")
+    // A second session can add what the first left out.
+    let later = note.replace("\"audio\",", "")
+    let sound = note.replace("\"launched\",\"controls\",\"audio\",\"round\",", "\"audio\",").replace("10:00", "11:00")
+    assert proof_test_cells([later.clone(), sound.clone()], "played")?.state == .Proven
+}
+
+test "a failure stands until the same device passes" {
+    let note = proof_test_note()
+    let lost = note.replace("\"save\"]", "\"reopen\"]").replace("\"failed\":[]", "\"failed\":[\"save\"]").replace("10:00", "11:00")
+    let cell = proof_test_cells([note.clone(), lost.clone()], "recovered")?
+    assert cell.state == .Failed && cell.text.contains("save failed")
+    // Another phone is no answer to that.
+    let other = note.replace("iPhone 8", "iPhone 17").replace("10:00", "12:00")
+    assert proof_test_cells([note.clone(), lost.clone(), other.clone()], "recovered")?.state == .Failed
+    assert proof_test_cells([note, lost, note.replace("10:00", "13:00")], "recovered")?.state == .Proven
+}
+
+test "a note about another build or package is refused" {
+    let note = proof_test_note()
+    for (from, to, why) in [
+        ("\"artifact\":\"$PROOF_A\"", "\"artifact\":\"$PROOF_C\"", "another build"),
+        ("\"artifact\":\"$PROOF_A\"", "\"artifact\":\"$PROOF_B\"", "package of ios-simulator-arm64"),
+        ("\"target\":\"ios-arm64\"", "\"target\":\"android-arm64\"", "package of ios-arm64"),
+        ("\"by\":\"tester\"", "\"by\":\"\"", "observer"),
+        ("\"os\":\"iOS 16.7\",", "", "system"),
+        ("\"power\":\"battery\"", "\"power\":\"\"", "power mode"),
+        ("\"round\"", "\"victory\"", "unknown 'victory'"),
+    ] {
+        let result = try { proof_session(kiln.base.parse_settings(note.replace(from, to))?, proof_test_candidate(), "note.json")? }
+        let .Err(kiln.base.Invalid { message }) = result else { assert false; return }
+        assert message.contains(why)
+    }
+}
+
+test "a course counts for the machine it ran on and the content it played" {
+    let report = r#"{"schema":"rend.devices.1","at":"2026-12-29T10:00:00Z","content":"@C@","ticks":10000,"host":{"platform":"darwin"},"results":[
+        {"device":"native","agent":"","same":true},{"device":"ios-simulator","agent":"","same":true},{"device":"interpreter","agent":"","same":true},
+        {"device":"android","agent":"","same":false,"differs":"tick 9"}]}"#.replace("@C@", PROOF_C)
+    let found = proof_courses(kiln.base.parse_settings(report)?, proof_test_candidate(), "course.json")?
+    assert found.len() == 3
+    assert proof_cell(found, "macos", "replayed").state == .Proven
+    assert proof_cell(found, "ios", "replayed").state == .Missing
+    assert proof_cell(found, "android", "replayed").state == .Failed
+    let old = proof_courses(kiln.base.parse_settings(report.replace(PROOF_C, PROOF_B))?, proof_test_candidate(), "course.json")?
+    assert proof_cell(old, "macos", "replayed").state == .Stale
+    assert (try { proof_courses(kiln.base.parse_settings(report.replace(PROOF_C, "cccc"))?, proof_test_candidate(), "course.json")? }) is .Err(_)
+}
+
+test "a package check covers exactly the packages it opened" {
+    let report = r#"{"schema":"rend.replay.1","at":"2026-12-29T10:00:00Z","play":{"ticks":360000,"hash":"7ab95d758f5dfe25"},"results":[
+        {"target":"ios-arm64","sha256":"@A@"},{"target":"ios-simulator-arm64","sha256":"@A@"}]}"#.replace("@A@", PROOF_A)
+    let found = proof_checked(kiln.base.parse_settings(report)?, proof_test_candidate(), "check.json")?
+    assert proof_cell(found, "ios", "replayed").state == .Proven
+    assert proof_cell(found, "ios-simulator", "replayed").state == .Stale
+}
+
+test "a waiver names everything, ends and never covers a failure" {
+    let whole = r#"{"format":"rend.waiver.1","game":"coin","version":3,"content":"@C@","target":"ios","stage":"sustained","scope":"iPhone 8 at 60 Hz",
+        "reason":"no phone until January","owner":"release lead","risk":"it could overheat","until":"2027-01-12","next":"./rend pace coin --on page"}"#.replace("@C@", PROOF_C)
+    let candidate = proof_test_candidate()
+    let waiver = proof_waiver(kiln.base.parse_settings(whole)?, candidate, "2027-01-12")?
+    for (from, to, why) in [
+        ("2027-01-12", "2026-12-28", "expired"), ("2027-01-12", "soon", "no date"), ("2027-01-12", "2027-02-30", "no date"),
+        ("2027-01-12", "2027-1-12", "'until' is no date such as 2026-12-29"), ("\"release lead\"", "\" \"", "owner"),
+        ("it could overheat", "", "risk"), ("\"version\":3", "\"version\":4", "another candidate"), (PROOF_C, PROOF_B, "another candidate"),
+        ("\"sustained\"", "\"replayed\"", "exact replay"), ("\"ios\"", "\"switch\"", "no known target"),
+    ] {
+        let result = try { proof_waiver(kiln.base.parse_settings(whole.replace(from, to))?, candidate, "2026-12-29")? }
+        let .Err(kiln.base.Invalid { message }) = result else { assert false; return }
+        assert message.contains(why)
+    }
+    for (state, covers) in [(ProofState.Missing, true), (ProofState.Contested, true), (ProofState.Incomplete, true), (ProofState.Stale, true),
+        (ProofState.Failed, false), (ProofState.Proven, false)] {
+        let cell = ProofCell { state, text: "", devices: [] }
+        assert proof_waive(mut cell, waiver) == covers
+        assert (cell.state == .Waived) == covers
+        assert cell.state != .Proven || state == .Proven
+    }
+}
+
+priv fn proof_test_row(state: ProofState, at: str) -> ProofEvidence {
+    ProofEvidence { target: "web", stage: "sustained", state, device: "phone", at: at.clone(), file: "", text: "" }
+}
+
+test "an unusable run hides neither a failure nor a proof" {
+    assert proof_cell([proof_test_row(.Failed, "1"), proof_test_row(.Incomplete, "2")], "web", "sustained").state == .Failed
+    assert proof_cell([proof_test_row(.Proven, "1"), proof_test_row(.Contested, "2")], "web", "sustained").state == .Proven
+    assert proof_cell([proof_test_row(.Failed, "1"), proof_test_row(.Proven, "2")], "web", "sustained").state == .Proven
+    assert proof_cell([proof_test_row(.Proven, "2"), proof_test_row(.Failed, "3")], "web", "sustained").state == .Failed
+}
+
+test "a session says nothing once its package has changed on the disk" {
+    let candidate = proof_test_candidate()
+    assert proof_session(kiln.base.parse_settings(proof_test_note())?, candidate, "note.json")?.physical
+    candidate.packages[0].intact = false
+    assert (try { proof_session(kiln.base.parse_settings(proof_test_note())?, candidate, "note.json")?; "" } catch { kiln.base.Invalid { message } => message }) == "the ios-arm64 package differs from its receipt"
+}

@@ -1,0 +1,46 @@
+// Writes a recording. Its bytes match Tape in tools/pixels/worker/single.blood.in and pixel-tape.mjs, and tape.blood reads
+// them back.
+namespace kiln.base
+
+/// A run while it is played. `opening` is the message with a save or the first size of the stage, or empty.
+pub struct TapeNote { opening: Vec<u32>, down: u32, run: u32, runs: Vec<u32> = [], tail: Vec<u32> = [], length: u32 = 0 }
+
+pub fn tape_note(format: TapeFormat, opening: Vec<u32>) -> TapeNote { TapeNote { opening: opening.clone(), down: format.down, run: format.run } }
+
+/// Adds one tick with its messages. The opening goes before those of the first one.
+pub fn TapeNote.add(mut t: TapeNote, press: Press, batch: [u32]) fails { Invalid } {
+    let opening = if t.length == 0 { t.opening.len() } else { 0 }
+    let count = opening + batch.len()
+    if t.length.to_u64() >= TAPE_TICKS || (count != 0 && t.tail.len() + count + 2 > TAPE_MOST) {
+        fail Invalid { message: "The run exceeds the one-hour recording limit." }
+    }
+    let unit = 1u32 << t.run
+    let packed = press.x | press.y << t.down
+    let used = t.runs.len()
+    let same = used != 0 && t.runs[used - 2] == press.keys && t.runs[used - 1] & (unit - 1) == packed
+    if same && t.runs[used - 1] >> t.run != 0xffffffff >> t.run { t.runs[used - 1] += unit } else {
+        t.runs.push(press.keys)
+        t.runs.push(packed)
+    }
+    if count != 0 {
+        t.tail.push(t.length)
+        t.tail.push(count.to_u32())
+        for i in 0..opening { t.tail.push(t.opening[i]) }
+        for word in batch { t.tail.push(word) }
+    }
+    t.length += 1
+}
+
+/// The file. `world` is the hash that the run ends with.
+pub fn TapeNote.file(t: TapeNote, magic: u32, seed: u32, profile: u32, world: u32) -> Vec<u8> {
+    let words: Vec<u32> = [magic, seed, profile, if t.tail.is_empty() { t.length } else { t.length | TAPE_FLAG }, world, 0]
+    words.append_cloned(t.runs)
+    if !t.tail.is_empty() {
+        words.append_cloned(t.tail)
+        words.push(t.tail.len().to_u32())
+    }
+    let sum: u32 = 2166136261
+    for word in words { sum = (sum ^ word).wrapping_mul(16777619) }
+    words[5] = sum
+    word_bytes(words)
+}

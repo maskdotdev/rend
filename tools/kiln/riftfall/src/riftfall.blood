@@ -1,0 +1,248 @@
+// ./rend riftfall, the commands that Riftfall had before every game shared ./rend run, playtest, replay and fork. They keep
+// their options and reports, and add two searches of their own: explore plays every path of cards from a draft and rescue
+// looks for escapes from a defeat. Both run in tools/riftfall/search.blood.in, inside the recorder of the game.
+namespace kiln.riftfall
+
+priv const RIFT_USAGE: str = "Fractara · Riftfall
+  ./rend riftfall [native|web] [--seed N]          Start a game
+  ./rend riftfall demo [--target web|native|both]  Watch the duelist and take over
+  ./rend riftfall demo --save GAME.html            Export a playable offline demo
+  ./rend riftfall build [--target both] [--out DIR]
+  ./rend riftfall playtest [--seed N] [--policy scout] [--trials N] [--jobs N] [--ticks N] [--save FILE]
+  ./rend riftfall replay FILE [--rematch] [--target headless|native|web|both] [--save GAME.html]
+  ./rend riftfall rescue FILE [--ticks 300]        Find escapes in the final eight ticks
+  ./rend riftfall explore FILE [--draft 1] [--policy scout] [--save BEST.rfr]
+  ./rend riftfall fork FILE --draft 1 --card 2 [--policy kite] [--save BRANCH.rfr]
+
+Press C on the title screen for the dungeons. Up and down choose a destination.
+Left and right jump between the two ends of a route. Enter descends.
+Use WASD or arrows, hold Z to swing, X to dash and C for Lantern Nova.
+Enter confirms, 1–3 pick cards, Escape pauses. M toggles sound, F toggles
+fullscreen and V saves a replay. A seeded launch leaves your profile alone.
+Policies include idle, scout, rush, kite, duelist (counters), breach (1,000 enemies) and eclipse
+(a disposable profile with the shadow challenge unlocked). A single playtest
+can save an input tape. Replay verifies every tape before opening a window.
+Use --rematch on a loss to open Last Light. 1 replays, 2 rewinds and 3 tries the last dodge.
+Dungeon policies visit each destination with a scout and the necessary seal.
+Choose pit, works, monastery, fracture, mother-tree, hunt, altar, lair, crucible or bloom.
+Explore plays every card path from a draft, up to 2,187 paths over seven decisions.
+"
+/// The commands with the options that each one takes, and the number of files that it reads.
+priv const RIFT_COMMANDS: [(str, str, u64); 9] = [
+    ("native", "seed", 0), ("web", "seed", 0), ("build", "target out", 0), ("demo", "target seed save", 0),
+    ("playtest", "seed trials jobs ticks policy save", 0), ("replay", "target save rematch", 1), ("rescue", "ticks", 1),
+    ("explore", "draft save ticks policy", 1), ("fork", "draft card save ticks policy", 1),
+]
+priv const RIFT_FLAGS: [str; 1] = ["rematch"]
+priv const RIFT_HELP: str = "Check the arguments with ./rend riftfall --help"
+/// An hour of inputs and their header.
+priv const RIFT_LONGEST: u64 = 24 + 216000 * 8
+
+priv struct RiftAsk { words: Vec<str> = [], given: Vec<str> = [], values: Map<str, str>, help: bool = false }
+
+pub fn command(root: str, cwd: str, args: [str])
+    -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } {
+    try { riftfall(root, cwd, args)?; 0 } catch { kiln.base.Invalid { message } => { std.sys.Stdio.eprintln("riftfall: $message"); 1 } }
+}
+
+/// Splits the arguments. An option may stand anywhere, and the last one of a name counts.
+priv fn rift_asked(args: [str]) -> RiftAsk fails { kiln.base.Invalid } {
+    let ask = RiftAsk { values: Map.new<str, str>() }
+    let i: u64 = 0
+    while i < args.len() {
+        let arg = args[i].clone()
+        i += 1
+        if arg == "-h" || arg == "--help" { ask.help = true; continue }
+        if !arg.starts_with("-") || arg == "-" { ask.words.push(arg); continue }
+        let at = std.bytes.find(std.bytes.of_str(arg), 0, arg.len(), std.bytes.of_str("="))
+        let name = if arg.starts_with("--") { arg[2..at].clone() } else { "" }
+        let known = false
+        for (_, takes, _) in RIFT_COMMANDS { if kiln.base.among(takes.split(" "), name) { known = true } }
+        if !known { fail kiln.base.Invalid { message: "Unexpected ${arg[..at]}" } }
+        let value = ""
+        if kiln.base.among(RIFT_FLAGS, name) {
+            if at < arg.len() { fail kiln.base.Invalid { message: "--$name takes no value" } }
+        } else if at < arg.len() { value = arg[at + 1..].clone() } else {
+            if i == args.len() || args[i].starts_with("-") { fail kiln.base.Invalid { message: "--$name needs a value" } }
+            value = args[i].clone()
+            i += 1
+        }
+        if !ask.values.contains(name) { ask.given.push(name.clone()) }
+        ask.values.insert(name, value)
+    }
+    ask
+}
+
+priv fn rift_text(ask: RiftAsk, name: str) -> str { ask.values.lookup(name) ?? "" }
+
+priv fn rift_number(ask: RiftAsk, name: str, usual: str, min: u64, max: u64) -> u64 fails { kiln.base.Invalid } {
+    kiln.play.play_whole(ask.values.lookup(name) ?? usual, name, min, max)?
+}
+
+priv fn riftfall(root: str, cwd: str, args: [str])
+    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { kiln.base.Invalid } {
+    let ask = rift_asked(args)?
+    if ask.help || !ask.words.is_empty() && ask.words[0] == "help" { kiln.host.print(RIFT_USAGE)?; return }
+    let player = if kiln.deliver.launch_usual(root)? == "macos" { "native" } else { "web" }
+    let command = if ask.words.is_empty() { player } else { ask.words[0].clone() }
+    let takes = ""
+    let files: u64 = 0
+    let known = false
+    for (name, options, count) in RIFT_COMMANDS { if name == command { takes = options.clone(); files = count; known = true } }
+    if !known { fail kiln.base.Invalid { message: "Unknown command. Try ./rend riftfall --help" } }
+    for name in ask.given { if !kiln.base.among(takes.split(" "), name) { fail kiln.base.Invalid { message: "Unexpected --$name" } } }
+    if !ask.words.is_empty() && ask.words.len() != files + 1 { fail kiln.base.Invalid { message: RIFT_HELP } }
+    let rematch = ask.values.contains("rematch")
+    let usual = if command == "replay" && !rematch { "headless" } else if command == "build" && player == "native" { "both" } else { player }
+    let target = ask.values.lookup("target") ?? usual
+    if !kiln.base.among(["web", "native", "both"], target) && !(command == "replay" && target == "headless") {
+        fail kiln.base.Invalid { message: "Invalid --target" }
+    }
+    let seed: Option<u64> = if ask.values.contains("seed") { .Some(rift_number(ask, "seed", "", 0, kiln.play.PLAY_SEEDS)?) } else { .None }
+    let save = kiln.host.new_place(cwd, rift_text(ask, "save"))?
+    let game = kiln.deliver.launch_game(root, "riftfall")?
+
+    if command == "build" { return rift_build(root, cwd, game, target, rift_text(ask, "out"))? }
+    if command == "native" || command == "web" { return kiln.deliver.launch_start(root, game, command, kiln.deliver.Launch { seed })? }
+    if command == "demo" {
+        if save == "" { return kiln.deliver.launch_start(root, game, target, kiln.deliver.Launch { seed, demo: true })? }
+        if ask.values.contains("seed") || ask.values.contains("target") { fail kiln.base.Invalid { message: "Use --save alone for an offline demo." } }
+        let options = std.json.object()
+        options.push("demo", .Bool { value: true })
+        kiln.deliver.launch_page(root, game, options.finish(), save)?
+        let out = std.json.object()
+        out.push("saved", kiln.base.string_value(save))
+        return kiln.host.report(out.finish())?
+    }
+
+    let names = kiln.base.strings(kiln.base.field(game, "policies"))
+    let policy: Option<u64> = .None
+    for i in 0..names.len() { if names[i] == (ask.values.lookup("policy") ?? "scout") { policy = .Some(i) } }
+    let chosen = policy ?? fail kiln.base.Invalid { message: "Unknown policy. Choose ${std.text.join(names, ", ")}" }
+    let ticks = if command == "rescue" { rift_number(ask, "ticks", "300", 8, 3600)? } else { rift_number(ask, "ticks", "14400", 1, 36000)? }
+    if command == "playtest" {
+        let count = rift_number(ask, "trials", "1", 1, 100000)?
+        let cores = std.num.max(1u64, kiln.base.loose_number(std.os.env("REND_PROCESSORS") ?? "1"))
+        let jobs = rift_number(ask, "jobs", "${std.num.min(count, std.num.min(8u64, cores))}", 1, std.num.min(64u64, count))?
+        if save != "" && count != 1 { fail kiln.base.Invalid { message: "Save a single run by seed." } }
+        let first = seed ?? 1
+        if first + count - 1 > kiln.play.PLAY_SEEDS { fail kiln.base.Invalid { message: "Seed range overflows u32." } }
+        return kiln.host.report(rift_playtest(root, kiln.play.PlayOptions {
+            project: game, seed: first, policy: chosen, ticks, count, jobs, inputs: "", save, against: "", watch: false, json: false,
+        })?)?
+    }
+
+    if ask.words.len() < 2 { fail kiln.base.Invalid { message: RIFT_HELP } }
+    let draft = if command == "fork" { rift_number(ask, "draft", "", 1, 7)? } else { rift_number(ask, "draft", "1", 1, 7)? }
+    let card = if command == "fork" { rift_number(ask, "card", "", 1, 3)? } else { 0u64 }
+    if rematch && rift_text(ask, "target") == "headless" { fail kiln.base.Invalid { message: "Choose web or native for interactive practice." } }
+    if command == "replay" && save != "" && ask.values.contains("target") {
+        fail kiln.base.Invalid { message: "Use --save alone to export a playable HTML replay." }
+    }
+    let file = kiln.base.path_resolve(cwd, ask.words[1])
+    if !kiln.host.exists(file) { fail kiln.base.path_failure(.NotFound, "stat", ask.words[1]) }
+    if kiln.build.player_size(file) > RIFT_LONGEST { fail kiln.base.Invalid { message: "Replay file is too long." } }
+    let exe = rift_searcher(root, game)?
+    if command == "rescue" { return kiln.host.report(kiln.play.run_recording(root, exe, ["search", "rescue", file, "$ticks"])?)? }
+    if command == "replay" { return rift_replay(root, game, exe, kiln.deliver.Launch { file, rematch }, target, save)? }
+    let search: Vec<str> = ["search", command.clone(), file, "$draft"]
+    if command == "fork" { search.push("$card") }
+    search.push("$chosen")
+    search.push("$ticks")
+    if save == "" {
+        search.push("-")
+        return kiln.host.report(kiln.play.run_recording(root, exe, search)?)?
+    }
+    let dir = kiln.host.draft(save)?
+    defer { kiln.host.remove(dir) ?? () }
+    search.push("$dir/new")
+    let found = kiln.play.run_recording(root, exe, search)?
+    kiln.host.keep_draft(dir, save)?
+    kiln.host.report(kiln.base.with_field(found, "saved", kiln.base.string_value(save)))?
+}
+
+/// The recorder of the game with its searches.
+priv fn rift_searcher(root: str, game: std.json.Value) -> str
+    needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock } fails { kiln.base.Invalid } {
+    kiln.build.build_worker(root, kiln.base.with_field(game, "search", kiln.base.string_value("tools/riftfall")), kiln.build.player_compiler()?, true)?
+}
+
+// ---- Players ----
+
+priv fn rift_build(root: str, cwd: str, game: std.json.Value, target: str, out: str)
+    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { kiln.base.Invalid } {
+    let folder = if out == "" { "" } else { kiln.base.path_resolve(cwd, out) }
+    if folder != "" && kiln.host.taken(folder) { fail kiln.base.Invalid { message: "Choose a new output directory to protect existing files." } }
+    let plain = std.json.object().finish()
+    let made: Vec<(str, str)> = []
+    if target != "web" { made.push(("native", kiln.base.path_resolve(root, kiln.build.app_build(root, game, plain)?))) }
+    if target != "native" { made.push(("web", kiln.base.path_resolve(root, kiln.build.html_build(root, game, plain)?))) }
+    let report = std.json.object()
+    for (kind, file) in made {
+        let path = file.clone()
+        if folder != "" {
+            kiln.host.make_folder(folder)?
+            path = "$folder/${std.path.file_name(file) ?? kind}"
+            if kiln.host.is_folder(file) { kiln.host.copy_folder(file, path)? } else { kiln.host.copy_file(file, path)? }
+        }
+        let one = std.json.object()
+        one.push("path", kiln.base.string_value(path))
+        one.push("bytes", std.json.Value.from_u64(rift_bytes(path)?))
+        report.push(kind.clone(), one.finish())
+    }
+    kiln.host.report(report.finish())?
+}
+
+/// The length of a file, or of all files of a folder.
+priv fn rift_bytes(path: str) -> u64 needs { std.sys.Fs } fails { kiln.base.Invalid } {
+    if !kiln.host.is_folder(path) { return kiln.build.player_size(path) }
+    let sum: u64 = 0
+    for entry in kiln.host.list(path)? { sum += rift_bytes("$path/${entry.name}")? }
+    sum
+}
+
+// ---- Runs ----
+
+/// `limit` in the options counts recorded ticks. The report has the names and the order that it had before all games shared one.
+priv fn rift_playtest(root: str, options: kiln.play.PlayOptions) -> std.json.Value
+    needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock } fails { kiln.base.Invalid } {
+    let exe = kiln.build.build_worker(root, options.project, kiln.build.player_compiler()?, false)?
+    let batch = kiln.play.campaign_report(kiln.play.campaign(exe, options, false, false)?.totals)
+    let metrics = kiln.base.field(batch, "metrics")
+    let out = std.json.object()
+    for name in ["seed", "policy", "runs", "jobs", "wins", "losses", "unfinished", "firstWin", "firstLoss"] {
+        if kiln.base.has(batch, name) { out.push(name, kiln.base.field(batch, name)) }
+    }
+    for name in ["kills", "peakEnemies", "perfectDodges"] { out.push(name, kiln.base.field(metrics, name)) }
+    for name in ["longest", "inputs", "wallMs", "cpuMs", "inputsPerSecond", "hash"] { if kiln.base.has(batch, name) { out.push(name, kiln.base.field(batch, name)) } }
+    if options.save == "" { return out.finish() }
+
+    let dir = kiln.host.draft(options.save)?
+    defer { kiln.host.remove(dir) ?? () }
+    let run = kiln.play.run_recording(root, rift_searcher(root, options.project)?,
+        ["search", "play", "${options.seed}", "${options.policy}", "${options.ticks}", "$dir/new"])?
+    if kiln.base.field(run, "hash") != kiln.base.field(batch, "hash") || kiln.base.field(run, "inputs") != kiln.base.field(batch, "longest") {
+        fail kiln.base.Invalid { message: "The campaign and the recorder disagree. No replay written." }
+    }
+    kiln.host.keep_draft(dir, options.save)?
+    out.push("saved", kiln.base.string_value(options.save))
+    out.push("drafts", kiln.base.field(run, "drafts"))
+    out.finish()
+}
+
+/// Verifies the whole recording, says so and then opens it.
+priv fn rift_replay(root: str, game: std.json.Value, exe: str, ask: kiln.deliver.Launch, target: str, save: str)
+    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { kiln.base.Invalid } {
+    let run = kiln.play.run_recording(root, exe, ["search", "replay", ask.file.clone()])?
+    if ask.rematch && kiln.base.text(run, "mode") != "loss" { fail kiln.base.Invalid { message: "Last Light requires a replay that ends in defeat." } }
+    let tape = kiln.host.read_bytes(ask.file)?
+    if save != "" {
+        let options = std.json.object()
+        options.push("tape", kiln.base.string_value(kiln.base.base64(tape)))
+        if ask.rematch { options.push("rematch", .Bool { value: true }) }
+        kiln.deliver.launch_page(root, game, options.finish(), save)?
+        run = kiln.base.with_field(run, "saved", kiln.base.string_value(save))
+    }
+    kiln.host.report(kiln.base.with_field(run, "verified", .Bool { value: true }))?
+    if save == "" && target != "headless" { kiln.deliver.launch_start(root, game, target, kiln.deliver.Launch { file: ask.file.clone(), tape, rematch: ask.rematch })? }
+}

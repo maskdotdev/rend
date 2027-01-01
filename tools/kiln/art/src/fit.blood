@@ -1,0 +1,86 @@
+namespace kiln.art
+
+// A row of centered sprites. Restrict the silhouette search to the requested
+// source cell. The filter still sees its transparent margin on the sheet.
+pub struct FitRow {
+    pub width: u64, pub height: u64, pub count: u64,
+    pub cell_w: u64 = 0, pub cell_h: u64 = 0, pub percent: u64 = 100, pub mirror: bool = false, pub threshold: u64 = 32
+}
+
+priv fn fit_tap(origin: u64, side: u64, size: u64, extent: u64, mid: f32, x: u64, mirror: bool) -> FilterTap {
+    // Compose scale and translation around the center of the destination.
+    // Rounding the offset before the midpoint is added changes later cells.
+    let forward = size.to_f32()/side.to_f32()
+    let scale = 1.0f32/forward
+    let shift = origin.to_f32()*forward+size.to_f32()*0.5
+    let center = if mirror { std.f32.fma(x.to_f32()+0.5,-scale,(shift+mid)*scale) }
+        else { std.f32.fma(x.to_f32()+0.5,scale,(shift-mid)*scale) }
+    filter_sample(center,extent)
+}
+
+priv fn fit_cells(mut out: Vec<u8>, image: Texture, webp: bool, row: FitRow, first: u64, count: u64) fails { kiln.base.Invalid } {
+    let w = if row.cell_w == 0 { image.width } else { row.cell_w }
+    let h = if row.cell_h == 0 { image.height } else { row.cell_h }
+    if w > image.width || h > image.height { fail kiln.base.invalid("Sprite cell exceeds its picture") }
+    let left = w
+    let top = h
+    let right = 0u64
+    let bottom = 0u64
+    for y in 0..h {
+        for x in 0..w {
+            if (image.pixels[y*image.width+x]>>24).to_u64() < row.threshold { continue }
+            left = std.num.min(left,x)
+            right = std.num.max(right,x+1)
+            top = std.num.min(top,y)
+            bottom = std.num.max(bottom,y+1)
+        }
+    }
+    if right <= left { fail kiln.base.invalid("Empty sprite in cell $first") }
+    let sw = right-left
+    let sh = bottom-top
+    let scale = std.num.min((row.width-2).to_f64()/sw.to_f64(),(row.height-2).to_f64()/sh.to_f64())*(row.percent.to_f64()/100.0)
+    let dw = (scale*sw.to_f64()+0.5).to_u64()
+    let dh = (scale*sh.to_f64()+0.5).to_u64()
+    if dw == 0 || dh == 0 { fail kiln.base.invalid("Sprite too narrow to fit") }
+    let y0 = (row.height-dh)/2
+    let y1 = (row.height+dh+1)/2
+    let ys = [fit_tap(top,sh,dh,image.height,row.height.to_f32()*0.5,y,false) for y in y0..y1]
+    for index in first..first+count {
+        let x0 = index*row.width+(row.width-dw)/2
+        let x1 = index*row.width+(row.width+dw+1)/2
+        let mid = (index*row.width).to_f32()+row.width.to_f32()*0.5
+        let xs = [fit_tap(left,sw,dw,image.width,mid,x,row.mirror) for x in x0..x1]
+        for y in y0..y1 {
+            let edge_y = (row.height-dh)%2 == 1 && (y == y0 || y+1 == y1)
+            for x in x0..x1 {
+                // A half-pixel boundary contributes 128 of 255 coverage.
+                let edge_x = (row.width-dw)%2 == 1 && (x == x0 || x+1 == x1)
+                let cover = if edge_x && edge_y { 64.0f32/255.0 } else if edge_x || edge_y { 128.0f32/255.0 } else { 1.0f32 }
+                let p = filter_cover(image,xs[x-x0],ys[y-y0],webp,cover)
+                let a = p>>24
+                let at = 4*(y*row.count*row.width+x)
+                if a == 0 { continue }
+                out[at+3] = a.to_u8()
+                for i in 0..3 {
+                    let v = (p>>(8*i).to_u32())&255
+                    out[at+i] = (v.to_f32()*255.0/a.to_f32()).round_ties_even().to_u8()
+                }
+            }
+        }
+    }
+}
+
+priv fn fit_buffer(row: FitRow) -> Vec<u8> fails { kiln.base.Invalid } {
+    if row.width < 3 || row.width > 256 || row.height < 3 || row.height > 256 || row.count == 0 ||
+        row.count > TEXTURE_SIDE/row.width || row.percent == 0 || row.percent > 100 || row.threshold > 255 {
+        fail kiln.base.invalid("Invalid sprite row")
+    }
+    Vec.filled<u8>(4*row.count*row.width*row.height, 0)
+}
+
+priv fn fit_image(mut out: Vec<u8>, row: FitRow, src: [u8], name: str, i: u64, repeat: bool) fails { kiln.base.Invalid } {
+    if src.len() < 8 { fail kiln.base.invalid("Invalid sprite length: $name") }
+    let webp = kiln.base.has_text(src,0,"RIFF")
+    let image = if webp { recipe_webp(name,src)? } else { texture_png(src,name)? }
+    fit_cells(mut out,image,webp,row,i,if repeat { row.count } else { 1u64 })?
+}

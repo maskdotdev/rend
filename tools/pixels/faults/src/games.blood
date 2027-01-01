@@ -172,10 +172,10 @@ pub fn Game.report(g: Game, files: [str]) -> std.json.Value needs { std.sys.Fs, 
 pub struct Fault { pub id: str, pub says: str, pub count: u64 = 1, pub stops: bool = false, pub web: bool = false }
 
 /// Repeats a recording of this game in WebAssembly.
-pub fn Game.again(g: Game, file: str) -> projects.Repeated
+pub fn Game.again(g: Game, file: str) -> kiln.play.Repeated
     needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock, std.sys.Stdio } fails { Wrong } {
     let bytes = try { std.sys.Fs.read("${g.root}/$file")? } catch { e => fail wrong(e, file) }
-    try { projects.moves_again(g.root, g.home, bytes)? } catch { projects.Invalid { message } => fail bad(message) }
+    try { kiln.play.moves_again(g.root, g.home, bytes)? } catch { kiln.base.Invalid { message } => fail bad(message) }
 }
 
 /// Expects this check to be broken and no other. The commands of its findings must show it again.

@@ -1,0 +1,151 @@
+// What the packer of the artwork shares with the rest of the tool. The art programs of games are built from this file and
+// the packer alone, so nothing here may need another file.
+namespace kiln.base
+
+pub struct Invalid { pub message: str }
+
+pub fn field(obj: std.json.Value, name: str) -> std.json.Value {
+    obj.get(name) ?? .Null
+}
+
+pub fn has(obj: std.json.Value, name: str) -> bool {
+    obj.get_view(name) is .Some(_)
+}
+
+pub fn string_value(text: str) -> std.json.Value { .Str { value: text.clone() } }
+
+pub fn parse_settings(text: str) -> std.json.Value fails { Invalid } {
+    try { canonical(std.json.Value.parse(text)?) } catch {
+        bad => {
+            let at = bad.location(text)
+            fail Invalid { message: "${bad.format()} (line ${at.line} column ${at.column})" }
+        },
+    }
+}
+
+// Reads a value the way JavaScript does.
+
+/// An object as JSON.parse leaves it. The last of two equal keys counts, array indexes come first in ascending
+/// order, and a number is written without a needless fraction or exponent.
+pub fn canonical(value: std.json.Value) -> std.json.Value {
+    match value {
+        .Number { .. } => canonical_number(value),
+        .List { items } => {
+            let out = std.buf.new<std.json.Value>()
+            for i in 0..items.len() { out.push(canonical(items.get(i))) }
+            .List { items: out }
+        },
+        .Object { keys, values } => {
+            let last = Map.new<str, u64>()
+            for i in 0..keys.len() { last.insert(keys.get(i).clone(), i) }
+            let indexes: Vec<(u64, u64)> = []
+            let names: Vec<u64> = []
+            for key in last.keys_view() {
+                let at = last.lookup(key) ?? 0
+                if array_index(key) is .Some(n) { indexes.push((n, at)) } else { names.push(at) }
+            }
+            indexes.sort_by({ (a: (u64, u64), b: (u64, u64)) -> Ordering => a.0.cmp(b.0) })
+            let out = std.json.object()
+            for pair in indexes { out.push(keys.get(pair.1), canonical(values.get(pair.1))) }
+            for at in names { out.push(keys.get(at), canonical(values.get(at))) }
+            out.finish()
+        },
+        _ => value.clone(),
+    }
+}
+
+pub fn canonical_number(value: std.json.Value) -> std.json.Value {
+    let .Some(n) = value.as_f64() else { return value.clone() }
+    if n > -9007199254740992.0 && n < 9007199254740992.0 && std.f64.floor(n) == n {
+        return std.json.Value.from_i64(n.to_i64())
+    }
+    std.json.Value.from_f64(n)
+}
+
+/// The number in a property name that JavaScript treats as an array index.
+pub fn array_index(key: str) -> Option<u64> {
+    if key == "0" { return .Some(0) }
+    if key.len() > 10 || !plain_digits(key) { return .None }
+    let n: u64 = 0
+    for i in 0..key.len() { n = n * 10 + (key.byte(i) - 48).to_u64() }
+    if n < 4294967295 { .Some(n) } else { .None }
+}
+
+// Digits without a zero in front.
+pub fn plain_digits(text: str) -> bool {
+    if text.is_empty() || text.byte(0) == 48 { return false }
+    for i in 0..text.len() { if text.byte(i) < 48 || text.byte(i) > 57 { return false } }
+    true
+}
+
+pub fn keys(value: std.json.Value) -> Vec<str> {
+    let out: Vec<str> = []
+    if value is .Object { keys, .. } { for i in 0..keys.len() { out.push(keys.get(i).clone()) } }
+    out
+}
+
+pub fn among(names: [str], name: str) -> bool {
+    for known in names { if known == name { return true } }
+    false
+}
+
+// Paths, as text. Nothing here follows a link.
+
+// Paths, as text. Nothing here follows a link.
+
+pub fn path_normal(path: str) -> str {
+    let absolute = path.starts_with("/")
+    let parts: Vec<str> = []
+    for part in path.split("/") {
+        if part == "" || part == "." { continue }
+        if part != ".." {
+            parts.push(part.clone())
+        } else if parts.len() > 0 && parts[parts.len() - 1] != ".." {
+            parts.pop() ?? ""
+        } else if !absolute {
+            parts.push("..")
+        }
+    }
+    let text = std.text.join(parts, "/")
+    if absolute { "/$text" } else if text == "" { "." } else { text }
+}
+
+pub fn path_join(folder: str, child: str) -> str { path_normal(if folder == "" { child.clone() } else { "$folder/$child" }) }
+
+// The disk
+
+pub fn path_failure(kind: std.sys.IoKind, call: str, path: str) -> Invalid {
+    let message = match kind {
+        .NotFound => "ENOENT: no such file or directory, $call '$path'",
+        .NotDir => "ENOTDIR: not a directory, $call '$path'",
+        .Denied => "EACCES: permission denied, $call '$path'",
+        .Exists => "EEXIST: file already exists, $call '$path'",
+        .IsDir => "EISDIR: illegal operation on a directory, read",
+        _ => "Could not $call '$path'",
+    }
+    Invalid { message }
+}
+
+pub fn path_parts(path: str) -> Vec<str> {
+    let out: Vec<str> = []
+    for part in path_normal(path).split("/") { if part != "" { out.push(part.clone()) } }
+    out
+}
+
+pub fn path_folder(file: str) -> str { file[0..file.rfind("/") ?? 0].clone() }
+
+pub fn path_resolve(folder: str, path: str) -> str {
+    if path.starts_with("/") { path_normal(path) } else { path_join(folder, path) }
+}
+
+/// The way from one absolute folder to another. It is empty when they are the same.
+pub fn path_relative(from: str, to: str) -> str {
+    let a = path_parts(from)
+    let b = path_parts(to)
+    let same = 0u64
+    while same < a.len() && same < b.len() && a[same] == b[same] { same = same + 1 }
+    let out: Vec<str> = []
+    for _ in same..a.len() { out.push("..") }
+    for i in same..b.len() { out.push(b[i].clone()) }
+    std.text.join(out, "/")
+}

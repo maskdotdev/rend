@@ -1,1 +1,1 @@
-Package { name: "strip", caps: [], entry: "strip.convert", ffi: Ffi { symbols: ["convert", "probe", "alpha", "blocks", "unbake", "rend_residency", "rend_detail"] } }
+Package { name: "strip", caps: [], entry: "strip.convert", deps: [Dep { name: "kiln.codec" }], ffi: Ffi { symbols: ["convert", "probe", "alpha", "blocks", "unbake", "rend_residency", "rend_detail"] } }

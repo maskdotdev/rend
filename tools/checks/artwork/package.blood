@@ -1,2 +1,2 @@
 Package { name: "artwork", caps: [.Fs, .Stdio, .Env, .Clock, .Process, .Scheduler, .Net, .Random],
-    deps: [Dep { name: "projects", caps: [.Fs, .Stdio, .Env, .Clock, .Process, .Scheduler, .Net, .Random] }, Dep { name: "rend" }] }
+    deps: [Dep { name: "kiln.art" }, Dep { name: "rend" }] }

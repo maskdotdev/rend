@@ -9,17 +9,17 @@ priv fn encode(w: u64, h: u64, kind: u8, rows: [u8]) -> Vec<u8> {
     head.push_bytes([8,kind,0,0,0])
     let out = std.bytes.Bytes.new()
     out.push_bytes([137,80,78,71,13,10,26,10])
-    projects.packet_chunk("IHDR",head.view_of(),mut out)
+    kiln.art.chunk("IHDR",head.view_of(),mut out)
     let stream: Vec<u8> = []
     let _ = std.compress.deflate.deflate_zlib_level_into(rows,9,mut stream)
-    projects.packet_chunk("IDAT",stream,mut out)
-    projects.packet_chunk("IEND",[],mut out)
+    kiln.art.chunk("IDAT",stream,mut out)
+    kiln.art.chunk("IEND",[],mut out)
     std.bytes.Bytes.into_vec(move out)
 }
 
 // A repeat stamp must not change an atlas's encoding, ancillary chunks
 // or file timestamp. Compare all four channels, even for clear pixels.
-priv fn matches(image: projects.Texture, p: Patch) -> bool {
+priv fn matches(image: kiln.art.Texture, p: Patch) -> bool {
     for y in 0..p.h {
         let start = (y+p.y)*image.width+p.x
         for x in 0..p.w {
@@ -29,15 +29,15 @@ priv fn matches(image: projects.Texture, p: Patch) -> bool {
     true
 }
 
-priv fn atlas(path: str, p: Patch, grow: bool) -> Option<Vec<u8>> needs { std.sys.Fs } fails { projects.Invalid } {
+priv fn atlas(path: str, p: Patch, grow: bool) -> Option<Vec<u8>> needs { std.sys.Fs } fails { kiln.base.Invalid } {
     let w = (p.x+p.w+7)/8*8
     let h = (p.y+p.h+7)/8*8
     let old = if exists(path) {
         let bytes = std.sys.Fs.read(path) ?? fail bad("Cannot read atlas $path")
-        projects.texture_png(bytes,path)?
+        kiln.art.texture_png(bytes,path)?
     } else {
         if !grow { fail bad("Cannot read atlas $path") }
-        projects.Texture { width:0,height:0,pixels:[] }
+        kiln.art.Texture { width:0,height:0,pixels:[] }
     }
     let need_w = if grow { w } else { p.x+p.w }
     let need_h = if grow { h } else { p.y+p.h }
@@ -81,5 +81,5 @@ priv fn atlas(path: str, p: Patch, grow: bool) -> Option<Vec<u8>> needs { std.sy
     }
     raw.resize(8+w*h*4,0)
     for y in 0..p.h { raw.copy_from_slice(8+4*((y+p.y)*w+p.x),p.rgba,4*y*p.w,4*p.w) }
-    .Some(encode(w,h,6,projects.png_rows(raw.view_of())?))
+    .Some(encode(w,h,6,kiln.art.png_rows(raw.view_of())?))
 }

@@ -1,0 +1,189 @@
+namespace kiln.build
+
+// Settings are appended to these, and the last of two equal keys counts, so a test can replace any of them.
+priv const CORE_TYPED: str = r#"{"title":"Moth","id":"a.moth","renderer":"quads","display":"Moth","description":"Fly.","width":640,"height":360,"keys":7,"bindings":{"Space":4,"KeyA":1},"controls":{"left":1,"primary":4}"#
+priv const CORE_WORDED: str = r#"{"title":"Old","id":"a.old","renderer":"pixels","display":"Old","description":"Run.","width":320,"height":200,"words":64,"keys":3,"bindings":{"Space":1}"#
+
+priv fn core_try(source: str) -> str {
+    try { core(kiln.base.canonical(std.json.Value.parse(source)?), "games/x/export.json")?.encode() } catch {
+        kiln.base.Invalid { message } => message,
+        std.json.Bad { .. } => "bad json",
+    }
+}
+
+priv fn core_typed(more: str) -> str { core_try("$CORE_TYPED$more}") }
+priv fn core_worded(more: str) -> str { core_try("$CORE_WORDED$more}") }
+
+priv fn core_expect(got: str, wanted: str) {
+    if got != wanted { dbg("got $got, wanted $wanted") }
+    assert got == wanted
+}
+
+// The part of a message after the path of the file.
+priv fn core_says(got: str, wanted: str) { core_expect(got, "games/x/export.json $wanted") }
+
+test "core fills in a typed game" {
+    core_expect(core_typed(""), r#"{"typed":true,"title":"Moth","id":"a.moth","display":"Moth","description":"Fly.","width":640,"height":360,"history":32,"keys":7,"bindings":{"Space":4,"KeyA":1},"controls":{"primary":4,"secondary":0,"point":0,"blur":0,"confirm":0,"left":1,"right":0,"up":0,"down":0},"art":false,"icon":false,"demo":false,"pad":true,"touch":true,"backdrop":false,"recordedReplies":false,"buttons":{"left":"←","primary":"A"},"policies":[],"metrics":{},"tape":{"magic":["RND1"],"extension":"tape","profile":0},"observations":1,"downloadLimit":1000000,"odds":{}}"#)
+}
+
+test "core fills in a world of words" {
+    core_expect(core_worded(""), r#"{"typed":false,"title":"Old","id":"a.old","display":"Old","description":"Run.","width":320,"height":200,"words":64,"history":0,"keys":3,"bindings":{"Space":1},"controls":{"primary":0,"secondary":0,"point":0,"blur":0,"confirm":0,"left":0,"right":0,"up":0,"down":0},"art":false,"icon":false,"demo":false,"pad":false,"touch":false,"backdrop":false,"recordedReplies":false,"policies":[],"metrics":{},"tape":{"magic":["RND1"],"extension":"tape","profile":0},"observations":1,"downloadLimit":1000000,"odds":{}}"#)
+}
+
+test "compact web: only true asks for a smaller module" {
+    core_expect(core_typed(r#","compactWeb":false"#), core_typed(""))
+    core_expect(core_worded(r#","compactWeb":false"#), core_worded(""))
+    assert core_typed(r#","compactWeb":true"#).contains(r#""compactWeb":true"#)
+    assert core_worded(r#","compactWeb":true"#).contains(r#""compactWeb":true"#)
+    for wrong in ["1", "\"true\"", "null", "{}"] {
+        core_says(core_typed(",\"compactWeb\":$wrong"), "needs true or false for compactWeb")
+    }
+}
+
+test "core keeps every setting a game wrote" {
+    core_expect(core_worded(r#","history":9,"observations":2,"downloadLimit":5,"backdrop":true,"touch":true,"buttons":null,"save":{"web":"w.b","mac":"M"},"policies":["pilot","idle"],"metrics":{"best":"max","ticks":"sum"},"waits":"A title.","odds":{"4278190080":"Seals","x":"y","3":"Blade"}"#),
+        "games/x/export.json has odds for '3', which is no mask within tape.profile")
+    core_expect(core_worded(r#","history":9,"observations":2,"downloadLimit":5,"backdrop":true,"touch":true,"buttons":null,"save":{"web":"w.b","mac":"M"},"policies":["pilot","idle"],"metrics":{"best":"max","ticks":"sum"},"waits":"A title.","odds":{"4278190080":"Seals","3":"Blade"},"tape":{"profile":4294967295,"retired":{"OLD1":"Its rules went."},"magic":["NEW1","NEW2"]}"#),
+        r#"{"typed":false,"title":"Old","id":"a.old","display":"Old","description":"Run.","width":320,"height":200,"words":64,"history":9,"keys":3,"bindings":{"Space":1},"controls":{"primary":0,"secondary":0,"point":0,"blur":0,"confirm":0,"left":0,"right":0,"up":0,"down":0},"art":false,"icon":false,"demo":true,"pad":false,"touch":true,"backdrop":true,"recordedReplies":false,"save":{"web":"w.b","mac":"M"},"buttons":null,"policies":["pilot","idle"],"metrics":{"best":"max","ticks":"sum"},"tape":{"magic":["NEW1","NEW2"],"extension":"tape","profile":4294967295,"retired":{"OLD1":"Its rules went."}},"observations":2,"downloadLimit":5,"odds":{"3":"Blade","4278190080":"Seals"},"waits":"A title."}"#)
+}
+
+test "core treats null as JavaScript does" {
+    let plain = core_typed("")
+    for name in ["tape", "odds", "downloadLimit", "art", "pad", "demo", "buttons"] {
+        core_expect(core_typed(",\"$name\":null"), plain)
+    }
+    core_says(core_typed(r#","controls":null,"buttons":{"left":"L"}"#), "has a button for left, which has no mask in controls")
+    core_expect(core_worded(r#","observations":null"#), core_worded(""))
+    core_says(core_typed(r#","observations":null"#), "has observations, which needs a world of words")
+    core_says(core_typed(r#","words":null"#), "needs words from 1 to 4194304")
+    core_says(core_worded(r#","history":null"#), "needs history words from 0 to 4194304")
+    core_says(core_typed(r#","save":null"#), "needs an object for save setting")
+    core_says(core_typed(r#","metrics":null"#), "needs an object for metrics")
+    core_says(core_typed(r#","waits":null"#), "needs a reason why it waits of 1 to 200 printable characters")
+    core_says(core_typed(r#","policies":null"#), "needs policies as at most 32 different lowercase names")
+}
+
+test "core reads numbers and repeated keys as JavaScript does" {
+    core_expect(core_typed(r#","width":6.4e2,"height":360.0,"keys":7,"downloadLimit":1E6"#), core_typed(""))
+    core_expect(core_worded(r#","history":-0"#), core_worded(""))
+    for wrong in ["15", "4097", "640.5", "-640", "1e400", "\"640\"", "true", "[640]"] {
+        core_says(core_typed(",\"width\":$wrong"), "needs a width from 16 to 4096")
+    }
+    core_says(core_typed(r#","b":1,"7":1"#), "has an unsupported setting '7'")
+}
+
+test "core refuses sizes" {
+    core_says(core_try("[]"), "needs an object for setting")
+    core_says(core_typed(r#","width":4096,"height":2049"#), "needs at most 8388608 pixels")
+    assert core_typed(r#","width":4096,"height":2048"#).starts_with("{")
+    core_says(core_typed(r#","height":15"#), "needs a height from 16 to 4096")
+    core_says(core_typed(r#","history":0"#), "has history, which needs a world of words")
+    core_says(core_typed(r#","backdrop":false"#), "has backdrop, which needs a world of words")
+    core_says(core_worded(r#","words":4194305"#), "needs words from 1 to 4194304")
+    core_says(core_typed(r#","downloadLimit":33554433"#), "needs download limit in bytes from 1 to 33554432")
+    core_says(core_worded(r#","observations":0"#), "needs observation version from 1 to 4294967295")
+}
+
+test "core refuses text" {
+    let sixty = ""
+    for _ in 0..60 { sixty.push("a") }
+    assert core_typed(",\"display\":\"$sixty\"").starts_with("{")
+    // A character outside the first plane has two UTF-16 units.
+    let wide = ""
+    for _ in 0..30 { wide.push("😀") }
+    assert core_typed(",\"display\":\"$wide\"").starts_with("{")
+    for wrong in ["", "   ", "${sixty}a", "${wide}a", "a\\u0000b", "a\\u0378b", "a\\u038bb", "a\\u200db", "a\\u2028b", "a\\ue000b", "a\\ufeffb"] {
+        core_says(core_typed(",\"display\":\"$wrong\""), "needs a display name of 1 to 60 printable characters")
+    }
+    for wrong in ["a/b", "a\\\\b", "a:b", ".a", "a.", " a", "a ", "\\u00a0a"] {
+        core_says(core_typed(",\"display\":\"$wrong\""), "needs a display name that can also name a folder")
+    }
+    assert core_typed(r#","display":"Vol. 2 – Größe""#).starts_with("{")
+    core_says(core_typed(r#","description":7"#), "needs a description of 1 to 400 printable characters")
+}
+
+test "core refuses keys and controls" {
+    core_says(core_typed(r#","keys":2147483648"#), "needs a keys mask from 1 to 2147483647")
+    core_says(core_typed(r#","bindings":[]"#), "needs an object for bindings")
+    core_expect(core_typed(r#","bindings":{"KeyÄ":1}"#), "KeyÄ is not a key every player can bind")
+    core_says(core_typed(r#","bindings":{"Space":0}"#), "needs a mask for Space from 1 to 7")
+    core_says(core_worded(r#","keys":5,"bindings":{"Space":2}"#), "has a mask for Space outside the keys mask")
+    core_says(core_typed(r#","controls":{"jump":1}"#), "has an unsupported control 'jump'")
+    core_says(core_typed(r#","controls":"button""#), "needs an object for control")
+    core_says(core_typed(r#","controls":{"up":8}"#), "needs a up mask from 0 to 7")
+    let many = "\"0\":1"
+    for i in 1..129 { many.push(",\"$i\":1") }
+    core_says(core_typed(",\"bindings\":{$many}"), "needs at most 128 bindings")
+}
+
+test "core orders and refuses buttons" {
+    assert core_typed(r#","buttons":{"primary":"Go","left":"<"}"#).contains(r#""buttons":{"left":"<","primary":"Go"}"#)
+    assert core_typed(r#","buttons":{}"#).contains(r#""buttons":{}"#)
+    assert core_worded(r#","buttons":false"#).contains(r#""buttons":false"#)
+    core_says(core_typed(r#","buttons":false"#), "needs an object for button")
+    core_says(core_worded(r#","buttons":true"#), "needs an object for button")
+    core_says(core_typed(r#","buttons":{"point":"P"}"#), "has an unsupported button 'point'")
+    core_says(core_typed(r#","buttons":{"up":"U"}"#), "has a button for up, which has no mask in controls")
+    core_says(core_typed(r#","buttons":{"left":"thirteen char"}"#), "needs a label for left of 1 to 12 printable characters")
+}
+
+test "core refuses switches, saves, policies and metrics" {
+    core_says(core_typed(r#","icon":1"#), "needs true or false for icon")
+    core_says(core_typed(r#","save":{"mac":"M"}"#), "needs a web save key")
+    core_says(core_typed(r#","save":{"mac":"9","web":"w"}"#), "needs a mac save key")
+    core_says(core_typed(r#","save":{"mac":"M","web":"w","ios":"i"}"#), "has an unsupported save setting 'ios'")
+    // A regular expression turns these into text before it looks.
+    assert core_typed(r#","save":{"mac":true,"web":["w"]}"#).contains(r#""save":{"mac":true,"web":["w"]}"#)
+    for wrong in ["{}", "[\"a\",\"a\"]", "[\"A\"]", "[\"\"]", "[1]"] {
+        core_says(core_typed(",\"policies\":$wrong"), "needs policies as at most 32 different lowercase names")
+    }
+    // The switches are checked before the policies they look at.
+    core_says(core_typed(r#","policies":["A"],"art":0"#), "needs true or false for art")
+    core_says(core_typed(r#","metrics":{"Best":"max"}"#), "has an invalid metric name 'Best'")
+    core_says(core_typed(r#","metrics":{"best":"min"}"#), "needs sum, max or last for best")
+    let many = "\"m0\":\"sum\""
+    for i in 1..33 { many.push(",\"m$i\":\"sum\"") }
+    core_says(core_typed(",\"metrics\":{$many}"), "needs at most 32 metrics")
+}
+
+test "core refuses tapes" {
+    core_says(core_typed(r#","tape":[]"#), "needs an object for tape")
+    core_says(core_typed(r#","tape":{"extension":"Tape"}"#), "needs a tape extension such as tape")
+    core_says(core_typed(r#","tape":{"magic":["ABC1","ABC2"]}"#),
+        "needs exactly one tape magic. Rename it when an edit should refuse older recordings")
+    core_expect(core_typed(r#","tape":{"speed":1}"#), "Recordings have an unsupported setting 'speed'")
+    for wrong in ["[]", "[\"abc1\"]", "[\"ABCD1\"]", "[\"AB1\"]", "[\"ABC1\",\"ABC1\"]", "\"ABC1\"", "null"] {
+        core_expect(core_worded(",\"tape\":{\"magic\":$wrong}"),
+            "Recordings need a different magic for each rule version, such as ABC1")
+    }
+    for wrong in ["{\"RND1\":\"now\"}", "{\"OLD\":\"short\"}", "{\"OLD1\":\" \"}", "{\"OLD1\":1}", "[1]", "\"x\""] {
+        core_expect(core_typed(",\"tape\":{\"retired\":$wrong}"),
+            "Recordings need tape.retired to give a reason for each older magic that is no longer played")
+    }
+    for wrong in ["-1", "4294967296", "0.5", "null", "\"1\""] {
+        core_expect(core_typed(",\"tape\":{\"profile\":$wrong}"), "Recordings need tape.profile from 0 to 4294967295")
+    }
+    core_expect(core_typed(r#","tape":{"profile":5}"#), "Recordings need tape.profile to be one less than a power of two")
+}
+
+// {"magic":["RND1"],"extension":"tape","profile":0,"retired":{"OLD1":"..."}} is 71 units without the reason.
+test "core measures a tape in the units of JavaScript" {
+    let reason = ""
+    for _ in 0..1977 { reason.push("a") }
+    assert core_typed(",\"tape\":{\"retired\":{\"OLD1\":\"$reason\"}}").starts_with("{")
+    core_says(core_typed(",\"tape\":{\"retired\":{\"OLD1\":\"${reason}a\"}}"), "has tape settings over 2 KiB")
+    // One unit each, although they take more bytes.
+    let wide = ""
+    for _ in 0..1977 { wide.push("ä") }
+    assert core_typed(",\"tape\":{\"retired\":{\"OLD1\":\"$wide\"}}").starts_with("{")
+}
+
+test "core refuses odds" {
+    let tape = r#","tape":{"profile":7}"#
+    assert core_typed("$tape,\"odds\":{\"6\":\"Two\"}").contains(r#""odds":{"6":"Two"}"#)
+    for wrong in ["0", "8", "06", "1.0", "x", "4294967296", "4294967297", ""] {
+        core_says(core_typed("$tape,\"odds\":{\"$wrong\":\"Two\"}"), "has odds for '$wrong', which is no mask within tape.profile")
+    }
+    core_says(core_typed("$tape,\"odds\":{\"1\":\"\"}"), "needs a description of odds 1 of 1 to 200 printable characters")
+    core_says(core_typed("$tape,\"odds\":[]"), "needs an object for odds")
+}

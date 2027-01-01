@@ -2,7 +2,7 @@
 // clock or input, so two devices that print the same digests played the same ticks and drew the same pictures.
 //
 // It calls the game through session.h, as the players do. Link it with native.c for machine code or with interpreter.c
-// for a module. tools/export/projects/src/course_play.blood does the same in a browser and must stay the same step for step.
+// for a module. course.blood in tools/kiln/course does the same in a browser and must stay the same step for step.
 #include "../portable/session.h"
 #include "project.h"
 #include <stdio.h>

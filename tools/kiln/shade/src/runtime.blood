@@ -1,0 +1,338 @@
+// The part of a translated shader that is the same for all of them. Its steps are fixed,
+// so that every computer draws the same pixels.
+namespace kiln.shade
+
+/// A shader works on a square of 2 x 2 pixels at once, one in each lane: top left, top right, bottom left and bottom
+/// right. A bool in each lane, called a mask, says which pixels take part.
+priv const SHADE_RUNTIME: str = r#"
+/// The color of one pixel as 0xAABBGGRR with straight alpha.
+fn shade_pixel(p: ShadeInputs) -> u32 {
+    let c = shade_color(p)
+    shade_byte(c[0]) | shade_byte(c[1]) << 8u32 | shade_byte(c[2]) << 16u32 | shade_byte(c[3]) << 24u32
+}
+
+@inline
+fn shade_byte(x: f32) -> u32 { (x * 255.0).round_ties_even().to_u32() }
+
+/// What a number is on the screen, from 0 to 1. No number at all is 0.
+@inline
+fn shade_unit(x: f32) -> f32 { if x > 0.0 { if x > 1.0 { 1.0 } else { x } } else { 0.0 } }
+
+@inline
+fn shade_f(x: f32) -> simd<f32, 4> { std.simd.f32x4.splat(x) }
+@inline
+fn shade_i(x: i32) -> simd<i32, 4> { std.simd.i32x4.splat(x) }
+@inline
+fn shade_u(x: u32) -> simd<u32, 4> { std.simd.u32x4.splat(x) }
+@inline
+fn shade_b(x: bool) -> simd<bool, 4> { std.simd.boolx4.splat(x) }
+@inline
+fn shade_any(m: simd<bool, 4>) -> bool { std.simd.boolx4.any(m) }
+
+/// `a` where the mask is set and `b` elsewhere.
+@inline
+fn shade_pick_f(m: simd<bool, 4>, a: simd<f32, 4>, b: simd<f32, 4>) -> simd<f32, 4> { std.simd.f32x4.select(m, a, b) }
+@inline
+fn shade_pick_i(m: simd<bool, 4>, a: simd<i32, 4>, b: simd<i32, 4>) -> simd<i32, 4> { std.simd.i32x4.select(m, a, b) }
+@inline
+fn shade_pick_u(m: simd<bool, 4>, a: simd<u32, 4>, b: simd<u32, 4>) -> simd<u32, 4> { std.simd.u32x4.select(m, a, b) }
+@inline
+fn shade_pick_b(m: simd<bool, 4>, a: simd<bool, 4>, b: simd<bool, 4>) -> simd<bool, 4> { (m & a) | (!m & b) }
+
+// ---- Whole numbers ----
+
+@inline
+fn shade_to_i(x: simd<u32, 4>) -> simd<i32, 4> {
+    std.simd.i32x4.from_array([x.lane(0).to_i32(), x.lane(1).to_i32(), x.lane(2).to_i32(), x.lane(3).to_i32()])
+}
+@inline
+fn shade_to_u(x: simd<i32, 4>) -> simd<u32, 4> {
+    std.simd.u32x4.from_array([x.lane(0).to_u32(), x.lane(1).to_u32(), x.lane(2).to_u32(), x.lane(3).to_u32()])
+}
+/// The bits of a number, and the number with these bits.
+@inline
+fn shade_bits(x: simd<f32, 4>) -> simd<u32, 4> {
+    std.simd.u32x4.from_array([x.lane(0).to_bits(), x.lane(1).to_bits(), x.lane(2).to_bits(), x.lane(3).to_bits()])
+}
+@inline
+fn shade_from_bits(x: simd<u32, 4>) -> simd<f32, 4> {
+    std.simd.f32x4.from_array([std.f32.from_bits(x.lane(0)), std.f32.from_bits(x.lane(1)), std.f32.from_bits(x.lane(2)), std.f32.from_bits(x.lane(3))])
+}
+
+@inline
+fn shade_min_i(a: simd<i32, 4>, b: simd<i32, 4>) -> simd<i32, 4> { std.simd.i32x4.select(a < b, a, b) }
+@inline
+fn shade_max_i(a: simd<i32, 4>, b: simd<i32, 4>) -> simd<i32, 4> { std.simd.i32x4.select(a > b, a, b) }
+@inline
+fn shade_min_u(a: simd<u32, 4>, b: simd<u32, 4>) -> simd<u32, 4> { std.simd.u32x4.select(a < b, a, b) }
+@inline
+fn shade_max_u(a: simd<u32, 4>, b: simd<u32, 4>) -> simd<u32, 4> { std.simd.u32x4.select(a > b, a, b) }
+@inline
+@overflow(wrap)
+fn shade_abs_i(x: simd<i32, 4>) -> simd<i32, 4> { std.simd.i32x4.select(x < shade_i(0), shade_i(0) - x, x) }
+@inline
+fn shade_sign_i(x: simd<i32, 4>) -> simd<i32, 4> { shade_max_i(shade_min_i(x, shade_i(1)), shade_i(-1)) }
+
+// Dividing by zero has no meaning in GLSL. Neither has the smallest number by -1. Both divide by 1 here.
+@inline
+fn shade_divisor(a: simd<i32, 4>, b: simd<i32, 4>) -> simd<i32, 4> {
+    std.simd.i32x4.select((b == shade_i(0)) | ((a == shade_i(std.i32.MIN)) & (b == shade_i(-1))), shade_i(1), b)
+}
+@inline
+@overflow(wrap)
+fn shade_div_i(a: simd<i32, 4>, b: simd<i32, 4>) -> simd<i32, 4> { a / shade_divisor(a, b) }
+@inline
+@overflow(wrap)
+fn shade_rem_i(a: simd<i32, 4>, b: simd<i32, 4>) -> simd<i32, 4> { a - a / shade_divisor(a, b) * shade_divisor(a, b) }
+@inline
+@overflow(wrap)
+fn shade_div_u(a: simd<u32, 4>, b: simd<u32, 4>) -> simd<u32, 4> { a / std.simd.u32x4.select(b == shade_u(0), shade_u(1), b) }
+@inline
+@overflow(wrap)
+fn shade_rem_u(a: simd<u32, 4>, b: simd<u32, 4>) -> simd<u32, 4> { a - shade_div_u(a, b) * std.simd.u32x4.select(b == shade_u(0), shade_u(1), b) }
+
+// ---- Mathematics ----
+
+@inline
+fn shade_abs(x: simd<f32, 4>) -> simd<f32, 4> { std.simd.f32x4.abs(x) }
+@inline
+fn shade_neg(x: simd<f32, 4>) -> simd<f32, 4> { std.simd.f32x4.neg(x) }
+@inline
+fn shade_sqrt(x: simd<f32, 4>) -> simd<f32, 4> { std.simd.f32x4.sqrt(x) }
+@inline
+fn shade_floor(x: simd<f32, 4>) -> simd<f32, 4> {
+    std.simd.f32x4.from_array([x.lane(0).floor(), x.lane(1).floor(), x.lane(2).floor(), x.lane(3).floor()])
+}
+@inline
+fn shade_ceil(x: simd<f32, 4>) -> simd<f32, 4> {
+    std.simd.f32x4.from_array([x.lane(0).ceil(), x.lane(1).ceil(), x.lane(2).ceil(), x.lane(3).ceil()])
+}
+@inline
+fn shade_trunc(x: simd<f32, 4>) -> simd<f32, 4> {
+    std.simd.f32x4.from_array([x.lane(0).trunc(), x.lane(1).trunc(), x.lane(2).trunc(), x.lane(3).trunc()])
+}
+/// The nearest whole number, and the even one of two that are as near.
+@inline
+fn shade_round(x: simd<f32, 4>) -> simd<f32, 4> {
+    std.simd.f32x4.from_array([x.lane(0).round_ties_even(), x.lane(1).round_ties_even(), x.lane(2).round_ties_even(), x.lane(3).round_ties_even()])
+}
+@inline
+fn shade_min(a: simd<f32, 4>, b: simd<f32, 4>) -> simd<f32, 4> { std.simd.f32x4.select(b < a, b, a) }
+@inline
+fn shade_max(a: simd<f32, 4>, b: simd<f32, 4>) -> simd<f32, 4> { std.simd.f32x4.select(a < b, b, a) }
+@inline
+fn shade_clamp(x: simd<f32, 4>, a: simd<f32, 4>, b: simd<f32, 4>) -> simd<f32, 4> { shade_min(shade_max(x, a), b) }
+@inline
+fn shade_fract(x: simd<f32, 4>) -> simd<f32, 4> { x - shade_floor(x) }
+@inline
+fn shade_mod(x: simd<f32, 4>, y: simd<f32, 4>) -> simd<f32, 4> { x - y * shade_floor(x / y) }
+@inline
+fn shade_mix(a: simd<f32, 4>, b: simd<f32, 4>, t: simd<f32, 4>) -> simd<f32, 4> { a * (shade_f(1.0) - t) + b * t }
+@inline
+fn shade_step(edge: simd<f32, 4>, x: simd<f32, 4>) -> simd<f32, 4> { std.simd.f32x4.select(x >= edge, shade_f(1.0), shade_f(0.0)) }
+@inline
+fn shade_smoothstep(a: simd<f32, 4>, b: simd<f32, 4>, x: simd<f32, 4>) -> simd<f32, 4> {
+    let t = shade_clamp((x - a) / (b - a), shade_f(0.0), shade_f(1.0))
+    (t * t) * (shade_f(3.0) - shade_f(2.0) * t)
+}
+/// `x` with its sign turned where `odd` is set.
+@inline
+fn shade_flip(odd: simd<bool, 4>, x: simd<f32, 4>) -> simd<f32, 4> { std.simd.f32x4.select(odd, std.simd.f32x4.neg(x), x) }
+/// Whether the first bit is set, which holds for -0 too.
+@inline
+fn shade_negative(x: simd<f32, 4>) -> simd<bool, 4> { shade_bits(x) >= shade_u(0x80000000) }
+@inline
+fn shade_sign(x: simd<f32, 4>) -> simd<f32, 4> {
+    shade_flip(shade_negative(x), std.simd.f32x4.select(x != shade_f(0.0), shade_f(1.0), shade_f(0.0)))
+}
+@inline
+fn shade_inversesqrt(x: simd<f32, 4>) -> simd<f32, 4> { shade_f(1.0) / std.simd.f32x4.sqrt(x) }
+@inline
+fn shade_radians(x: simd<f32, 4>) -> simd<f32, 4> { x * shade_f(0.017453292519943295) }
+@inline
+fn shade_degrees(x: simd<f32, 4>) -> simd<f32, 4> { x * shade_f(57.29577951308232) }
+
+/// The sine of what is left of x after `by` times pi. Pi comes in three parts, so that nothing of the rest is lost.
+@inline
+fn shade_wave(x: simd<f32, 4>, by: simd<f32, 4>) -> simd<f32, 4> {
+    let r = x - by * shade_f(3.140625) - by * shade_f(9.67502593994140625e-4) - by * shade_f(1.509957990978376432e-7)
+    let s = r * r
+    let sum = ((shade_f(2.7557319e-6) * s + shade_f(-1.9841270e-4)) * s + shade_f(8.3333333e-3)) * s + shade_f(-1.6666667e-1)
+    r + (r * s) * sum
+}
+@inline
+fn shade_odd(turns: simd<f32, 4>) -> simd<bool, 4> { (std.simd.f32x4.to_i32(turns) & shade_i(1)) != shade_i(0) }
+@inline
+fn shade_sin(x: simd<f32, 4>) -> simd<f32, 4> {
+    let turns = shade_round(x * shade_f(0.3183098861837907))
+    shade_flip(shade_odd(turns), shade_wave(x, turns))
+}
+@inline
+fn shade_cos(x: simd<f32, 4>) -> simd<f32, 4> {
+    let turns = shade_round(x * shade_f(0.3183098861837907) - shade_f(0.5))
+    shade_flip(!shade_odd(turns), shade_wave(x, turns + shade_f(0.5)))
+}
+@inline
+fn shade_tan(x: simd<f32, 4>) -> simd<f32, 4> { shade_sin(x) / shade_cos(x) }
+
+/// e to the r, for a small r, times two to a whole power.
+@inline
+@overflow(wrap)
+fn shade_power2(whole: simd<f32, 4>, r: simd<f32, 4>) -> simd<f32, 4> {
+    let sum = ((((shade_f(0.001388888888888889) * r + shade_f(0.008333333333333333)) * r + shade_f(0.041666666666666664)) * r + shade_f(0.16666666666666666)) * r + shade_f(0.5)) * r + shade_f(1.0)
+    let value = sum * r + shade_f(1.0)
+    let up = (std.simd.f32x4.to_i32(shade_min(shade_max(whole, shade_f(-126.0)), shade_f(127.0))) + shade_i(127)) << shade_i(23)
+    let big = std.simd.f32x4.select(whole > shade_f(127.0), shade_f(std.f32.from_bits(0x7f800000)), value * shade_from_bits(shade_to_u(up)))
+    std.simd.f32x4.select(whole < shade_f(-126.0), shade_f(0.0), big)
+}
+@inline
+fn shade_exp(x: simd<f32, 4>) -> simd<f32, 4> {
+    let n = shade_round(x * shade_f(1.4426950408889634))
+    shade_power2(n, x - n * shade_f(0.693359375) - n * shade_f(-2.12194440e-4))
+}
+@inline
+fn shade_exp2(x: simd<f32, 4>) -> simd<f32, 4> {
+    let n = shade_round(x)
+    shade_power2(n, (x - n) * shade_f(0.6931471805599453))
+}
+@inline
+@overflow(wrap)
+fn shade_log2(x: simd<f32, 4>) -> simd<f32, 4> {
+    let bits = shade_to_i(shade_bits(x))
+    let e = (bits - shade_i(0x3f3504f3)) >> shade_i(23)
+    let part = shade_from_bits(shade_to_u(bits - (e << shade_i(23))))
+    let s = (part - shade_f(1.0)) / (part + shade_f(1.0))
+    let z = s * s
+    let sum = (((shade_f(0.2222222222222222) * z + shade_f(0.2857142857142857)) * z + shade_f(0.4)) * z + shade_f(0.6666666666666666)) * z + shade_f(2.0)
+    let value = std.simd.i32x4.to_f32(e) + (s * sum) * shade_f(1.4426950408889634)
+    let none = std.simd.f32x4.select(x == shade_f(0.0), shade_f(std.f32.from_bits(0xff800000)), shade_f(std.f32.from_bits(0x7fc00000)))
+    std.simd.f32x4.select(x > shade_f(0.0), value, none)
+}
+@inline
+fn shade_log(x: simd<f32, 4>) -> simd<f32, 4> { shade_log2(x) * shade_f(0.6931471805599453) }
+@inline
+fn shade_pow(x: simd<f32, 4>, y: simd<f32, 4>) -> simd<f32, 4> { shade_exp2(shade_log2(x) * y) }
+
+@inline
+fn shade_atan2(y: simd<f32, 4>, x: simd<f32, 4>) -> simd<f32, 4> {
+    let ax = shade_abs(x)
+    let ay = shade_abs(y)
+    let t = shade_min(ax, ay) / shade_max(shade_max(ax, ay), shade_f(1e-37))
+    let far = t > shade_f(0.41421356)
+    let near = std.simd.f32x4.select(far, (t - shade_f(1.0)) / (t + shade_f(1.0)), t)
+    let z = near * near
+    let sum = ((shade_f(8.05374449538e-2) * z + shade_f(-1.38776856032e-1)) * z + shade_f(1.99777106478e-1)) * z + shade_f(-3.33329491539e-1)
+    let angle = (near + (near * z) * sum) + std.simd.f32x4.select(far, shade_f(0.7853981633974483), shade_f(0.0))
+    let up = std.simd.f32x4.select(ay > ax, shade_f(1.5707963267948966) - angle, angle)
+    let around = std.simd.f32x4.select(x < shade_f(0.0), shade_f(3.141592653589793) - up, up)
+    std.simd.f32x4.select(shade_negative(y), std.simd.f32x4.neg(shade_abs(around)), around)
+}
+@inline
+fn shade_atan(x: simd<f32, 4>) -> simd<f32, 4> { shade_atan2(x, shade_f(1.0)) }
+@inline
+fn shade_asin(x: simd<f32, 4>) -> simd<f32, 4> { shade_atan2(x, shade_sqrt(shade_max(shade_f(1.0) - x * x, shade_f(0.0)))) }
+@inline
+fn shade_acos(x: simd<f32, 4>) -> simd<f32, 4> { shade_atan2(shade_sqrt(shade_max(shade_f(1.0) - x * x, shade_f(0.0))), x) }
+
+// A square has one difference each way, taken from its bottom left pixel. GL allows that, and y grows upward there.
+@inline
+fn shade_dFdx(x: simd<f32, 4>) -> simd<f32, 4> { shade_f(x.lane(3) - x.lane(2)) }
+@inline
+fn shade_dFdy(x: simd<f32, 4>) -> simd<f32, 4> { shade_f(x.lane(0) - x.lane(2)) }
+@inline
+fn shade_fwidth(x: simd<f32, 4>) -> simd<f32, 4> { shade_abs(shade_dFdx(x)) + shade_abs(shade_dFdy(x)) }
+
+// ---- The square around a pixel ----
+
+/// A smooth value at the middle of each pixel, given how far that is from the corner of the packet.
+@inline
+fn shade_smooth(start: f32, dx: f32, dy: f32, across: simd<f32, 4>, down: simd<f32, 4>) -> simd<f32, 4> {
+    (shade_f(start) + across * shade_f(dx)) + down * shade_f(dy)
+}
+"#
+
+/// What a game with packets gives its shader. shade_quads.blood has the same for quads.
+priv const PACKETS: str = r#"
+/// A picture with 0xAABBGGRR for each texel, in rows from the top. It holds width * height of them and at least one.
+/// It is read between its texels when `smooth`. Outside it, the nearest texel at its edge is read.
+@derive(Copy)
+struct ShadePicture { texels: view [u32], width: u32, height: u32, smooth: bool }
+
+/// Everything a shader may read at one pixel. Smooth values are those at the point (left, top), which is a corner of
+/// the packet with y growing downward, and how much they grow for each pixel to the right (dx) and down (dy).
+@derive(Copy)
+struct ShadeInputs {
+    gl_FragCoord: [f32; 4],
+    frame_height: f32,
+    left: f32,
+    top: f32,
+    vLocal: [f32; 2],
+    vLocal_dx: [f32; 2],
+    vLocal_dy: [f32; 2],
+    vTexel: [f32; 2],
+    vTexel_dx: [f32; 2],
+    vTexel_dy: [f32; 2],
+    vKind: i32,
+    vRegion: [i32; 4],
+    vColor: [f32; 4],
+    vRadius: [f32; 2],
+    vEffect: [f32; 2],
+    uTime: f32,
+    uStage: [f32; 2],
+    uMaterial: [f32; 4],
+    uLake: ShadePicture,
+    uAtlas: ShadePicture,
+}
+
+// ---- Pictures ----
+
+@derive(Copy)
+struct ShadeTexel { r: simd<f32, 4>, g: simd<f32, 4>, b: simd<f32, 4>, a: simd<f32, 4> }
+
+@inline
+@overflow(wrap)
+fn shade_texel(s: ShadePicture, x: simd<i32, 4>, y: simd<i32, 4>) -> ShadeTexel {
+    let column = shade_max_i(shade_min_i(x, shade_i(s.width.to_i32() - 1)), shade_i(0))
+    let row = shade_max_i(shade_min_i(y, shade_i(s.height.to_i32() - 1)), shade_i(0))
+    let at = shade_to_u(row * shade_i(s.width.to_i32()) + column)
+    let found = std.simd.u32x4.from_array([
+        s.texels[at.lane(0).to_u64()], s.texels[at.lane(1).to_u64()], s.texels[at.lane(2).to_u64()], s.texels[at.lane(3).to_u64()],
+    ])
+    ShadeTexel {
+        r: std.simd.u32x4.to_f32(found & shade_u(255)) / shade_f(255.0),
+        g: std.simd.u32x4.to_f32((found >> shade_u(8)) & shade_u(255)) / shade_f(255.0),
+        b: std.simd.u32x4.to_f32((found >> shade_u(16)) & shade_u(255)) / shade_f(255.0),
+        a: std.simd.u32x4.to_f32(found >> shade_u(24)) / shade_f(255.0),
+    }
+}
+
+/// The color at a place from 0 to 1. GL leaves the last bits of a place to the driver, and 16 after the point count here.
+@overflow(wrap)
+fn shade_texture(s: ShadePicture, x: simd<f32, 4>, y: simd<f32, 4>) -> ShadeTexel {
+    let u = shade_clamp(x, shade_f(0.0), shade_f(1.0))
+    let v = shade_clamp(y, shade_f(0.0), shade_f(1.0))
+    if !s.smooth {
+        let column = (std.simd.f32x4.to_i32(u * shade_f(65536.0)) * shade_i(s.width.to_i32())) >> shade_i(16)
+        let row = (std.simd.f32x4.to_i32(v * shade_f(65536.0)) * shade_i(s.height.to_i32())) >> shade_i(16)
+        return shade_texel(s, column, row)
+    }
+    let across = u * shade_f(s.width.to_f32()) - shade_f(0.5)
+    let down = v * shade_f(s.height.to_f32()) - shade_f(0.5)
+    let left = shade_floor(across)
+    let top = shade_floor(down)
+    let fx = across - left
+    let fy = down - top
+    let column = std.simd.f32x4.to_i32(left)
+    let row = std.simd.f32x4.to_i32(top)
+    let a = shade_texel(s, column, row)
+    let b = shade_texel(s, column + shade_i(1), row)
+    let c = shade_texel(s, column, row + shade_i(1))
+    let d = shade_texel(s, column + shade_i(1), row + shade_i(1))
+    ShadeTexel {
+        r: shade_mix(shade_mix(a.r, b.r, fx), shade_mix(c.r, d.r, fx), fy),
+        g: shade_mix(shade_mix(a.g, b.g, fx), shade_mix(c.g, d.g, fx), fy),
+        b: shade_mix(shade_mix(a.b, b.b, fx), shade_mix(c.b, d.b, fx), fy),
+        a: shade_mix(shade_mix(a.a, b.a, fx), shade_mix(c.a, d.a, fx), fy),
+    }
+}
+"#

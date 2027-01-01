@@ -8,7 +8,7 @@ test "brush: straight RGBA survives clipping, layering and a PNG round trip" {
     draw(mut dst,src,-1,0)
     // Red contributes 128/255, blue 128*127/255², opacity rounds to 192.
     assert dst.pixels == [0xc05500aau32, 0, 0, 0x800000ff, 0, 0]
-    assert projects.texture_png(projects.png_file(dst)?,"example.png")?.pixels == dst.pixels
+    assert kiln.art.texture_png(kiln.art.png_file(dst)?,"example.png")?.pixels == dst.pixels
     tint(mut dst,rgb(0xff8040))
     assert dst.pixels == [0xc04080ffu32, 0, 0, 0x804080ff, 0, 0]
 }
@@ -21,7 +21,7 @@ test "brush: trim includes the threshold and fitting keeps transparent padding" 
     assert trim(src,12)? == (1u64,1u64,3u64,2u64)
     let cell = crop(src,3,1,3,2)
     assert cell.pixels == [0x0cffffffu32,0,0,0,0,0]
-    let refused = try { let _ = trim(cell,13)?; false } catch { projects.Invalid { .. } => true }
+    let refused = try { let _ = trim(cell,13)?; false } catch { kiln.base.Invalid { .. } => true }
     assert refused
     let dst = sheet(8,7)
     fit(mut dst,cell,1,1,6,5,1,12)?

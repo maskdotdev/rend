@@ -1,0 +1,80 @@
+namespace kiln.studio
+
+priv const STUDIO_TOOL: str = "studio-tool:\n\t/usr/lib/libobjc.A.dylib (compatibility version 1.0.0)\n\t/System/Library/Frameworks/Metal.framework/Versions/A/Metal (compatibility version 1.0.0)\n"
+
+priv fn studio_mac() -> Studio { Studio { root: "/repo", home: "/repo/.rend/studio", blood: "/blood", system: "darwin", arch: "arm64" } }
+
+/// Why these options are refused, or nothing.
+priv fn studio_refusal(s: Studio, args: [str]) -> str needs { std.sys.Env } {
+    try {
+        studio_app_options(s, "/work", args)?
+        ""
+    } catch { kiln.base.Invalid { message } => message }
+}
+
+test "studio: embedded text keeps its quotes, line breaks and dollar signs" {
+    assert studio_constant("CODE", "a \"b\" \\ $$c\n\t") == "const CODE: str = \"a \\\"b\\\" \\\\ $$$$c\\n\\t\""
+}
+
+test "studio: a lock file names each package once by hash and folder" {
+    let lock = "Lock {\n  deps: [\n    LockedDep {\n      name: \"abi\"\n      hash: \"blake3:aa11\"\n      path: \"pkg/abi\"\n    }\n    LockedDep {\n      name: \"ui.app\"\n      ref: \"refs/tags/v0.0.19\"\n      hash: \"blake3:bb22\"\n      path: \"pkg/ui/app\"\n    }\n  ]\n}\n"
+    let found = kiln.deliver.locked_packages(lock)
+    assert found.len() == 2
+    assert found[0].0 == "aa11" && found[0].1 == "pkg/abi"
+    assert found[1].0 == "bb22" && found[1].1 == "pkg/ui/app"
+    assert kiln.deliver.locked_packages("Lock { deps: [] }").len() == 0
+}
+
+test "studio: the app options are read before anything is built" {
+    provide { std.sys.Env.Test } {
+        let s = studio_mac()
+        let plain = studio_app_options(s, "/work", [])?
+        assert plain.version == "1" && plain.out == "/repo/.rend/studio" && plain.identity == ""
+        let given = studio_app_options(s, "/work", ["--out", "../made", "--version", "12"])?
+        assert given.version == "12" && given.out == "/made"
+        for version in ["0", "01", "-1", "1.2", "123456789", "7a"] {
+            assert studio_refusal(s, ["--version", version.clone()]) == "--version must be from 1 to 99999999."
+        }
+        assert studio_refusal(s, ["--sign"]).contains("[--version N]")
+        assert studio_refusal(s, ["--version"]).contains("[--version N]")
+        assert studio_refusal(s, ["--version", ""]).contains("[--version N]")
+        let other = studio_mac()
+        other.system = "linux"
+        assert studio_refusal(other, []) == "The Mac app can only be built on a Mac."
+        // Apple refuses an app without a Developer ID, but only after the whole build and upload.
+        std.sys.Env.Test.set("REND_NOTARY_PROFILE", "nobody")
+        assert studio_refusal(s, []).contains("REND_MAC_IDENTITY")
+        std.sys.Env.Test.set("REND_MAC_IDENTITY", "Developer ID Application")
+        assert studio_refusal(s, []) == ""
+    }
+}
+
+test "studio: a library that only one Mac has is named" {
+    assert studio_foreign(STUDIO_TOOL).len() == 0
+    let found = studio_foreign("$STUDIO_TOOL\t/opt/homebrew/lib/libwgpu.dylib (compatibility version 0.0.0)\n\t@rpath/libx.dylib (compatibility version 0.0.0)\n")
+    assert found.len() == 2 && found[0] == "/opt/homebrew/lib/libwgpu.dylib" && found[1] == "@rpath/libx.dylib"
+}
+
+test "studio: the lowest macOS comes from the executable" {
+    assert studio_minimum("Load command 9\n      cmd LC_BUILD_VERSION\n platform MACOS\n    minos 14.0\n      sdk 26.1\n") == "14.0"
+    assert studio_minimum("Load command 9\n") == ""
+}
+
+test "studio: packages are copied with their folders and a wrong file is not a download" {
+    provide { std.sys.MemFs } {
+        kiln.fixtures.put_file("/deps/pkgs/aa/src/one.blood", "one")?
+        kiln.fixtures.put_file("/deps/pkgs/aa/mac/host/two.m", "two")?
+        kiln.host.copy_folder("/deps/pkgs/aa", "/build/pkg/ui")?
+        assert kiln.host.read_text("/build/pkg/ui/src/one.blood")? == "one"
+        assert kiln.host.read_text("/build/pkg/ui/mac/host/two.m")? == "two"
+        assert studio_digest("/build/pkg/ui/src/one.blood") == "7692c3ad3540bb803c020b3aee66cd8887123234ea0c6e7143c0add73ff431ed"
+        assert studio_digest("/none") == ""
+    }
+}
+
+test "studio: the name of our movements differs from that of Blood's" {
+    assert studio_apart("Package { name: \"motion\", deps: [Dep { name: \"rend\" }] }") == "Package { name: \"rend_motion\", deps: [Dep { name: \"rend\" }] }"
+    assert studio_apart("namespace motion\n\nfn f() -> [motion.Cel] { motion.cel(w.motion.at, slow_motion.x) }\n")
+        == "namespace rend_motion\n\nfn f() -> [rend_motion.Cel] { rend_motion.cel(w.motion.at, slow_motion.x) }\n"
+    assert studio_apart("motion.age") == "rend_motion.age" && studio_apart("// In motion\n") == "// In motion\n"
+}
