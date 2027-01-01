@@ -27,4 +27,4 @@ mkdir -p "$dir/tree/.rend/projects"
 cp -R "${tool%/*}" "$dir/tree/.rend/projects/"
 if [ -d .rend/llvm ]; then ln -s "$PWD/.rend/llvm" "$dir/tree/.rend/llvm"; fi
 
-REND_UPDATES_TREE=$dir/tree BLOOD_NO_VERDICT_CACHE=1 ./rend blood test tools/export/projects --tag "$tags" --format=compact
+REND_UPDATES_TREE=$dir/tree BLOOD_NO_VERDICT_CACHE=1 ./rend blood test tools/kiln tests/players --tag "$tags" --format=compact

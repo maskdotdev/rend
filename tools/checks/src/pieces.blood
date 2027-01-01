@@ -69,8 +69,8 @@ priv fn piece_guards(root: str) needs { std.sys.Fs, std.sys.Env, std.sys.Process
     }
 
     // The commands share the builds of a checkout, so these go one after the other.
-    let b = whole.checkout("checkout", ["rend", "package.lock", "engine", "tools/build-wasm", "tools/bundle", "tools/pixels", "tools/export", "platform/web", "platform/quads", "tests/commands", "tests/games/market", "docs/worlds.md", "examples/foxfire"],
-        "\"engine\", \"engine/reels\", \"platform/quads\", \"tools/export/projects\", \"tests/commands\"")?
+    let b = whole.checkout("checkout", ["rend", "package.lock", "engine", "tools/build-wasm", "tools/bundle", "tools/pixels", "tools/export", "tools/kiln", "platform/web", "platform/quads", "tests/commands", "tests/games/market", "docs/worlds.md", "examples/foxfire"],
+        "\"engine\", \"engine/reels\", \"platform/quads\", \"tests/commands\"")?
     let all = piece_asked(b, blood, "pieces:")?
     need(all.code == 0, "The commands fail before anything is taken out:\n${all.out}${all.err}")?
     for g in PLAYED_GUARDS {

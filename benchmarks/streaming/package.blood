@@ -1,2 +1,2 @@
 Package { name: "streaming", caps: [.Fs, .Stdio, .Env, .Clock, .Process, .Scheduler, .Net, .Random], entry: "streaming.main",
-    deps: [Dep { name: "kiln.base" }, Dep { name: "projects", caps: [.Fs, .Stdio, .Env, .Clock, .Process, .Scheduler, .Net, .Random] }] }
+    deps: [Dep { name: "kiln.play" }, Dep { name: "kiln.build" }, Dep { name: "kiln.host" }, Dep { name: "kiln.wasm" }, Dep { name: "kiln.base" }], test_deps: [Dep { name: "kiln.fixtures" }] }

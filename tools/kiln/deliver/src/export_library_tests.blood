@@ -1,7 +1,7 @@
 // The check of a site whose game shows pictures by name. The first tests write pages by hand and share no code with the build. The
 // others build test games, spoil the finished folders and open them again.
 //
-//     ./rend blood test tools/export/projects -k "named site: "
+//     ./rend blood test tools/kiln -k "named site: "
 namespace kiln.deliver
 
 /// A row as platform/web/pictures.mjs reads it.

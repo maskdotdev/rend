@@ -16,12 +16,11 @@ export function cachedResolver() {
   const version = readFileSync(join(root, "rend"), "utf8").match(/^blood_version=(\S+)$/m)?.[1]
   if (!version) return
   const list = folder => existsSync(join(root, folder)) ? readdirSync(join(root, folder)).filter(name => !name.startsWith(".")).sort() : []
-  const homes = ["tools/export/projects", ...list("tools/kiln").map(name => "tools/kiln/" + name)]
+  const homes = list("tools/kiln").map(name => "tools/kiln/" + name)
     .filter(home => existsSync(join(root, home, "package.blood")))
   const hash = data => createHash("sha256").update(data).digest("hex")
   const files = homes.flatMap(home => [home + "/package.blood",
-    ...list(home + "/src").filter(name => name.endsWith(".blood") && !name.endsWith("_tests.blood")).map(name => `${home}/src/${name}`),
-    ...list(home).filter(name => name === "entry.blood.in").map(name => `${home}/${name}`)])
+    ...list(home + "/src").filter(name => name.endsWith(".blood") && !name.endsWith("_tests.blood")).map(name => `${home}/src/${name}`)])
   const sources = files.map(file => hash(readFileSync(join(root, file))) + "  " + file).join("\n")
   const key = hash(`${type()} ${machine()}\n${version}\n${sources}\n`)
   const file = join(root, ".rend/projects", key, "projects")

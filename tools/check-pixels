@@ -95,7 +95,7 @@ if [ "${1:-}" = --live ]; then
     export REND_OS
     if [ "$REND_OS" = darwin ]; then
         check_phase 'Water with Metal in Blood'
-        ./rend blood test tools/export/projects --tag metal --format=compact
+        ./rend blood test tools/kiln tests/players --tag metal --format=compact
     fi
     check_phase 'Live play'
     node tests/pixels/still.mjs

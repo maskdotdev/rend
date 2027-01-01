@@ -1,0 +1,108 @@
+// Plays the atrium in the native players beside a build of it that never asked for `covers`, see "What only stands in" in
+// docs/drawing.md. Both take the same steps. tests/native-quads/pieces.c and tests/pixels/pieces.m play, and the pictures, the worlds,
+// the lists and what the card painted are compared here.
+namespace kiln.players
+
+/// The second slab never gets further than its draft in the first light. In the other light it does.
+priv const COVERS_STUCK: str = "; if job.piece.place == 1 && job.piece.version == 0 && job.shrink == 0 { return .Failed }"
+priv const COVERS_ANY: u64 = 99
+
+/// `gone` is how many quads have to be left out, and `under` how many stand in.
+priv struct CoversStep { keys: u32 = 0, ticks: u64 = 0, until: str = "rest", gone: u64 = 99, under: u64 = 2, what: str = "Between two steps" }
+
+priv fn covers_steps(kind: str) -> Vec<CoversStep> {
+    let steps: Vec<CoversStep> = [
+        CoversStep { until: "now", gone: 0, what: "Without any piece" },
+        CoversStep { until: "1", gone: 0, what: "One slab with only a draft" },
+        CoversStep { keys: 8, ticks: 1, gone: 2, what: "At rest" },
+        CoversStep { ticks: 1, until: "now" },
+        CoversStep { keys: 16, ticks: 1, gone: 5, under: COVERS_SAMPLES, what: "The samples" },
+        CoversStep { ticks: 1, until: "now", under: COVERS_SAMPLES },
+        CoversStep { keys: 16, ticks: 1, gone: 2, what: "The floor again" },
+        CoversStep { ticks: 1, until: "now" },
+        CoversStep { keys: 32, ticks: 1, gone: 0, what: "A tilted floor" },
+        CoversStep { ticks: 1, until: "now" },
+        CoversStep { keys: 32, ticks: 1, gone: 2, what: "A floor laid straight" },
+        CoversStep { ticks: 1, until: "now" },
+        CoversStep { keys: 8, ticks: 1, until: "1", gone: 0, what: "One slab in its older light" },
+        CoversStep { ticks: 1, until: "now", gone: 0, what: "Still in its older light" },
+        CoversStep { keys: 8, ticks: 1, gone: 2, what: "The new light everywhere" },
+    ]
+    // The program for the Mac has no other card and no other size.
+    if kind != "metal" {
+        steps.push(CoversStep { until: "lostnow", gone: 0, what: "Right after the card lost everything" })
+        steps.push(CoversStep { gone: 2, what: "The new card" })
+    }
+    for size in ["640x360", "1280x720", "1067x600", "500x500", "901x260"] {
+        if kind != "metal" {
+            // The first picture of another size cannot lean on what was decided for the last.
+            steps.push(CoversStep { until: "now@$size", what: "The first picture at $size" })
+        } else if size != "640x360" { break }
+        for n in 1..=3u32 { steps.push(CoversStep { keys: if n == 3 { 4 } else { 1 }, ticks: 12, what: "Walk $n at $size" }) }
+    }
+    steps
+}
+
+priv fn covers_native(root: str, dir: str, kind: str) needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { kiln.base.Invalid } {
+    let stuck = ("painter/src/painter.blood", COVERS_KEYS.clone(), "$COVERS_KEYS$COVERS_STUCK")
+    let page = covers_edited(root, covers_project(root)?, [stuck.clone()])?
+    let plain = covers_project(root)?
+    plain = kiln.base.with_field(plain, "pieces", kiln.base.with_field(kiln.base.field(plain, "pieces"), "covers", .Bool { value: false }))
+    plain = covers_edited(root, plain, [stuck.clone(), ("src/atrium.blood", COVERS_MARK.clone(), ""), ("src/atrium.blood", "c.opaque(slabs)", "")])?
+    pieces_made(root, "$dir/page", kind, page)?
+    pieces_made(root, "$dir/plain", kind, plain)?
+    let steps = covers_steps(kind)
+    let plays: Vec<(u32, u64, u64, str)> = [(one.keys, one.ticks, 0, one.until.clone()) for one in steps]
+    let mine = pieces_mac_play(root, "$dir/page", kind, plays)?
+    let all = pieces_mac_play(root, "$dir/plain", kind, plays)?
+    for i in 0..steps.len() {
+        std.sys.Stdio.eprintln("$kind, ${steps[i].what}: ${covers_area(mine[i].list).0} stages submitted and not ${covers_area(all[i].list).0}, ${mine[i].painted} pixels painted and not ${all[i].painted}")
+    }
+    let walked = 0u64
+    let hidden = 0u64
+    for i in 0..steps.len() {
+        let what = "The $kind player, ${steps[i].what}"
+        let gone = covers_told(what, mine[i], all[i], steps[i].under)?
+        if steps[i].gone != COVERS_ANY { covers_want(what, gone, steps[i].gone)? }
+        if steps[i].what.starts_with("Walk") { walked += 1; if gone == 2 { hidden += 1 } }
+    }
+    std.sys.Stdio.eprintln("$kind: $hidden of $walked places of a walk leave out what stands in")
+    if 3 * hidden < 2 * walked { fail kiln.base.Invalid { message: "Only $hidden of $walked places left something out" } }
+    let rest = covers_area(mine[2].list).0
+    if rest > 1.05 || rest > covers_area(all[2].list).0 - 1.9 { fail kiln.base.Invalid { message: "The picture at rest is painted $rest times" } }
+    if kind == "metal" { return }
+    if mine[2].painted == 0 || 20 * mine[2].painted > 21 * 640 * 360 { fail kiln.base.Invalid { message: "The card painted ${mine[2].painted} pixels at rest" } }
+    // A player of today plays a module that has no such call, as one from an older package.
+    kiln.host.publish("$dir/page/bundle/game/game.wasm", kiln.host.read_bytes("$dir/plain/bundle/game/game.wasm")?)?
+    let old = pieces_mac_play(root, "$dir/page", kind, plays)?
+    for i in 0..steps.len() { covers_want("An older module, ${steps[i].what}", covers_told("The $kind player with an older module, ${steps[i].what}", old[i], all[i], steps[i].under)?, 0)? }
+}
+
+/// Compares one step of both and says how many quads were left out.
+priv fn covers_told(what: str, mine: PieceTold, all: PieceTold, under: u64) -> u64 fails { kiln.base.Invalid } {
+    if mine.world != all.world { fail kiln.base.Invalid { message: "$what: the players play different worlds" } }
+    if mine.picture.is_empty() || mine.picture != all.picture { fail kiln.base.Invalid { message: "$what: the pictures differ without what stands in" } }
+    let gone = covers_lists(what, mine.list, all.list, under)?
+    if (gone != 0) != (mine.painted < all.painted) && all.painted != 0 { fail kiln.base.Invalid { message: "$what: $gone quads left out, and the card painted ${mine.painted} pixels and not ${all.painted}" } }
+    gone
+}
+
+priv fn covers_native_said(kind: str) -> str needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } {
+    let done = try {
+        let root = std.sys.Fs.resolve(".") ?? "."
+        let dir = "$root/.rend/qa/covers-$kind-${std.sys.Process.pid()}"
+        let done = try { covers_native(root, dir, kind)? }
+        kiln.host.remove(dir)?
+        done?
+    }
+    match done { .Ok(_) => "", .Err(kiln.base.Invalid { message }) => { std.sys.Stdio.eprintln(message); message.clone() } }
+}
+
+@tag("opengl") @timeout(ms: 600000)
+test "covers: the portable player leaves out what finished pieces hide and shows the same pixels" { provide { std.sys.Host } { assert covers_native_said("compiled") == "" } }
+
+@tag("opengl") @timeout(ms: 600000)
+test "covers: the portable player does so with an interpreted game" { provide { std.sys.Host } { assert covers_native_said("interpreted") == "" } }
+
+@tag("metal") @timeout(ms: 180000)
+test "covers: the Mac player leaves out what finished pieces hide and shows the same pixels" { provide { std.sys.Host } { assert covers_native_said("metal") == "" } }

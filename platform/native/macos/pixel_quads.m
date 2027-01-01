@@ -1,5 +1,5 @@
 // Draws the list of rend.Canvas with Metal. docs/drawing.md describes the list and the rules for every pixel, and
-// platform/web/quads.mjs is the same renderer for a browser. metal.blood in tools/export/projects/src translates the
+// platform/web/quads.mjs is the same renderer for a browser. metal.blood in tools/kiln/shade/src translates the
 // shaders for the build and app_metal.blood compiles them.
 #import <Metal/Metal.h>
 #include "pixel_quads.h"
@@ -334,7 +334,7 @@ static bool setup(char *error) {
         problem = nil;
         // The place of an edge decides which pixels a quad has, so it is computed exactly as written. Colors may take the
         // short way. It moves none by more than a step or two, and the card is done about three times as fast. app_metal.blood
-        // in tools/export/projects/src keeps the same rules.
+        // in tools/kiln/build/src keeps the same rules.
         NSString *const source = @REND_QUADS_SOURCE;
         id<MTLLibrary> places = library(source, MTLMathModeSafe, &problem);
         id<MTLLibrary> colors = places ? library(source, MTLMathModeRelaxed, &problem) : nil;

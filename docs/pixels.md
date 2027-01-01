@@ -289,7 +289,7 @@ What the platforms do not allow:
 - A game that binds **Tab** takes it from the button. The button then needs a mouse or a finger.
 - Android and iOS show no way to save in the SDL player. V needed a keyboard there too.
 
-`./tools/checks/run keys --browser --portable` presses these keys in Chromium, WebKit and SDL, and imitates what other systems report. On a Mac, `./rend blood test tools/export/projects -k "keys: "` presses the keys in its view.
+`./tools/checks/run keys --browser --portable` presses these keys in Chromium, WebKit and SDL, and imitates what other systems report. On a Mac, `./rend blood test tools/kiln -k "keys: "` presses the keys in its view.
 
 ### Write the rules
 

@@ -7,7 +7,7 @@ import { projects } from "../export/resolver.mjs"
 
 export const workspace = homes => `Workspace { members: ${JSON.stringify(homes)} }\n`
 
-/** The game, the packages it needs, and every file of theirs that a build reads, as stage.blood in tools/export/projects/src
+/** The game, the packages it needs, and every file of theirs that a build reads, as stage.blood in tools/kiln/build/src
  *  stages them. A package has its folder in `home`, and in `at` the one it gets in a build's workspace. They only differ for a
  *  game outside this repository, which is built in games/NAME. The files go by that second path, and so does `edits`, the text
  *  to build in place of some of them. */

@@ -35,7 +35,7 @@ The [setup guide](preview.md#set-up-a-workstation) covers the compiler, Wasm lin
 ./rend games ../moth --json
 ```
 
-This validates one game, here or in [its own folder](#keep-a-game-in-its-own-folder), and prints the settings that the tools share. The first call builds a small native [Blood resolver](../tools/export/projects/src/) with the pinned toolchain. Later calls reuse it until its sources or the pinned Blood version change. Neither Node nor Bun is required. The game itself is never compiled by this command.
+This validates one game, here or in [its own folder](#keep-a-game-in-its-own-folder), and prints the settings that the tools share. The first call builds a small native [Blood program](../tools/kiln/) with the pinned toolchain. Later calls reuse it until its sources or the pinned Blood version change. Neither Node nor Bun is required. The game itself is never compiled by this command.
 
 Rend reads the manifests and asset settings on each request. The catalog checks the dependencies and source paths of all games together. Asking about just one game reads its settings even if another project is broken. Session builds and campaign workers use the same [package discovery](../tools/kiln/build/src/discovery.blood) before staging their files.
 

@@ -158,7 +158,7 @@ The timing report covers combat after two seconds of warm-up. The host's callbac
 
 For example, [the spectator](../examples/riftfall/src/spectator.blood) chooses the Duelist and waits 95 ticks at a draft. Neither player has to understand a draft. The [session](../engine/src/pixels.blood) calls the spectator, sends its inputs to the game and keeps the demo out of the player’s save. Changing the delay only changes Blood code.
 
-The [shared commands](games.md) work with either game. The `./rend riftfall` shortcuts add terms specific to this game, including drafts, cards and dodge searches. The [command](../tools/export/projects/src/riftfall.blood) and its [searches](../tools/riftfall/search.blood.in) are Blood. The [search decisions](../examples/riftfall/src/search.blood) and observations live in the game. Both games also support [live edits](pixels.md#edit-a-running-game) and [local signed updates](pixels.md#test-a-signed-update-locally).
+The [shared commands](games.md) work with either game. The `./rend riftfall` shortcuts add terms specific to this game, including drafts, cards and dodge searches. The [command](../tools/kiln/riftfall/src/riftfall.blood) and its [searches](../tools/riftfall/search.blood.in) are Blood. The [search decisions](../examples/riftfall/src/search.blood) and observations live in the game. Both games also support [live edits](pixels.md#edit-a-running-game) and [local signed updates](pixels.md#test-a-signed-update-locally).
 
 ## Inside one frame
 

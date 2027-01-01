@@ -1,6 +1,6 @@
 # What `quic` needs for a single-poller room server
 
-`quic.patch` turns the locked `quic` package into one that a server can wait on alongside its other sockets in one poller, without polling every millisecond or spinning before each tick. `room_hall.blood` in `tools/export/projects/src/` applies it to a copy when a room, a lab or a check stages its sources. The package in the cache stays untouched. Once an upstream release of `quic` exposes these entry points, the patch can go.
+`quic.patch` turns the locked `quic` package into one that a server can wait on alongside its other sockets in one poller, without polling every millisecond or spinning before each tick. `room_hall.blood` in `tools/kiln/deliver/src/` applies it to a copy when a room, a lab or a check stages its sources. The package in the cache stays untouched. Once an upstream release of `quic` exposes these entry points, the patch can go.
 
 ## What the patch adds
 

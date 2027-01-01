@@ -1,0 +1,126 @@
+// Looks at what pages show in the end, outside any timing.
+namespace opening
+
+priv const OPENING_WIDTH: u64 = 800
+priv const OPENING_HEIGHT: u64 = 400
+
+/// Says when the player listens. A client of another engine presses by itself.
+priv const OPENING_LISTEN: str = r#"(() => {
+  window.meter = {}
+  window.pressDelay = 50
+  const add = window.addEventListener
+  window.addEventListener = function(type) { if (type === "keydown") window.attached = true; return add.apply(this, arguments) }
+})()"#
+/// Both edges in one tick open one room.
+priv const OPENING_PRESS: str = r#"{ for (const type of ["keydown", "keyup"]) dispatchEvent(new KeyboardEvent(type, { code: "Space" })) }"#
+/// Words of the player that lie over the picture belong to neither client.
+priv const OPENING_BARE: str = r#"{ const style = document.createElement("style")
+  style.textContent = "body *:not(:has(#game)):not(#game){visibility:hidden!important}"
+  document.head.append(style) }"#
+
+/// The left half as it should be: the source, premultiplied and over black, averaged over what each pixel covers.
+priv fn opening_ideal() -> Vec<f64> {
+    let source = opening_pixels()
+    let scale = OPENING_SIDE.to_f64() / OPENING_HEIGHT.to_f64()
+    // A pixel covers 5.12 source pixels each way. Weigh the ones it cuts.
+    let cover: Vec<Vec<(u64, f64)>> = []
+    for i in 0..OPENING_HEIGHT {
+        let from = i.to_f64() * scale
+        let to = std.num.min(from + scale, OPENING_SIDE.to_f64())
+        let list: Vec<(u64, f64)> = []
+        let at = from.to_u64()
+        while at.to_f64() < to {
+            list.push((at, (std.num.min(to, at.to_f64() + 1.0) - std.num.max(from, at.to_f64())) / scale))
+            at += 1
+        }
+        cover.push(list)
+    }
+    let out: Vec<f64> = Vec.filled(OPENING_HEIGHT * OPENING_HEIGHT * 3, 0.0)
+    for y in 0..OPENING_HEIGHT { for x in 0..OPENING_HEIGHT { for down in cover[y] { for across in cover[x] {
+        let at = 4 * (down.0 * OPENING_SIDE + across.0)
+        let weight = across.1 * down.1 * source[at + 3].to_f64() / 255.0
+        for c in 0..3 { out[3 * (y * OPENING_HEIGHT + x) + c] += source[at + c].to_f64() * weight }
+    } } } }
+    out
+}
+
+/// The mean absolute error of the left half and its peak signal to noise ratio in dB. Then the largest and the mean difference from
+/// the first page on the right and on the left.
+@derive(Copy)
+priv struct OpeningLook { error: f64, noise: f64, right: (f64, f64), left: (f64, f64) }
+
+priv fn opening_compared(shot: kiln.art.Texture, first: kiln.art.Texture, ideal: [f64]) -> OpeningLook {
+    let count = (OPENING_HEIGHT * OPENING_HEIGHT * 3).to_f64()
+    let sum = 0.0
+    let square = 0.0
+    let most: Vec<f64> = [0.0, 0.0]
+    let mean: Vec<f64> = [0.0, 0.0]
+    for y in 0..OPENING_HEIGHT { for x in 0..OPENING_WIDTH { for c in 0..3 {
+        let at = y * OPENING_WIDTH + x
+        let value = (shot.pixels[at] >> (8 * c).to_u32() & 255).to_f64()
+        let off = (value - (first.pixels[at] >> (8 * c).to_u32() & 255).to_f64()).abs()
+        let side: u64 = if x < OPENING_HEIGHT { 0 } else { 1 }
+        most[side] = std.num.max(most[side], off)
+        mean[side] += off / count
+        if side == 0 {
+            let error = value - ideal[3 * (y * OPENING_HEIGHT + x) + c]
+            sum += error.abs()
+            square += error * error
+        }
+    } } }
+    let noise = if square == 0.0 { 99.0 } else { 10.0 * (65025.0 * count / square).ln() / 10.0f64.ln() }
+    OpeningLook { error: sum / count, noise, right: (most[1], mean[1]), left: (most[0], mean[0]) }
+}
+
+/// What a page shows a while after its first room has opened, as a PNG.
+priv fn opening_shot(mut c: kiln.host.Chrome, page: OpeningPage) -> Vec<u8> needs { std.sys.Process, std.sys.Clock } fails { kiln.base.Invalid } {
+    let size: Vec<u64> = [OPENING_WIDTH, OPENING_HEIGHT]
+    let tab = c.open(size, OPENING_LISTEN)?
+    c.go(tab, "file://${page.file}?seed=2")?
+    c.until(tab, "document.readyState", "complete")?
+    if c.say(tab, "document.documentElement.dataset.client ?? \"\"")? != "" { let _ = c.ask(tab, "meter.client.then(() => 1)")? } else {
+        c.until(tab, "window.attached ? \"ready\" : \"\"", "ready")?
+        let _ = c.ask(tab, OPENING_PRESS)?
+    }
+    std.sys.Clock.sleep(std.time.millis(1500))
+    let wrong = c.say(tab, "failure.hidden ? \"\" : failure.textContent")?
+    if wrong != "" { fail opening_wrong("${page.name}: $wrong") }
+    let _ = c.ask(tab, OPENING_BARE)?
+    c.shot(tab, size)?
+}
+
+priv fn opening_quality(cwd: str, args: [str]) needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { kiln.base.Invalid } {
+    let pages: Vec<OpeningPage> = []
+    let kind = "chromium"
+    let out = ""
+    let i = 0u64
+    while i < args.len() {
+        let next = if i + 1 < args.len() { args[i + 1].clone() } else { "" }
+        match args[i] {
+            "--browser" => { kind = next; i += 1 },
+            "--out" => { if next == "" { fail opening_wrong("--out needs a folder") }; out = kiln.base.path_resolve(cwd, next); i += 1 },
+            other => { if other.starts_with("--") { fail opening_wrong("Unknown option $other") }; pages.push(opening_named(cwd, other)?) },
+        }
+        i += 1
+    }
+    if kind != "chromium" && kind != "webkit" { fail opening_wrong("--browser takes chromium or webkit") }
+    if pages.is_empty() { fail opening_wrong("Nothing to look at. Add pages, like base=PAGE.html") }
+    if out != "" { kiln.host.make_folder(out)? }
+    let ideal = opening_ideal()
+    let c = kiln.host.chrome_open(kind)?
+    let shots: Vec<kiln.art.Texture> = []
+    let table: Vec<Vec<str>> = [["", "error", "PSNR", "right: most", "mean", "left: most", "mean"].to_vec()]
+    let done = try { for page in pages {
+        let png = opening_shot(mut c, page)?
+        if out != "" { kiln.host.publish("$out/$kind-${page.name}.png", png)? }
+        let shot = kiln.art.texture_png(png, page.name)?
+        if shot.width != OPENING_WIDTH || shot.height != OPENING_HEIGHT { fail opening_wrong("${page.name}: the picture has ${shot.width} × ${shot.height} pixels") }
+        shots.push(shot)
+        let seen = opening_compared(shots[shots.len() - 1], shots[0], ideal)
+        table.push([page.name.clone(), kiln.play.report_fixed(seen.error, 2), "${kiln.play.report_fixed(seen.noise, 2)} dB", kiln.play.report_fixed(seen.right.0, 2), kiln.play.report_fixed(seen.right.1, 2),
+            kiln.play.report_fixed(seen.left.0, 2), kiln.play.report_fixed(seen.left.1, 2)])
+    } }
+    let said = kiln.host.chrome_close(move c)
+    if done is .Err(kiln.base.Invalid { message }) { fail opening_wrong("$message $said".trim()) }
+    opening_show("$kind. Mean absolute error of the left half against the averaged source and PSNR, then the largest and the mean difference from the first page", table)
+}

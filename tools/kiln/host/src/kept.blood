@@ -61,8 +61,7 @@ pub fn code_parsed(text: str) -> Vec<CodePackage> {
 
 /// The folders of the packages that this program is built from, as project_homes in the launcher finds them.
 pub fn code_homes(root: str) -> Vec<str> needs { std.sys.Fs } fails { kiln.base.Invalid } {
-    let homes: Vec<str> = ["tools/export/projects"]
-    if exists("$root/tools/kiln") { for entry in list("$root/tools/kiln")? { homes.push("tools/kiln/${entry.name}") } }
+    let homes: Vec<str> = ["tools/kiln/${entry.name}" for entry in list("$root/tools/kiln")?]
     homes.sort()
     homes.retain({ home => exists("$root/$home/package.blood") })
     homes

@@ -39,9 +39,8 @@ test "kept: the launcher sees every edit of a source and none of a test" {
         let root = std.sys.Fs.resolve(temp.path())?
         for (path, text) in [
             ("rend", read_text("rend")?),
-            ("tools/export/projects/package.blood", "Package { name: \"high\", caps: [], deps: [Dep { name: \"low\" }, Dep { name: \"brotli\", source: .Blood }] }\n"),
-            ("tools/export/projects/src/high.blood", "// high\n"),
-            ("tools/export/projects/entry.blood.in", "// entry\n"),
+            ("tools/kiln/high/package.blood", "Package { name: \"high\", caps: [], deps: [Dep { name: \"low\" }, Dep { name: \"brotli\", source: .Blood }] }\n"),
+            ("tools/kiln/high/src/high.blood", "// high\n"),
             ("tools/kiln/low/package.blood", "Package {\n    name: \"low\"\n    caps: []\n}\n"),
             ("tools/kiln/low/src/low.blood", "// low\n"),
             ("tools/kiln/low/src/low_tests.blood", "// tests\n"),
@@ -50,7 +49,7 @@ test "kept: the launcher sees every edit of a source and none of a test" {
             write_text("$root/$path", text)?
         }
         let was = (package_code(root, "low")?, package_code(root, "high")?)
-        for (file, both) in [("kiln/low/src/low.blood", true), ("kiln/low/package.blood", true), ("export/projects/src/high.blood", false), ("export/projects/entry.blood.in", false)] {
+        for (file, both) in [("kiln/low/src/low.blood", true), ("kiln/low/package.blood", true), ("kiln/high/src/high.blood", false)] {
             let path = "$root/tools/$file"
             let text = read_text(path)?
             write_text(path, "$text\n")?

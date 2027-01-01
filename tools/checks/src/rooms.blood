@@ -350,12 +350,12 @@ priv fn room_previews(root: str) needs { std.sys.Fs, std.sys.Env, std.sys.Proces
     defer bench_close(whole)
     let blood = ran("$root/rend", ["blood-path"], root, [])?.out.trim().clone()
     let place = whole.kept("tools")
-    let home = "tools/export/projects"
-    for path in [home.clone(), "tools/kiln", "tests/kiln"] {
+    let home = "tools/kiln/deliver"
+    for path in ["tools/kiln", "tests/kiln"] {
         try { std.sys.Fs.make_dir_all(std.path.parent("$place/$path") ?? ".")? } catch { e => fail file_trouble(e) }
         copied("$root/$path", "$place/$path")?
     }
-    write("$place/workspace.blood", "Workspace { members: [\"$home\", ${kiln_members(root)?}] }\n")?
+    write("$place/workspace.blood", "Workspace { members: [${kiln_members(root)?}] }\n")?
     for g in PREVIEW_GUARDS {
         let file = "$home/src/${g.file}.blood"
         let args = ["test", home.clone(), "-k", "dev room: ${g.finds}", "--format=compact"]
@@ -377,7 +377,7 @@ priv const LIVE_GUARDS: [(str, str, str, str, str); 2] = [
 
 priv fn room_checkout(mut whole: Bench, name: str) -> Bench needs { std.sys.Fs, std.sys.Process } fails { Wrong } {
     whole.home = whole.root.clone()
-    whole.checkout(name, ["rend", "package.lock", "packages/net", "packages/rooms", "platform/net", "tools/room", "tools/bootstrap", "benchmarks/net/lab", "tools/export/projects", "tests/games/orchard"], "\"packages/net\", \"packages/rooms\", \"tools/export/projects\"")?
+    whole.checkout(name, ["rend", "package.lock", "packages/net", "packages/rooms", "platform/net", "tools/room", "tools/bootstrap", "benchmarks/net/lab", "tools/kiln", "tests/games/orchard"], "\"packages/net\", \"packages/rooms\"")?
 }
 
 /// Plays matches of real processes in which the server dies, first as it is and then without each of these.

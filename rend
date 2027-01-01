@@ -402,7 +402,6 @@ hash_sources() (
         for file in "$home"/src/*.blood; do
             case $file in *_tests.blood) ;; *) set -- "$@" "$file" ;; esac
         done
-        [ ! -f "$home/entry.blood.in" ] || set -- "$@" "$home/entry.blood.in"
     done
     $hash "$@"
 )
@@ -446,12 +445,13 @@ select_tool() {
     tool=$state/$name/$key/$name
 }
 
-# The program behind most commands is every package in tools/kiln and the one that they are split from.
+# The program behind most commands is every package in tools/kiln, and kiln.cli starts it.
 project_homes() {
-    homes=tools/export/projects
+    homes=
     for home in "$root"/tools/kiln/*/package.blood; do
         [ ! -f "$home" ] || { home=${home%/package.blood}; homes="$homes ${home#"$root/"}"; }
     done
+    [ -n "$homes" ] || die 'could not read the sources of tools/kiln'
 }
 
 select_projects() {
@@ -461,8 +461,10 @@ select_projects() {
     projects=$tool
 }
 
-# build_tool NAME FOLDER... The program is NAME.main, and its packages need no others.
+# build_tool MAIN NAME FOLDER... The packages need no others.
 build_tool() {
+    main=$1
+    shift
     select_tool "$@"
     [ ! -x "$tool" ] || return 0
     need_clang 16 'Native builds'
@@ -482,18 +484,14 @@ build_tool() {
         for file in "$root/$folder"/src/*.blood; do
             case $file in *_tests.blood) ;; *) cp "$file" "$stage/$folder/src/" ;; esac
         done
-        [ ! -f "$root/$folder/entry.blood.in" ] || cp "$root/$folder/entry.blood.in" "$stage/$folder/"
     done
     printf 'Workspace { members: [%s] }\n' "$members" > "$stage/workspace.blood"
     built=$(sources_key "$stage" "$@")
     describe_packages "$stage" "$@" > "$stage/packages" || die "could not describe the sources of $name"
-    for folder in "$@"; do
-        [ ! -f "$stage/$folder/entry.blood.in" ] || mv "$stage/$folder/entry.blood.in" "$stage/$folder/src/entry.blood"
-    done
     # A guarded test can build the bundler on first use. Keep its allocation
     # guards on the tool it runs, without instrumenting the compiler as well.
     (cd "$stage" && unset BLOOD_RT_GUARD BLOOD_RT_SCRUB &&
-        "$blood" build --db .blood "$name.main" --release -o "$stage/resolver") </dev/null >"$stage/log" 2>&1 ||
+        "$blood" build --db .blood "$main" --release -o "$stage/resolver") </dev/null >"$stage/log" 2>&1 ||
         { cat "$stage/log" >&2; die "$name tool build failed"; }
     select_tool "$name" "$@"
     [ "$key" = "$built" ] || die "$name tool sources changed during the build. Try again."
@@ -506,7 +504,7 @@ build_tool() {
 build_projects() {
     project_homes
     # shellcheck disable=SC2086
-    build_tool projects $homes
+    build_tool kiln.cli.main projects $homes
     projects=$tool
 }
 
@@ -534,7 +532,7 @@ if [ "${1:-}" = line ]; then
     select_tool line tools/line
     if [ ! -x "$tool" ]; then
         find_blood
-        with_lock line build_tool line tools/line
+        with_lock line build_tool line.main line tools/line
     fi
     # Every visitor takes two sockets, and a Mac's terminal allows 256.
     case $(ulimit -S -n) in unlimited|[0-9][0-9][0-9][0-9]*) ;; *) ulimit -S -n 4096 2>/dev/null || : ;; esac
@@ -545,7 +543,7 @@ if [ "${1:-}" = bundle ]; then
     select_tool bundle tools/bundle
     if [ ! -x "$tool" ]; then
         find_blood
-        with_lock bundle build_tool bundle tools/bundle
+        with_lock bundle build_tool bundle.main bundle tools/bundle
     fi
     exec "$tool" "$@"
 fi

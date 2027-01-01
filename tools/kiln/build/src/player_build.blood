@@ -373,7 +373,7 @@ priv fn player_key(job: PlayerJob, stage: PlayerStage, by: PlayerTools) -> str n
     let project = kiln.base.without(job.project, ["patch", "edits", "numbered"])
     let rows: Vec<str> = [job.target.clone(), job.developer.clone(), player_cache_settings(project, job.target == "web")]
     rows.append_cloned(player_identity(job.root, player_module(job.target), by)?)
-    rows.push(kiln.host.package_code(job.root, if player_compact_web(job) { "projects" } else { "kiln.build" })?)
+    rows.push(kiln.host.package_code(job.root, if player_compact_web(job) { "kiln.cli" } else { "kiln.build" })?)
     rows.push(kiln.host.read_text("${job.root}/$PLAYER_TEMPLATE")?)
     for name in build_names(stage.files) { rows.push(name.clone()); rows.push(stage.files.lookup(name) ?? "") }
     kiln.host.kept_hash(rows)

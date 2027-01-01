@@ -20,10 +20,9 @@ trap 'exit 143' TERM HUP
 
 # Everything a build reads. A file that is missing here is a dependency nobody declared.
 src=$dir/src
-mkdir -p "$src/tools/export" "$src/.rend/studio" "$dir/bin" "$dir/another folder" "$dir/home"
+mkdir -p "$src/tools" "$src/.rend/studio" "$dir/bin" "$dir/another folder" "$dir/home"
 cp rend "$src/"
 cp -R engine studio "$src/"
-cp -R tools/export/projects "$src/tools/export/"
 cp -R tools/kiln "$src/tools/"
 printf '%s\n' 'Workspace { members: ["engine", "engine/motion"] }' > "$src/workspace.blood"
 # Earlier downloads save the network. Studio checks each against its hash before use.

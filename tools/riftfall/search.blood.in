@@ -1,8 +1,8 @@
 namespace worker_entry
 
 // The searches of ./rend riftfall. The game ranks its runs and chooses the keys, in examples/riftfall/src/search.blood.
-// This file walks the tree of cards, rewinds a defeat and reports with the names below. riftfall.blood in
-// tools/export/projects/src/ checks what the player asked for and keeps the recordings.
+// This file walks the tree of cards, rewinds a defeat and reports with the names below. tools/kiln/riftfall/
+// checks what the player asked for and keeps the recordings.
 
 const RIFT_MODES: [str; 9] = ["home", "play", "draft", "pause", "loss", "win", "armory", "guide", "map"]
 const RIFT_PLAY: u32 = 1

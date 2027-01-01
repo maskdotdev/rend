@@ -1,0 +1,95 @@
+namespace kiln.studio
+
+// Studio's UI packages, graphics library and Lua, each checked against a pinned hash before it is used.
+// An edit of this file fetches and patches the packages again.
+
+priv const STUDIO_LUA: str = "2335b6c582a52654f94612bf10d2f4672805d05329aa6568b1d8cd9e5c6fb8e6"
+priv const STUDIO_GPU_ARM64: str = "015fcdf1dbae82e614a783cc38017e5399ae0927a889fe9b69c9b664bc61b47a"
+priv const STUDIO_GPU_X64: str = "95a4d90c071005a98d03eab348beaa6b07e16eb00d1dcdb9f8348f75eb97ec5a"
+
+priv fn studio_patch(s: Studio) -> str { if s.system == "darwin" { "studio/mac.patch" } else { "studio/linux.patch" } }
+
+/// Names the packages by everything that decides them.
+priv fn studio_kit_stamp(s: Studio) -> str needs { std.sys.Fs } fails { kiln.base.Invalid } {
+    let parts: Vec<str> = [s.system.clone(), s.arch.clone()]
+    for path in ["studio/deps/package.lock", "studio/deps/package.blood", "tools/kiln/studio/src/studio_kit.blood", studio_patch(s)] {
+        parts.push(kiln.host.read_text("${s.root}/$path")?)
+    }
+    kiln.base.short_hex(std.crypto.sha256(std.text.join(parts, "\0")))
+}
+
+/// Studio patches its UI packages, so they build as members of its own workspace. Fetches and verifies every package,
+/// then puts them beside the staged sources.
+priv fn studio_packages(s: Studio, stamp: str) -> Vec<str>
+    needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Process } fails { kiln.base.Invalid } {
+    let lock = kiln.host.read_text("${s.root}/studio/deps/package.lock")?
+    let locked = kiln.deliver.locked_packages(lock)
+    let paths: Vec<str> = []
+    for (_, path) in locked { paths.push(path.clone()) }
+    let deps = "${s.home}/deps"
+    let build = "${s.home}/build"
+    let ready = "$build/pkg/$stamp"
+    if kiln.host.exists(ready) { return paths }
+    kiln.host.make_folder(deps)?
+    kiln.host.write_text("$deps/workspace.blood", studio_workspace(["."]))?
+    kiln.host.write_text("$deps/package.lock", lock)?
+    kiln.host.write_text("$deps/package.blood", kiln.host.read_text("${s.root}/studio/deps/package.blood")?)?
+    // --frozen refuses to download, so it only works on a computer that has the packages already.
+    // A plain fetch gets them and checks each against its hash. It must not choose others.
+    // Blood keeps packages in one cache for the whole computer, outside any checkout. Naming it here lets the copy below
+    // read from the same place.
+    let cache = std.os.env("BLOOD_PKG_CACHE") ?? ""
+    if cache == "" { cache = "${std.os.env("HOME") ?? ""}/.cache/blood/v1/pkgs" }
+    studio_run(deps, "env", ["BLOOD_PKG_CACHE=$cache", "${s.blood}", "pkg", "fetch"])?
+    if kiln.host.read_text("$deps/package.lock")? != lock { fail kiln.base.Invalid { message: "Fetching the UI packages changed studio/deps/package.lock" } }
+    kiln.host.remove("$build/pkg")?
+    for (hash, path) in locked { kiln.host.copy_folder("$cache/$hash", "$build/$path")? }
+    if s.system == "linux" { studio_gpu(s)? }
+    // Patch only the staged Blood 0.0.26 hosts. Both smooth enlarged pictures, which blurs pixel art.
+    // The Linux backend also drops key releases.
+    studio_run(s.root, "git", ["apply", "--no-index", "--directory=.rend/studio/build/pkg/ui", studio_patch(s)])?
+    kiln.host.write_text(ready, "")?
+    paths
+}
+
+/// Links wgpu into the Linux binary so a second computer only needs the system display and font libraries.
+priv fn studio_gpu(s: Studio) needs { std.sys.Fs, std.sys.Stdio, std.sys.Process } fails { kiln.base.Invalid } {
+    let arm = s.arch == "arm64"
+    let name = "wgpu-linux-${if arm { "aarch64" } else { "x86_64" }}-release.zip"
+    let zip = studio_download(s, name, "https://github.com/gfx-rs/wgpu-native/releases/download/v29.0.1.1/$name",
+        if arm { STUDIO_GPU_ARM64 } else { STUDIO_GPU_X64 }, "wgpu-native v29.0.1.1 for Studio")?
+    let folder = "${s.home}/build/pkg/ui/linux/third_party"
+    studio_run(folder, "unzip", ["-oqj", "$zip", "include/webgpu/*.h", "-d", "webgpu"])?
+    studio_run(folder, "unzip", ["-oqj", "$zip", "lib/libwgpu_native.a"])?
+}
+
+/// Only Studio links Lua. The exported games and the other tools do without it.
+priv fn studio_lua(s: Studio) needs { std.sys.Fs, std.sys.Stdio, std.sys.Process } fails { kiln.base.Invalid } {
+    let folder = "${s.home}/build/studio/lua"
+    if kiln.host.exists("$folder/$STUDIO_LUA") { return }
+    let tar = studio_download(s, "lua-5.4.9.tar.gz", "https://www.lua.org/ftp/lua-5.4.9.tar.gz", STUDIO_LUA, "Lua 5.4.9 for Studio code mode")?
+    kiln.host.remove(folder)?
+    kiln.host.make_folder(folder)?
+    studio_run(folder, "tar", ["-xzf", tar, "--strip-components=2", "lua-5.4.9/src"])?
+    kiln.host.write_text("$folder/$STUDIO_LUA", "")?
+}
+
+/// A file with this hash, from an earlier build or the network.
+priv fn studio_download(s: Studio, name: str, url: str, hash: str, title: str) -> str
+    needs { std.sys.Fs, std.sys.Stdio, std.sys.Process } fails { kiln.base.Invalid } {
+    let deps = "${s.home}/deps"
+    let file = "$deps/$name"
+    if studio_digest(file) == hash { return file }
+    std.sys.Stdio.eprintln("Downloading $title")
+    studio_run(deps, "curl", ["-fsSL", "--retry", "3", "-o", "$file", "$url"])?
+    if studio_digest(file) != hash { fail kiln.base.Invalid { message: "Unexpected digest for $name" } }
+    file
+}
+
+/// The SHA-256 of a file. It is empty if the file cannot be read.
+priv fn studio_digest(path: str) -> str needs { std.sys.Fs } {
+    let digest = try { std.crypto.sha256(std.sys.Fs.read(path)?) } catch { std.sys.IoError { .. } => return "" }
+    let bytes: Vec<u8> = []
+    for byte in digest { bytes.push(byte) }
+    std.text.to_hex(bytes)
+}

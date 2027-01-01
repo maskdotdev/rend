@@ -101,7 +101,7 @@ test "tools: the starter and server dispatch need no Node" {
         let said = launched(own, ["dev", "moth", "--server", "--json"])?
         let answer = std.json.Value.parse(said.out) ?? fail broken("no report: ${said.out} ${said.err}")
         let cause = text(answer, "cause")
-        assert cause == "could not read the sources of tools/export/projects"
+        assert cause == "could not read the sources of tools/kiln"
         assert said.code == 1 && said.err == "rend: $cause" && text(answer, "error") == cause
         assert text(answer, "feature") == "dev" && text(answer, "ok") == "false"
         assert text(answer, "next") == "./rend help dev"
@@ -116,7 +116,8 @@ test "tools: pace calls the native tool without Node and reports a missing compi
         // A known key lets the launcher use the cached project tool without a compiler build.
         let own = pretended(dir, "pace", [("sha256sum", "cached")])?
         let cache = "$own/.rend/projects/cached"
-        assert run("/bin/mkdir", ["-p", "$own/tools/export/projects", cache.clone()])?.code == 0
+        assert run("/bin/mkdir", ["-p", "$own/tools/kiln/cli", cache.clone()])?.code == 0
+        write("$own/tools/kiln/cli/package.blood", std.bytes.of_str("Package { name: \"kiln.cli\" }\n"))?
         let tool = "$cache/projects"
         write(tool, std.bytes.of_str("#!/bin/sh\nshift 2\nexec \"$$REND_BLOOD\" \"$$@\"\n"))?
         assert run("/bin/chmod", ["755", tool.clone()])?.code == 0
