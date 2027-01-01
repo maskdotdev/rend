@@ -275,7 +275,7 @@ A game that binds V gets another way to save. V itself then only plays, and the 
 
 | Player | How to save a recording |
 | --- | --- |
-| Web, also in a replay or a rematch | The button **Save replay** in the upper left corner. It works with the mouse, a finger, or **Tab** and **Enter**. Keep that corner free of anything a player has to press. |
+| Web, also in a replay or a rematch | The button **Save replay** in the upper left corner. It works with the mouse, a finger, or **Tab** and **Enter**. A stage that [follows the screen](worlds.md#keep-clear-of-the-save-button) hears of its place. With a fixed stage, keep that corner free of anything a player has to press. |
 | Mac app | **File → Save Replay…** or **Command-S** |
 | SDL on Windows and Linux | **Ctrl+S**, which the window title names. The message about the saved file lets go of every key. |
 | SDL on the Mac | **Command-S**, also in the title |

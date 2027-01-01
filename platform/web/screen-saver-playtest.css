@@ -1,0 +1,16 @@
+/* The flag of a playtest stands in the row between the button and the settings, or below the button where all three do not fit.
+   Where nothing fits below either, it may cover the settings. */
+@supports (width: 1cqw) {
+  #app #mark { position: absolute;
+    --low: min(clamp(0px, (256px + var(--left) + var(--right) - 100cqw) * 99, 44px), clamp(0px, (100cqh - var(--save) - 87px) * 99, 44px)) }
+  #app #mark[style*=inset-top] { top: max(0px, min(var(--save) + var(--low) + clamp(0px, (150px + var(--left) + var(--right) - 100cqw) * 99, 40px), 100cqh - 44px)) !important;
+    left: clamp(var(--left), max(50cqw - 22px, var(--left) + 100px) - var(--low) * 99, 100cqw - 44px) !important }
+  #app #mark[style*=inset-top][style*=inset-left] { left: clamp(var(--left), var(--left) + 100px - var(--low) * 99, 100cqw - 44px) !important }
+  /* In a low window the lower corner reaches up to the button. */
+  #app #mark[style*=inset-bottom] { bottom: max(0px, min(max(6px, env(safe-area-inset-bottom)), 100cqh - 44px)) !important }
+  #app #mark[style*=inset-bottom][style*=inset-left] { left: min(100cqw - 44px, var(--left) + clamp(0px,
+    (var(--save) + 76px + max(6px, env(safe-area-inset-bottom)) - 100cqh) * 99, 100px)) !important }
+}
+#app:has(#mark) #save { top: max(0px, min(var(--save), 100% - 32px)) }
+#app #over { position: absolute; grid-template: 100% / 100% }
+#app #say { max-width: 92%; max-height: 96% }

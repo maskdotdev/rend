@@ -362,6 +362,17 @@ fn button(s: rend.play.Screen) -> rend.Area {
 
 Use `w.screen` in `describe` too. The `screen` argument of `touch` is still the scene ID. Its `rules.width` and `rules.height` now describe the picture under the finger. For the full screen button implement `pointer_on(rules: rend.play.Rules, screen: u32, x: u32, y: u32) -> u32` if you need both sides. It calls `pointer` by default. A point, including `input.x` and `input.y`, counts from the top left of that stage.
 
+#### Keep clear of the save button
+
+A game that follows the screen and [binds V](pixels.md#use-shift-and-v) needs nothing more than `screen.top`. Its page puts **Save replay** into a row at the top and counts that row as unsafe, so controls placed from `top` stay below the button. The picture still fills the row.
+
+- The row is 37 CSS pixels high, or 32 below a notch. It takes at most a quarter of the height that notches and black bars leave, so in a window lower than about 150 CSS pixels the button can reach below it. Of the last few pixels it takes none, and large stage pixels count for more there. A black bar above the stage counts toward the row.
+- A browser without container units, such as Chrome before 105, has the button but no row.
+- Only the web page has the button. `--screen 390x844`, bots and the native players keep the `top` they had, so never write 37 into a game.
+- The size travels in the message that the game gets anyway. Recordings made before keep their own sizes, and the row comes with the next size after a takeover.
+- The whole width is reserved because the size has one number for each side. Put a title, a score or scenery there, but nothing to press.
+- The flag of `./rend share` shares the row and reaches up to 13 pixels below it. Where the button, the flag and the settings do not fit beside each other, the flag and then the settings stand below. So does the bar of a rematch narrower than 1,000 CSS pixels. In a window too low for both, the button lies over the words of that bar.
+
 The page waits for 150 ms of quiet after a change to the visible window, browser bars, keyboard or safe area. It waits for fingers and mouse buttons to lift and the last tap to reach the game. While waiting to start, it can replace the opening picture. During a pause it holds the recorded size until play continues. Touch buttons sit over the bottom of a stage that fills the screen.
 
 The window of the native Mac player follows the same rules, also in full screen, where the camera of a laptop is a safe area at the top. Its paused preview keeps the size until play continues.
