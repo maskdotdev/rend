@@ -1,10 +1,13 @@
 // Asks the launcher which outside tools a build would use. It stops with one line when one is missing or too old.
 import { execFileSync } from "node:child_process"
-import { statSync } from "node:fs"
+import { readFileSync, statSync } from "node:fs"
 import { fileURLToPath } from "node:url"
 
 const root = fileURLToPath(new URL("../../", import.meta.url))
 const found = new Map()
+
+/** Where a stage keeps the cache of the pinned compiler, like BLOOD_CACHE in tools/kiln/host/src/processes.blood. */
+export const bloodCache = ".blood/" + readFileSync(root + "rend", "utf8").match(/^blood_version=(\S+)$/m)[1]
 
 /** The launcher checked the pinned version. Also notice local rebuilds in place, without reading the
  *  whole executable on every command. A baseline independently hashes the compiler and builds afresh. */

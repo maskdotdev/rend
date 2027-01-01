@@ -228,7 +228,7 @@ priv fn worker_solo(mut pool: Pool, input: std.sync.Channel<std.json.Value>)
 /// waiting for its own gateway. The original pool alone owns the cluster.
 priv fn worker_native(source: Pool, input: std.sync.Channel<std.json.Value>, progress: std.sync.Mutex<PendingInspection>,
     stop: std.sync.Atomic<bool>, env: std.sys.EnvMap) -> str
-    needs { std.sys.Stdio, std.sys.Fs, std.sys.Clock, std.sys.Process, std.sys.Net, std.sys.Poll, std.sys.Random } {
+    needs { std.sys.Stdio, std.sys.Fs, std.sys.Clock, std.sys.Process, std.sys.Net, std.sys.Poll, std.sys.Random, std.os.Libc, tls.Tls, crypto.Crypto } {
     defer stop.store(true, .Release)
     let local = source.clone()
     provide { std.sys.Env.Fixed(env.clone()), Observed(progress, 1, stop), Caller(stop) } {

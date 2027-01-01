@@ -123,7 +123,7 @@ priv fn rollback_trial() needs { FixtureIo } fails { Fault } {
 
 @tag("postgres") @timeout(ms: 120000)
 test "snapshot: failed preparation and a failed second COPY batch roll back on PostgreSQL 16" {
-    provide { std.sys.Host, RollbackRunning, Unobserved } {
+    provide { FixtureHost, RollbackRunning, Unobserved } {
         // Shut down PostgreSQL before reporting even a planted failure.
         let reason = try { rollback_trial()?; "" } catch { Fault { message } => message }
         if reason != "" { std.sys.Stdio.eprintln(reason) }

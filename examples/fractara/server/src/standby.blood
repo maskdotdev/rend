@@ -132,6 +132,6 @@ priv layer StandbyLimit(stop: view std.sync.Atomic<bool>, expires: u64): Stop ne
 }
 
 priv fn standby_task(source: Pool, both: bool, expires: u64, stop: std.sync.Atomic<bool>, env: std.sys.EnvMap) -> Standby
-    needs { std.sys.Stdio, std.sys.Fs, std.sys.Clock, std.sys.Process, std.sys.Net, std.sys.Poll, std.sys.Random } {
+    needs { std.sys.Stdio, std.sys.Fs, std.sys.Clock, std.sys.Process, std.sys.Net, std.sys.Poll, std.sys.Random, std.os.Libc, tls.Tls, crypto.Crypto } {
     provide { std.sys.Env.Fixed(env.clone()), Unobserved, StandbyLimit(stop, expires) } { standby_open(source, both, expires) }
 }

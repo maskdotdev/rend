@@ -1,6 +1,6 @@
 --- a/package.blood
 +++ b/package.blood
-@@ -32,4 +32,5 @@
+@@ -32,4 +32,5 @@ Package {
          // entries without forcing `-l<lib>` on headless builds where the headers/libs are absent.
          linux: Link {
 +            lib_dirs: ["linux/third_party"]
@@ -8,16 +8,16 @@
              include_dirs: ["linux", "linux/third_party", "mac"]
 --- a/linux/wgpu_linux.c
 +++ b/linux/wgpu_linux.c
-@@ -7,4 +7,8 @@
- #include "ui_linux.h"
+@@ -8,4 +8,8 @@
  #include "../ui_ime.h"
-+
+ 
 +#if !UI_LINUX_HAS_SHELL || !UI_LINUX_HAS_TEXT || !UI_LINUX_HAS_WGPU
 +#error Rend Studio needs the desktop and font headers listed in studio/README.md
 +#endif
- 
++
  // Direct single-pass HarfBuzz/FreeType/Fontconfig measurement whenever those headers are in the
-@@ -1020,5 +1024,5 @@
+ // include path (every real desktop Linux build), unless -DUI_LINUX_MEASURE_DIRECT_HB=0 is set.
+@@ -1049,5 +1053,5 @@ uint32_t ui_gpu_upload_image(UiGpu *g, uint32_t image, const uint8_t *rgba, uint
      memset(be, 0, sizeof(be));
      be[0].binding = 0; be[0].textureView = im.view;
 -    be[1].binding = 1; be[1].sampler = g->linear;
@@ -26,7 +26,7 @@
      bgd.layout = g->image_bgl; bgd.entryCount = 2; bgd.entries = be;
 --- a/linux/shell_linux.c
 +++ b/linux/shell_linux.c
-@@ -869,4 +869,13 @@
+@@ -957,4 +957,13 @@ UI_LINUX_INTERNAL void key_down(LinuxShell *s, uint32_t key) {
  }
  
 +UI_LINUX_INTERNAL void key_up(LinuxShell *s, uint32_t key) {
@@ -42,7 +42,7 @@
  #include "wayland_linux.c"
 --- a/linux/shell_linux.h
 +++ b/linux/shell_linux.h
-@@ -320,4 +320,5 @@
+@@ -339,4 +339,5 @@ UI_LINUX_INTERNAL uint32_t xkb_mods(struct xkb_state *st);
  UI_LINUX_INTERNAL void     compose_reset(LinuxShell *s);
  UI_LINUX_INTERNAL void     key_down(LinuxShell *s, uint32_t key);
 +UI_LINUX_INTERNAL void     key_up(LinuxShell *s, uint32_t key);
@@ -50,7 +50,7 @@
  UI_LINUX_INTERNAL void     key_down_repeat(LinuxShell *s, uint32_t key, bool is_repeat);
 --- a/linux/wayland_linux.c
 +++ b/linux/wayland_linux.c
-@@ -785,6 +785,7 @@
+@@ -785,6 +785,7 @@ static void kbd_key(void *d, struct wl_keyboard *k, uint32_t ser, uint32_t t, ui
              s->rep_next_ns = mono_ns() + (uint64_t)s->rep_delay_ms * 1000000uLL;
          }
 -    } else if (s->rep_active && s->rep_key == kc) {
@@ -62,9 +62,9 @@
  }
 --- a/linux/x11_linux.c
 +++ b/linux/x11_linux.c
-@@ -1488,7 +1488,13 @@
-     xcb_generic_event_t *ev;
+@@ -1541,7 +1541,13 @@ UI_LINUX_INTERNAL void pump_x11(LinuxShell *s) {
      bool exposed = false;
+     bool scale_dirty = false;
 +    // X11 autorepeat sends an adjacent release and press. Only forward real releases.
 +    xcb_keycode_t pending = 0;
      while ((ev = xcb_poll_for_event(s->xcb)) != NULL) {
@@ -76,22 +76,22 @@
 +        }
          if (type == XCB_CLIENT_MESSAGE) {
              const xcb_client_message_event_t *cm = (const xcb_client_message_event_t *)ev;
-@@ -1510,4 +1516,6 @@
+@@ -1567,4 +1573,6 @@ UI_LINUX_INTERNAL void pump_x11(LinuxShell *s) {
                  &s->x11_has_rel, s->x11_last_rel_detail, s->x11_last_rel_time,
                  synthetic, (uint8_t)kp->detail, (uint32_t)kp->time, (uint32_t)XCB_CURRENT_TIME);
 +            if (pending && !is_rep) key_up(s, pending);
 +            pending = 0;
              if (!s->no_key && s->xkb_st) {
                  uint32_t eff_group = x11_effective_group(kp->state, s->x11_has_xkb, s->x11_mod_mode_switch);
-@@ -1526,4 +1534,5 @@
+@@ -1583,4 +1591,5 @@ UI_LINUX_INTERNAL void pump_x11(LinuxShell *s) {
          } else if (type == XCB_KEY_RELEASE) {
              const xcb_key_release_event_t *kr = (const xcb_key_release_event_t *)ev;
 +            pending = kr->detail;
              x11_repeat_record_release(
                  &s->x11_has_rel, &s->x11_last_rel_detail, &s->x11_last_rel_time,
-@@ -1710,4 +1719,5 @@
-         x11_finish_withdraw(s);
+@@ -1767,4 +1776,5 @@ UI_LINUX_INTERNAL void pump_x11(LinuxShell *s) {
+         if (s->dead) break;
      }
 +    if (pending) key_up(s, pending);
-     if (exposed) ui_linux_request_repaint(s);
- }
+     if (s->x11_withdraw_state == X11_WITHDRAW_SHOW_PENDING && !s->dead
+         && mono_ns() >= s->x11_withdraw_deadline_ns) {

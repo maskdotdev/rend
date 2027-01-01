@@ -140,7 +140,7 @@ priv fn migration_build(dir: str, name: str, content: str) -> GoBuild needs { Fi
 }
 
 test "build: a competing cache publication cannot swap a pinned executable" {
-    provide { std.sys.Host, MigrationRunning, Unobserved } {
+    provide { FixtureHost, MigrationRunning, Unobserved } {
         let dir = private_folder(std.os.env("TMPDIR") ?? "/tmp", "rend-test-publish-")?
         defer std.sys.Fs.remove_tree(dir) ?? ()
         publish_build(migration_build(dir, "running", "old")?, dir)?
@@ -159,7 +159,7 @@ test "build: a competing cache publication cannot swap a pinned executable" {
 }
 
 test "build: a changed permission or the last byte of a large file rules out reuse" {
-    provide { std.sys.Host, MigrationRunning, Unobserved } {
+    provide { FixtureHost, MigrationRunning, Unobserved } {
         let dir = private_folder(std.os.env("TMPDIR") ?? "/tmp", "rend-test-publish-")?
         defer std.sys.Fs.remove_tree(dir) ?? ()
         let text = "x"

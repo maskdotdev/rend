@@ -40,7 +40,7 @@ test "geodata: keep binary bytes, range and ETag together" {
 }
 
 test "geodata: a missing cache is reported without creating it" {
-    provide { std.sys.Host } { provide { std.sys.MemFs } {
+    provide { FixtureHost } { provide { std.sys.MemFs } {
         let ready = std.sync.Channel.new<str>(1)
         defer std.sync.Channel.release(move ready)
         geodata_serve("/empty", ready, std.sync.Atomic.new(false))

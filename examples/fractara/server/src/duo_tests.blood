@@ -146,7 +146,7 @@ test "duo: restore checks the stun again at commit, the mob, the receipts and th
 priv layer DuoRunning: Stop { fn requested() -> bool { false } }
 
 test "duo: a close cancels either pending switch and a new client cannot complete the vote" {
-    provide { std.sys.Host, DuoRunning, Unobserved, std.tasks.PoolTasks } {
+    provide { FixtureHost, DuoRunning, Unobserved, std.tasks.PoolTasks } {
         let pool = Pool {}
         let close = std.json.Value.parse(r#"{"op":"close"}"#)?
         let act = std.json.Value.parse(r#"{"op":"act","pending":2,"target":2,"serial":1}"#)?
@@ -167,7 +167,7 @@ test "duo: a close cancels either pending switch and a new client cannot complet
 }
 
 test "duo: stale requests never touch either seat and a branch refuses a reset exactly once" {
-    provide { std.sys.Host, DuoRunning, Unobserved, std.tasks.PoolTasks } {
+    provide { FixtureHost, DuoRunning, Unobserved, std.tasks.PoolTasks } {
         let pool = Pool {}
         let d = Duo { on_branch: true }
         d.branch.world.id = "there"
@@ -210,7 +210,7 @@ test "duo: only a reset that can use the opening spare should wait behind it" {
 }
 
 test "duo: a browser refresh can reclaim an unseen warm session without a phantom partner" {
-    provide { std.sys.Host, DuoRunning, Unobserved } {
+    provide { FixtureHost, DuoRunning, Unobserved } {
         let active = Pair {}
         let s = Standby { expires: now_ms() + 60000 }
         s.pair.world.id = "warm"

@@ -55,7 +55,7 @@ priv fn forge_job(root: str, objects: str, compiler: str, sources: [ForgeSource]
     let target = if wasm { "wasm" } else { "native" }
     let cwd = "$objects/.fractara/.$target"
     forge_sync(cwd, sources)?
-    let args: Vec<str> = ["build", "--db", ".blood", "fractara.frame"]
+    let args: Vec<str> = ["build", "--db", kiln.host.BLOOD_CACHE.clone(), "fractara.frame"]
     if wasm { for arg in FORGE_WASM { args.push(arg.clone()) } } else { for arg in FORGE_NATIVE { args.push(arg.clone()) } }
     args.append_cloned(["--emit", "cdylib", "-o", file.clone()])
     let command = forge_command(compiler, args, cwd)

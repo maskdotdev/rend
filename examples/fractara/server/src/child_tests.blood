@@ -33,7 +33,7 @@ priv fn child_reaped(dir: str, name: str, signal: str) -> bool needs { std.sys.F
 }
 
 test "worker: stopping during an interruptible tool reaps it and refuses to start another one" {
-    provide { std.sys.Host, Unobserved } {
+    provide { FixtureHost, Unobserved } {
         let dir = private_folder(std.os.env("TMPDIR") ?? "/tmp", "rend-test-interrupt-")?
         defer std.sys.Fs.remove_tree(dir) ?? ()
         provide { ChildCancellation("$dir/tool.pid") } {
@@ -48,7 +48,7 @@ test "worker: stopping during an interruptible tool reaps it and refuses to star
 }
 
 test "worker: closing a live gateway sends TERM, reaps its child and consumes the handle once" {
-    provide { std.sys.Host } {
+    provide { FixtureHost } {
         let dir = private_folder(std.os.env("TMPDIR") ?? "/tmp", "rend-test-gateway-")?
         defer std.sys.Fs.remove_tree(dir) ?? ()
         let child = child_spawn(child_command(dir, "gateway"))?
@@ -128,7 +128,7 @@ priv fn child_outcome(dir: str, broken: bool) -> str needs { FixtureIo } {
 }
 
 test "worker: cancelling startup reaps both active builds and still runs cluster cleanup" {
-    provide { std.sys.Host, Unobserved } {
+    provide { FixtureHost, Unobserved } {
         let dir = private_folder(std.os.env("TMPDIR") ?? "/tmp", "rend-test-cancel-")?
         defer std.sys.Fs.remove_tree(dir) ?? ()
         std.sys.Fs.make_dir_all("$dir/tmp")?
@@ -144,7 +144,7 @@ test "worker: cancelling startup reaps both active builds and still runs cluster
 }
 
 test "worker: one failed build cancels its sibling even if fast cluster shutdown fails" {
-    provide { std.sys.Host, Unobserved } {
+    provide { FixtureHost, Unobserved } {
         let dir = private_folder(std.os.env("TMPDIR") ?? "/tmp", "rend-test-failure-")?
         defer std.sys.Fs.remove_tree(dir) ?? ()
         std.sys.Fs.make_dir_all("$dir/tmp")?

@@ -44,7 +44,9 @@
 # Set BLOOD to use a specific compiler. Build messages go to stderr.
 set -eu
 
-blood_version=0.0.26
+# A cache that lies beside a build has this version in its path, since another version calls it damaged.
+# tools/kiln/host/src/processes.blood names it too.
+blood_version=0.0.30
 if [ -L "$0" ]; then
     entry=$(readlink -f "$0")
 else
@@ -136,6 +138,10 @@ install_hint() {
 
 # need_clang MINIMUM PURPOSE. A version we cannot read, or Apple's own numbering, gets the benefit of the doubt.
 need_clang() {
+    # Blood needs Clang 18 on ARM, where it asks for 16 elsewhere.
+    case $1-$(uname -m) in
+        16-aarch64 | 16-arm64) shift; set -- 18 "$@" ;;
+    esac
     select_clang
     # Blood looks in more places on a Mac, so judge only a compiler that was chosen by name.
     [ "$(uname -s)" != Darwin ] || [ -n "${BLOOD_CC:-}" ] || return 0
@@ -378,13 +384,13 @@ test_game() {
     if [ -n "$own" ]; then
         said=$(mktemp -d "$root/.said.XXXXXX")
         status=0
-        run_blood_compiler test --db .blood "$@" > "$said/out" 2> "$said/err" || status=$?
+        run_blood_compiler test --db ".blood/$blood_version" "$@" > "$said/out" 2> "$said/err" || status=$?
         [ ! -s "$said/err" ] || "$projects" "$checkout" "$checkout" diagnose-sources "${root##*/}" "$own" < "$said/err" >&2
         [ ! -s "$said/out" ] || "$projects" "$checkout" "$checkout" diagnose-sources "${root##*/}" "$own" < "$said/out"
         rm -r "$said"
         return "$status"
     fi
-    run_blood_compiler test --db .blood "$@"
+    run_blood_compiler test --db ".blood/$blood_version" "$@"
 }
 
 # hash_sources BASE FOLDER... prints a hash and a path for each manifest and source of these packages, without tests.
@@ -491,7 +497,7 @@ build_tool() {
     # A guarded test can build the bundler on first use. Keep its allocation
     # guards on the tool it runs, without instrumenting the compiler as well.
     (cd "$stage" && unset BLOOD_RT_GUARD BLOOD_RT_SCRUB &&
-        "$blood" build --db .blood "$main" --release -o "$stage/resolver") </dev/null >"$stage/log" 2>&1 ||
+        "$blood" build --db ".blood/$blood_version" "$main" --release -o "$stage/resolver") </dev/null >"$stage/log" 2>&1 ||
         { cat "$stage/log" >&2; die "$name tool build failed"; }
     select_tool "$name" "$@"
     [ "$key" = "$built" ] || die "$name tool sources changed during the build. Try again."

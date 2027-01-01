@@ -90,3 +90,18 @@ test "kept: each package names its builds after itself" {
         assert kept_strays("kiln.measure", "rows.push(kiln.host.package_code(root, \"kiln.deliver\")?)").len() == 1
     }
 }
+
+// A new Blood cannot read the cache of the one before and calls it damaged. Without its version in the path, every checkout that
+// has built something would stop at the next upgrade, and a fresh one would not show it.
+test "kept: a cache beside a build is named after the version that the launcher pins" {
+    provide { std.sys.Host } {
+        let root = std.sys.Fs.resolve(".")?
+        let pinned = ""
+        let caches = 0u64
+        for line in read_text("$root/rend")?.split("\n") {
+            if line.starts_with("blood_version=") { pinned = line["blood_version=".len()..].clone() }
+            if line.contains(" --db ") { caches += 1; assert line.contains("--db \".blood/$$blood_version\"") }
+        }
+        assert caches == 3 && BLOOD_CACHE == ".blood/$pinned"
+    }
+}

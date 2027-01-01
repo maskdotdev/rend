@@ -42,7 +42,7 @@ priv fn host_worker(root: str, work: str) -> str needs { HostIo } fails { kiln.b
         std.sys.Fs.write(file, src.bytes) ?? fail invalid("Cannot stage ${src.path}.")
     }
     let _ = forge_run(compiler, ["pkg", "fetch", "--frozen"], private)?
-    let _ = forge_run(compiler, ["build", "fixture.main", "--db", ".blood", "--release", "-o", "$private/worker"], private)?
+    let _ = forge_run(compiler, ["build", "fixture.main", "--db", kiln.host.BLOOD_CACHE.clone(), "--release", "-o", "$private/worker"], private)?
     std.sys.Fs.rename("$private/worker", program) ?? fail invalid("Cannot publish the local fixture.")
     program
 }

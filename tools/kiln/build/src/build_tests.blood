@@ -44,7 +44,7 @@ test "sources are synced without touching the compiler's cache" {
 }
 
 test "the compiler keeps its cache in the stage where it runs" {
-    assert kiln.host.cached(["build", "ant.main", "-o", "ant"]) == ["build", "--db", ".blood", "ant.main", "-o", "ant"]
+    assert kiln.host.cached(["build", "ant.main", "-o", "ant"]) == ["build", "--db", kiln.host.BLOOD_CACHE.clone(), "ant.main", "-o", "ant"]
 }
 
 test "a used cache is given up after enough builds or an interrupted one" {

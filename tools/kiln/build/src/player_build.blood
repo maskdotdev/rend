@@ -125,7 +125,7 @@ pub fn player_files(job: PlayerJob) -> PlayerStage needs { std.sys.Fs } fails { 
     stage
 }
 
-/// Blood 0.0.26 takes a package below a folder called tests for a test. It then exports nothing but the entry, so
+/// Blood takes a package below a folder called tests for a test. It then exports nothing but the entry, so
 /// such a game is built under another name.
 priv fn player_away(mut stage: PlayerStage) {
     let members: Vec<str> = []
@@ -226,7 +226,8 @@ priv fn player_launcher(by: PlayerTools) -> Vec<str> {
     env
 }
 
-/// Blood 0.0.26 lets us choose the linker but does not admit --compress-relocations in a package.
+/// Blood lets us choose the linker but does not admit --compress-relocations in a package. Since 0.0.27 modules come compressed
+/// without it. The setting stays for projects that name it.
 /// For this build alone the compiler calls this tool back with the arguments of the final link.
 priv fn player_compact(root: str, by: PlayerTools, linker: str, work: str, args: [str]) -> kiln.host.Ran
     needs { std.sys.Fs, std.sys.Process } fails { kiln.base.Invalid } {

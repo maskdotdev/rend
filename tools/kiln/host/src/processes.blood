@@ -21,6 +21,10 @@ pub fn compiler_stamp(path: str) -> str needs { std.sys.Fs } fails { kiln.base.I
     "${path}\0${found.dev}\0${found.inode}\0${found.len}\0${found.modified.ns}\0${found.changed.ns}"
 }
 
+/// Where a stage keeps the cache of the compiler. One version of Blood calls the cache of another damaged, so each has a folder of
+/// its own. The launcher pins the version, and a test compares the two.
+pub const BLOOD_CACHE: str = ".blood/0.0.30"
+
 /// Runs the compiler in a private stage and keeps its cache there, so that both go together. On its own Blood keeps one
 /// cache for each folder in the user's home, and nothing there notices that a stage is gone.
 pub fn run_blood(compiler: str, args: [str], cwd: str, env: Option<Vec<str>> = .None) -> Ran needs { std.sys.Process } fails { kiln.base.Invalid } {
@@ -29,7 +33,7 @@ pub fn run_blood(compiler: str, args: [str], cwd: str, env: Option<Vec<str>> = .
 
 /// The arguments of a command of the compiler, with its cache in the folder where it runs.
 pub fn cached(args: [str]) -> Vec<str> {
-    let all: Vec<str> = [args[0].clone(), "--db", ".blood"]
+    let all: Vec<str> = [args[0].clone(), "--db", BLOOD_CACHE.clone()]
     for arg in args[1..] { all.push(arg.clone()) }
     all
 }

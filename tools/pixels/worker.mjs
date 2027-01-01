@@ -7,7 +7,7 @@ import { availableParallelism } from "node:os"
 import { basename, dirname, join } from "node:path"
 import { fileURLToPath } from "node:url"
 import { promisify } from "node:util"
-import { compilerStamp, tools } from "../lib/tools.mjs"
+import { bloodCache, compilerStamp, tools } from "../lib/tools.mjs"
 import { policyNumber } from "./press.mjs"
 import { sources, syncFiles, workspace, writeFiles } from "./sources.mjs"
 
@@ -118,7 +118,7 @@ export async function compile(dir, args) {
   compiler ??= blood()
   const { path } = await compiler
   try {
-    return await exec(path, [args[0], "--db", ".blood", ...args.slice(1)], { cwd: dir, maxBuffer: 1 << 26 })
+    return await exec(path, [args[0], "--db", bloodCache, ...args.slice(1)], { cwd: dir, maxBuffer: 1 << 26 })
   } catch (error) {
     throw Error(`Blood ${args[0]} failed\n${error.stdout ?? ""}${error.stderr || error.message}`, { cause: error })
   }

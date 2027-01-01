@@ -11,19 +11,19 @@ struct Gateway {
     session: std.json.Value = .Null, zone_id: str = "", catalog_hash: str = "", schema: u64 = 0
 }
 
-fn Gateway.close(mut g: Gateway) needs { Stop, std.sys.Net, std.sys.Clock, std.sys.Random } {
+fn Gateway.close(mut g: Gateway) needs { Stop, std.sys.Net, std.sys.Clock, std.sys.Random, std.os.Libc } {
     g.socket.finish()
     if g.failure == "" { g.failure = "gateway connection is closed" }
 }
 
-fn Gateway.lost(mut g: Gateway, message: str) -> Fault needs { std.sys.Net } {
+fn Gateway.lost(mut g: Gateway, message: str) -> Fault needs { std.sys.Net, std.os.Libc } {
     g.socket.drop_socket()
     if g.failure == "" { g.failure = message.clone() }
     Fault { message: g.failure.clone() }
 }
 
 fn Gateway.post(mut g: Gateway, join_ref: str, topic: str, event: str, payload: std.json.Value, until: u64) -> str
-    needs { Stop, std.sys.Net, std.sys.Clock, std.sys.Random } fails { Fault } {
+    needs { Stop, std.sys.Net, std.sys.Clock, std.sys.Random, std.os.Libc } fails { Fault } {
     if g.failure != "" { fail Fault { message: g.failure.clone() } }
     g.last_ref += 1
     let reference = "${g.last_ref}"
@@ -35,7 +35,7 @@ fn Gateway.post(mut g: Gateway, join_ref: str, topic: str, event: str, payload: 
     reference
 }
 
-fn Gateway.beat(mut g: Gateway) needs { Stop, std.sys.Net, std.sys.Clock, std.sys.Random } fails { Fault } {
+fn Gateway.beat(mut g: Gateway) needs { Stop, std.sys.Net, std.sys.Clock, std.sys.Random, std.os.Libc } fails { Fault } {
     let now = gateway_time()
     if now < g.next_beat { return }
     if g.heartbeat != "" { fail g.lost("gateway did not answer heartbeat on phoenix within 10000 ms") }
@@ -47,7 +47,7 @@ fn Gateway.beat(mut g: Gateway) needs { Stop, std.sys.Net, std.sys.Clock, std.sy
 // if the following event arrived in the same read. This keeps the receipt's
 // event count in agreement with the world the player saw at that instant.
 fn Gateway.drain(mut g: Gateway, mut p: Projection, reference: str, topic: str) -> Option<std.json.Value>
-    needs { Stop, std.sys.Net, std.sys.Clock, std.sys.Random } fails { Fault } {
+    needs { Stop, std.sys.Net, std.sys.Clock, std.sys.Random, std.os.Libc } fails { Fault } {
     if g.failure != "" { fail Fault { message: g.failure.clone() } }
     for _ in 0..256 {
         let .Some(data) = g.socket.message()? else { break }
@@ -69,14 +69,14 @@ fn Gateway.drain(mut g: Gateway, mut p: Projection, reference: str, topic: str) 
     .None
 }
 
-fn Gateway.pump(mut g: Gateway, mut p: Projection) needs { Stop, std.sys.Net, std.sys.Clock, std.sys.Random } fails { Fault } {
+fn Gateway.pump(mut g: Gateway, mut p: Projection) needs { Stop, std.sys.Net, std.sys.Clock, std.sys.Random, std.os.Libc } fails { Fault } {
     let _ = g.drain(mut p, "", "") catch { Fault { message } => fail g.lost(message) }
 }
 
 struct GatewayReply { reference: str, status: str, response: std.json.Value }
 
 fn Gateway.request(mut g: Gateway, mut p: Projection, join_ref: str, topic: str, event: str, payload: std.json.Value) -> GatewayReply
-    needs { Stop, std.sys.Net, std.sys.Clock, std.sys.Random } fails { Fault } {
+    needs { Stop, std.sys.Net, std.sys.Clock, std.sys.Random, std.os.Libc } fails { Fault } {
     let until = gateway_time() + 20000
     let reference = g.post(join_ref, topic, event, payload, until)?
     loop {
@@ -91,7 +91,7 @@ fn Gateway.request(mut g: Gateway, mut p: Projection, join_ref: str, topic: str,
 
 // A loading zone may explicitly ask for another join. Commands never retry.
 fn Gateway.join_scope(mut g: Gateway, mut p: Projection, topic: str, payload: std.json.Value) -> GatewayReply
-    needs { Stop, std.sys.Net, std.sys.Clock, std.sys.Random } fails { Fault } {
+    needs { Stop, std.sys.Net, std.sys.Clock, std.sys.Random, std.os.Libc } fails { Fault } {
     let deadline = gateway_time() + 20000
     let delay = 20u64
     loop {
@@ -116,7 +116,7 @@ fn Gateway.sync_sequence(mut g: Gateway, sequence: u64) {
 }
 
 fn Gateway.connect(mut g: Gateway, world: World, mut p: Projection)
-    needs { Stop, std.sys.Net, std.sys.Clock, std.sys.Random } fails { Fault } {
+    needs { Stop, std.sys.Net, std.sys.Clock, std.sys.Random, std.os.Libc } fails { Fault } {
     let port = gateway_validate(world)?
     g.close()
     g = Gateway { mob_id: text_field(world.mob, "id") }
@@ -186,7 +186,7 @@ fn Gateway.receipt(mut g: Gateway, id: str, sequence: u64, ack: std.json.Value) 
 }
 
 fn Gateway.send(mut g: Gateway, command: str, payload: std.json.Value, mut p: Projection) -> std.json.Value
-    needs { Stop, std.sys.Net, std.sys.Clock, std.sys.Random } fails { Fault } {
+    needs { Stop, std.sys.Net, std.sys.Clock, std.sys.Random, std.os.Libc } fails { Fault } {
     gateway_command(g.mob_id, command, payload)?
     let id = gateway_id("rend-")?
     g.last_sequence += 1

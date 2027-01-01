@@ -1,10 +1,10 @@
 Workspace {
     members: ["."]
     grants: [
-        Grant { via: ["http.h3", "http", "tls.io"], caps: [.Fs, .Net] }
-        Grant { via: ["http.h3", "http", "tls"], caps: [.Fs] }
-        Grant { via: ["http.h3", "http", "schedule"], caps: [.Clock] }
-        Grant { via: ["http.h3", "quic"], caps: [.Clock, .Fs, .Net], allow_ffi: true }
-        Grant { via: ["http.h3", "http"], caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
+        Grant { source: .Blood, via: ["http.h3", "http", "tls.io"], caps: [.Fs, .Net] }
+        Grant { source: .Blood, via: ["http.h3", "http", "tls"], caps: [.Fs] }
+        Grant { source: .Blood, via: ["http.h3", "http", "schedule"], caps: [.Clock] }
+        Grant { source: .Blood, via: ["http.h3", "quic"], caps: [.Clock, .Fs, .Net], allow_ffi: true }
+        Grant { source: .Blood, via: ["http.h3", "http"], caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
     ]
 }

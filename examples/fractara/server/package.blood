@@ -2,9 +2,13 @@ Package {
     name: "fixture"
     caps: [.Stdio, .Fs, .Env, .Clock, .Process, .Scheduler, .Net, .Random]
     entry: "fixture.main"
-    deps: [Dep { name: "pg", source: .Blood, caps: [.Clock, .Fs, .Net, .Random] }]
+    ffi: Ffi {}
+    deps: [
+        Dep { name: "pg", source: .Blood, caps: [.Clock, .Fs, .Net, .Random] }
+        Dep { name: "tls", source: .Blood, caps: [.Fs] }
+        Dep { name: "crypto", source: .Blood }
+    ]
     grants: [
-        Grant { via: ["pg", "tls"], caps: [.Fs] }
-        Grant { via: ["pg", "tls.io"], caps: [.Fs, .Net] }
+        Grant { source: .Blood, via: ["pg", "tls.io"], caps: [.Fs, .Net] }
     ]
 }

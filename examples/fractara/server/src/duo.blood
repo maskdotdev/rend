@@ -292,7 +292,8 @@ fn Duo.turn(mut d: Duo, mut pool: Pool, player: str, req: std.json.Value, batch:
 // Keep both original sockets alive while the private fork is being opened.
 // No command from either seat is allowed to pass this turn in the queue.
 priv fn duo_fork_task(source: Pool, image: Checkpoint, stop: std.sync.Atomic<bool>, env: std.sys.EnvMap)
-    -> Result<SharedWorld, Fault> needs { std.sys.Stdio, std.sys.Fs, std.sys.Clock, std.sys.Process, std.sys.Net, std.sys.Poll, std.sys.Random } {
+    -> Result<SharedWorld, Fault>
+    needs { std.sys.Stdio, std.sys.Fs, std.sys.Clock, std.sys.Process, std.sys.Net, std.sys.Poll, std.sys.Random, std.os.Libc, tls.Tls, crypto.Crypto } {
     provide { std.sys.Env.Fixed(env.clone()), Unobserved, Caller(stop) } {
         let pool = source.clone()
         try image.fork(mut pool)
