@@ -624,7 +624,7 @@ static void reset_game(void) {
 
 static void take_over(bool home) {
     if (watching) tape_clear(&replay);
-    demo = watching = false;
+    demo = watching = pointed = false; // As in a page, the next event says where the mouse is.
     release_inputs(false);
     if (home) {
         profile = 0;
@@ -1056,7 +1056,11 @@ static void tick(void) {
         // Only a typed world restarts at a press. It gets a new course, and the press begins it.
         if (source == PLAYER && !fixed_seed) seed = arc4random();
         reset_game();
+#if REND_AWAY && defined TAPE_SCREEN
+        if (source == PLAYER) pace[TAPS] |= keys & ~(REND_AWAY | REND_POINT); // It began at 0,0, where nothing points.
+#else
         if (source == PLAYER) pace[TAPS] |= keys & ~REND_AWAY;
+#endif
 #ifdef REND_KEYBOARD
         if (source == PLAYER) board[TAPS] |= board[BOARD_KEYS];
 #endif
@@ -1532,19 +1536,38 @@ enum { SHIFT_PLAYS = 0 };
     return in_picture;
 }
 
+#if REND_AWAY
+// Where the mouse is for a game that hears of it leaving, by the rules of a page. The window's own buttons lie over the picture, so
+// nothing points at it there. Returns whether the mouse is on the picture.
+static bool mouse_at(bool inside, double x, double y) {
+    const uint32_t over = over_buttons();
+    const bool seen = inside && (!over || over == NEAR_BUTTONS);
+    if (seen || mouse_held) {
+        const uint32_t px = (uint32_t)MIN(MAX(x, 0.0), stage_width - 1.0), py = (uint32_t)MIN(MAX(y, 0.0), stage_height - 1.0);
+        if (px != pointer_x || py != pointer_y || (seen && !pointed)) pace[TAPS] |= REND_POINT;
+        pointer_x = px;
+        pointer_y = py;
+    }
+    return pointed = seen;
+}
+#endif
+
 // Moves the game's pointer too. In the bars only a held button keeps aiming, at the edge.
 - (bool)point:(NSEvent *)event {
     const bool inside = [self hover:event];
     const NSPoint at = [self spot:event];
+#if REND_AWAY
+    return mouse_at(inside, at.x, at.y);
+#else
     const double x = at.x, y = at.y;
-    const bool moved = x != pointer_x || y != pointer_y || (REND_AWAY && !pointed);
-    pointed = inside;
+    const bool moved = x != pointer_x || y != pointer_y;
     if (inside || mouse_held) {
         pointer_x = (uint32_t)MIN(MAX(x, 0.0), stage_width - 1.0);
         pointer_y = (uint32_t)MIN(MAX(y, 0.0), stage_height - 1.0);
     }
     if (inside && (moved || event.type == NSEventTypeLeftMouseDown)) pace[TAPS] |= REND_POINT;
     return inside;
+#endif
 }
 
 // The click that activates the window never gets here, so it cannot act in the game.
@@ -1560,18 +1583,20 @@ enum { SHIFT_PLAYS = 0 };
     } else if (!inside || hit == MOVE_WINDOW || (!SHIFT_PLAYS && (event.modifierFlags & NSEventModifierFlagShift))) {
         // The bars, a strip the game leaves free and Shift, unless the game has it, move the window.
         if (!fullscreen) [window performWindowDragWithEvent:event];
+        pointed = false; // The release may never come here.
     } else {
 #ifdef REND_TYPED_PRACTICE
         if (at_loss) return;
 #endif
         mouse_held = true;
-        pace[TAPS] |= REND_PRIMARY;
+        pace[TAPS] |= REND_PRIMARY | (REND_AWAY ? REND_POINT : 0);
     }
 }
 - (void)mouseUp:(NSEvent *)event {
     const uint32_t button = armed;
     mouse_held = false;
     armed = 0;
+    if (REND_AWAY && !demo && !watching) [self point:event]; // It can be let go where no drag was heard of.
     if (!button) return;
     [self hover:event];
     if (under_pointer() == button) press_window_button(button);

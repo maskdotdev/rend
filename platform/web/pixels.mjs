@@ -576,7 +576,7 @@ function step(delay, input, restoring) {
   if (flags & RESTART) {
     if (@TYPED@ && !seeded && !testing) seed = crypto.getRandomValues(new Uint32Array(1))[0];
     restart(saved);
-    if (@TYPED@ && !demo) pace[TAPS] |= @AWAY@ ? keys & ~AWAY : keys; // the press that asked for another run also begins it
+    if (@TYPED@ && !demo) pace[TAPS] |= @AWAY@ ? keys & ~(@SCREEN@ ? AWAY | POINT : AWAY) : keys; // the press that asked for another run also begins it
     if (@KEYBOARD@ && !demo) board[TAPS] |= board[4];
     return;
   }
@@ -1211,6 +1211,7 @@ function attach() {
   });
   // A finger leaves when it lifts. While the page holds on to a pressed mouse, its browser sends this only after the release.
   if (@AWAY@) listen(canvas, "pointerleave", (event) => { if (!(@TOUCH@ && isTouch(event))) away = true; });
+  if (@AWAY@) listen(window, "resize", () => { away = true; }); // another pixel lies under a mouse at rest
   listen(canvas, "click", (event) => { // fullscreen needs a completed click on touch screens
     if (iconAt(stage.locate(event)) === iconPressed) pressIcon();
     iconPressed = 0;
