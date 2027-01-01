@@ -34,13 +34,17 @@ priv fn kept_hash(rows: [str]) -> str {
 }
 
 /// The code of this tool whose name starts with one of `parts`. A build that depends on how it works has to hash it.
+/// A part that names no file is an error, because an edit of the file that it meant would keep the old build.
 priv fn kept_code(root: str, parts: [str]) -> Vec<str> needs { std.sys.Fs } fails { Invalid } {
     let home = "$root/$STREAM_CODE"
     let names: Vec<str> = []
     for entry in path_list(home)? {
-        if !entry.name.ends_with(".blood") || entry.name.ends_with("_tests.blood") { continue }
-        for part in parts { if entry.name.starts_with(part) { names.push(entry.name.clone()); break } }
+        if entry.name.ends_with(".blood") && !entry.name.ends_with("_tests.blood") { names.push(entry.name.clone()) }
     }
+    for part in parts {
+        if !std.slice.any(names, { name => name.starts_with(part) }) { fail Invalid { message: "No code of this tool is called '$part'" } }
+    }
+    names.retain({ name => std.slice.any(parts, { part => name.starts_with(part) }) })
     names.sort()
     let rows: Vec<str> = []
     for name in names { rows.push(path_read("$home/$name")?); rows.push(name.clone()) }

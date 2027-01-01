@@ -4,7 +4,7 @@ namespace projects
 
 priv const APP_MAC: str = "platform/native/macos"
 /// The code of this tool that decides what an app becomes.
-priv const APP_CODE: [str; 9] = ["app_", "metal", "shade_read", "shade_types", "html_tape", "html_text", "packet", "pieces_build", "library"]
+priv const APP_CODE: [str; 9] = ["app_", "metal", "shade_read", "shade_scan", "html_tape", "html_text", "packet", "pieces_build", "library"]
 
 priv struct AppAsk { practice: bool, qa: bool, header: str, version: u64, preview: bool, updates: bool }
 

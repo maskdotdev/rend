@@ -1,0 +1,34 @@
+namespace projects
+
+/// Writes files of the tool into a checkout that has nothing else.
+priv fn kept_checkout(files: [str]) needs { std.sys.Fs } fails { Invalid } {
+    build_make("/rend/$STREAM_CODE")?
+    for file in files { build_write("/rend/$STREAM_CODE/$file.blood", "// $file\n")? }
+}
+
+test "kept: every build names code that exists" {
+    provide { std.sys.Host } {
+        let root = std.sys.Fs.resolve(".")?
+        for code in [APP_CODE[..], ART_CODE[..], HTML_CODE[..], PAGES_CODE[..], SIEGE_CODE[..]] { let _ = kept_code(root, code)? }
+    }
+}
+
+test "kept: a Mac app is built again after an edit of what reads its shaders" {
+    provide { std.sys.MemFs } {
+        let files: Vec<str> = ["shade_read", "shade_scan"]
+        for part in APP_CODE { files.push("$part$part") }
+        kept_checkout(files)?
+        let before = kept_hash(kept_code("/rend", APP_CODE)?)
+        build_write("/rend/$STREAM_CODE/shade_scan.blood", "// edited\n")?
+        assert kept_hash(kept_code("/rend", APP_CODE)?) != before
+    }
+}
+
+test "kept: a name without a file is an error and never an empty key" {
+    provide { std.sys.MemFs } {
+        kept_checkout(["one_build", "one_build_tests", "two"])?
+        assert kept_code("/rend", ["one_", "two"])? == ["// one_build\n", "one_build.blood", "// two\n", "two.blood"]
+        let message = try { let _ = kept_code("/rend", ["one_", "three_"])?; "" } catch { Invalid { message } => message.clone() }
+        assert message == "No code of this tool is called 'three_'"
+    }
+}
