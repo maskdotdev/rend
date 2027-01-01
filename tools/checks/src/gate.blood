@@ -80,10 +80,11 @@ priv fn room_gate(root: str) needs { std.sys.Fs, std.sys.Env, std.sys.Process, s
     defer bench_close(whole)
     let blood = ran("$root/rend", ["blood-path"], root, [])?.out.trim().clone()
     let sound = whole.kept("sound")
-    write("$sound/workspace.blood", "Workspace { members: [\"gate\", \"kiln/base\", \"kiln/host\"] }\n")?
+    write("$sound/workspace.blood", "Workspace { members: [\"gate\", \"kiln/base\", \"kiln/host\", \"kiln/wasm\", \"fixtures\"] }\n")?
     copied("$root/tools/room/gate", "$sound/gate")?
     try { std.sys.Fs.make_dir_all("$sound/kiln")? } catch { e => fail file_trouble(e) }
-    for name in ["base", "host"] { copied("$root/tools/kiln/$name", "$sound/kiln/$name")? }
+    for name in ["base", "host", "wasm"] { copied("$root/tools/kiln/$name", "$sound/kiln/$name")? }
+    copied("$root/tests/kiln", "$sound/fixtures")?
     let all = gate_asked(blood, sound, [])?
     need(all.code == 0, "The tests fail before anything is taken out:\n${all.out}${all.err}")?
     say("As it is, all tests pass.")

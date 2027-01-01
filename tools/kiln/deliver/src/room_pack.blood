@@ -14,7 +14,9 @@ priv struct PackFile { name: str, bytes: Vec<u8>, program: bool }
 
 /// The program in front of a room, with the packages it uses, for this computer or for a server.
 priv fn room_gate(root: str, home: str) -> kiln.build.Kernel needs { std.sys.Fs } fails { kiln.base.Invalid } {
-    kiln.build.Kernel { home: home.clone(), title: "The gate of a public room", files: kiln.build.kernel_packages(root, ["tools/kiln/base", "tools/kiln/host", PACK_GATE.clone()])?,
+    // The last two are for tests only, but whoever fetches packages for a server asks for them too.
+    let homes: Vec<str> = ["tools/kiln/base", "tools/kiln/host", PACK_GATE.clone(), "tools/kiln/wasm", "tests/kiln"]
+    kiln.build.Kernel { home: home.clone(), title: "The gate of a public room", files: kiln.build.kernel_packages(root, homes)?,
         entry: "gate.main", target: "program", args: [], output: "gate" }
 }
 
