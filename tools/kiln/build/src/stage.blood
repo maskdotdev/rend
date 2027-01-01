@@ -7,6 +7,12 @@ pub const STAGE_WORKER: str = "tools/pixels/worker"
 priv const STAGE_OUTGROWN: u64 = 3
 // The kind of a wheel message, as in tools/pixels/wheel.mjs, and how many boxes engine/src/clips.blood can hold.
 priv const STAGE_WHEEL: u64 = 5
+/// The kind of a message with sticks and triggers, as in engine/src/axes.blood.
+pub const STAGE_AXES: u64 = 8
+/// The kind of a message with the keys of the keyboard and the words of the history that say how they are, as in
+/// engine/src/keyboard.blood.
+pub const STAGE_KEYBOARD: u64 = 9
+priv const STAGE_KEYBOARD_KEPT: u64 = 2
 priv const STAGE_CLIPS: u64 = 255
 priv const STAGE_PIECES: u64 = 65 // PIECE_SLOTS of the engine
 
@@ -199,8 +205,11 @@ pub fn stage_sizes(mut files: Map<str, str>, project: std.json.Value) fails { ki
         stage_set(mut files, path, "PLACES: u64 = ", "0", places)?
         stage_set(mut files, path, "FILES: u32 = ", "0", count)?
     }
-    // Without detail, round corners, pieces or values neither their files nor their lines are there, so such a game compiles byte for byte as if nobody
-    // had written them.
+    // Leave out the files and lines for unused features so the game compiles byte for byte as it did before them.
+    if core_empty(kiln.base.field(project, "axes")) { stage_without(mut files, "axes") }
+    let keys = keyboard_mask(project)
+    if keys == 0 { stage_without(mut files, "keyboard") }
+    else if files.contains(play) { stage_set(mut files, "engine/src/keyboard.blood", "KEYBOARD: u32 = ", "0", keys)? }
     if core_empty(kiln.base.field(presentation, "detail")) { stage_without(mut files, "detail") }
     if core_empty(kiln.base.field(presentation, "round")) { stage_without(mut files, "round") }
     let painted = !core_empty(kiln.base.field(project, "pieces"))
@@ -239,6 +248,21 @@ pub fn stage_sizes(mut files: Map<str, str>, project: std.json.Value) fails { ki
         source = stage_first(source, "1_024", "${entries}")
         files.insert(page, stage_first(source, "16_384", "${bytes}"))
     }
+}
+
+/// All keys that a game hears of through `keyboard`, or 0.
+pub fn keyboard_mask(project: std.json.Value) -> u64 {
+    let given = kiln.base.field(project, "keyboard")
+    let all: u64 = 0
+    for code in kiln.base.keys(given) { all |= kiln.base.whole(given, code) }
+    all
+}
+
+/// Words at the end of the history that a run goes on from: how the keys of the keyboard are, what a server was asked and where
+/// pictures are.
+pub fn history_rest(project: std.json.Value) -> u64 {
+    let kept = if keyboard_mask(project) == 0 { 0 } else { STAGE_KEYBOARD_KEPT }
+    kept + kiln.base.whole(kiln.base.field(kiln.base.field(project, "messages"), "server"), "part") + kiln.base.whole(kiln.base.field(project, "pictures"), "places")
 }
 
 /// Leaves a part of the engine out that few games use: its file, and the lines of others that end in its name.

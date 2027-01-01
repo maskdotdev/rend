@@ -36,6 +36,8 @@ priv fn html_format(project: std.json.Value) -> std.json.Value {
     if saved > 0 { kinds[HTML_SAVED] = saved }
     if kiln.base.truthy(kiln.base.field(project, "fingers")) { kinds[HTML_FINGERS] = kiln.base.whole(project, "fingers") }
     if kiln.base.truthy(kiln.base.field(project, "wheel")) { kinds[STAGE_WHEEL] = 4 }
+    if kiln.base.truthy(kiln.base.field(project, "axes")) { kinds[STAGE_AXES] = 2 }
+    if keyboard_mask(project) != 0 { kinds[STAGE_KEYBOARD] = 1 }
     if kiln.base.truthy(typing) { kinds[kiln.base.whole(typing, "kind")] = kiln.base.whole(typing, "words") }
     if kiln.base.truthy(pictures) { kinds[kiln.base.whole(pictures, "kind")] = 2 * kiln.base.whole(pictures, "places") }
     if told > 0 { kinds[HTML_TOLD] = told }

@@ -100,6 +100,10 @@ With [fingers](worlds.md#follow-several-fingers), add `"fingers": [[0,100,80],[1
 
 With a [wheel](worlds.md#turn-the-mouse-wheel), add `"wheel": {"x":80,"y":100,"across":0,"down":20,"pinch":false}` to scroll down 20 stage pixels on the first tick of a step.
 
+With [axes](worlds.md#steer-and-aim-with-a-controller), add `"axes": {"left":[127,0],"right":[0,-90],"triggers":[0,127]}` to push both sticks and pull the right trigger from the first tick of a step. They stay so until another step has `axes`. What it leaves out rests, so `"axes": {}` lets go of everything.
+
+A key with [a word of its own](worlds.md#bind-more-keys-than-a-mask-holds) stands in `keys` with the others, as in `{"keys":"KeyQ+Space","ticks":5}`. It stays down until a step leaves it out.
+
 For a game with [text fields](worlds.md#let-someone-type), add `"typed"` to a step, for example `{"keys":"none","typed":{"field":7,"text":"Zoé","state":"finished"}}`. The first tick of the step gets it. Send the whole line. Choose `editing` (default), `finished` or `left`.
 
 ### See it without a window

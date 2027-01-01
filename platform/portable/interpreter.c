@@ -156,6 +156,13 @@ static const Signature methods[VM_METHODS] = {
 #ifdef REND_FACTS
     [VM_FACTS] = {"rend_facts", 4, 1, false},
 #endif
+#ifdef REND_AXES
+    [VM_AXES_PAD] = {"rend_axes_pad", 8, 0, false}, [VM_AXES_TAKE] = {"rend_axes_take", 2, 1, false},
+    [VM_AXES_HEARD] = {"rend_axes_heard", 4, 0, false},
+#endif
+#ifdef REND_KEYBOARD
+    [VM_KEYBOARD] = {"rend_keyboard", 5, 1, false},
+#endif
 #ifdef REND_OPENING
     [VM_OPENING] = {"rend_opening", 6, 1, false},
 #endif

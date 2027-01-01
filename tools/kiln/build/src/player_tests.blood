@@ -304,6 +304,36 @@ test "only an app for the Mac gets the rules of its fingers, wheel and window" {
     }
 }
 
+test "a game without axes is compiled as if nobody had written them" {
+    provide { std.sys.Host } {
+        let root = std.sys.Fs.resolve(".")?
+        for target in ["web", "native", "portable"] {
+            let plain = player_sample(root, "foxfire", target, "")?
+            let stage = player_files(plain)?
+            assert !stage.files.contains("engine/src/axes.blood") && !player_text(plain, [])?.contains("axes")
+            for path in stage.files.keys_view() { if path.starts_with("engine/src/") { assert !(stage.files.lookup(path) ?? "").contains("with axes") } }
+            let steered = player_changed(root, "foxfire", target, "", ("axes", .Bool { value: true }))?
+            assert player_files(steered)?.files.contains("engine/src/axes.blood")
+            for name in ["pad", "take", "heard"] { assert player_text(steered, [])?.contains("@export(\"rend_axes_$name\")") }
+        }
+    }
+}
+
+test "a game without a keyboard of its own is compiled as if nobody had written one" {
+    provide { std.sys.Host } {
+        let root = std.sys.Fs.resolve(".")?
+        for target in ["web", "native", "portable"] {
+            let plain = player_sample(root, "foxfire", target, "")?
+            let stage = player_files(plain)?
+            assert !stage.files.contains("engine/src/keyboard.blood") && !player_text(plain, [])?.contains("keyboard")
+            for path in stage.files.keys_view() { if path.starts_with("engine/src/") { assert !(stage.files.lookup(path) ?? "").contains("with keyboard") } }
+            let played = player_changed(root, "foxfire", target, "", ("keyboard", kiln.fixtures.json(r#"{"KeyQ":1,"KeyW":4}"#)))?
+            assert (player_files(played)?.files.lookup("engine/src/keyboard.blood") ?? "").contains("const KEYBOARD: u32 = 5 ")
+            assert player_text(played, [])?.contains("@export(\"rend_keyboard\")")
+        }
+    }
+}
+
 test "a build says what it cannot stage" {
     provide { std.sys.Host } {
         let root = std.sys.Fs.resolve(".")?

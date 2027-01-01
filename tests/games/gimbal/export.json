@@ -1,0 +1,8 @@
+{
+  "id": "games.test.gimbal", "title": "Gimbal", "display": "Gimbal", "description": "Move the frame with one stick and turn its pointer with the other.",
+  "renderer": "quads", "width": 320, "height": 180,
+  "keys": 63, "bindings": { "Space": 1, "KeyX": 2, "ArrowLeft": 4, "ArrowRight": 8, "ArrowUp": 16, "ArrowDown": 32 },
+  "controls": { "primary": 1, "secondary": 2, "left": 4, "right": 8, "up": 16, "down": 32 },
+  "axes": true, "metrics": { "calls": "sum", "x": "last", "y": "last" },
+  "tape": { "magic": ["GIM1"], "extension": "gim" }
+}

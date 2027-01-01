@@ -29,9 +29,15 @@ priv fn keys(root: str, browser: bool, portable: bool)
         let _ = all {
             keys_page(b, plain, shift, led, bound, "chromium")?,
             keys_page(b, plain, shift, led, bound, "webkit")?,
-            keys_rematch(b, lost, loss)?
+            keys_rematch(b, lost, loss, "chromium")?,
+            keys_rematch(b, lost, loss, "webkit")?
         }
-        say("Both sides, chords, repeats, lost releases, focus, text, paste, saving and replay passed in Chromium and WebKit, a rematch in Chromium.")
+        let compass = b.fixture("compass")?
+        let sized = b.with(compass, [("keys", "15"), ("bindings", r#"{ "Space": 1, "KeyV": 8 }"#)])?
+        for name in ["chromium", "webkit"] { keys_row(b, sized, name)? }
+        keys_edges(b, compass)?
+        say("The row of the button on a stage that follows the screen passed in Chromium and WebKit.")
+        say("Both sides, chords, repeats, lost releases, focus, text, paste, saving, replay and a rematch passed in Chromium and WebKit.")
     }
     if portable {
         let relay = b.fixture("relay")?
@@ -62,10 +68,11 @@ priv fn Browser.unsaved(mut c: Browser, what: str) needs { std.sys.Clock } fails
 }
 
 /// The recording that the page's own button saves.
-priv fn Browser.kept(mut c: Browser, by: str) -> Vec<u8> needs { std.sys.Clock, std.sys.Fs } fails { Wrong } {
-    if by == "mouse" {
+pub fn Browser.kept(mut c: Browser, by: str) -> Vec<u8> needs { std.sys.Clock, std.sys.Fs } fails { Wrong } {
+    if by == "mouse" || by == "finger" {
         let box = c.box("#save")?
-        c.click((box[0] + box[2] / 2.0).to_u64(), (box[1] + box[3] / 2.0).to_u64())?
+        let (x, y) = ((box[0] + box[2] / 2.0).to_u64(), (box[1] + box[3] / 2.0).to_u64())
+        if by == "mouse" { c.click(x, y)? } else { c.tap(x, y)? }
     } else {
         let _ = c.look("(document.getElementById('save').focus(),0)")?
         c.press(by)?
@@ -85,7 +92,7 @@ priv fn Browser.points(mut c: Browser, kind: str) needs { std.sys.Clock } fails 
 }
 
 /// Sends the same event as a keyboard that repeats a held key.
-priv fn Browser.repeats(mut c: Browser, code: str) needs { std.sys.Clock } fails { Wrong } {
+pub fn Browser.repeats(mut c: Browser, code: str) needs { std.sys.Clock } fails { Wrong } {
     let _ = c.look("(document.body.dispatchEvent(new KeyboardEvent('keydown',{code:'$code',shiftKey:true,repeat:true,bubbles:true})),0)")?
 }
 
@@ -292,10 +299,13 @@ priv fn keys_loss(b: Bench, place: str) -> (std.json.Value, Vec<u8>) needs { std
 }
 
 /// In a rematch the button saves the original loss, also in the middle of a try, and stands clear of the bar.
-priv fn keys_rematch(b: Bench, game: std.json.Value, loss: [u8]) needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Random } fails { Wrong } {
-    let c = stage_open(b, "chromium", 640, 360)?
+priv fn keys_rematch(b: Bench, game: std.json.Value, loss: [u8], browser: str) needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Random } fails { Wrong } {
+    let c = stage_open(b, browser, 640, 360)?
     defer browser_close(move c)
     c.play(b.page(game, "{\"rematch\":true,${with_tape(loss)[1..]}")?, "test")?
+    need(c.holds("(s=>s.includes('#app #practice')&&!s.includes('#app #mark'))(document.querySelector('style').textContent)")?, "A rematch has the style of a playtest or not its own")?
+    need(c.holds("rendTest.waiting()")?, "A rematch does not wait for a control")? // with its longest words and the settings
+    keys_bar(mut c)?
     c.down(KEYS_LEFT)?
     c.down("Shift+KeyV")?
     let _ = c.advance(3)?
@@ -304,10 +314,293 @@ priv fn keys_rematch(b: Bench, game: std.json.Value, loss: [u8]) needs { std.sys
     c.up("ShiftLeft")?
     c.unsaved("V in a rematch")?
     same(c.kept("mouse")?, loss.to_vec(), "What a rematch saves")?
-    for width in [640u64, 390] {
-        c.size(width, 600)?
-        need(c.box("#save")?[1] >= c.box("#practice")?[1] + c.box("#practice")?[3], "The button covers the bar at $width")?
+    keys_bar(mut c)?
+}
+
+/// The button keeps its row, also below a notch and in a low window. The bar stands below it or, in a wide window, beside it.
+priv fn keys_bar(mut c: Browser) needs { std.sys.Clock } fails { Wrong } {
+    for notch in [0u64, 59] {
+        if c.webkit && notch != 0 { continue }
+        if !c.webkit { c.insets(notch, notch, 0, notch)? }
+        for (width, height) in [(390u64, 600u64), (640, 120), (999, 600), (1000, 600), (1440, 900)] {
+            c.size(width, height)?
+            let _ = settled_page(mut c)?
+            keys_beside(mut c, width.to_f64(), if notch == 0 { 5.0 } else { notch.to_f64() }, "$width by $height with a notch of $notch")?
+        }
     }
+    if c.webkit { return }
+    // Two fingers make the visible part narrow, and the page stays as wide as it was.
+    c.insets(0, 0, 0, 0)?
+    c.size(1024, 600)?
+    let _ = c.order("Emulation.setPageScaleFactor", r#"{"pageScaleFactor":2}"#)?
+    let _ = settled_page(mut c)?
+    same(c.words("[innerWidth,visualViewport.width,parseFloat(app.style.width)]")?, [1024, 512, 512], "The widths of a page under two fingers")?
+    keys_beside(mut c, 512.0, 5.0, "a page under two fingers")?
+    let _ = c.order("Emulation.setPageScaleFactor", r#"{"pageScaleFactor":1}"#)?
+    let _ = settled_page(mut c)?
+}
+
+priv fn keys_beside(mut c: Browser, width: f64, row: f64, what: str) needs { std.sys.Clock } fails { Wrong } {
+    let (button, bar) = (c.box("#save")?, c.box("#practice")?)
+    let height = number(c.look("[app.getBoundingClientRect().height]")?, "0")?
+    need(near(button[1], row) && button[3] == 32.0, "The button left its row in $what")?
+    let side = if row > 50.0 { row } else { 0.0 }
+    need(bar[0] >= side && bar[0] + bar[2] <= width - side && bar[1] >= 0.0 && bar[1] + bar[3] <= height + 0.1, "The bar does not fit in $what")?
+    if width < 1000.0 && row + 44.0 + bar[3] > height {
+        // Too low for both. The button lies over the words of the bar then, and a press still finds each control.
+        need(c.holds("[...document.querySelectorAll('#save,#practice button')].every(e=>{const r=e.getBoundingClientRect();return document.elementFromPoint(r.x+r.width/2,r.y+r.height/2)===e})")?, "A control is covered in $what")?
+        return
+    }
+    need(keys_apart(button, bar), "The button covers the bar in $what")?
+    need(if width < 1000.0 { bar[1] >= row + 32.0 } else { bar[1] < row + 2.0 }, "The bar is at ${bar[1]} in $what")?
+    if c.holds("rendTest.waiting()")? { need(keys_apart(bar, c.box("#settings summary")?), "The bar covers the settings in $what")? }
+}
+
+/// Gives the app many widths, also parts of a pixel as under two fingers, and returns those at which `wrong` holds. That is an
+/// expression over s, m, t and n, the boxes of the button, the flag, the settings and the words of a replay, and the sides w and h.
+priv fn Browser.widths(mut c: Browser, height: u64, wrong: str) -> str needs { std.sys.Clock } fails { Wrong } {
+    let said = c.look("(()=>{const old=app.style.cssText,out=[],h=$height,box=q=>{const r=document.querySelector(q)?.getBoundingClientRect();return r&&r.width?r:null},hit=(a,b)=>a&&b&&a.left<b.right&&b.left<a.right&&a.top<b.bottom&&b.top<a.bottom;for(let w=180;w<1100;w+=w<520?1.37:9.1){app.style.width=w+'px';app.style.height=h+'px';const s=box('#save'),m=box('#mark'),t=box('#settings'),n=box('#note');if($wrong)out.push(w.toFixed(2))}app.style.cssText=old;return out.join(' ')})()")?
+    said.as_str() ?? "no answer"
+}
+
+/// The stage of a window, and the button inside of it and above everything that the game keeps clear of the edge. `lower` is where
+/// that begins in CSS pixels.
+priv fn keys_placed(mut c: Browser, width: u64, height: u64, stage: [u32], lower: f64) needs { std.sys.Clock } fails { Wrong } {
+    c.size(width, height)?
+    same(settled_page(mut c)?[..6].to_vec(), stage.to_vec(), "The stage of $width by $height in ${if c.webkit { "WebKit" } else { "Chromium" }}")?
+    let box = c.box("#save")?
+    need(box[0] >= 0.0 && box[1] >= 0.0 && box[0] + box[2] <= width.to_f64() && box[3] == 32.0, "The button does not fit in $width by $height")?
+    need(box[1] + box[3] <= lower, "The button ends at ${box[1] + box[3]} in $width by $height, and controls begin at $lower")?
+}
+
+/// Resizes a window while the page records. Each size reaches the game once and keeps the row to a quarter at most, also when it
+/// comes right after a tall window.
+priv fn keys_resized(mut c: Browser, b: Bench, game: std.json.Value, page: str) needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Random } fails { Wrong } {
+    for (height, width) in [(100u64, 1200u32), (30, 1920)] {
+        c.tab(390, 844)?
+        c.play(page, "test&seed=7")?
+        let _ = settled_page(mut c)?
+        c.press("Space")?
+        let _ = c.advance(3)?
+        let sizes: Vec<Vec<u32>> = [[1, 6, 390, 844, 37, 0, 0, 0], [1, 6, width, 300, 75, 0, 0, 0], [1, 6, 390, 844, 37, 0, 0, 0]]
+        for i in 1..3 {
+            if i == 1 { c.size(400, height)? } else { c.size(390, 844)? }
+            let _ = settled_page(mut c)?
+            let _ = settled_page(mut c)? // a second message would come now
+        }
+        let state = c.advance(1)?
+        let tape = tape_read(game, c.kept("Enter")?)?
+        same([one.mail.clone() for one in tape.ticks if one.mail.len() > 0], sizes, "The sizes recorded around a window $height high")?
+        let world = b.machine(game)?
+        world.replay(tape)?
+        same(world.state(), state, "The recording around a window $height high")?
+    }
+}
+
+priv fn keys_apart(a: [f64], b: [f64]) -> bool {
+    a[0] + a[2] <= b[0] || b[0] + b[2] <= a[0] || a[1] + a[3] <= b[1] || b[1] + b[3] <= a[1]
+}
+
+/// A game that follows the screen and binds V hears of the row in which the button stands, in the size it gets anyway.
+priv fn keys_row(b: Bench, game: std.json.Value, browser: str) needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Random } fails { Wrong } {
+    let c = stage_open(b, browser, 390, 844)?
+    defer browser_close(move c)
+    c.touch = true
+    c.tab(390, 844)?
+    let page = b.page(game, "")?
+    keys_resized(mut c, b, game, page)?
+    c.tab(390, 844)?
+    c.play(page, "test&seed=7")?
+    for (width, height) in [(390u64, 844u64), (844, 390), (1440, 900)] {
+        keys_placed(mut c, width, height, [width.to_u32(), height.to_u32(), 37, 0, 0, 0], 37.0)?
+    }
+    keys_placed(mut c, 320, 256, [375, 300, 44, 0, 0, 0], 37.0)? // smaller than the stage may be
+    keys_placed(mut c, 300, 1700, [300, 1440, 0, 0, 0, 0], 130.0)? // the button fits in the black bar
+    c.size(400, 100)?
+    same(settled_page(mut c)?[..6].to_vec(), [1200, 300, 75, 0, 0, 0], "A quarter of a very low window")?
+    // Somebody who zooms in moves the visible part, and the button goes with it.
+    let _ = c.look("(app.style.left='40px',app.style.top='60px',0)")?
+    let moved = c.box("#save")?
+    need(near(moved[0], 45.0) && near(moved[1], 65.0), "The button stays at ${moved[0]}, ${moved[1]} when the visible part moves")?
+    c.scale = 2 // as with the zoom of the browser at 200 percent
+    keys_placed(mut c, 195, 422, [300, 649, 57, 0, 0, 0], 37.0)?
+    c.scale = 1
+    if !c.webkit {
+        c.insets(47, 12, 20, 8)?
+        keys_placed(mut c, 390, 844, [390, 844, 79, 12, 20, 8], 79.0)?
+        // Above a keyboard the row stays whole, and a quarter counts only what the notch and the bar below leave.
+        c.insets(59, 0, 34, 0)?
+        keys_placed(mut c, 390, 300, [390, 300, 91, 0, 34, 0], 91.0)?
+        keys_placed(mut c, 390, 221, [529, 300, 124, 0, 47, 0], 91.5)?
+        c.size(390, 200)?
+        same(settled_page(mut c)?[..6].to_vec(), [585, 300, 129, 0, 51, 0], "A quarter of what a notch leaves")?
+        c.insets(0, 0, 80, 0)?
+        c.size(400, 100)?
+        same(settled_page(mut c)?[..6].to_vec(), [1200, 300, 15, 0, 240, 0], "A quarter of what a bar below leaves")?
+        c.insets(0, 0, 0, 0)?
+    }
+
+    // A mouse, a finger and the keyboard save, and the recording has the size with the row.
+    keys_placed(mut c, 390, 844, [390, 844, 37, 0, 0, 0], 37.0)?
+    c.press("Space")?
+    let state = c.advance(3)?
+    let world = b.machine(game)?
+    for by in ["finger", "mouse", "Enter"] {
+        let tape = tape_read(game, c.kept(by)?)?
+        same(tape.ticks[0].mail, [1, 6, 390, 844, 37, 0, 0, 0], "The first size in the recording by $by")?
+        world.replay(tape)?
+        same(world.state(), state, "The recording by $by")?
+    }
+
+    // A recording from before there was a row keeps its size until somebody takes over.
+    let old = tape_new(game, 7)?
+    world.reset(7, [1, 6, 390, 844, 0, 0, 0, 0])?
+    for i in 0..60 {
+        let mail: Vec<u32> = if i == 0 { [1, 6, 390, 844, 0, 0, 0, 0] } else { [] }
+        world.tick(0, 0, 0, mail)?
+        old.add(0, 0, 0, mail)?
+    }
+    let bytes = old.encode(world.state())
+    c.tab(390, 844)?
+    c.play(b.page(game, with_tape(bytes))?, "test&seed=7")?
+    same(c.advance(60)?, world.state(), "A recording without the row")?
+    same(c.kept("mouse")?, bytes, "What its replay saves")?
+    c.press("Space")?
+    same(settled_page(mut c)?[..6].to_vec(), [390, 844, 37, 0, 0, 0], "The stage after a takeover")?
+
+    // The flag of a playtest stands beside the button, wherever it is.
+    let shared = read(b.page(game, r#"{"playtest":true}"#)?)?
+    for place in ["top-left", "top", "bottom-left", "bottom-right"] {
+        let file = b.kept("shared-$browser-$place.html")
+        write(file, "$shared<script type=\"application/json\" id=\"playtest\">{\"game\":\"g\",\"rules\":\"r\",\"visit\":\"v\",\"pass\":\"p\",\"flag\":\"$place\"}</script>\n")?
+        c.tab(390, 844)?
+        c.play(file, "test&seed=7")?
+        c.press("Space")?
+        keys_placed(mut c, 390, 844, [390, 844, 37, 0, 0, 0], 37.0)?
+        // A pause shows the settings too.
+        let _ = c.look("window.dispatchEvent(new Event('blur')),0")?
+        let _ = c.advance(2)?
+        let _ = c.look("(document.getElementById('mark').hidden=false,0)")?
+        need(c.holds("rendTest.waiting()")?, "The playtest did not pause")?
+        for side in [0u64, 59] {
+            if c.webkit && side != 0 { continue }
+            if !c.webkit { c.insets(0, side, 21, side)? }
+            for height in [60u64, 100, 150, 300, 844] {
+                let what = "the flag at $place in a window $height high with $side at its sides, at the widths"
+                let cut = c.widths(height, "!m||m.left<0||m.top<0||m.right>w||m.bottom>h")?
+                need(cut == "", "The window cuts $what $cut")?
+                let under = c.widths(height, "(h>=${if place.starts_with("bottom") { "114" } else { "93" }}||w-2*$side>=150)&&hit(s,m)")? // the button and the flag fit neither way below that
+                need(under == "", "The button covers $what $under")?
+                let moved = c.widths(height, "Math.abs(s.left-${if side == 0 { "4.8" } else { "59" }})>1||s.top>5.1||hit(s,t)")?
+                need(moved == "", "The button moves or meets the settings beside $what $moved")?
+                if height < 150 { continue } // the settings need the whole side of such a window
+                let over = c.widths(height, "hit(m,t)")?
+                need(over == "", "The settings cover $what $over")?
+            }
+            if !c.webkit { c.insets(0, 0, 0, 0)? }
+        }
+        if place == "top" && !c.webkit {
+            // What the flag asks stays inside of the part that two fingers leave, with its last button.
+            c.size(1024, 600)?
+            let _ = c.order("Emulation.setPageScaleFactor", r#"{"pageScaleFactor":2.5}"#)?
+            let _ = settled_page(mut c)?
+            let _ = c.look("(document.getElementById('mark').click(),0)")?
+            need(c.holds("(()=>{const v=app.getBoundingClientRect(),a=document.getElementById('say').getBoundingClientRect(),e=document.querySelector('#say .back');e.scrollIntoView();const r=e.getBoundingClientRect();return a.left>=v.left&&a.right<=v.right&&a.top>=v.top&&a.bottom<=v.bottom&&document.elementFromPoint(r.x+r.width/2,r.y+r.height/2)===e})()")?, "Two fingers leave no way back from the question of the flag")?
+            let _ = c.order("Emulation.setPageScaleFactor", r#"{"pageScaleFactor":1}"#)?
+        }
+    }
+
+    // The words of a replay stand clear of the button, also those for a keyboard and a key with a long name.
+    c.touch = false
+    c.tab(390, 844)?
+    c.play(b.page(game, with_tape(bytes))?, "test&seed=7")?
+    c.reads("#note", "Replay. Press Space to take over")?
+    let _ = c.look("(document.getElementById('note').textContent='Replay. Press Backspace to take over',0)")?
+    for side in [0u64, 59] {
+        if c.webkit && side != 0 { continue }
+        if !c.webkit { c.insets(0, side, 0, side)? }
+        let under = c.widths(600, "!n||hit(s,n)")?
+        need(under == "", "The button covers the words of a replay with $side at the sides, at the widths $under")?
+    }
+}
+
+/// Every window whose edges the rules took before the page had a row has edges that they take with it. Asks the finished page for
+/// its edges in many windows and turns them into stage pixels with arithmetic of its own.
+priv fn keys_edges(b: Bench, place: str) needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Random } fails { Wrong } {
+    let c = stage_open(b, "chromium", 390, 844)?
+    defer browser_close(move c)
+    let bound: Vec<(str, str)> = [("reader", ""), ("keys", "15"), ("bindings", r#"{ "Space": 1, "KeyV": 8 }"#)]
+    let stages: Vec<(f64, f64, f64, f64, f64)> = [(300.0, 300.0, 1920.0, 1440.0, 1.0), (480.0, 270.0, 960.0, 540.0, 1.0), (300.0, 300.0, 1920.0, 1440.0, 0.5),
+        (100.0, 100.0, 1920.0, 1440.0, 2.0), (40.0, 30.0, 1920.0, 1440.0, 12.5),
+        (16.0, 16.0, 1920.0, 1440.0, 1.0), (16.0, 16.0, 1920.0, 4096.0, 1.0)]
+    // Hardly anything of the stage is left in some of these windows, and the picture of this game needs more.
+    edited("$place/src/compass.blood", "s.width - s.left - s.right - 16, s.height - s.top - s.bottom - 16", "std.num.max(0, s.width - s.left - s.right - 16), std.num.max(0, s.height - s.top - s.bottom - 16)")?
+    edited("$place/src/compass.blood", "b.x - x - 28, 2", "std.num.max(0, b.x - x - 28), 2")?
+    let asked = 0u64
+    let wrong: Vec<str> = []
+    for stage in stages {
+        let set = bound.clone()
+        set.push(("screen", "{ \"min\": [${stage.0.to_u32()}, ${stage.1.to_u32()}], \"max\": [${stage.2.to_u32()}, ${stage.3.to_u32()}], \"pixel\": ${stage.4} }"))
+        let game = b.with(place, set)?
+        c.tab(390, 844)?
+        c.play(b.page(game, "")?, "test&seed=7")?
+        c.press("Space")?
+        let _ = c.advance(2)?
+        for (top, bottom) in [(0u64, 0u64), (59, 0), (59, 34), (0, 80), (59, 80), (400, 443), (1460, 0), (1690, 0), (4265, 0)] {
+            c.insets(top, 0, bottom, 0)?
+            let widths: Vec<f64> = [16.0, 16.49, 17.0, 19.0, 50.0, 123.0, 195.0, 320.0, 359.09, 390.0, 801.0, 1440.0]
+            let heights: Vec<f64> = [16.0, 30.0, 61.0, 95.0, 100.0, 140.0, 141.3, 221.0, 300.0, 453.0, 844.0, 1484.1, 1700.0, 1710.0, 4352.0]
+            let edges = c.words("[${std.text.join(["$w" for w in widths], ",")}].flatMap(w=>[${std.text.join(["$h" for h in heights], ",")}].map(h=>{app.style.width=w+'px';app.style.height=h+'px';return Math.round(parseFloat(getComputedStyle(document.getElementById('safe')).top)*65536)}))")?
+            for i in 0..edges.len() {
+                let (w, h) = (widths[i / heights.len()], heights[i % heights.len()])
+                for ratio in [0.25f64, 0.5, 0.67, 0.75, 1.0, 1.25, 2.0, 2.625, 3.0] {
+                    let (before, _) = keys_units(stage, w, h, ratio, top.to_f64(), bottom.to_f64())
+                    let (after, free) = keys_units(stage, w, h, ratio, edges[i].to_f64() / 65536.0, bottom.to_f64())
+                    asked += 1
+                    if before && !after { wrong.push("$w by $h at $ratio with $top and $bottom, at most ${stage.2} by ${stage.3}") }
+                    // With room for it the row is whole.
+                    let row = (if top == 0 { 5u64 } else { top }).to_f64() + 32.0
+                    let room = std.num.max(260.0, 50.0 + stage.3 / stage.0 + 4.0 * h / stage.1)
+                    if free > room && edges[i].to_f64() / 65536.0 < row - 0.1 { wrong.push("no row in $w by $h with $top and $bottom") }
+                }
+            }
+        }
+        // The same in the game, while it records.
+        for (w, h, top, bottom) in [(16u64, 140u64, 59u64, 0u64), (390, 844, 400, 443), (390, 844, 0, 0), (390, 221, 59, 34)] {
+            if !keys_units(stage, w.to_f64(), h.to_f64(), 1.0, top.to_f64(), bottom.to_f64()).0 { continue } // large pixels leave none here
+            c.insets(top, 0, bottom, 0)?
+            c.size(w, h)?
+            let why = ""
+            let size = try { settled_page(mut c)? } catch { Wrong { message } => { why = message.clone(); [] } }
+            if size.len() == 0 { wrong.push("the game itself, which says $why, at $w by $h with $top and $bottom, at most ${stage.2} by ${stage.3}") }
+            if size.len() == 0 { break }
+        }
+        c.insets(0, 0, 0, 0)?
+    }
+    // A browser that knows no units of a container has no row, and the game starts all the same.
+    let old = b.kept("old-browser.html")
+    write(old, read(b.page(b.with(place, bound)?, "")?)?.replace("cqw", "zzw").replace("cqh", "zzh"))?
+    c.tab(390, 844)?
+    c.insets(20, 0, 0, 0)?
+    let started = try { c.play(old, "test&seed=7")?; settled_page(mut c)?[..6].to_vec() } catch { e => [] }
+    if started != [390, 844, 20, 0, 0, 0] { wrong.push("a browser without the units of a container, with ${shown(started)}") }
+    need(wrong.len() == 0, "${wrong.len()} of $asked windows have edges that the rules refuse, such as\n${std.text.join(wrong[..std.num.min(wrong.len(), 12)].to_vec(), "\n")}")?
+}
+
+/// Whether the rules take these edges of a window, and how much of the stage they leave, in pixels of the page.
+priv fn keys_units(stage: (f64, f64, f64, f64, f64), w: f64, h: f64, ratio: f64, top: f64, bottom: f64) -> (bool, f64) {
+    let (min_w, min_h, max_w, max_h, pixel) = stage
+    let largest = std.num.max(pixel, std.num.max(w / max_w, h / max_h))
+    let scale = std.num.min(std.num.min(w / min_w, h / min_h), largest)
+    let x = std.num.clamp((w / scale + 0.5).floor(), min_w, max_w)
+    let y = std.num.clamp((h / scale + 0.5).floor(), min_h, max_h)
+    let across = (w * ratio + 0.5).floor()
+    let down = (h * ratio + 0.5).floor()
+    let high = std.num.max(1.0, std.num.min(down, (across * y / x).floor()))
+    let bar = ((down - high) / 2.0).floor()
+    let first = std.num.max(0.0, ((top * ratio - bar) * y / high).ceil())
+    let last = std.num.max(0.0, ((bottom * ratio - (down - bar - high)) * y / high).ceil())
+    (first + last < y, (y - first - last) * high / y / ratio)
 }
 
 /// tests/games/keys.c presses the keys in the real SDL player and writes the recording that it saved.

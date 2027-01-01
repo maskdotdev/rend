@@ -5,6 +5,9 @@ namespace worker_entry
 
 const BRANCH_TICKS: u32 = 14400 // what a policy plays when nobody chose a limit
 const POINT: u32 = @POINT@ // the keys that come with a chosen point
+const KEYBOARD: u64 = @KEYBOARD@ // where the notes say what the world knows of the keyboard, or 0
+const KEYBOARD_TOLD: u32 = 9
+const AXES: u32 = @AXES@ // the kind of a message with sticks and triggers, or 0
 
 /// The run just before one input. Only a branch needs the copies. No bot has played yet, so its notes are empty.
 struct Moment {
@@ -66,7 +69,7 @@ fn verify(mut run: @PREFIX@RendRun, t: kiln.base.Recording, at: Option<u32>, hol
         replay_joint(run, t, tick, mut joint)?
         let press = t.input(tick)
         if tick == stop {
-            moment.input = press_json(t, press)
+            moment.input = press_json(press, t.data.view_of()[press.start..press.end])
             moment.state = members(run_state(run)?)
             moment.over = outcome(run)? != 0
             if hold {
@@ -145,36 +148,107 @@ fn parting(at: u32, later: u32, answered: bool, message: str) -> str {
     "After the change at input ${at} the game refused the recorded input ${later}. ${message}. ${why}Nothing was saved.${stop} let a bot go on with --policy NAME instead of --recorded"
 }
 
-/// Replaces the input at `at`. Then the recorded inputs or a policy finish the run.
-fn fork(mut run: @PREFIX@RendRun, t: kiln.base.Recording, start: Moment, at: u32, press: kiln.base.Press, policy: Option<u32>,
+/// The words of the engine's message of one kind, or nothing.
+fn told(batch: [u32], kind: u32) -> Option<[u32]> {
+    let at: u64 = 0
+    while at < batch.len() {
+        let end = at + 2 + batch[at + 1].to_u64()
+        if batch[at] == kind { return .Some(batch[at + 2..end]) }
+        at = end
+    }
+    .None
+}
+
+/// What this batch lets a world know of the keyboard, or what it knew before.
+fn keyboard_after(batch: [u32], before: u32) -> u32 { if told(batch, KEYBOARD_TOLD) is .Some(words) { words[0] } else { before } }
+
+/// What this batch lets a world know of the sticks and triggers, or what it knew before.
+fn sticks_after(batch: [u32], before: Option<(u32, u32)>) -> Option<(u32, u32)> {
+    if AXES != 0 { if told(batch, AXES) is .Some(words) { return .Some((words[0], words[1])) } }
+    before
+}
+
+/// What the world knows of the sticks and triggers just before input `at`. Nobody knows where a later piece of a recording began.
+fn sticks_before(t: kiln.base.Recording, at: u32) -> Option<(u32, u32)> {
+    let tick = at
+    while AXES != 0 && !t.mail.is_empty() && tick > 0 {
+        tick -= 1
+        let press = t.input(tick)
+        if told(t.data.view_of()[press.start..press.end], AXES) is .Some(words) { return .Some((words[0], words[1])) }
+    }
+    if t.reel.number > 1 { .None } else { .Some((0, 0)) }
+}
+
+/// The messages after which the world knows these keys of the keyboard and sticks at rest, as far as that is new. A policy holds
+/// neither, and whoever else goes on from a recording has their own.
+fn rests(notes: [u32], sticks: Option<(u32, u32)>) -> Vec<u32> {
+    let out: Vec<u32> = []
+    if AXES != 0 && sticks != .Some((0, 0)) { for word in [AXES, 2, 0, 0] { out.push(word) } }
+    if KEYBOARD != 0 && notes[KEYBOARD] != 0 { for word in [KEYBOARD_TOLD, 1, 0] { out.push(word) } }
+    out
+}
+
+/// Plays a recorded input. The keys of the keyboard are the given ones, whatever the recording says of them. Returns the messages
+/// that the world got.
+fn fork_step(mut run: @PREFIX@RendRun, mut tape: Tape, t: kiln.base.Recording, press: kiln.base.Press, keyboard: u32) -> Vec<u32>@NEEDS@ fails { Refused } {
+    let recorded = t.data.view_of()[press.start..press.end]
+    if KEYBOARD == 0 {
+        replay_step(mut run, t, press)?
+        tape.append_first(press.keys, press.x, press.y, recorded, [])?
+        return recorded.to_vec()
+    }
+    let batch: Vec<u32> = []
+    join(mut batch, recorded, [KEYBOARD_TOLD, 1, keyboard])
+    if run.notes[KEYBOARD] == keyboard { batch.truncate(batch.len() - 3) }
+    let _ = deliver(mut run.notes, batch, false)?
+    if !run.advance(press.keys, press.x, press.y) { fail Refused { message: refused(run.notes, "The game refused rend_advance") } }
+    tape.append_first(press.keys, press.x, press.y, batch, [])?
+    batch
+}
+
+/// Replaces the input at `at`. Then the recorded inputs or a policy finish the run. A key of the keyboard is a state, so where its
+/// change stood in the replaced input, the next one brings it. A policy holds
+/// no such key and no stick.
+fn fork(mut run: @PREFIX@RendRun, t: kiln.base.Recording, start: Moment, at: u32, press: kiln.base.Press, keyboard: Option<u32>, policy: Option<u32>,
         limit: u32, save: str) -> str needs { std.sys.Fs@SERVICE@ } fails { Refused } {
     let tape = Tape { keep: save != "-", magic: t.magic, most: tape_most(t) }
     copy_prefix(mut tape, t, at)?
     start.restore(mut run, t, at)?
-    replay_step(mut run, t, press)?
-    tape.append_first(press.keys, press.x, press.y, t.data.view_of()[press.start..press.end], [])?
+    let recorded = if KEYBOARD == 0 { 0 } else { keyboard_after(t.data.view_of()[press.start..press.end], run.notes[KEYBOARD]) }
+    let given = fork_step(mut run, mut tape, t, press, keyboard ?? recorded)?
     if policy is .Some(index) {
+        let sticks = sticks_after(given, sticks_before(t, at))
         while tape.length < limit && outcome(run)? == 0 {
             let keys = run.read_agent(index)@ERROR@
-            tick(mut run, mut tape, keys, 0, 0, [])?
+            tick(mut run, mut tape, keys, 0, 0, rests(run.notes, sticks))?
+            sticks = .Some((0, 0))
         }
     } else {
         for later in at + 1..limit {
             let next = t.input(later)
-            try { replay_step(mut run, t, next)? } catch {
+            if KEYBOARD != 0 { recorded = keyboard_after(t.data.view_of()[next.start..next.end], recorded) }
+            let _ = try { fork_step(mut run, mut tape, t, next, recorded)? } catch {
                 Refused { message } => fail Refused { message: parting(at, later, next.end != next.start, message) },
             }
-            tape.append_first(next.keys, next.x, next.y, t.data.view_of()[next.start..next.end], [])?
         }
     }
     let ended = members(run_state(run)?)
     if save != "-" { write_tape(tape, t, run.hash(), save)? }
-    let replaced = press_json(t, press)
+    let replaced = press_json(press, given)
     "{\"seed\":${t.seed},\"inputs\":${tape.length},${ended}${pieces_json(t.reel)},\"parent\":${t.final_hash},\"at\":{\"tick\":${at},\"input\":${start.input},${start.state},\"replacement\":${replaced}}}\n"
 }
 
 /// One try. Its tape is only written when somebody keeps the try. `batch` is reused by every tick that needs it.
-struct Try { tape: Tape, batch: Vec<u32> = [], ticks: u32 = 0, over: bool = false }
+/// `sticks` is what its world knows of them.
+struct Try { tape: Tape, batch: Vec<u32> = [], ticks: u32 = 0, over: bool = false, sticks: Option<(u32, u32)> = .None }
+
+/// Takes out the engine's message of one kind.
+fn without(mut batch: Vec<u32>, kind: u32) {
+    let kept: Vec<u32> = []
+    join(mut kept, batch, [kind, 0])
+    kept.truncate(kept.len() - 2)
+    batch = kept
+}
 
 /// A try that sends its own size, fingers, wheel or line replaces the recorded one. The session takes one of each.
 fn join(mut out: Vec<u32>, recorded: [u32], own: [u32]) {
@@ -201,9 +275,24 @@ fn Try.play(mut g: Try, mut run: @PREFIX@RendRun, t: kiln.base.Recording, at: u3
     } else {
         count = deliver(mut run.notes, [], true)?
     }
-    if own.len() != 0 {
+    // The keys and sticks at the first input are those of whoever recorded it. What the script leaves out is up and at rest.
+    let fresh = g.ticks == 0 && (KEYBOARD != 0 || AXES != 0)
+    if own.len() != 0 || fresh {
         join(mut g.batch, run.notes.view_of()[INBOX..INBOX + count], own)
+        if fresh {
+            if KEYBOARD != 0 && !names(own, KEYBOARD_TOLD) { without(mut g.batch, KEYBOARD_TOLD) }
+            if AXES != 0 && !names(own, AXES) { without(mut g.batch, AXES) }
+            let calm: Vec<u32> = []
+            join(mut calm, rests(run.notes, g.sticks), own)
+            let all: Vec<u32> = []
+            join(mut all, g.batch, calm)
+            g.batch = all
+        }
+        // The world hears only of a change.
+        if KEYBOARD != 0 { if told(g.batch, KEYBOARD_TOLD) is .Some(words) { if words[0] == run.notes[KEYBOARD] { without(mut g.batch, KEYBOARD_TOLD) } } }
+        if sticks_after(g.batch, .None) is .Some(pair) { if g.sticks == .Some(pair) { without(mut g.batch, AXES) } }
         count = deliver(mut run.notes, g.batch, false)?
+        g.sticks = sticks_after(g.batch, g.sticks)
     }
     if !run.advance(keys, x, y) {
         fail Refused { message: refused(run.notes, "The game refused input ${now} with keys ${keys} at ${x},${y}.") }
@@ -223,6 +312,7 @@ fn attempt(mut g: Try, mut run: @PREFIX@RendRun, t: kiln.base.Recording, start: 
     start.restore(mut run, t, at)?
     g.ticks = 0
     g.over = false
+    g.sticks = sticks_before(t, at)
     let step: u64 = 0
     while step < words.len() && !g.over {
         let end = step + 5 + words[step + 4].to_u64()
@@ -236,7 +326,7 @@ fn attempt(mut g: Try, mut run: @PREFIX@RendRun, t: kiln.base.Recording, start: 
         let last = std.num.min(BRANCH_TICKS, TICKS - at)
         while !g.over && g.ticks < last {
             let keys = run.read_agent(index)@ERROR@
-            g.play(mut run, t, at, keys, 0, 0, [])?
+            g.play(mut run, t, at, keys, 0, 0, rests(run.notes, g.sticks))?
         }
     }
     let ended = members(run_state(run)?)
@@ -272,9 +362,12 @@ fn branch(t: kiln.base.Recording, args: [str]) -> str needs { std.sys.Fs@SERVICE
     let limit = if policy.is_some() { std.num.min(tick + BRANCH_TICKS, TICKS) } else { t.length }
     let press = t.input(tick)
     let scripts: Vec<Vec<u32>> = []
+    let keyboard: Option<u32> = .None
     if forks {
         limit = chosen(args[2], "ticks", tick + 1, TICKS)? ?? limit
-        press.keys = chosen(args[4], "keys", 0, 0xffffffff)? ?? press.keys
+        let given = args[4].split(":")
+        press.keys = chosen(given[0], "keys", 0, 0xffffffff)? ?? press.keys
+        if given.len() == 2 { keyboard = chosen(given[1], "keys", 0, 0xffffffff)? }
         if args[5] != "-" || args[6] != "-" {
             press.x = chosen(args[5], "point X", 0, 0xffffffff)? ?? press.x
             press.y = chosen(args[6], "point Y", 0, 0xffffffff)? ?? press.y
@@ -298,7 +391,7 @@ fn branch(t: kiln.base.Recording, args: [str]) -> str needs { std.sys.Fs@SERVICE
         if policy.is_none() && limit > t.length {
             fail Refused { message: "The tick limit must be a whole number from ${tick + 1} to ${t.length}." }
         }
-        return fork(mut run, t, start, tick, press, policy, limit, save)?
+        return fork(mut run, t, start, tick, press, keyboard, policy, limit, save)?
     }
 
     let report = "{\"seed\":${t.seed},\"inputs\":${t.length},${members(run_state(run)?)}${pieces_json(t.reel)}"

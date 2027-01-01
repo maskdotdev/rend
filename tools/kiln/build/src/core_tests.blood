@@ -111,6 +111,12 @@ test "core refuses keys and controls" {
     core_says(core_typed(r#","controls":{"jump":1}"#), "has an unsupported control 'jump'")
     core_says(core_typed(r#","controls":"button""#), "needs an object for control")
     core_says(core_typed(r#","controls":{"up":8}"#), "needs a up mask from 0 to 7")
+    for wrong in ["0", "8", "\"2\"", "1.5"] { core_says(core_typed(",\"controls\":{\"point\":1,\"away\":$wrong}"), "needs one bit for away from 1 to 7") }
+    core_says(core_typed(r#","controls":{"point":1,"away":6}"#), "needs one bit for away in controls, such as 1, 2 or 4")
+    core_says(core_typed(r#","controls":{"primary":4,"away":2}"#), "has away in controls, which needs point there too")
+    core_says(core_typed(r#","controls":{"primary":4,"point":1,"away":1}"#), "has the bit of away in controls for point too. Give away a bit of its own")
+    core_says(core_typed(r#","controls":{"point":1,"away":4}"#), "has the bit of away in bindings for Space too. Give away a bit of its own")
+    core_says(core_worded(r#","keys":7,"controls":{"point":2,"away":4}"#), "needs a typed world for controls.away")
     let many = "\"0\":1"
     for i in 1..129 { many.push(",\"$i\":1") }
     core_says(core_typed(",\"bindings\":{$many}"), "needs at most 128 bindings")

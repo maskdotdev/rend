@@ -59,12 +59,19 @@ priv fn release_contract(project: std.json.Value) -> std.json.Value {
     codes.sort()
     let bound = std.json.object()
     for code in codes { bound.push(code, kiln.base.field(bindings, code)) }
+    // A key that reaches the game in its own word stands here too, so that a release cannot change it unseen.
+    let apart = kiln.base.field(project, "keyboard")
+    let others = kiln.base.keys(apart)
+    others.sort()
+    for code in others { bound.push(code, kiln.base.with_field(std.json.object().finish(), "keyboard", kiln.base.field(apart, code))) }
     out.push("bindings", (move bound).finish())
     let controls = std.json.object()
     for name in RELEASE_CONTROLS {
         let mask = kiln.base.field(kiln.base.field(project, "controls"), name)
         controls.push(name, if mask.is_null() { std.json.Value.from_u64(0) } else { mask })
     }
+    let away = kiln.base.field(kiln.base.field(project, "controls"), "away")
+    if !away.is_null() { controls.push("away", away) }
     out.push("controls", (move controls).finish())
     // A typed game keeps the notes of a bot there, which no player offers.
     let typed = kiln.base.truthy(kiln.base.field(project, "typed"))

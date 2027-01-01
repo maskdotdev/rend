@@ -68,7 +68,14 @@ static NSString *apply_command(NSDictionary *command, NSMutableDictionary *reply
             preview_x = [input[1] unsignedIntValue];
             preview_y = [input[2] unsignedIntValue];
             if (!tape_input_valid(preview_keys, preview_x, preview_y)) return @"Invalid step.";
+#ifdef REND_KEYBOARD
+            preview_board = [command[@"keyboard"] unsignedIntValue];
+            preview_stepping = true;
+#endif
             for (unsigned i = 0; i < count; ++i) tick();
+#ifdef REND_KEYBOARD
+            preview_stepping = false;
+#endif
         }
         if (preview_paused) {
             CFTimeInterval until = CACurrentMediaTime();

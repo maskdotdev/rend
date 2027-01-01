@@ -1,0 +1,7 @@
+/* The bar of a practice stands beside the button in a wide window and below it and the settings in others. In a low one it moves
+   up again until its buttons show, and the button lies over its words. */
+#app:has(#practice) #save { top: max(0px, min(var(--save), 100% - 32px)); z-index: 4 }
+@supports (width: 1cqw) {
+  #app #practice { --top: calc(var(--save) + clamp(0px, (1000px - 100cqw) * 99, 44px)); position: absolute !important;
+    top: var(--top) !important; max-width: min(96%, 100% - 2 * max(var(--left), var(--right))) !important; translate: 0 min(0px, 100cqh - var(--top) - 100%) }
+}

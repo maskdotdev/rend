@@ -203,6 +203,8 @@ pub fn diagnose(root: str, cwd: str, feature: str, asked: str, said: str) -> Dia
         else if message.starts_with("Usage") || message.contains(" --help") { "./rend help $feature" }
         else if diagnose_at(message, "\nTry ", 0) is .Some(at) { message[at + 5..].clone() }
         else if first != "" { first }
+        // Without the setting the engine is built without them.
+        else if message.contains("unbound_name: rend.play.Axes ") { "Add \"axes\": true to export.json and run the same command again" }
         else if place is .Some(found) { "Correct ${diagnose_where(found)} and run the same command again" }
         else { "./rend help $feature" }
     Diagnosis { feature: feature.clone(), target, message: message.clone(),

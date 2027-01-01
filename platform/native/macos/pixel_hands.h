@@ -49,6 +49,7 @@ static void hands_open(const PixelTape *from) {
     const hands_View view = hands_view();
 #ifdef TAPE_SCREEN
     pointer_x = pointer_y = 0;
+    pointed = false;
     if (from) {
         const uint32_t n = history[ARRIVED] = tape_first(from, TAPE_SCREEN, history + INBOX);
         (void)HANDS(follow, &plan, 1, history + INBOX, n);

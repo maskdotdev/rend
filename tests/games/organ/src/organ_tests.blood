@@ -1,0 +1,105 @@
+namespace organ.verification
+
+// Plays the session of this game as a host does, with the numbers that its settings give the engine.
+
+const KEY_A: u32 = 1
+const KEY_B: u32 = 2
+const SPACE: u32 = 1
+const LAST: u32 = 2 // ends the run
+const RULES: rend.play.Rules = rend.play.Rules { width: 320, height: 180, keys: 15, quiet: 8 }
+const INBOX: rend.play.Inbox = rend.play.Inbox { engine: 9 } // the axes, the keyboard and how it is
+
+struct Table {
+    r: [organ.World; 1] = [organ.World {}], p: [organ.World; 1] = [organ.World {}],
+    h: [u32; 43] = [7; 43], o: [u32; 16] = [0; 16], k: [u32; 5] = [0; 5]
+}
+
+fn Table.open(mut t: Table, access: u32) {
+    t.h[32] = 0
+    t.h[33] = 0
+    assert rend.play.open<organ.World>(RULES, 1, 0, 1, access, mut t.r, mut t.h, mut t.p, mut t.o, INBOX) == 1
+}
+
+fn Table.give(mut t: Table, keys: u32, source: u32, batch: [u32]) -> u32 {
+    for i in 0..batch.len() { t.h[34 + i] = batch[i] }
+    t.h[32] = batch.len().to_u32()
+    rend.play.advance<organ.World>(RULES, keys, 0, 0, source, mut t.r, mut t.h, mut t.p, mut t.o, INBOX)
+}
+
+/// One live tick. Says whether it counted.
+fn Table.tick(mut t: Table, keys: u32, held: u32) -> bool {
+    let n = rend.play.keyboard_take(held, t.h, mut t.k)
+    let batch = [t.k[2], t.k[3], t.k[4]]
+    assert t.give(keys, 0, batch[..n.to_u64()]) == 1
+    t.o[0] & rend.pixels.RECORD != 0
+}
+
+test "organ: a key of the keyboard starts a run and keeps its own word" {
+    let t = Table {}
+    t.open(0)
+    assert !t.tick(0, 0) && t.r[0].tick == 0
+    assert t.tick(0, KEY_A) && t.r[0].down == KEY_A && t.r[0].keys == 0 && t.r[0].struck == 1
+    // The pointer, a controller and another key at once. Neither word touches the other.
+    assert t.tick(SPACE | 4, KEY_A | KEY_B) && t.r[0].keys == (SPACE | 4) && t.r[0].down == (KEY_A | KEY_B) && t.r[0].calls == 2
+    assert t.tick(SPACE, KEY_A | KEY_B) && t.r[0].calls == 2
+    assert t.o[1] == SPACE
+}
+
+test "organ: an ordinary press starts a run with what is held by then" {
+    let t = Table {}
+    t.open(0)
+    // Held since before the run may start, so it was no press for it.
+    t.h[41] = KEY_A
+    assert !t.tick(0, KEY_A) && !t.tick(0, KEY_A)
+    assert t.tick(SPACE, KEY_A) && t.r[0].down == KEY_A && t.r[0].keys == SPACE
+}
+
+test "organ: a run that rested goes on with a new press of the same key" {
+    let t = Table {}
+    t.open(0)
+    assert t.tick(0, KEY_A)
+    rend.play.rest<organ.World>(RULES, mut t.o)
+    assert !t.tick(0, KEY_A) && !t.tick(0, 0) && !t.tick(0, 0) && t.r[0].down == KEY_A
+    assert t.tick(0, KEY_A) && t.r[0].tick == 2
+    rend.play.rest<organ.World>(RULES, mut t.o)
+    assert !t.tick(0, 0)
+    assert t.tick(SPACE, 0) && t.r[0].down == 0
+}
+
+test "organ: the next run needs a new press and begins without any key" {
+    let t = Table {}
+    t.open(0)
+    assert t.tick(0, KEY_A) && t.tick(LAST, KEY_A) && t.r[0].over == 2
+    for _ in 0..40 { assert !t.tick(0, KEY_A) && t.o[0] & rend.pixels.RESTART == 0 }
+    assert !t.tick(0, KEY_A | KEY_B) && t.o[0] & rend.pixels.RESTART != 0
+    t.open(0)
+    assert t.r[0].down == 0 && t.h[41] == 0 && t.h[42] == 0
+    assert t.tick(0, KEY_A | KEY_B) && t.r[0].down == (KEY_A | KEY_B) && t.r[0].calls == 1
+}
+
+test "organ: whoever takes over a recording lets go of its keys" {
+    let t = Table {}
+    t.open(3)
+    assert t.give(0, 2, [9, 1, KEY_A]) == 1 && t.r[0].down == KEY_A
+    assert t.tick(0, 0) && t.r[0].down == 0
+    assert t.give(0, 2, [9, 1, KEY_A]) == 1
+    // From a checkpoint even the key that was held there is a new press.
+    assert rend.play.practice(mut t.h, mut t.o, INBOX) == 1
+    assert t.tick(0, KEY_A) && t.r[0].down == KEY_A
+}
+
+test "organ: a message that no player writes is refused before the world changes" {
+    let t = Table {}
+    t.open(0)
+    assert t.tick(0, KEY_A)
+    let bad: Vec<Vec<u32>> = [[9, 0], [9, 2, 1, 1], [9, 1, 0x80000000], [9, 1, 1, 9, 1, 2], [9, 1], [10, 1, 1], [9, 1, 1, 5, 2, 0, 1]]
+    for batch in bad {
+        assert t.give(0, 3, batch) == 0
+        assert t.r[0].tick == 1 && t.r[0].down == KEY_A && t.h[42] == KEY_A
+    }
+    assert t.give(0, 3, [8, 2, 127, 0, 9, 1, 0x7fffffff]) == 1 && t.r[0].down == 0x7fffffff && t.r[0].sticks.left_x == 127
+    // No recording begins with a key.
+    t.h[32] = 3
+    for i in 0..3u64 { t.h[34 + i] = [9u32, 1, 1][i] }
+    assert rend.play.open<organ.World>(RULES, 1, 0, 1, 0, mut t.r, mut t.h, mut t.p, mut t.o, INBOX) == 0
+}
