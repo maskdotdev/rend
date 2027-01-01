@@ -173,7 +173,7 @@ pub fn art_plain(root: str, file: str) -> bool needs { std.sys.Fs } {
 }
 
 /// A browser module and all its relative imports, in discovery order.
-priv fn art_modules(root: str, file: str) -> Vec<str> needs { std.sys.Fs } fails { kiln.base.Invalid } {
+pub fn art_modules(root: str, file: str) -> Vec<str> needs { std.sys.Fs } fails { kiln.base.Invalid } {
     let found: Vec<str> = [file.clone()]
     let next = 0u64
     while next < found.len() {

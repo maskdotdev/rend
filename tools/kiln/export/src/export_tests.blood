@@ -116,17 +116,17 @@ test "a page's bytes are read back only as an export writes them" {
     for wrong in ["\u{0}", "\u{7f}", "\u{10000}", "abc"] { assert kiln.build.html_unembed(wrong).is_none() }
 }
 
-priv fn export_scanned(page: str) -> str { std.text.join(["${one.tag}${page[one.from..one.to]}" for one in kiln.build.html_elements(page)], "|") }
+priv fn export_scanned(page: str) -> str { std.text.join(["${one.tag}${page[one.from..one.to]}" for one in kiln.page.html_elements(page)], "|") }
 
 test "only scripts without a tag in them count as elements" {
     assert export_scanned("") == ""
     assert export_scanned("<script id=\"a\">one</script><script>two</script><script id=\"b\"></script>") == "<script id=\"a\">one|<script id=\"b\">"
     assert export_scanned("<script id=\"a\">if(x<2)</script><script id=\"b\">two</script>") == "<script id=\"b\">two"
     for cut in ["<script id=\"a\">one", "<script id=\"a\"", "<script id=\"a\">one</scrip"] { assert export_scanned(cut) == "" }
-    assert kiln.build.html_has("<script id=\"bundle\">", "id=\"bundle\"")
-    assert !kiln.build.html_has("<script data_id=\"bundle\">", "id=\"bundle\"")
-    assert kiln.build.html_number("<a 12>", "<a ", ">") == .Some(12)
-    for wrong in ["<a 012>", "<a 1x>", "<a >", "<a -1>", "<b 12>", "<a 99999999999999999999>"] { assert kiln.build.html_number(wrong, "<a ", ">").is_none() }
+    assert kiln.page.html_has("<script id=\"bundle\">", "id=\"bundle\"")
+    assert !kiln.page.html_has("<script data_id=\"bundle\">", "id=\"bundle\"")
+    assert kiln.page.html_number("<a 12>", "<a ", ">") == .Some(12)
+    for wrong in ["<a 012>", "<a 1x>", "<a >", "<a -1>", "<b 12>", "<a 99999999999999999999>"] { assert kiln.page.html_number(wrong, "<a ", ">").is_none() }
     assert std.text.from_utf8_lossy(export_without("0123456789", [(1, 3), (3, 4), (8, 10)])) == "04567"
 }
 
@@ -422,9 +422,9 @@ test "export: the painter and its inputs belong to the page, online and embedded
         let table = "pieces:{files:[[${module.len()}],[3e3],[3000]]}"
         let host = "<script id=\"host\">${kiln.build.html_embed(kiln.base.deflated(std.bytes.of_str(table)))}</script>"
         let data = std.bytes.Bytes.new()
-        kiln.build.html_element(mut data, "application/octet-stream", "piece0", "", worker)
-        kiln.build.html_element(mut data, "application/octet-stream", "piece1", "", file)
-        kiln.build.html_element(mut data, "application/octet-stream", "piece2", "", file)
+        kiln.page.html_element(mut data, "application/octet-stream", "piece0", "", worker)
+        kiln.page.html_element(mut data, "application/octet-stream", "piece1", "", file)
+        kiln.page.html_element(mut data, "application/octet-stream", "piece2", "", file)
         let page = export_wrap(game, "$host${std.text.from_utf8_lossy(data.view_of())}")
         assert export_seen(project, "web", page, "") == "130 0 1 ${page.len()}"
         assert export_seen(project, "web", page.replace("piece2\"", "piece1\""), "") == "the page has a missing or invalid painter file"

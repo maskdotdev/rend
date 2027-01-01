@@ -1,5 +1,5 @@
 // Reads a finished page as text, without running anything.
-namespace kiln.build
+namespace kiln.page
 
 /// A script element whose text has no tag in it, with the places of the text and of the whole element.
 pub struct HtmlElement { tag: str, at: u64, from: u64, to: u64, end: u64 }
@@ -74,7 +74,7 @@ pub fn html_host(page: str) -> str fails { kiln.base.Invalid } {
     let at = html_find(page, "id=\"host\">", 0) + 10
     if at < page.len() {
         let end = html_find(page, "<", at)
-        if end > at && end < page.len() { packed = html_unembed(page[at..end]) }
+        if end > at && end < page.len() { packed = kiln.build.html_unembed(page[at..end]) }
     }
     if packed.is_none() {
         for mark in ["atob(\"", "const encodedHost=\""] {

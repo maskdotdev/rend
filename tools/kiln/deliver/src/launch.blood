@@ -74,7 +74,7 @@ priv fn launch_players(root: str, project: std.json.Value, target: str, ask: Lau
         if ask.file != "" { options.push("tape", kiln.base.string_value(kiln.base.base64(ask.tape))) }
         if ask.rematch { options.push("rematch", .Bool { value: true }) }
         if ask.at is .Some(at) { options.push("at", std.json.Value.from_u64(at)) }
-        let page = kiln.base.path_resolve(root, kiln.build.html_build(root, project, options.finish())?)
+        let page = kiln.base.path_resolve(root, kiln.page.html_build(root, project, options.finish())?)
         // A browser may tie the save to the address of the page, so ordinary play keeps one while the sources change. A game
         // with a patch that nobody applied gets its own.
         if !ask.demo && ask.file == "" && ask.seed.is_none() && !kiln.base.has(project, "patch") && !kiln.base.has(project, "edits") {
@@ -204,7 +204,7 @@ priv fn launch_replay(root: str, q: kiln.play.Query, report: std.json.Value) -> 
 /// Builds a page that plays without this repository and copies it to a new file.
 pub fn launch_page(root: str, game: std.json.Value, options: std.json.Value, save: str)
     needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { kiln.base.Invalid } {
-    let page = kiln.base.path_resolve(root, kiln.build.html_build(root, game, options)?)
+    let page = kiln.base.path_resolve(root, kiln.page.html_build(root, game, options)?)
     let dir = kiln.host.draft(save)?
     defer { kiln.host.remove(dir) ?? () }
     kiln.host.copy_file(page, "$dir/new")?

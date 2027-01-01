@@ -38,7 +38,7 @@ priv fn ExportLiteral.string(mut r: ExportLiteral) -> str fails { kiln.base.Inva
 priv fn ExportLiteral.name(mut r: ExportLiteral) -> str fails { kiln.base.Invalid } {
     if r.at < r.text.len() && r.text.byte(r.at) == 34 { return r.string()? }
     let from = r.at
-    while r.at < r.text.len() && kiln.build.html_word(r.text.byte(r.at)) { r.at += 1 }
+    while r.at < r.text.len() && kiln.page.html_word(r.text.byte(r.at)) { r.at += 1 }
     if r.at == from { fail export_unread() }
     r.text[from..r.at].clone()
 }
@@ -89,8 +89,8 @@ priv fn ExportLiteral.value(mut r: ExportLiteral, depth: u64) -> std.json.Value 
 /// They begin with the name and the title of the game, so no text of a game can pass for them.
 priv fn export_settings(program: str, project: std.json.Value) -> ExportSettings fails { kiln.base.Invalid } {
     let start = "={name:${kiln.base.field(project, "name").encode()},title:${kiln.base.field(project, "title").encode()},"
-    if kiln.build.html_count(program, start) != 1 { fail export_unread() }
-    export_settings_at(program, kiln.build.html_find(program, start, 0) + 1)?
+    if kiln.page.html_count(program, start) != 1 { fail export_unread() }
+    export_settings_at(program, kiln.page.html_find(program, start, 0) + 1)?
 }
 
 pub fn export_settings_at(program: str, start: u64) -> ExportSettings fails { kiln.base.Invalid } {
@@ -111,7 +111,7 @@ priv fn export_library(project: std.json.Value, settings: std.json.Value) -> Exp
     let strips = if kiln.base.has(library, "strips") { kiln.base.field(library, "strips") } else { kiln.base.field(kiln.base.field(settings, "pictures"), "strips") }
     let packed = kiln.base.unbase64(strips.as_str() ?? "") ?? []
     export_need(!packed.is_empty(), "the page has no decoder for its library")?
-    export_need(kiln.build.html_inflate(packed, EXPORT_MODULE)?.used == packed.len(), "unexpected data after the decoder of the library")?
+    export_need(kiln.page.html_inflate(packed, EXPORT_MODULE)?.used == packed.len(), "unexpected data after the decoder of the library")?
 
     let table = kiln.base.unbase64(kiln.base.field(library, "table").as_str() ?? "") ?? fail kiln.base.Invalid { message: "the table of the library is damaged" }
     let count = table.len() / 12

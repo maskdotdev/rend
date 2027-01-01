@@ -158,7 +158,7 @@ priv fn lagoon_night(root: str, project: std.json.Value) -> std.json.Value needs
 priv fn lagoon_build(root: str, dir: str, night: bool = false) -> Lagoon needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { kiln.base.Invalid } {
     let project = kiln.build.resolve_game(root, kiln.build.Found { name: "lagoon", home: "tests/games/lagoon" }, .None, false, true)?.project.clone()
     if night { project = lagoon_night(root, project)? }
-    let url = "file://${kiln.build.html_build(root, project, std.json.object().finish())?}?seed=3&test"
+    let url = "file://${kiln.page.html_build(root, project, std.json.object().finish())?}?seed=3&test"
     let made = kiln.build.player_checked(root, project, "web", "press")?
     let bytes = kiln.host.read_bytes("$made/game.wasm")?
     let game = Pond { root: root.clone(), project: kiln.build.html_sized(project, made)?, module: kiln.wasm.read(bytes)?, bytes }

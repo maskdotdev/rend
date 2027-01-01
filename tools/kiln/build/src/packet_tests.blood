@@ -36,7 +36,7 @@ fn packet_seen(bytes: [u8]) -> PacketSeen needs { std.test.Asserts } fails { std
 }
 
 fn packet_seed() needs { std.sys.Fs } fails { std.json.Bad, std.sys.IoError } {
-    media_put("/r", PACKET_SHADERS)?
+    kiln.fixtures.tree("/r", PACKET_SHADERS)?
     std.sys.Fs.make_dir_all("/r/g/assets")?
     std.sys.Fs.make_dir_all("/r/.rend")?
     for picture in [("a", 16u64, 8u64), ("b", 8, 24), ("odd", 12, 8), ("sprites", 512, 256), ("stage", 1024, 512), ("large", 2048, 1024), ("wide", 4104, 8), ("flat", 0, 8)] {
@@ -275,7 +275,7 @@ test "links on a real disk are refused too" {
         let temp = std.r#test.TempDir.with_prefix("rend-packet")?
         let root = temp.path().clone()
         let seen = try {
-            media_put(root, PACKET_SHADERS)?
+            kiln.fixtures.tree(root, PACKET_SHADERS)?
             std.sys.Fs.write("${root}/g/a.png", kiln.art.empty(8, 8))?
             std.sys.Fs.symlink("${root}/g/a.png", "${root}/g/link.png")?
             let plain = packet_told(root, packet_game("quads", r#"{"quads":1,"atlas":"a.png"}"#), [], "")?

@@ -155,7 +155,7 @@ priv fn page_start(kind: str, file: str, windowed: bool, ask: TrialAsk) -> Trial
     } }
     // A page that cannot be read says so when it opens.
     let page = kiln.host.read_text(ask.path) ?? ""
-    let tiles = page_tiles(kiln.build.html_host(page) ?? "", ask.contract)
+    let tiles = page_tiles(kiln.page.html_host(page) ?? "", ask.contract)
     let begins = if tiles.is_empty() { "" } else { "Object.defineProperty(document, 'baseURI', { value: ${kiln.base.string_value(PAGE_HOME).encode()} })" }
     let frames = if page.contains("id=\"piece0\"") { PAGE_PAINTED } else { PAGE_FRAMES }
     TrialPage { child: move child, webkit: kind == "webkit", windowed, width: release_number(kiln.base.field(ask.contract, "width").encode()) ?? 0, height: release_number(kiln.base.field(ask.contract, "height").encode()) ?? 0,
@@ -528,14 +528,14 @@ priv fn page_tiles(host: str, contract: std.json.Value) -> Vec<str> {
     let key = "={name:"
     let title = ",title:${kiln.base.field(contract, "title").encode()},width:"
     let start = 0u64
-    let at = kiln.build.html_find(host, key, 0)
+    let at = kiln.page.html_find(host, key, 0)
     while at < host.len() {
         let (_, after) = kiln.export.export_quoted(host, at + key.len()) ?? ("", at + key.len())
         if host[after..].starts_with(title) {
             if start != 0 { return [] }
             start = at + 1
         }
-        at = kiln.build.html_find(host, key, after)
+        at = kiln.page.html_find(host, key, after)
     }
     if start == 0 { return [] }
     let settings = (kiln.export.export_settings_at(host, start) ?? return []).all
@@ -550,7 +550,7 @@ priv fn page_tiles(host: str, contract: std.json.Value) -> Vec<str> {
 priv fn page_sample(tile: str, digit: str) -> str {
     let out = tile.clone()
     for name in ["{z}", "{x}", "{y}"] {
-        let at = kiln.build.html_find(out, name, 0)
+        let at = kiln.page.html_find(out, name, 0)
         if at < out.len() { out = "${out[..at]}$digit${out[at + name.len()..]}" }
     }
     out
@@ -559,8 +559,8 @@ priv fn page_sample(tile: str, digit: str) -> str {
 /// Only the digits that change between two requests stand for numbers. A literal in the path, host or query cannot
 /// turn into a coordinate, even if another component went away with a "..". Fragments never reach the server.
 priv fn page_fixed(a: str, b: str) -> Vec<str> {
-    let end = kiln.build.html_find(a, "#", 0)
-    if end != kiln.build.html_find(b, "#", 0) || end == 0 { return [] }
+    let end = kiln.page.html_find(a, "#", 0)
+    if end != kiln.page.html_find(b, "#", 0) || end == 0 { return [] }
     let parts: Vec<str> = []
     let at: u64 = 0
     for i in 0..end {
@@ -602,7 +602,7 @@ priv fn page_matches(parts: [str], url: str) -> bool {
 }
 
 priv fn page_tile(places: [Vec<str>], url: str) -> bool {
-    let end = kiln.build.html_find(url, "#", 0)
+    let end = kiln.page.html_find(url, "#", 0)
     for parts in places { if page_matches(parts, url[..end]) { return true } }
     false
 }

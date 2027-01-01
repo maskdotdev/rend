@@ -67,7 +67,7 @@ priv fn dispatch(args: [str]) -> str needs { std.sys.Fs, std.sys.Stdio, std.sys.
         kiln.build.player_compile(job, kiln.build.player_files(job)?, kiln.build.player_tools(root, job.target)?, kiln.base.path_resolve(args[1], args[5]), kiln.base.path_resolve(args[1], args[6]))?
         return ""
     }
-    if op == "page-build" && args.len() == 3 { return kiln.build.html_command(root)? }
+    if op == "page-build" && args.len() == 3 { return kiln.page.html_command(root)? }
     if kiln.base.among(["page-export", "page-check"], op) { return kiln.export.export_request(root, cwd, op, args[3..])? }
     if op == "cartridge-page" { return kiln.export.cart_request(root, cwd, args[3..])? }
     if op == "light-budget" && args.len() == 4 { return kiln.export.light_budget(kiln.base.path_resolve(root, args[3]), kiln.build.player_settings()?)?.encode() }
@@ -82,7 +82,7 @@ priv fn dispatch(args: [str]) -> str needs { std.sys.Fs, std.sys.Stdio, std.sys.
     if op == "page-tape" && args.len() == 3 { return kiln.build.html_tape(kiln.build.player_settings()?, kiln.host.read_text(kiln.base.path_join(root, kiln.build.HTML_TAPE))?)? }
     if op == "session-header" && args.len() == 3 { return kiln.export.portable_headed(args[0], kiln.build.player_settings()?)? }
     if op == "app-header" && args.len() == 3 { return kiln.build.app_header(kiln.build.player_settings()?)? }
-    if op == "page-pictures" && args.len() == 3 { return kiln.build.html_picture_paths(root, kiln.build.player_settings()?)?.encode() }
+    if op == "page-pictures" && args.len() == 3 { return kiln.page.html_picture_paths(root, kiln.build.player_settings()?)?.encode() }
     if op == "art-build" && args.len() == 3 { return kiln.build.art_build(root, kiln.build.player_settings()?)? }
     if op == "draw-frame" && args.len() >= 5 && args.len() % 2 == 1 { return kiln.play.frame_command(root, cwd, kiln.build.player_settings()?, args[3..])? }
     if op == "art-icon" && args.len() == 3 { return kiln.build.art_icon(root, kiln.build.player_settings()?)? }

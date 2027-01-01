@@ -91,7 +91,7 @@ priv fn page_tier(mut c: kiln.host.Chrome, url: str, tier: u64, world: u32) -> V
 
 priv fn page_detail(root: str, mut c: kiln.host.Chrome) needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { kiln.base.Invalid } {
     let p = pond_build(root)?
-    let url = "file://${kiln.build.html_build(root, p.project, std.json.object().finish())?}?seed=$PAGE_SEED&test"
+    let url = "file://${kiln.page.html_build(root, p.project, std.json.object().finish())?}?seed=$PAGE_SEED&test"
     let world = page_world(p, 200)?
     let shown: Vec<Vec<u8>> = []
     for tier in 0..3u64 { shown.push(page_tier(mut c, url, tier, world)?) }
@@ -126,7 +126,7 @@ priv fn chrome_pictures(mut c: kiln.host.Chrome, tab: str, count: u64, gap: str)
 /// Keeps the device late until the page draws less, then lets the player decide.
 priv fn page_eases(root: str, mut c: kiln.host.Chrome) needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { kiln.base.Invalid } {
     let p = pond_build(root)?
-    let url = "file://${kiln.build.html_build(root, p.project, std.json.object().finish())?}?seed=$PAGE_SEED&test"
+    let url = "file://${kiln.page.html_build(root, p.project, std.json.object().finish())?}?seed=$PAGE_SEED&test"
     let tab = kiln.fixtures.visit(mut c, url, PAGE_WIDE, true)?
     let _ = c.ask(tab, "advance(1)")?
     kiln.fixtures.hold(mut c, tab, "Space")?
@@ -181,7 +181,7 @@ test "page: only a game with detail ships its settings" {
         let root = std.sys.Fs.resolve(".")?
         for (name, wanted) in [("bell", false), ("pier", true)] {
             let project = kiln.build.resolve_game(root, kiln.build.Found { name: name.clone(), home: "tests/games/$name" }, .None, false, true)?.project.clone()
-            let host = kiln.build.html_host(kiln.host.read_text(kiln.build.html_build(root, project, std.json.object().finish())?)?)?
+            let host = kiln.page.html_host(kiln.host.read_text(kiln.page.html_build(root, project, std.json.object().finish())?)?)?
             for text in ["Less motion", "prefers-reduced-motion", "rend_ease"] { assert host.contains(text) == wanted }
         }
     }

@@ -17,7 +17,7 @@ priv fn launch_evidence(root: str, q: kiln.play.Query, target: str, parent: str)
     if target != "macos" {
         let options = std.json.object()
         options.push("tape", kiln.base.string_value(kiln.base.base64(bytes)))
-        page = kiln.base.path_resolve(root, kiln.build.html_build(root, q.project, options.finish())?)
+        page = kiln.base.path_resolve(root, kiln.page.html_build(root, q.project, options.finish())?)
     }
 
     kiln.host.make_folder(parent)?

@@ -300,9 +300,9 @@ pub fn export_page(root: str, project: std.json.Value, target: str, version: u64
     let online = target == "online"
     let how = std.json.object()
     how.push("online", .Bool { value: online })
-    let source = kiln.build.html_build(root, project, (move how).finish())?
+    let source = kiln.page.html_build(root, project, (move how).finish())?
     let page = kiln.host.read_text(source)?
-    export_need(kiln.build.html_count(page, "<title>") == 1, "The page needs one title")?
+    export_need(kiln.page.html_count(page, "<title>") == 1, "The page needs one title")?
     let stamped = page.replace("<title>", "${export_stamp(project, version)}\n<title>")
     if online {
         kiln.host.make_folder("$temp/files")?

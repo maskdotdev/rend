@@ -523,13 +523,13 @@ priv fn core_binds(project: std.json.Value, code: str) -> bool {
 }
 
 /// Whether a game binds a Shift key. Only then does a player listen to them.
-priv fn core_shift(project: std.json.Value) -> bool {
+pub fn core_shift(project: std.json.Value) -> bool {
     for code in CORE_SHIFTS { if core_binds(project, code) { return true } }
     false
 }
 
 /// Whether a game takes V, which otherwise saves the recording. Its players then show another way to save.
-priv fn core_saver(project: std.json.Value) -> bool { core_binds(project, "KeyV") }
+pub fn core_saver(project: std.json.Value) -> bool { core_binds(project, "KeyV") }
 
 pub fn core_key_code(code: str) -> u64 fails { kiln.base.Invalid } {
     for key in CORE_KEYS { if key.0 == code { return key.1 } }

@@ -244,7 +244,7 @@ test "coast: a page draws the water like the painter" {
         let c = kiln.host.chrome_open()?
         let done = try {
             for (name, p) in builds {
-                let tab = kiln.fixtures.visit(mut c, "file://${kiln.build.html_build(root, p.project, std.json.object().finish())?}?seed=3&test", [480, 320], true)?
+                let tab = kiln.fixtures.visit(mut c, "file://${kiln.page.html_build(root, p.project, std.json.object().finish())?}?seed=3&test", [480, 320], true)?
                 for tier in 0..2u64 { for ticks in [40u64, 131] {
                     chrome_choose(mut c, tab, "Detail", ["100", "50", "0"][tier])?
                     let _ = c.ask(tab, "advance($ticks)")?
@@ -254,7 +254,7 @@ test "coast: a page draws the water like the painter" {
                     pond_agrees("$name, ${POND_TIERS[tier]}, $ticks more ticks", painted[0], shown, 480)?
                     if pond_apart(painted[1], shown, 480).same { fail kiln.base.Invalid { message: "The limits missed another moment" } }
                 } }
-                let dark = kiln.fixtures.visit(mut c, "file://${kiln.build.html_build(root, p.project, std.json.object().finish())?}?seed=4&test", [480, 320], true)?
+                let dark = kiln.fixtures.visit(mut c, "file://${kiln.page.html_build(root, p.project, std.json.object().finish())?}?seed=4&test", [480, 320], true)?
                 let _ = c.ask(dark, "advance(100)")?
                 let list = chrome_words(mut c, dark, "rendTest.packets()")?
                 pond_agrees("$name at night", p.paint([list], pond_view([480, 320]))?[0], kiln.fixtures.look(mut c, dark)?, 480)?

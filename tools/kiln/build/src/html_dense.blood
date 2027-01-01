@@ -6,7 +6,7 @@
 namespace kiln.build
 
 /// The bytes that are searched together. A block never crosses them, copies reach back over them.
-priv const DENSE_PART: u64 = 524288
+pub const DENSE_PART: u64 = 524288
 priv const DENSE_REACH: u64 = 32768
 priv const DENSE_NODES: u64 = 65536 // more than the reach, so its farthest position still has its node
 priv const DENSE_DEPTH: u64 = 400
@@ -43,7 +43,7 @@ priv struct DenseBlock { from: u64, to: u64, steps: Vec<u32> }
 priv struct DenseBits { out: Vec<u8>, word: u64, held: u32 }
 
 /// A zlib stream of these bytes, never longer than `html_deflate` makes it.
-priv fn html_dense(raw: [u8]) -> Vec<u8> fails { kiln.base.Invalid } {
+pub fn html_dense(raw: [u8]) -> Vec<u8> fails { kiln.base.Invalid } {
     let plain = kiln.base.deflated(raw)
     if raw.len() < 4 { return plain }
     let made = dense_stream(raw)
@@ -54,7 +54,7 @@ priv fn html_dense(raw: [u8]) -> Vec<u8> fails { kiln.base.Invalid } {
     made
 }
 
-priv fn dense_stream(raw: [u8]) -> Vec<u8> {
+pub fn dense_stream(raw: [u8]) -> Vec<u8> {
     let tables = dense_tables()
     let tree = DenseTree { heads: Vec.filled<u32>(65536, 0), nodes: Vec.filled<u32>(2 * DENSE_NODES, 0) }
     let bits = DenseBits { out: [0x78, 0xda], word: 0, held: 0 }

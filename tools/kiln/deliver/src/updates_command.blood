@@ -238,7 +238,7 @@ priv fn updates_refused(reason: str) -> std.json.Value {
 priv fn updates_sign(root: str, cwd: str, ask: UpdatesAsk, project: std.json.Value, publisher: str, name: str) -> Release
     needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { kiln.base.Invalid } {
     let outputs: Vec<(str, str)> = []
-    if ask.targets.is_empty() || ask.targets.contains("web") { outputs.push(("web", if ask.page == "" { kiln.build.html_build(root, project, updates_object([]))? } else { kiln.base.path_resolve(cwd, ask.page) })) }
+    if ask.targets.is_empty() || ask.targets.contains("web") { outputs.push(("web", if ask.page == "" { kiln.page.html_build(root, project, updates_object([]))? } else { kiln.base.path_resolve(cwd, ask.page) })) }
     if ask.targets.contains("macos") { outputs.push(("macos", kiln.build.app_build(root, project, updates_object([("updates", .Bool { value: true })]))?)) }
     publisher_sign(publisher, name, release_contract(project), outputs, publisher_now() + PUBLISHER_WEEK)?
 }

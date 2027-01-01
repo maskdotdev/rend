@@ -1,4 +1,4 @@
-namespace kiln.build
+namespace kiln.page
 
 /// Numbers that look random and are the same everywhere.
 priv fn dense_noise(count: u64, among: u32) -> Vec<u8> {
@@ -21,7 +21,7 @@ priv fn dense_words_text(count: u64) -> Vec<u8> {
 
 /// The dense stream after a check that it holds these bytes and is not longer than the quick one.
 priv fn dense_checked(raw: [u8]) -> Vec<u8> fails { kiln.base.Invalid } {
-    let made = html_dense(raw)?
+    let made = kiln.build.html_dense(raw)?
     assert html_inflated(made, raw.len()) == raw.to_vec()
     assert made.len() <= kiln.base.deflated(raw).len()
     made
@@ -43,13 +43,13 @@ test "a dense stream holds every kind of bytes" {
 test "the dense writer itself is right about bytes that the quick one already writes well" {
     let options = std.compress.deflate.Options { max_out: 200000, max_blocks: 200000, size_hint: 200000 }
     for raw in [dense_noise(66000, 256), Vec.filled<u8>(66000, 0), dense_noise(5, 256), dense_words_text(9000), dense_noise(9000, 3)] {
-        assert std.compress.deflate.inflate_zlib(dense_stream(raw), options)? == raw
+        assert std.compress.deflate.inflate_zlib(kiln.build.dense_stream(raw), options)? == raw
     }
 }
 
 test "copies reach over the parts of a long input" {
     let raw = dense_noise(20000, 256)
-    let quiet = Vec.filled<u8>(DENSE_PART - 30000, 1)
+    let quiet = Vec.filled<u8>(kiln.build.DENSE_PART - 30000, 1)
     let all = quiet.clone()
     for _ in 0..3u64 { all.append_copy(raw) }
     let made = dense_checked(all)?
@@ -61,7 +61,7 @@ test "a dense stream is shorter and always the same" {
     let text = dense_words_text(20000)
     let made = dense_checked(text)?
     assert made.len() * 100 <= kiln.base.deflated(text).len() * 97
-    assert made == html_dense(text)?
+    assert made == kiln.build.html_dense(text)?
 }
 
 test "a preview stays quick and a download gets the shorter stream" {
@@ -71,39 +71,39 @@ test "a preview stays quick and a download gets the shorter stream" {
         assert html_squeeze(html_planned("{}", r#"{"preview":true}"#)?, text)? == quick
         for options in ["{}", r#"{"online":true}"#, r#"{"playtest":true}"#] {
             let made = html_squeeze(html_planned("{}", options)?, text)?
-            assert made == html_dense(text)? && made.len() < quick.len()
+            assert made == kiln.build.html_dense(text)? && made.len() < quick.len()
         }
     }
 }
 
 test "artwork for a download opens to the block of a preview" {
     provide { std.sys.MemFs } {
-        let pages = Pages { folder: "/work/pages", code: "1" }
+        let pages = kiln.build.Pages { folder: "/work/pages", code: "1" }
         let letters = dense_words_text(3000)
         let atlas = kiln.fixtures.noise_png(32, 32, 9)
         // A block has whole words before its footer.
         let rest = Vec.filled<u8>((4 - (letters.len() + atlas.len()) % 4) % 4, 0)
         let packed = kiln.art.compress(kiln.fixtures.sheet_block(std.text.from_utf8_lossy(letters), atlas, rest, 0))
-        let quick = pages_lighter(pages, packed, false)?
-        let dense = pages_lighter(pages, packed, true)?
+        let quick = kiln.build.pages_lighter(pages, packed, false)?
+        let dense = kiln.build.pages_lighter(pages, packed, true)?
         assert dense.len() < quick.len() && quick.len() <= packed.len()
-        assert packet_prefix(dense)? == packet_prefix(quick)?
+        assert kiln.build.packet_prefix(dense)? == kiln.build.packet_prefix(quick)?
         // The second time it comes from the kept file.
-        assert pages_lighter(pages, packed, true)? == dense
+        assert kiln.build.pages_lighter(pages, packed, true)? == dense
     }
 }
 
 test "the black picture of a game without artwork keeps the bytes that a page knows" {
     provide { std.sys.MemFs } {
-        let pages = Pages { folder: "/work/pages", code: "1" }
+        let pages = kiln.build.Pages { folder: "/work/pages", code: "1" }
         let letters = dense_words_text(3000)
         let empty = kiln.art.empty(8, 8)
         assert kiln.art.page_smaller(empty)?.len() < empty.len()
         let rest = Vec.filled<u8>((4 - (letters.len() + empty.len()) % 4) % 4, 0)
         let packed = kiln.art.compress(kiln.fixtures.sheet_block(std.text.from_utf8_lossy(letters), empty, rest, 0))
         for dense in [false, true] {
-            let block = packet_prefix(pages_lighter(pages, packed, dense)?)?
-            let place = pages_atlas(block)?
+            let block = kiln.build.packet_prefix(kiln.build.pages_lighter(pages, packed, dense)?)?
+            let place = kiln.build.pages_atlas(block)?
             assert block[place.from..place.to] == empty
         }
     }

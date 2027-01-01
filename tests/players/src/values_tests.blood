@@ -250,7 +250,7 @@ priv fn loupe_browse(root: str, mut c: kiln.host.Chrome)
         let (tape, length) = p.played(0, [])?
         let options = std.json.object()
         options.push("tape", kiln.base.string_value(kiln.base.base64(tape)))
-        let tab = kiln.fixtures.visit(mut c, "file://${kiln.build.html_build(root, p.project, options.finish())?}?test", [480, 320], true)?
+        let tab = kiln.fixtures.visit(mut c, "file://${kiln.page.html_build(root, p.project, options.finish())?}?test", [480, 320], true)?
         let at = 0u64
         for i in 0..4u64 {
             let tick = (2 * i + 1) * length / 8
@@ -264,7 +264,7 @@ priv fn loupe_browse(root: str, mut c: kiln.host.Chrome)
         }
 
         // On an even sheet nothing moves by itself. Then the card has nothing to do, and one number is enough to wake it.
-        let still = kiln.fixtures.visit(mut c, "file://${kiln.build.html_build(root, p.project, std.json.object().finish())?}?seed=4&test", [480, 320], true)?
+        let still = kiln.fixtures.visit(mut c, "file://${kiln.page.html_build(root, p.project, std.json.object().finish())?}?seed=4&test", [480, 320], true)?
         let _ = c.ask(still, "advance(5)")?
         let _ = c.ask(still, "((p, d) => { window.sent = 0; p.drawArraysInstanced = function (...a) { sent++; return d.apply(this, a) } })(WebGL2RenderingContext.prototype, WebGL2RenderingContext.prototype.drawArraysInstanced)")?
         let rest = chrome_words(mut c, still, "rendTest.packets()")?

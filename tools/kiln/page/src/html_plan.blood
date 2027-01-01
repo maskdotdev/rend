@@ -1,5 +1,5 @@
 // Which parts of the web player a page needs. Only what a game asks for enters its page.
-namespace kiln.build
+namespace kiln.page
 
 /// How a page differs from the usual one of its game. It can play a recording by itself, let a player take that over
 /// from tick `at`, show changes while a game is edited, record what a playtester does or measure how smoothly it runs.
@@ -56,7 +56,7 @@ priv fn html_plan(root: str, project: std.json.Value, move ask: HtmlAsk) -> Html
         baked: kiln.base.truthy(kiln.base.field(presentation, "blocks")) && !ask.preview, arrange,
         pictures: kiln.base.truthy(pictures), fonts: kiln.base.truthy(kiln.base.field(pictures, "fonts")),
         progressive, adaptive: progressive && kiln.base.truthy(kiln.base.field(pictures, "residencyMiB")),
-        pieces: player_pieces(project), library: library_of(project), project: project.clone(), ask: move ask,
+        pieces: kiln.build.player_pieces(project), library: kiln.build.library_of(project), project: project.clone(), ask: move ask,
     }
 }
 
@@ -65,11 +65,11 @@ priv fn html_arrange(root: str, project: std.json.Value) -> str needs { std.sys.
     let ordered = false
     let presentation = kiln.base.field(project, "presentation")
     let brought = 0u64
-    for row in player_items(presentation, "packages") { if kiln.base.text(row, "shader") != "" { brought += 1 + kiln.base.field(row, "files").len() } }
+    for row in kiln.build.player_items(presentation, "packages") { if kiln.base.text(row, "shader") != "" { brought += 1 + kiln.base.field(row, "files").len() } }
     // Shaders of packages have a program of their own beside the game's.
     let split = brought > 0 && kiln.base.field(presentation, "fragment").len() > brought
     for file in kiln.base.strings(kiln.base.field(presentation, "fragment")) {
-        for line in kiln.host.read_text("$root/${source_path(kiln.base.text(project, "home"), file)}")?.split("\n") {
+        for line in kiln.host.read_text("$root/${kiln.build.source_path(kiln.base.text(project, "home"), file)}")?.split("\n") {
             if line == "#define REND_ORDERED 1" { ordered = true }
             if line.starts_with("#define REND_SPLIT ") { split = true }
         }
@@ -131,10 +131,10 @@ priv fn html_styles(plan: HtmlPlan) -> Vec<str> {
     let project = plan.project.clone()
     let screen = kiln.base.truthy(kiln.base.field(project, "screen"))
     let rows: Vec<(bool, str)> = [
-        (plan.typed || plan.pads, "overlay"), (plan.typed, "hints"), (plan.pads, "pads"), (plan.panel, "settings"), (core_saver(project), "saver"),
+        (plan.typed || plan.pads, "overlay"), (plan.typed, "hints"), (plan.pads, "pads"), (plan.panel, "settings"), (kiln.build.core_saver(project), "saver"),
         (kiln.base.truthy(kiln.base.field(project, "reader")), "reader"), (kiln.base.truthy(kiln.base.field(project, "typing")), "typing"),
-        (screen, "screen"), (screen && plan.pads, "screen-pads"), (screen && core_saver(project), "screen-saver"),
-        (screen && core_saver(project) && plan.ask.playtest, "screen-saver-playtest"), (screen && core_saver(project) && plan.ask.practice, "screen-saver-practice"),
+        (screen, "screen"), (screen && plan.pads, "screen-pads"), (screen && kiln.build.core_saver(project), "screen-saver"),
+        (screen && kiln.build.core_saver(project) && plan.ask.playtest, "screen-saver-playtest"), (screen && kiln.build.core_saver(project) && plan.ask.practice, "screen-saver-practice"),
     ]
     ["platform/web/${row.1}.css" for row in rows if row.0]
 }
@@ -151,6 +151,6 @@ priv fn html_flags(plan: HtmlPlan) -> Vec<(str, bool)> {
     if !plan.quads { return if kiln.base.truthy(kiln.base.field(plan.project, "music")) { [("rendVariants", false)] } else { [] } }
     let repeats = plan.ask.preview || kiln.base.truthy(kiln.base.field(kiln.base.field(plan.project, "presentation"), "repeats"))
     [("rendBackgrounds", plan.lists), ("rendClips", plan.clips), ("rendMaterials", plan.arrange != ""),
-        ("rendPictures", plan.pictures), ("rendPieces", plan.pieces), ("rendLibrary", plan.library), ("rendTiles", !core_empty(kiln.base.field(kiln.base.field(plan.project, "pieces"), "tiles"))),
-        ("rendPacked", kiln.base.truthy(kiln.base.field(kiln.base.field(plan.project, "pieces"), "blocks"))), ("rendCovers", pieces_cover(plan.project)), ("rendVariants", plan.adaptive), ("rendBaked", plan.baked), ("rendRepeats", repeats)]
+        ("rendPictures", plan.pictures), ("rendPieces", plan.pieces), ("rendLibrary", plan.library), ("rendTiles", !kiln.build.core_empty(kiln.base.field(kiln.base.field(plan.project, "pieces"), "tiles"))),
+        ("rendPacked", kiln.base.truthy(kiln.base.field(kiln.base.field(plan.project, "pieces"), "blocks"))), ("rendCovers", kiln.build.pieces_cover(plan.project)), ("rendVariants", plan.adaptive), ("rendBaked", plan.baked), ("rendRepeats", repeats)]
 }

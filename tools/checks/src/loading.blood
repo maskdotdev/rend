@@ -248,7 +248,7 @@ pub fn Kernel.put(mut k: Kernel, at: u64, bytes: [u8]) { for i in 0..bytes.len()
 /// Compares the kernel that a page ships with a calculation byte by byte. The picture is not square, its last strip is short, and
 /// it has every alpha from 0 to 255.
 priv fn rooms_strips(page: str) fails { Wrong } {
-    let program = try { kiln.build.html_host(page)? } catch { kiln.base.Invalid { message } => fail Wrong { message } }
+    let program = try { kiln.page.html_host(page)? } catch { kiln.base.Invalid { message } => fail Wrong { message } }
     let from = (program.find("strips:\"") ?? fail Wrong { message: "The page has no picture kernel" }) + 8
     let packed = squares_plain(program[from..from + (program[from..].find("\"") ?? 0)])?
     let code = std.compress.deflate.inflate_zlib(packed, std.compress.deflate.Options { max_out: 8192 }) ?? fail Wrong { message: "The kernel is damaged or has more than 8 KiB" }

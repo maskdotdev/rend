@@ -176,7 +176,7 @@ priv fn rift_build(root: str, cwd: str, game: std.json.Value, target: str, out: 
     let plain = std.json.object().finish()
     let made: Vec<(str, str)> = []
     if target != "web" { made.push(("native", kiln.base.path_resolve(root, kiln.build.app_build(root, game, plain)?))) }
-    if target != "native" { made.push(("web", kiln.base.path_resolve(root, kiln.build.html_build(root, game, plain)?))) }
+    if target != "native" { made.push(("web", kiln.base.path_resolve(root, kiln.page.html_build(root, game, plain)?))) }
     let report = std.json.object()
     for (kind, file) in made {
         let path = file.clone()

@@ -33,7 +33,7 @@ priv fn pace_page(job: PaceJob) -> PacePage
     options.push("pace", .Bool { value: true })
     if job.tape.is_empty() { options.push("demo", .Bool { value: true }) }
     else { options.push("tape", kiln.base.string_value(kiln.base.base64(job.tape))) }
-    let file = kiln.build.html_build(job.root, job.project, (move options).finish())?
+    let file = kiln.page.html_build(job.root, job.project, (move options).finish())?
     let html = kiln.host.read_bytes(file)?
     let build = kiln.base.sha256_hex(html)
     let play = if job.tape.is_empty() { "seed=1&demo&" } else { "" }

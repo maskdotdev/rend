@@ -168,8 +168,8 @@ test "named site: pictures by number and by name, music and a painter share a pa
 
 /// Puts another program into a finished page.
 priv fn named_rewrite(dir: str, page: str, program: str) needs { std.sys.Fs } fails { kiln.base.Invalid } {
-    let at = kiln.build.html_find(page, "id=\"host\">", 0) + 10
-    let end = kiln.build.html_find(page, "<", at)
+    let at = kiln.page.html_find(page, "id=\"host\">", 0) + 10
+    let end = kiln.page.html_find(page, "<", at)
     kiln.host.write_text("$dir/index.html", "${page[..at]}${kiln.build.html_embed(kiln.base.deflated(std.bytes.of_str(program)))}${page[end..]}")?
 }
 
@@ -187,7 +187,7 @@ priv fn named_built(root: str, project: std.json.Value, name: str, pictures: u64
     let hash = kiln.base.text(sizes, "sha256")
     export_need(named_opened(project, dir, hash) == "fine", named_opened(project, dir, hash))?
     let page = kiln.host.read_text("$dir/index.html")?
-    let program = kiln.build.html_host(page)?
+    let program = kiln.page.html_host(page)?
     let settings = kiln.base.field(export_settings(program, project)?.all, "library")
     let table = kiln.base.text(settings, "table")
     let paths = kiln.base.strings(kiln.base.field(settings, "paths"))

@@ -217,7 +217,7 @@ priv fn pond_apart(a: [u8], b: [u8], width: u64) -> PondApart {
 /// Plays the pier in a page until the middle of a tick, while the float dips.
 priv fn chrome_pond(mut c: kiln.host.Chrome, p: Pond, size: [u64], zoom: u64 = 1) -> str
     needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { kiln.base.Invalid } {
-    let tab = kiln.fixtures.visit(mut c, "file://${kiln.build.html_build(p.root, p.project, std.json.object().finish())?}?seed=3&test", size, true, false, zoom)?
+    let tab = kiln.fixtures.visit(mut c, "file://${kiln.page.html_build(p.root, p.project, std.json.object().finish())?}?seed=3&test", size, true, false, zoom)?
     let _ = c.ask(tab, "(advance(102), advance(1, 1000 / 120))")?
     // Advancing the test clock does not deliver the browser's first ResizeObserver
     // callback. Present its size without advancing the float or the water.
@@ -308,7 +308,7 @@ priv fn pond_course(p: Pond, bot: u64, mut c: kiln.host.Chrome)
     let options = std.json.object()
     options.push("tape", kiln.base.string_value(kiln.base.base64(tape)))
     let width = kiln.base.whole(p.project, "width")
-    let tab = kiln.fixtures.visit(mut c, "file://${kiln.build.html_build(p.root, p.project, options.finish())?}?test", [width, kiln.base.whole(p.project, "height")], true)?
+    let tab = kiln.fixtures.visit(mut c, "file://${kiln.page.html_build(p.root, p.project, options.finish())?}?test", [width, kiln.base.whole(p.project, "height")], true)?
     let at = 0u64
     let ticks: Vec<u64> = []
     let lists: Vec<Vec<u8>> = []

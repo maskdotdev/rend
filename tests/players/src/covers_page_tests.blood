@@ -29,7 +29,7 @@ priv fn covers_game(root: str, whole: bool, blocks: bool, ordered: bool = false)
     if whole { changes.push(("src/atrium.blood", COVERS_MARK.clone(), "")) }
     if ordered { for (from, to) in [("sample(i)", "sample(i, w.seed)"), (COVERS_SAMPLE, COVERS_SMALL)] { changes.push(("src/atrium.blood", from.clone(), to.clone())) } }
     project = covers_edited(root, project, changes)?
-    let url = "file://${kiln.build.html_build(root, project, std.json.object().finish())?}?seed=5&test"
+    let url = "file://${kiln.page.html_build(root, project, std.json.object().finish())?}?seed=5&test"
     let dir = kiln.build.player_checked(root, project, "web", "press")?
     let bytes = kiln.host.read_bytes("$dir/game.wasm")?
     PieceGame { project: kiln.build.html_sized(project, dir)?, module: kiln.wasm.read(bytes)?, bytes, url }

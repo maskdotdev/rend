@@ -213,3 +213,15 @@ priv fn player_exported(line: str) -> bool {
     let words = line.split(" ")
     words.len() > 2 && words[0] == "extern" && words[2].starts_with("rend_")
 }
+
+/// The project with the size of its world, which only the compiler knows for a typed one, and the layout and fields that
+/// player_world.blood found.
+pub fn html_sized(project: std.json.Value, folder: str) -> std.json.Value needs { std.sys.Fs } fails { kiln.base.Invalid } {
+    if !kiln.base.truthy(kiln.base.field(project, "typed")) || kiln.base.truthy(kiln.base.field(project, "layout")) { return project.clone() }
+    let file = "$folder/world.json"
+    let world = std.json.Value.parse(kiln.host.read_text(file)?) ?? fail kiln.base.Invalid { message: "Cannot read $file. Delete its folder." }
+    let out = std.json.object()
+    for name in kiln.base.keys(project) { out.push(name, kiln.base.field(if kiln.base.has(world, name) { world } else { project }, name)) }
+    for name in kiln.base.keys(world) { if !kiln.base.has(project, name) { out.push(name, kiln.base.field(world, name)) } }
+    (move out).finish()
+}
