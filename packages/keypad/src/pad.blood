@@ -106,18 +106,19 @@ pub fn Pad.capital(mut p: Pad, begins: bool) {
     p.shift = if begins { 1 } else { 0 }
 }
 
-/// Forgets every finger and what it did, for a pad that opens or closes.
+/// Forgets every finger and what it did, for a pad that opens or closes. Nobody knows what the mouse did meanwhile, so its button
+/// has to be up for a tick before it presses a key.
 pub fn Pad.rest(mut p: Pad) {
-    p.forget()
+    p.forget(true)
     p.heard = [0; 32]
     p.count = 0
     p.shift = 0
 }
 
-// Whatever is still held began before, so it presses nothing until it is let go.
-priv fn Pad.forget(mut p: Pad) {
+// What is still held began before, so it presses nothing until it is let go.
+priv fn Pad.forget(mut p: Pad, held: bool) {
     p.touches = [Touch {}; 11]
-    p.touches[MOUSE].used = ELSEWHERE
+    if held { p.touches[MOUSE].used = ELSEWHERE }
     p.down = 0
     p.signs = 0
 }
@@ -126,7 +127,7 @@ priv fn Pad.forget(mut p: Pad) {
 priv fn Pad.follow(mut p: Pad, plan: Plan) {
     let kind: u32 = match plan.kind { .Letters => 1, .Amount => 2, .Words => 3 }
     if p.kind == kind { return }
-    if p.kind != 0 { p.forget() }
+    if p.kind != 0 { p.forget(p.touches[MOUSE] != Touch {}) }
     p.kind = kind
 }
 

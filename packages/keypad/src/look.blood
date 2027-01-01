@@ -75,8 +75,10 @@ pub fn Pad.draw(p: Pad, mut c: rend.Canvas, plan: Plan, face: rend.Font, look: L
     for t in p.touches { if is_letter(t.code) && plan.kind == .Letters { p.over(mut c, plan, face, look, t) } }
 }
 
-/// A box with round corners in one color. It takes six quads and has no outline, so lay a smaller one over it for a frame.
+/// A box with round corners in one color, which has to be opaque, since its parts lie over each other. It takes six quads and has
+/// no outline, so lay a smaller one over it for a frame.
 pub fn plate(mut c: rend.Canvas, a: rend.Area, round: i32, color: u32) {
+    if a.w <= 0 || a.h <= 0 { return }
     let r = std.num.clamp(round, 0, std.num.min(a.w, a.h) / 2)
     c.solid(rend.area(a.x + r, a.y, a.w - 2 * r, a.h), color)
     if r == 0 { return }
@@ -125,22 +127,27 @@ priv fn label(mut c: rend.Canvas, face: rend.Font, text: str, x: i32, y: i32, si
     let _ = c.words(face, text, rend.Words { x, y: y - fit * CAPITALS / 1000, size: fit, color: ink, side: .Middle })
 }
 
-// The signs on the keys are drawn with one pen that has a round tip.
+// The signs on the keys are drawn with one pen that has a round tip. A line that ends where it began needs no tip there twice.
 priv fn pen(mut c: rend.Canvas, points: [(i32, i32)], high: i32, ink: u32) {
-    let wide = std.num.max(high / 21, 2)
+    let wide = nib(high)
+    let closed = points[0] == points[points.len() - 1]
     for i in 0..points.len() {
         let (x, y) = points[i]
-        c.ellipse(rend.area(x - wide / 2, y - wide / 2, wide, wide), ink)
+        if i > 0 || !closed { c.ellipse(rend.area(x - wide / 2, y - wide / 2, wide, wide), ink) }
         if i > 0 { c.line(points[i - 1].0, points[i - 1].1, x, y, wide.to_u32(), ink) }
     }
 }
+
+// An even width, so that the tips stand in the middle of their lines.
+priv fn nib(high: i32) -> i32 { std.num.max(high / 42, 1) * 2 }
 
 // An arrow that is empty, full for a shift that counts, and has a line under it when that is locked.
 priv fn arrow(mut c: rend.Canvas, x: i32, y: i32, high: i32, ink: u32, shift: u32) {
     let (r, half) = (high / 5, high / 11)
     let top = y - r
     if shift != 0 {
-        for i in 0..r { c.solid(rend.area(x - i, top + i, 2 * i, 1), ink) }
+        // Steps of two hide under the pen.
+        for i in 1..r / 2 + 1 { c.solid(rend.area(x - 2 * i + 1, top + 2 * i - 1, 4 * i - 2, 2), ink) }
         c.solid(rend.area(x - half, y, 2 * half, r - 1), ink)
     }
     pen(mut c, [(x, top), (x + r, y), (x + half, y), (x + half, y + r - 1), (x - half, y + r - 1), (x - half, y), (x - r, y), (x, top)], high, ink)
@@ -157,5 +164,5 @@ priv fn cross(mut c: rend.Canvas, x: i32, y: i32, high: i32, ink: u32) {
 priv fn plane(mut c: rend.Canvas, x: i32, y: i32, high: i32, ink: u32) {
     let r = high / 5
     pen(mut c, [(x - r, y - r / 6), (x + r, y - r), (x + r / 6, y + r), (x - r / 5, y + r / 5), (x - r, y - r / 6)], high, ink)
-    pen(mut c, [(x - r / 5, y + r / 5), (x + r, y - r)], high, ink)
+    c.line(x - r / 5, y + r / 5, x + r, y - r, nib(high).to_u32(), ink)
 }

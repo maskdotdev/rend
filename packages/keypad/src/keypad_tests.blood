@@ -303,6 +303,11 @@ test "a mouse types too, and a touch does not type twice" {
     p.mouse(plan, x, y, true)
     for held in [true, true, false] { p.mouse(amount, x, y, held); p.tick(amount) }
     assert heard(mut p) == ""
+    // A click that begins with the new kind counts.
+    p.mouse(plan, x, y, false)
+    let five = middle(p, amount, '5')
+    for held in [true, false] { p.mouse(amount, five.0, five.1, held); p.tick(amount) }
+    assert heard(mut p) == "5"
 }
 
 test "whatever fingers do, no letter is stuck and nothing stops the game" (seed: u64, mut t: std.Tape) {
@@ -382,6 +387,10 @@ test "both ways over a line stop at the same places" (seed: u64, mut t: std.Tape
 }
 
 test "a whole line is cut between letters" {
+    // Bytes that are no text leave an empty line and do not stop the game.
+    let broken = Line {}
+    broken.set([0x80u8; 201])
+    assert broken == Line {}
     let flags = line("🇩🇪".repeat(26))
     assert flags.used == 200
     let odd = line("${"x".repeat(5)}${"🇩🇪".repeat(26)}")

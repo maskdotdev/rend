@@ -13,7 +13,7 @@ pub fn Line.view(l: Line) -> [u8] { l.text[..l.used.to_u64()] }
 /// Takes a whole line, such as one from the phone's own keyboard. The next letter goes to its end.
 pub fn Line.set(mut l: Line, text: [u8]) {
     let n = std.num.min(text.len(), LONGEST)
-    while n < text.len() && (text[n] & 192 == 128 || !starts(text, n)) { n -= 1 }
+    while n > 0 && n < text.len() && (text[n] & 192 == 128 || !starts(text, n)) { n -= 1 }
     l = Line { used: n.to_u32(), caret: n.to_u32() }
     for i in 0..n { l.text[i] = text[i] }
 }
