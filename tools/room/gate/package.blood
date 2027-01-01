@@ -1,0 +1,1 @@
+Package { name: "gate", caps: [.Clock, .Fs, .Net, .Process, .Random, .Stdio], test_caps: [.Env] }

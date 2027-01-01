@@ -1,0 +1,19 @@
+namespace gate
+
+fn after_a_crash() -> str needs { std.sys.Env, std.sys.Fs, std.sys.Random, std.sys.Process } fails { Trouble } {
+    let home = fresh()?
+    // Two matches that end in the same second, as good as always, and one in which nobody was.
+    for (name, tape) in [("a", "one"), ("b", "two"), ("c", "")] {
+        std.sys.Fs.make_dir_all("$home/rooms/$name") catch { e => fail wrong(name, e) }
+        saved("$home/rooms/$name/server-1.rpc", tape)?
+        saved("$home/rooms/$name/key", "secret")?
+    }
+    Keeper.open("none", home, 1, 2, "x-rend-from")?.close()
+    let left = std.sys.Fs.list("$home/rooms") catch { e => fail wrong("rooms", e) }
+    if left.len() > 0 { return "${left[0].name} is still there, with its key" }
+    let found: Vec<str> = [std.sys.Fs.read_text("$home/played/${one.name}") ?? "" for one in std.sys.Fs.list("$home/played") ?? []]
+    found.sort()
+    std.text.join(found, " and ")
+}
+
+test "what a crash left there is kept, and the keys go" { provide { std.sys.Host } { assert (try { after_a_crash()? } catch { Trouble { why } => why }) == "one and two" } }

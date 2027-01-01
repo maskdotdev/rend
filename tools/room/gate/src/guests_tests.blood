@@ -1,0 +1,96 @@
+namespace gate
+
+/// An empty folder of its own. Whoever runs the tests removes it.
+fn fresh() -> str needs { std.sys.Env, std.sys.Random } fails { Trouble } { "${std.sys.temp_dir()}/gate-${secret()?}" }
+
+const T: u64 = 1_800_000_000
+
+fn one_person() -> str needs { std.sys.Env, std.sys.Fs, std.sys.Random } fails { Trouble } {
+    let g = Guests.open(fresh()?)?
+    let (number, word) = g.invites("Ada", 0, T)?
+    if g.invite(word, T) is .None { return "the link is no good" }
+    let cookies: Vec<str> = []
+    for i in 0..4u64 {
+        if g.enters(word, T + i)? is .Some(c) { cookies.push(c) } else if i < 3 { return "refused browser $i" }
+    }
+    if cookies.len() != 3 { return "${cookies.len()} browsers" }
+    for c in cookies { if (g.person(c, T + 9) ?? return "nobody has the cookie").number != number { return "another number" } }
+    if g.person(word, T).is_some() || g.invite(cookies[0], T).is_some() { return "a link is not a cookie" }
+    ""
+}
+
+test "one person gets in with up to three browsers and keeps one number" { provide { std.sys.Host } { assert (try { one_person()? } catch { Trouble { why } => why }) == "" } }
+
+fn several_people() -> str needs { std.sys.Env, std.sys.Fs, std.sys.Random } fails { Trouble } {
+    let g = Guests.open(fresh()?)?
+    let (link, word) = g.invites("Everybody", 2, T)?
+    let a = g.person(g.enters(word, T)? ?? return "first refused", T) ?? return "first unknown"
+    let b = g.person(g.enters(word, T)? ?? return "second refused", T) ?? return "second unknown"
+    if g.enters(word, T)?.is_some() { return "a third came in" }
+    if a.number == b.number || a.number == link || b.number == link || a.by != link { return "numbers ${a.number} ${b.number} of link $link" }
+    ""
+}
+
+test "a link for several people gives each a number of their own" { provide { std.sys.Host } { assert (try { several_people()? } catch { Trouble { why } => why }) == "" } }
+
+fn sent_away() -> str needs { std.sys.Env, std.sys.Fs, std.sys.Random } fails { Trouble } {
+    let g = Guests.open(fresh()?)?
+    let (link, word) = g.invites("Everybody", 3, T)?
+    let a = g.enters(word, T)? ?? return "refused"
+    let b = g.enters(word, T)? ?? return "refused"
+    let who = (g.person(a, T) ?? return "unknown").number
+    g.removes(who)?
+    if g.person(a, T).is_some() { return "still there" }
+    if g.person(b, T).is_none() || g.invite(word, T).is_none() { return "another one had to go" }
+    g.removes(link)?
+    if g.person(b, T).is_some() || g.enters(word, T)?.is_some() { return "the link still works" }
+    g.sweeps(T)
+    let (next, _) = g.invites("Grace", 0, T)?
+    if next <= who { return "number $next was somebody's" }
+    if (try { g.removes(99)? }) is .Ok(_) { return "removed nobody" }
+    ""
+}
+
+test "whoever was sent away stays away, also when they came by a link for several" { provide { std.sys.Host } { assert (try { sent_away()? } catch { Trouble { why } => why }) == "" } }
+
+fn all_ends() -> str needs { std.sys.Env, std.sys.Fs, std.sys.Random } fails { Trouble } {
+    let g = Guests.open(fresh()?)?
+    let (_, word) = g.invites("Ada", 0, T)?
+    if g.invite(word, T + LINK_LASTS).is_none() || g.invite(word, T + LINK_LASTS + 1).is_some() { return "the link has another end" }
+    let c = g.enters(word, T)? ?? return "refused"
+    let who = g.person(c, T + VISIT_LASTS) ?? return "gone too early"
+    if g.stays(c, who, T + DAY - 1) || !g.stays(c, who, T + DAY) { return "noted at another time" }
+    if g.person(c, T + DAY + VISIT_LASTS).is_none() || g.person(c, T + DAY + VISIT_LASTS + 1).is_some() { return "the cookie has another end" }
+    g.sweeps(T + DAY + VISIT_LASTS + 1)
+    if !g.told(T).is_empty() { return "kept: ${g.told(T)[0]}" }
+    ""
+}
+
+test "links and cookies end, and whoever comes keeps theirs" { provide { std.sys.Host } { assert (try { all_ends()? } catch { Trouble { why } => why }) == "" } }
+
+fn on_the_disk() -> str needs { std.sys.Env, std.sys.Fs, std.sys.Random } fails { Trouble } {
+    let g = Guests.open(fresh()?)?
+    let (_, word) = g.invites("Ada", 0, T)?
+    let c = g.enters(word, T)? ?? return "refused"
+    for bad in ["", ".", "../numbers/1", "$word/", std.text.ascii_upper_str(word), "${word}00", "0".repeat(31), "é".repeat(16)] {
+        if g.invite(bad, T).is_some() || g.person(bad, T).is_some() || g.enters(bad, T)?.is_some() { return "took $bad" }
+    }
+    for folder in ["guests", "people", "numbers"] {
+        for file in std.sys.Fs.list("${g.home}/$folder") ?? [] {
+            let text = g.reads("$folder/${file.name}")
+            for s in [word.clone(), c.clone()] { if file.name.contains(s) || text.contains(s) { return "$folder/${file.name} has a secret" } }
+        }
+    }
+    ""
+}
+
+test "no address leads out of the folder and the disk holds no secret" { provide { std.sys.Host } { assert (try { on_the_disk()? } catch { Trouble { why } => why }) == "" } }
+
+fn short_names() -> str needs { std.sys.Env, std.sys.Fs, std.sys.Random } fails { Trouble } {
+    let g = Guests.open(fresh()?)?
+    for bad in ["", "  ", "a\nb", "a".repeat(41)] { if (try { g.invites(bad, 0, T)? }) is .Ok(_) { return "took $bad" } }
+    if (try { g.invites("All", 65, T)? }) is .Ok(_) { return "65 people" }
+    ""
+}
+
+test "a name is one short line" { provide { std.sys.Host } { assert (try { short_names()? } catch { Trouble { why } => why }) == "" } }

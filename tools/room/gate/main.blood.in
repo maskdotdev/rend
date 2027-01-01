@@ -1,0 +1,127 @@
+namespace gate
+
+// The program in front of a public room. nginx ends the encryption and passes everything on to it except the WebSockets,
+// which go to the room itself. It stands in no workspace of this repository. room_pack.blood stages it together with the
+// HTTP server of ./rend share.
+
+/// What the setup writes down for both verbs.
+@derive(std.Json) struct Settings {
+    name: str, title: str, // of the host and of the game
+    home: str, page: str, room: str, // the folder for everything that is kept, the one with the page, and the program of the room
+    gate: u64, line: u64, hall: u64 // the ports for this program, for the WebSockets and for WebTransport
+}
+
+/// The header in which nginx tells the room where somebody is. nginx replaces whatever a caller wrote there.
+const FRONT: str = "X-Rend-From"
+
+fn said(text: str) needs { std.sys.Stdio } fails { Trouble } { std.sys.Stdio.write_out(std.bytes.of_str("$text\n")) catch { e => fail Trouble { why: "$e" } } }
+fn today() -> u64 needs { std.sys.Clock } { (std.num.max(0i64, std.sys.Clock.wall().ns) / 1_000_000_000).to_u64() }
+
+fn settled(path: str) -> Settings needs { std.sys.Fs } fails { Trouble } {
+    let text = std.sys.Fs.read_text(path) catch {
+        std.sys.IoError { kind, .. } => fail Trouble { why: "$path: $kind" },
+        std.Malformed { .. } => fail Trouble { why: "$path cannot be read" }
+    }
+    let s: Settings = std.json.decode<Settings>(text) catch { _ => fail Trouble { why: "$path cannot be read" } }
+    if !hosted(s.name) { fail Trouble { why: "${s.name} is no name of a host, such as play.example.com" } }
+    for port in [s.gate, s.line, s.hall] { if port == 0 || port > 65535 { fail Trouble { why: "$port is no port" } } }
+    s
+}
+
+fn kind_of(name: str) -> str {
+    for (end, kind) in [(".html", "text/html; charset=utf-8"), (".png", "image/png"), (".webp", "image/webp"), (".mp3", "audio/mpeg")] { if name.ends_with(end) { return kind.clone() } }
+    "application/octet-stream"
+}
+
+/// Reads the whole page into memory, so a request never names a file on the disk.
+fn sheets(page: str) -> Map<str, Sheet> needs { std.sys.Fs } fails { Trouble } {
+    let all: Map<str, Sheet> = Map.new<str, Sheet>()
+    for folder in ["", "files/"] {
+        let files: Vec<std.sys.DirEntry> = std.sys.Fs.list("$page/$folder") catch { e => if folder == "" { fail wrong(page, e) } else { [] } }
+        for one in files {
+            if one.kind != .File { continue }
+            let name = "$folder${one.name}"
+            all.insert(name.clone(), Sheet { kind: kind_of(name), bytes: std.sys.Fs.read("$page/$name") catch { e => fail wrong(name, e) } })
+        }
+    }
+    if !all.contains("index.html") { fail Trouble { why: "$page has no page" } }
+    all
+}
+
+fn replied(move a: Answer) -> ServeReply {
+    let Answer { status, kind, headers, body } = move a
+    ServeReply { status, kind, headers, body: move body }
+}
+
+fn serve(s: Settings) needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Random, std.sys.Net, std.sys.Poll, std.sys.Signals, std.sys.Stdio } fails { Trouble, std.sys.IoError } {
+    let g = Gate { guests: Guests.open(s.home)?, name: s.name.clone(), title: s.title.clone(), reach: s.hall, sheets: sheets(s.page)? }
+    let signals = std.sys.Signals.open([.Int, .Term])?
+    defer { std.sys.Signals.close(move signals) ?? () }
+    let door = serve_open(std.sys.SocketAddr.localhost(s.gate.to_u16()), 4096)?
+    defer serve_shut(move door)
+    let k = Keeper.open(s.room, s.home, s.line, s.hall, FRONT)?
+    defer k.close()
+    let swept = 0u64
+    said("${s.title} is at https://${s.name}")?
+    while std.sys.Signals.try_recv(signals)?.is_none() {
+        let now = std.sys.Clock.now()
+        if swept == 0 || now > swept + 3600 * SECOND { swept = now; k.sweeps(); g.guests.sweeps(today()) }
+        k.turn()
+        for text in std.mem.replace(mut k.said, []) { said(text)? }
+        for r in serve_turn(mut door, .Some(k.watch.rest()))? {
+            let reply = match g.answer(Ask { method: r.method.clone(), path: r.path.clone(), origin: r.origin.clone() ?? "", cookie: r.cookie.clone() }, today()) {
+                .Done(a) => replied(move a),
+                .Ticket(who) => if k.ticket(who) is .Some((ticket, hash)) { replied(g.ticket(ticket, hash)) } else { replied(g.says(503, "The room is not open.\n")) }
+            }
+            serve_answer(mut door, r.link, reply)
+        }
+    }
+}
+
+fn invite_help() -> str { "Usage: rend-invite NAME...       a link for each of them
+       rend-invite --shared N    one link that N people can take
+       rend-invite --list        who has a link and who plays
+       rend-invite --remove N    send number N away, with everybody who came by that link" }
+
+fn invite(s: Settings, words: [str]) needs { std.sys.Fs, std.sys.Random, std.sys.Clock, std.sys.Stdio } fails { Trouble } {
+    let g = Guests.open(s.home)?
+    let now = today()
+    if words.len() == 0 || words[0] == "--help" { said(invite_help())?; return }
+    if words[0] == "--list" {
+        let rows = g.told(now)
+        if rows.is_empty() { said("Nobody is invited yet.")? }
+        for row in rows { said(row)? }
+        return
+    }
+    if words[0].starts_with("--") {
+        let n = if words.len() == 2 { std.num.parse_u64(words[1]) ?? 0 } else { 0 }
+        if n == 0 || words[0] != "--shared" && words[0] != "--remove" { fail Trouble { why: invite_help() } }
+        if words[0] == "--remove" { g.removes(n)?; said("Number $n is gone. Whoever plays right now stays until the match ends.")?; return }
+        let (_, word) = g.invites("Somebody", n, now)?
+        said("For $n people, within 14 days: https://${s.name}/i/$word")?
+        return
+    }
+    for name in words {
+        let (_, word) = g.invites(name, 0, now)?
+        said("$name: https://${s.name}/i/$word")?
+    }
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host } {
+        let args = std.os.args()
+        try {
+            if args.len() < 2 { fail Trouble { why: "Usage: gate serve|invite SETTINGS ..." } }
+            let s = settled(args[1])?
+            match args[0] {
+                "serve" => serve(s)?,
+                "invite" => invite(s, args[2..])?,
+                _ => fail Trouble { why: "Usage: gate serve|invite SETTINGS ..." }
+            }
+            0
+        } catch {
+            Trouble { why } => { std.sys.Stdio.eprintln(why); 1 },
+            std.sys.IoError { kind, .. } => { std.sys.Stdio.eprintln("$kind"); 1 }
+        }
+    }
+}

@@ -1,0 +1,150 @@
+namespace gate
+
+// Who may play on a server of one's own. An invitation is a link with a secret in it, and whoever takes it gets another
+// secret, which their browser keeps as a cookie. Both stand on the disk as their SHA-256 alone, so whoever gets to read
+// the disk still gets in nowhere. Every person has a number, and the room knows nothing else about them.
+
+pub struct Trouble { pub why: str }
+
+pub const DAY: u64 = 86_400 // seconds
+pub const LINK_LASTS: u64 = 14 * DAY // until an invitation that nobody took is over
+pub const VISIT_LASTS: u64 = 30 * DAY // that somebody may stay away
+pub const PLACES: u64 = 3 // browsers of one person. A link in a message often opens in a browser of its own first
+pub const MOST_SHARED: u64 = 64
+
+/// What stands in the file of an invitation.
+@derive(std.Json) pub struct Invite { pub number: u64, pub name: str, pub made: u64, pub left: u64, pub shared: bool }
+
+/// What stands in the file of a person's browser. `by` is the number of the invitation that they took.
+@derive(std.Json) pub struct Person { pub number: u64, pub by: u64, pub name: str, pub seen: u64 }
+
+/// The folder with all of them. Times are seconds of the calendar.
+pub struct Guests { pub home: str }
+
+fn wrong(path: str, e: std.sys.IoError) -> Trouble { Trouble { why: "$path: $e" } }
+
+/// Sixteen random bytes as the letters that a link or a cookie has.
+pub fn secret() -> str needs { std.sys.Random } fails { Trouble } {
+    std.enc.hex_str(std.sys.Random.bytes(16) catch { _ => fail Trouble { why: "This computer gives no random numbers" } })
+}
+
+/// The name of the file for a secret. `.None` for anything that cannot be one, so no address leads out of the folder.
+fn kept(secret: str) -> Option<str> {
+    if secret.len() != 32 { return .None }
+    for i in 0..32u64 { let c = secret.byte(i); if !(c >= '0' && c <= '9' || c >= 'a' && c <= 'f') { return .None } }
+    let digest: Vec<u8> = []
+    for b in std.crypto.sha256(std.bytes.of_str(secret)) { digest.push(b) }
+    .Some(std.text.to_hex(digest))
+}
+
+pub fn Guests.open(home: str) -> Guests needs { std.sys.Fs } fails { Trouble } {
+    for name in ["guests", "people", "numbers", "gone"] { std.sys.Fs.make_dir_all("$home/$name") catch { e => fail wrong("$home/$name", e) } }
+    Guests { home: home.clone() }
+}
+
+fn Guests.saves(g: Guests, place: str, text: str) needs { std.sys.Fs } fails { Trouble } {
+    std.sys.Fs.write_atomic("${g.home}/$place", std.bytes.of_str(text)) catch { e => fail wrong(place, e) }
+}
+
+/// A number that nobody had before, also nobody who is gone.
+fn Guests.number(g: Guests, name: str) -> u64 needs { std.sys.Fs } fails { Trouble } {
+    let last = 0u64
+    for one in std.sys.Fs.list("${g.home}/numbers") catch { e => fail wrong("numbers", e) } { last = std.num.max(last, std.num.parse_u64(one.name) ?? 0) }
+    for n in last + 1..last + 1000 {
+        // Two commands at once may look for one.
+        let fd = std.sys.Fs.open("${g.home}/numbers/$n", .CreateNew) catch { e => if std.sys.Fs.exists("${g.home}/numbers/$n") ?? false { continue } else { fail wrong("numbers/$n", e) } }
+        std.sys.Fs.close_quiet(move fd)
+        g.saves("numbers/$n", name)?
+        return n
+    }
+    fail Trouble { why: "There is no free number" }
+}
+
+/// Makes a link for one person, or one that `shared` people can take. Returns its number and its secret.
+pub fn Guests.invites(g: Guests, name: str, shared: u64, now: u64) -> (u64, str) needs { std.sys.Fs, std.sys.Random } fails { Trouble } {
+    if name.trim() == "" || name.len() > 40 || name.contains("\n") { fail Trouble { why: "A name has 1 to 40 letters" } }
+    if shared > MOST_SHARED { fail Trouble { why: "A link is for at most $MOST_SHARED people" } }
+    let word = secret()?
+    let number = g.number(name)?
+    let one = Invite { number, name: name.clone(), made: now, left: if shared > 0 { shared } else { PLACES }, shared: shared > 0 }
+    g.saves("guests/${kept(word) ?? ""}", std.json.encode(one))?
+    (number, word)
+}
+
+fn Guests.gone(g: Guests, number: u64) -> bool needs { std.sys.Fs } { std.sys.Fs.exists("${g.home}/gone/$number") ?? true }
+fn Guests.reads(g: Guests, place: str) -> str needs { std.sys.Fs } { std.sys.Fs.read_text("${g.home}/$place") ?? "" }
+
+/// The invitation behind a link, as long as it is good.
+pub fn Guests.invite(g: Guests, word: str, now: u64) -> Option<Invite> needs { std.sys.Fs } {
+    let name = kept(word) ?? return .None
+    let one: Invite = std.json.decode<Invite>(g.reads("guests/$name")) ?? return .None
+    if one.left == 0 || now > one.made + LINK_LASTS || g.gone(one.number) { return .None }
+    .Some(one)
+}
+
+/// Takes an invitation. Returns the secret for the cookie, or `.None` if the link is no longer good.
+pub fn Guests.enters(g: Guests, word: str, now: u64) -> Option<str> needs { std.sys.Fs, std.sys.Random } fails { Trouble } {
+    let one = g.invite(word, now) ?? return .None
+    let cookie = secret()?
+    // First the link counts as used. If the rest fails, somebody has one place less and nobody one too many.
+    one.left -= 1
+    g.saves("guests/${kept(word) ?? ""}", std.json.encode(one))?
+    let number = if one.shared { g.number(one.name)? } else { one.number }
+    g.saves("people/${kept(cookie) ?? ""}", std.json.encode(Person { number, by: one.number, name: one.name.clone(), seen: now }))?
+    .Some(cookie)
+}
+
+/// Who has this cookie. `.None` for strangers, for people who were sent away and for those who stayed away too long.
+pub fn Guests.person(g: Guests, cookie: str, now: u64) -> Option<Person> needs { std.sys.Fs } {
+    let name = kept(cookie) ?? return .None
+    let one: Person = std.json.decode<Person>(g.reads("people/$name")) ?? return .None
+    if now > one.seen + VISIT_LASTS || g.gone(one.number) || g.gone(one.by) { return .None }
+    .Some(one)
+}
+
+/// Notes at most once a day that somebody is still there. True if it did, and then their browser should keep its cookie longer.
+pub fn Guests.stays(g: Guests, cookie: str, one: Person, now: u64) -> bool needs { std.sys.Fs } {
+    if now < one.seen + DAY { return false }
+    let name = kept(cookie) ?? return false
+    (try { g.saves("people/$name", std.json.encode(Person { seen: now, ..one.clone() }))? }) is .Ok(_)
+}
+
+/// Sends somebody away for good, together with everybody who took the link of that number.
+pub fn Guests.removes(g: Guests, number: u64) needs { std.sys.Fs } fails { Trouble } {
+    if !(std.sys.Fs.exists("${g.home}/numbers/$number") ?? false) { fail Trouble { why: "Nobody has number $number" } }
+    g.saves("gone/$number", "")?
+}
+
+/// One line for each invitation and each person, for whoever runs the server.
+pub fn Guests.told(g: Guests, now: u64) -> Vec<str> needs { std.sys.Fs } {
+    let rows: Vec<(u64, str)> = []
+    for file in std.sys.Fs.list("${g.home}/guests") ?? [] {
+        let one: Invite = std.json.decode<Invite>(g.reads("guests/${file.name}")) ?? continue
+        if g.gone(one.number) { continue }
+        let days = (one.made + LINK_LASTS).saturating_sub(now) / DAY
+        let rest = if one.left == 0 { "used up" } else if days == 0 { "over" } else { "good for ${one.left} more ${if one.shared { "people" } else { "browsers" }} and $days days" }
+        rows.push((one.number * 2, "${one.number}  ${one.name}  link $rest"))
+    }
+    let people: Map<u64, (str, u64)> = Map.new<u64, (str, u64)>()
+    for file in std.sys.Fs.list("${g.home}/people") ?? [] {
+        let one: Person = std.json.decode<Person>(g.reads("people/${file.name}")) ?? continue
+        if g.gone(one.number) || g.gone(one.by) { continue }
+        let places = match people.lookup(one.number) { .Some((_, n)) => n + 1, .None => 1u64 }
+        people.insert(one.number, ("${one.name}${if one.by != one.number { " (by link ${one.by})" } else { "" }}", places))
+    }
+    for number in people.keys_view() { if people.lookup(number) is .Some((name, places)) { rows.push((number * 2 + 1, "$number  $name  plays in $places browser${if places == 1 { "" } else { "s" }}")) } }
+    rows.sort_by_key { row => row.0 }
+    [text.clone() for (_, text) in rows]
+}
+
+/// Forgets what is over.
+pub fn Guests.sweeps(g: Guests, now: u64) needs { std.sys.Fs } {
+    for file in std.sys.Fs.list("${g.home}/guests") ?? [] {
+        let one: Invite = std.json.decode<Invite>(g.reads("guests/${file.name}")) ?? continue
+        if now > one.made + LINK_LASTS || g.gone(one.number) { std.sys.Fs.remove("${g.home}/guests/${file.name}") ?? () }
+    }
+    for file in std.sys.Fs.list("${g.home}/people") ?? [] {
+        let one: Person = std.json.decode<Person>(g.reads("people/${file.name}")) ?? continue
+        if now > one.seen + VISIT_LASTS || g.gone(one.number) || g.gone(one.by) { std.sys.Fs.remove("${g.home}/people/${file.name}") ?? () }
+    }
+}

@@ -41,6 +41,10 @@ struct Job {
     // A room for people instead of a match: it waits for the first of them, and nobody judges it afterwards.
     open: bool = false,
     windows: u64 = 0, bots: u64 = 0,
+    // A room on a server of its own, which everybody can reach.
+    hall: u64 = 0, // the port at which browsers from everywhere ask for WebTransport. Everything else listens to this computer alone
+    front: str = "", // the header in which the program in front of the WebSockets says where a caller is
+    leaves: u64 = 0, // seconds without anybody after which the room ends, or 0
     at: u32 = 0, seat: u64 = 16, // a recorded tick, and the seat of the first window if chosen
     save: str = ""
 }
@@ -53,8 +57,8 @@ fn Job.end(j: Job) -> u64 { if j.open { 0xffff_ffff_ffff_ffff } else { j.zero + 
 
 fn Job.words(j: Job) -> str {
     let o = std.json.object()
-    for (name, text) in [("dir", j.dir.clone()), ("shelf", j.shelf.clone()), ("save", j.save.clone()), ("yard", j.yard.clone())] { o.push(name, .Str { value: text.clone() }) }
-    for (name, n) in [("zero", j.zero), ("seed", j.seed), ("players", j.players), ("seconds", j.seconds), ("piece", j.piece), ("body", j.body), ("who", j.who), ("life", j.life), ("lab", if j.lab { 1 } else { 0 }), ("delay", j.delay), ("sway", j.sway), ("loss", j.loss), ("cuts", j.cuts), ("muted", j.muted), ("pages", j.pages), ("kill", j.kill), ("deaf", j.deaf), ("since", j.since), ("mac", j.mac), ("moves", j.moves), ("nap", j.nap), ("base", j.base), ("outside", if j.outside { 1 } else { 0 }), ("open", if j.open { 1 } else { 0 })] { o.push(name, std.json.Value.from_u64(n)) }
+    for (name, text) in [("dir", j.dir.clone()), ("shelf", j.shelf.clone()), ("save", j.save.clone()), ("yard", j.yard.clone()), ("front", j.front.clone())] { o.push(name, .Str { value: text.clone() }) }
+    for (name, n) in [("zero", j.zero), ("seed", j.seed), ("players", j.players), ("seconds", j.seconds), ("piece", j.piece), ("body", j.body), ("who", j.who), ("life", j.life), ("lab", if j.lab { 1 } else { 0 }), ("delay", j.delay), ("sway", j.sway), ("loss", j.loss), ("cuts", j.cuts), ("muted", j.muted), ("pages", j.pages), ("kill", j.kill), ("deaf", j.deaf), ("since", j.since), ("mac", j.mac), ("moves", j.moves), ("nap", j.nap), ("base", j.base), ("outside", if j.outside { 1 } else { 0 }), ("open", if j.open { 1 } else { 0 }), ("hall", j.hall), ("leaves", j.leaves)] { o.push(name, std.json.Value.from_u64(n)) }
     o.push("skew", std.json.Value.from_i64(j.skew))
     o.finish().encode()
 }
@@ -65,7 +69,7 @@ fn told_text(v: std.json.Value, name: str) -> str { (v.get(name) ?? .Null).as_st
 fn job_of(text: str) -> Job fails { Stuck } {
     let v = std.json.Value.parse(text) ?? fail Stuck { why: "The options cannot be read." }
     Job {
-        windows: told(v, "windows", 0), bots: told(v, "bots", 0), at: told(v, "at", 0).to_u32(), seat: told(v, "seat", 16),
+        windows: told(v, "windows", 0), bots: told(v, "bots", 0), at: told(v, "at", 0).to_u32(), seat: told(v, "seat", 16), hall: told(v, "hall", 0), front: told_text(v, "front"), leaves: told(v, "leaves", 0),
         dir: told_text(v, "dir"), zero: told(v, "zero", 0), seed: told(v, "seed", 1), players: told(v, "players", 2), seconds: told(v, "seconds", 30), piece: told(v, "piece", 60), body: told(v, "body", 0), who: told(v, "who", 0), life: told(v, "life", 1),
         lab: told(v, "lab", 0) == 1, delay: told(v, "delay", 0), sway: told(v, "sway", 0), loss: told(v, "loss", 0), cuts: told(v, "cuts", 0), muted: told(v, "muted", 0), pages: told(v, "pages", 0), kill: told(v, "kill", 0), shelf: told_text(v, "shelf"), save: told_text(v, "save"), open: told(v, "open", 0) == 1,
         deaf: told(v, "deaf", 0), since: told(v, "since", 0), mac: told(v, "mac", 0), moves: told(v, "moves", 0), nap: told(v, "nap", 0), base: told(v, "base", 0), yard: told_text(v, "yard"), outside: told(v, "outside", 0) == 1, skew: (v.get("skew") ?? .Null).as_i64() ?? 0

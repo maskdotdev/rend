@@ -1,0 +1,125 @@
+// A room that friends reach from everywhere, on a rented computer with Linux. ./rend room GAME --pack puts everything
+// that such a computer needs into one file. tools/room/gate has the program in front of the room and, in host/, what
+// makes the computer its home.
+namespace projects
+
+priv const PACK_GATE: str = "tools/room/gate"
+/// What the lab has in /usr/local/lib and Ubuntu has not, or only too old.
+priv const PACK_LIBRARIES: [str; 2] = ["libngtcp2.so.16", "libngtcp2_crypto_ossl.so.0"]
+/// The ports on the computer itself. nginx.conf has them too.
+priv const PACK_GATE_PORT: u64 = 7001
+priv const PACK_LINE_PORT: u64 = 7002
+
+priv struct PackFile { name: str, bytes: Vec<u8>, program: bool }
+
+/// The program in front of a room, with the HTTP server of ./rend share.
+priv fn room_gate_files(root: str) -> Map<str, str> needs { std.sys.Fs } fails { Invalid } {
+    let files = Map.new<str, str>()
+    for path in path_sources(root, PACK_GATE, PACK_GATE, false)? { files.insert(path[PACK_GATE.len() + 1..].clone(), path_read("$root/$path")?) }
+    files.insert("src/main.blood", path_read("$root/$PACK_GATE/main.blood.in")?)
+    for name in ["serve", "serve_read"] {
+        files.insert("src/$name.blood", stage_first(path_read("$root/tools/export/projects/src/$name.blood")?, "namespace projects", "namespace gate"))
+    }
+    files.insert("src/among.blood", "namespace gate\npriv fn core_among(names: [str], name: str) -> bool { for known in names { if known == name { return true } }; false }\n")
+    files.insert("package.blood", "Package { name: \"gate\", caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Stdio], entry: \"gate.main\" }\n")
+    files
+}
+
+/// The same program for this computer.
+priv fn room_gate_built(root: str) -> str needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { Invalid } {
+    kernel_built(root, Kernel { home: "rooms/gate", title: "The gate of a public room", files: room_gate_files(root)?, entry: "gate.main", target: "program", args: [], output: "gate" })?
+}
+
+/// Says which processor the other computer has, in the words of `uname -m`, `--cpu` and our own.
+priv fn pack_cpu(asked: str) -> (str, str) fails { Invalid } {
+    match asked {
+        "x86-64" => ("x64", "x86_64"),
+        "arm64" => ("arm64", "aarch64"),
+        _ => fail Invalid { message: "Which processor does the server have? Say --cpu x86-64 or --cpu arm64. uname -m there answers x86_64 or aarch64" }
+    }
+}
+
+/// A file as the old tar of every system reads it. The same files make the same archive on every day.
+priv fn pack_tar(files: [PackFile]) -> std.bytes.Bytes fails { Invalid } {
+    let out = std.bytes.Bytes.new()
+    for file in files {
+        if file.name.len() > 99 || file.bytes.len() >= 1 << 33 { fail Invalid { message: "${file.name} does not fit into an archive" } }
+        let head: Vec<u8> = Vec.filled(512, 0u8)
+        pack_field(mut head, 0, file.name)
+        pack_field(mut head, 100, if file.program { "0000755" } else { "0000644" })
+        pack_field(mut head, 108, "0000000")
+        pack_field(mut head, 116, "0000000")
+        pack_field(mut head, 124, pack_octal(file.bytes.len(), 11))
+        pack_field(mut head, 136, pack_octal(1767225600, 11)) // 2026
+        pack_field(mut head, 148, "        ")
+        pack_field(mut head, 156, "0")
+        pack_field(mut head, 257, "ustar")
+        pack_field(mut head, 263, "00")
+        let sum = 0u64
+        for byte in head { sum += byte.to_u64() }
+        pack_field(mut head, 148, pack_octal(sum, 6))
+        head[154] = 0
+        out.push_bytes(head)
+        out.push_bytes(file.bytes)
+        out.push_bytes(Vec.filled((512 - file.bytes.len() % 512) % 512, 0u8))
+    }
+    out.push_bytes(Vec.filled(1024, 0u8))
+    out
+}
+
+priv fn pack_field(mut head: Vec<u8>, at: u64, text: str) {
+    let bytes = std.bytes.of_str(text)
+    for i in 0..bytes.len() { head[at + i] = bytes[i] }
+}
+
+priv fn pack_octal(n: u64, width: u64) -> str {
+    let out = ""
+    let rest = n
+    for _ in 0..width { out = "${rest % 8}$out"; rest /= 8 }
+    out
+}
+
+/// What the setup fills in on the other computer is the name of the host.
+priv fn pack_settings(title: str) -> str {
+    let o = std.json.object()
+    for (name, text) in [("name", "@NAME@"), ("title", title.clone()), ("home", "/var/lib/rend-room"), ("page", "/opt/rend-room/page"), ("room", "/opt/rend-room/room")] { o.push(name, string_value(text)) }
+    for (name, n) in [("gate", PACK_GATE_PORT), ("line", PACK_LINE_PORT), ("hall", 443u64)] { o.push(name, std.json.Value.from_u64(n)) }
+    "${(move o).finish().encode()}\n"
+}
+
+/// Makes the archive and says how to use it.
+priv fn room_pack(root: str, cwd: str, g: RoomGame, asked: str, cpu: str) -> str
+    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { Invalid } {
+    let to = path_resolve(cwd, asked)
+    if !to.ends_with(".tar") || play_taken(to) { fail Invalid { message: "Choose a new file for --pack that ends in .tar" } }
+    let (arch, machine) = pack_cpu(cpu)?
+    let found = find_game(root, cwd, g.called)?
+    let project = resolve_game(root, found, renderer_for(root, found), true, true)?.project
+    if !draw_truthy(field(project, "room")) { fail Invalid { message: "${g.settings.title} has no window that joins its room, so nobody could play it in a browser. See docs/rooms.md" } }
+    let files: Vec<PackFile> = []
+    let scratch = export_scratch(root, "pack")?
+    defer { let _ = try build_clear(scratch) }
+    let _ = export_page(root, project, "online", 1, "$scratch/page")?
+    let linux = room_linux(root, arch)?
+    let room = room_lab_built(root, g, arch)?
+    let gate = room_linux_built(root, linux, Kernel { home: "rooms/gate-$arch", title: "The gate of a public room", files: room_gate_files(root)?, entry: "gate.main", target: "program", args: [], output: "gate" })?
+    build_make("$scratch/lib")?
+    let copied = room_docker(root, ["run", "--rm", "--platform", room_platform(arch), "--network", "none", "-v", "$scratch/lib:/out", linux.image.clone(), "sh", "-c", "cd /usr/local/lib && cp -L ${std.text.join(core_strings(PACK_LIBRARIES), " ")} /out/"])?
+    if copied.status != 0 { fail Invalid { message: "The libraries for the server are not there\n${copied.err}".trim().clone() } }
+    files.push(PackFile { name: "room", bytes: player_bytes(room)?, program: true })
+    files.push(PackFile { name: "gate", bytes: player_bytes(gate)?, program: true })
+    for name in PACK_LIBRARIES { files.push(PackFile { name: "lib/$name", bytes: player_bytes("$scratch/lib/$name")?, program: false }) }
+    for folder in ["", "files/"] {
+        for one in path_list("$scratch/page/$folder")? { if one.kind == .File { files.push(PackFile { name: "page/$folder${one.name}", bytes: player_bytes("$scratch/page/$folder${one.name}")?, program: false }) } }
+    }
+    for (name, program) in [("setup", true), ("rend-invite", true), ("rend-room.service", false), ("nginx.conf", false)] {
+        files.push(PackFile { name: name.clone(), bytes: player_bytes("$root/$PACK_GATE/host/$name")?, program })
+    }
+    for (name, text) in [("settings.json", pack_settings(g.settings.title)), ("cpu", "$machine\n")] { files.push(PackFile { name: name.clone(), bytes: std.bytes.of_str(text), program: false }) }
+    files.sort_by_key { file => file.name.clone() }
+    let archive = pack_tar(files)?
+    std.sys.Fs.write_atomic(to, archive.view_of()) catch { std.sys.IoError { kind, .. } => fail path_failure(kind, "open", to) }
+    "${g.settings.title} for a computer with Ubuntu 26.04 and $cpu: $to, ${typed_commas(archive.len() / 1000)} kB
+  ssh root@ADDRESS 'rm -rf rend-room && mkdir rend-room && tar x -C rend-room && rend-room/setup play.example.com' < $asked
+See docs/rooms.md before you rent one"
+}

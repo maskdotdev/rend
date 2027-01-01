@@ -1,0 +1,91 @@
+namespace gate
+
+// When a room has to begin, end or begin again. This part starts no process and has no clock of its own, so a test
+// plays weeks in a moment.
+
+pub const SECOND: u64 = 1_000_000_000
+const OPENS: u64 = 20 * SECOND // until a room has to listen
+const ASKS: u64 = 10 * SECOND // from one question after its health to the next
+const DEAF: u64 = 3 // questions in a row without an answer after which it counts as stuck
+const ENDS: u64 = 15 * SECOND // that a room may take to write down the rest
+const SHORT: u64 = 5 * SECOND // a room that ended sooner did not work, whatever it says
+const WAITS: u64 = 60 * SECOND // the longest pause after a failure
+const FRESH: u64 = 24 * 3600 * SECOND // after which an empty room is replaced, so that its certificate never gets old
+const OLDEST: u64 = 11 * FRESH // after which any room ends. Its certificate is good for a day more
+
+@derive(std.Eq, std.Show, Copy)
+pub enum Step {
+    Rest,
+    Start,
+    /// Look whether the room listens already.
+    Look,
+    /// Ask it how it is.
+    Ask,
+    /// Tell it to end. It writes down the rest of its recording.
+    End,
+    Kill
+}
+
+@derive(Copy)
+pub struct Watch {
+    pub runs: bool = false,
+    pub open: bool = false, // it listens, and players can go in
+    pub people: u64 = 0,
+    began: u64 = 0, asked: u64 = 0, told: u64 = 0, // the last one is when it had to end, or 0
+    mute: u64 = 0,
+    fails: u64 = 0, // in a row
+    rests: u64 = 0 // no room before that
+}
+
+/// What is to be done now. Whoever asks does it and says how it went.
+pub fn Watch.step(w: Watch, now: u64) -> Step {
+    if !w.runs { return if now >= w.rests { .Start } else { .Rest } }
+    if w.told > 0 { return if now >= w.told + ENDS { .Kill } else { .Rest } }
+    if !w.open { return if now >= w.began + OPENS { .Kill } else { .Look } }
+    if w.mute >= DEAF { return .Kill }
+    if now >= w.began + OLDEST || w.people == 0 && now >= w.began + FRESH { return .End }
+    if now >= w.asked + ASKS || w.mute > 0 && now >= w.asked + SECOND { .Ask } else { .Rest }
+}
+
+pub fn Watch.started(mut w: Watch, now: u64) { w = Watch { runs: true, began: now, asked: now, fails: w.fails } }
+pub fn Watch.opened(mut w: Watch, now: u64) { w.open = true; w.asked = now }
+pub fn Watch.told(mut w: Watch, now: u64) { w.open = false; w.told = now }
+
+/// The room said how many people it has, or nothing at all.
+pub fn Watch.heard(mut w: Watch, people: Option<u64>, now: u64) {
+    w.asked = now
+    if people is .Some(n) { w.people = n; w.mute = 0 } else { w.mute += 1 }
+}
+
+/// Somebody got no ticket. That happens while a room is full of them, or it is no longer there. So ask it right away.
+pub fn Watch.doubts(mut w: Watch, now: u64) { if w.open && now >= w.asked + SECOND { w.asked = 0 } }
+
+/// The room has ended or never began. Each failure in a row makes the next pause longer, and it never gives up.
+pub fn Watch.ended(mut w: Watch, good: bool, now: u64) {
+    let fine = good && w.open_once() && now >= w.began + SHORT
+    let fails = if fine { 0 } else { std.num.min(w.fails + 1, 16) }
+    w = Watch { fails, rests: if fine { now } else { now + std.num.min(WAITS, SECOND << (fails - 1)) } }
+}
+
+/// Whether it ever listened.
+fn Watch.open_once(w: Watch) -> bool { w.open || w.told > 0 }
+
+/// How long the next step can wait.
+pub fn Watch.rest(w: Watch) -> u64 { if w.runs && !w.open { SECOND / 20 } else { SECOND / 4 } }
+
+/// Which recordings have to go: those older than `days`, and the oldest ones until the rest fits into `most` bytes.
+/// Each is its name, the second in which it ended and its size.
+pub fn outdated(files: Vec<(str, u64, u64)>, now: u64, days: u64, most: u64) -> Vec<str> {
+    let rows = files.clone()
+    rows.sort_by_key { row => row.1 }
+    let total = 0u64
+    for (_, _, size) in rows { total += size }
+    let gone: Vec<str> = []
+    for (name, ended, size) in rows {
+        // This runs once an hour, and nothing may get older than it was promised.
+        if now + 3600 < ended + days * DAY && total <= most { continue }
+        gone.push(name.clone())
+        total -= size
+    }
+    gone
+}

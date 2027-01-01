@@ -15,6 +15,7 @@ pub struct ServeRequest {
     pub host: str = "",
     pub authorization: Option<str> = .None,
     pub origin: Option<str> = .None,
+    pub cookie: str = "", // all of them as sent. Empty if there are letters outside ASCII
     pub kind: str = "", // the type of the body
     pub agent: str = "", // how the browser calls itself, or anything else that the other side wrote
     pub body: std.bytes.Bytes = std.bytes.Bytes.new()
@@ -132,7 +133,13 @@ priv fn serve_header(mut r: ServeReader, line: ServeLine) fails { ServeBad } {
     if end == line.start || end == line.end || r.held.byte(end) != ':' { fail serve_bad(400, "A header has no name.") }
     let name = std.text.ascii_lower_str(serve_text(r, line.start, end)?)
     // The others do not matter here, and may have been written by some other server on the same computer.
-    if !core_among(["host", "origin", "authorization", "content-type", "content-length", "transfer-encoding", "connection", "expect", "user-agent"], name) { return }
+    if !core_among(["host", "origin", "authorization", "content-type", "content-length", "transfer-encoding", "connection", "expect", "user-agent", "cookie"], name) { return }
+    if name == "cookie" {
+        // Another server on the same computer may have left some with anything in them, which is no reason to refuse a request.
+        let more: Option<str> = try serve_text(r, end + 1, line.end)
+        if more is .Some(text) { r.request.cookie = if r.request.cookie == "" { std.text.trim(text).clone() } else { "${r.request.cookie}; ${std.text.trim(text)}" } }
+        return
+    }
     let value = std.text.trim(serve_text(r, end + 1, line.end)?).clone()
     match name {
         "host" => {

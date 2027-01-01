@@ -1,0 +1,152 @@
+#!/bin/sh
+# Makes a rented computer with Ubuntu 26.04 the home of one room that friends reach from everywhere.
+# Run it as root on a computer that does nothing else. Run it again for a new version: invitations and recordings stay.
+set -eu
+umask 022
+cd "$(dirname "$0")"
+
+usage() {
+    cat >&2 <<END
+Usage: setup NAME [--certificate DIR]
+
+NAME is the host under which people find the room, such as play.example.com. Its A record has to lead here.
+Without --certificate this gets one from Let's Encrypt, whose terms you accept by running it. DIR has fullchain.pem
+and privkey.pem of your own.
+END
+    exit 1
+}
+stop() { echo "$1" >&2; exit 1; }
+say() { echo "* $1"; }
+
+name=""
+own=""
+while [ $# -gt 0 ]; do
+    case "$1" in
+        --certificate) [ $# -ge 2 ] || usage; own=$2; shift 2 ;;
+        -*) usage ;;
+        *) [ -z "$name" ] || usage; name=$1; shift ;;
+    esac
+done
+case "$name" in
+    "" | .* | *. | -* | *..* | *[!a-z0-9.-]*) usage ;;
+    *.*) ;;
+    *) usage ;;
+esac
+
+[ "$(id -u)" = 0 ] || stop "Run this as root."
+. /etc/os-release
+[ "${ID:-} ${VERSION_ID:-}" = "ubuntu 26.04" ] || stop "This needs Ubuntu 26.04 and found ${PRETTY_NAME:-another system}."
+[ "$(uname -m)" = "$(cat cpu)" ] || stop "This package is for $(cat cpu), and this computer is $(uname -m). Make it again with the other --cpu."
+if [ -n "$own" ]; then
+    for file in fullchain.pem privkey.pem; do [ -f "$own/$file" ] || stop "$own has no $file."; done
+fi
+# Its firewall and its web server become those of the room, so nothing else may live here.
+if [ ! -d /opt/rend-room ]; then
+    other=$(ss -Hltnp '( sport = :80 or sport = :443 )' | grep -v '"nginx"' || true)
+    [ -z "$other" ] || stop "Another program already serves the web here. Take a computer of its own for the room."
+    for site in /etc/nginx/sites-enabled/* /etc/nginx/conf.d/*; do
+        case "$site" in */default | */rend-room | *'*') ;; *) stop "nginx already has $site. Take a computer of its own for the room." ;; esac
+    done
+fi
+[ -n "$own" ] || getent ahostsv4 "$name" >/dev/null || stop "$name leads nowhere yet. Add an A record with the address of this computer, wait some minutes and try again."
+
+say "Installing nginx, certbot, a firewall and updates"
+export DEBIAN_FRONTEND=noninteractive
+apt-get update -qq
+apt-get install -y -qq --no-install-recommends nginx openssl ca-certificates curl ufw certbot unattended-upgrades >/dev/null
+
+say "Security updates come by themselves, and the computer starts again for them at 05:30"
+cat > /etc/apt/apt.conf.d/52rend-room <<END
+APT::Periodic::Update-Package-Lists "1";
+APT::Periodic::Unattended-Upgrade "1";
+Unattended-Upgrade::Automatic-Reboot "true";
+Unattended-Upgrade::Automatic-Reboot-Time "05:30";
+END
+mkdir -p /etc/systemd/journald.conf.d
+printf '[Journal]\nSystemMaxUse=200M\nMaxRetentionSec=14day\n' > /etc/systemd/journald.conf.d/10-rend-room.conf
+systemctl restart systemd-journald
+# What does not fit the line waits in the room, which knows what is out of date, and not in the system.
+echo 'net.ipv4.tcp_notsent_lowat = 16384' > /etc/sysctl.d/60-rend-room.conf
+sysctl -q -p /etc/sysctl.d/60-rend-room.conf
+
+# Passwords for SSH get guessed all day. They go only if a key is there, so nobody locks themselves out.
+ports=22
+if command -v sshd >/dev/null; then
+    mkdir -p /run/sshd
+    ports=$(sshd -T | awk '$1 == "port" { print $2 }')
+    if grep -qsE '^[^#]*(ssh-|ecdsa-|sk-)' /root/.ssh/authorized_keys; then
+        printf 'PasswordAuthentication no\nKbdInteractiveAuthentication no\nPermitRootLogin prohibit-password\n' > /etc/ssh/sshd_config.d/10-rend-room.conf
+        if sshd -t; then systemctl reload ssh 2>/dev/null || true; say "SSH takes keys only"
+        else rm /etc/ssh/sshd_config.d/10-rend-room.conf; stop "The settings of SSH do not fit. They are as they were."; fi
+    else
+        say "WARNING: root has no SSH key here, so passwords stay allowed. Add a key and run this again"
+    fi
+fi
+[ -z "${SSH_CONNECTION:-}" ] || ports="$ports ${SSH_CONNECTION##* }"
+say "The firewall lets in SSH ($(echo $ports)), the page and the game, and nothing else"
+for port in $ports; do ufw allow "$port/tcp" >/dev/null; done
+for rule in 80/tcp 443/tcp 443/udp; do ufw allow "$rule" >/dev/null; done
+ufw default deny incoming >/dev/null
+ufw --force enable >/dev/null
+
+say "Installing the room"
+id rend-room >/dev/null 2>&1 || useradd --system --user-group --home-dir /var/lib/rend-room --no-create-home --shell /usr/sbin/nologin rend-room
+rm -rf /opt/rend-room.new
+mkdir /opt/rend-room.new
+cp -R room gate lib page /opt/rend-room.new/
+sed "s/@NAME@/$name/g" settings.json > /opt/rend-room.new/settings.json
+chown -R root:root /opt/rend-room.new
+chmod -R u=rwX,go=rX /opt/rend-room.new
+chmod 755 /opt/rend-room.new/room /opt/rend-room.new/gate
+install -m 644 rend-room.service /etc/systemd/system/rend-room.service
+install -m 755 rend-invite /usr/local/sbin/rend-invite
+systemctl daemon-reload
+systemctl stop rend-room 2>/dev/null || true
+rm -rf /opt/rend-room
+mv /opt/rend-room.new /opt/rend-room
+systemctl enable -q rend-room
+systemctl start rend-room
+
+# nginx needs a certificate to start, and Let's Encrypt needs nginx. So the first one is our own.
+web() {
+    sed -e "s/@NAME@/$name/g" -e "s|@CERTIFICATE@|$1|g" nginx.conf > /etc/nginx/sites-available/rend-room
+    ln -sf ../sites-available/rend-room /etc/nginx/sites-enabled/rend-room
+    rm -f /etc/nginx/sites-enabled/default
+    nginx -t -q
+    systemctl reload-or-restart nginx
+}
+mkdir -p /var/www/rend-room /etc/rend-room
+found=/etc/letsencrypt/live/$name
+if [ -n "$own" ]; then
+    install -d -m 700 /etc/rend-room/certificate
+    install -m 600 "$own/fullchain.pem" "$own/privkey.pem" /etc/rend-room/certificate/
+    web /etc/rend-room/certificate
+else
+    if [ ! -f "$found/fullchain.pem" ]; then
+        install -d -m 700 /etc/rend-room/first
+        openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes -days 30 -subj "/CN=$name" \
+            -keyout /etc/rend-room/first/privkey.pem -out /etc/rend-room/first/fullchain.pem 2>/dev/null
+        web /etc/rend-room/first
+    fi
+    say "Asking Let's Encrypt for a certificate"
+    certbot certonly -q --webroot -w /var/www/rend-room -d "$name" --non-interactive --agree-tos \
+        --register-unsafely-without-email --keep-until-expiring --deploy-hook "systemctl reload nginx" ||
+        stop "There is no certificate for $name. Look whether its A record leads to this computer, and whether the firewall of your provider lets in port 80."
+    web "$found"
+fi
+
+trust=""
+[ -z "$own" ] || trust="-k"
+for try in 1 2 3 4 5 6 7 8 9 10; do
+    if curl -fsS $trust -o /dev/null --resolve "$name:443:127.0.0.1" "https://$name/" 2>/dev/null; then
+        echo
+        echo "The room is open at https://$name"
+        echo "Invite somebody:      rend-invite Ada Ben"
+        echo "See who is invited:   rend-invite --list"
+        echo "See how it goes:      journalctl -u rend-room -f"
+        exit 0
+    fi
+    sleep 1
+done
+journalctl -u rend-room -n 20 --no-pager >&2 || true
+stop "The room does not answer. Above are its last words."

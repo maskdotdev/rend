@@ -1,0 +1,197 @@
+namespace gate
+
+// Keeps one room open on this computer. The room is a process of its own, which ends when its input closes, so it also
+// ends with this program. Each room gets an empty folder, a new key for the desk and a new certificate for WebTransport.
+
+const CERTIFICATE: u64 = 12 // days that it is good from now on. Browsers take at most 14 in all, and one lies behind us
+const ASKED: u64 = 500_000_000 // the longest wait for the desk. A room answers between two ticks
+const EMPTY: u64 = 30 // seconds without anybody after which a match ends
+const KEEPS: u64 = 7 // days for a recording
+const SHELF: u64 = 2 << 30 // bytes for all of them
+
+pub linear struct Keeper {
+    pub watch: Watch = Watch {},
+    exe: str, home: str,
+    line: u64, hall: u64, // the ports for WebSockets from nginx and for WebTransport from everywhere
+    front: str,
+    dir: str = "", key: str = "", desk: u64 = 0, hash: str = "",
+    children: Vec<std.sys.IoChild> = Vec.new_linear<std.sys.IoChild>(), // none or one
+    pub said: Vec<str> = [] // for the journal
+}
+
+fn stamped(t: std.time.Timestamp) -> str { std.time.format_rfc3339(std.time.Timestamp { ns: t.ns / 1_000_000_000 * 1_000_000_000 }).replace(":", "-") }
+
+/// Opens the folder of the rooms. Whatever a crash left there is saved first.
+pub fn Keeper.open(exe: str, home: str, line: u64, hall: u64, front: str) -> Keeper needs { std.sys.Fs } fails { Trouble } {
+    for name in ["rooms", "played"] { std.sys.Fs.make_dir_all("$home/$name") catch { e => fail wrong("$home/$name", e) } }
+    for one in std.sys.Fs.list("$home/rooms") ?? [] { let _ = put_away(home, "$home/rooms/${one.name}") }
+    Keeper { exe: exe.clone(), home: home.clone(), line, hall, front: front.clone() }
+}
+
+/// Keeps the recording in a room's folder, if anybody was there, and removes the rest. Returns where it is.
+fn put_away(home: str, dir: str) -> str needs { std.sys.Fs } {
+    let to = ""
+    if (try { std.sys.Fs.stat("$dir/server-1.rpc")? }) is .Ok(stat) {
+        if stat.len > 0 {
+            let name = "$home/played/${stamped(stat.modified)}"
+            to = "$name.rpc"
+            for i in 2..100u64 { if !(std.sys.Fs.exists(to) ?? true) { break }; to = "$name-$i.rpc" }
+            std.sys.Fs.rename("$dir/server-1.rpc", to) ?? { to = "" }
+        }
+    }
+    std.sys.Fs.remove_tree(dir) ?? ()
+    to
+}
+
+fn day_of(now: std.time.Timestamp, days: i64) -> str {
+    std.time.format_civil(std.time.utc(std.time.Timestamp { ns: now.ns + days * 86_400_000_000_000 }), "%Y%m%d%H%M%SZ")
+}
+
+/// A certificate that nobody has signed. The page gets its hash with the ticket. It began yesterday, because the clock of
+/// a player may be late. OpenSSL before 3.4 cannot do that, so there it begins now.
+fn certified(dir: str) needs { std.sys.Process, std.sys.Clock } fails { Trouble } {
+    let now = std.sys.Clock.wall()
+    let why = ""
+    let ways: Vec<Vec<str>> = [["-not_before", day_of(now, -1), "-not_after", day_of(now, CERTIFICATE.to_i64())], ["-days", "$CERTIFICATE"]]
+    for dates in ways {
+        let command = std.sys.command("openssl")
+        for word in ["req", "-x509", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:prime256v1", "-nodes", "-keyout", "$dir/key.pem", "-out", "$dir/cert.pem", "-subj", "/CN=room.invalid", "-addext", "subjectAltName=DNS:room.invalid"] { std.sys.arg(mut command, word) }
+        for word in dates { std.sys.arg(mut command, word) }
+        command.timeout_ns = 10 * SECOND
+        let ran = std.sys.Process.run_status(command) catch { e => fail Trouble { why: "openssl: $e" } }
+        if ran.status == (.Code { code: 0 }) { return }
+        why = ran.stderr.trim().clone()
+    }
+    fail Trouble { why: "openssl made no certificate. $why" }
+}
+
+fn saved(path: str, text: str) needs { std.sys.Fs } fails { Trouble } {
+    std.sys.Fs.write(path, std.bytes.of_str(text)) catch { e => fail wrong(path, e) }
+}
+
+/// What the room is told, in the words of tools/room/live.
+fn Keeper.job(k: Keeper, seed: u64) -> str {
+    let o = std.json.object()
+    for (name, text) in [("dir", k.dir.clone()), ("front", k.front.clone())] { o.push(name, .Str { value: text.clone() }) }
+    for (name, n) in [("open", 1u64), ("players", 0), ("life", 1), ("piece", 60), ("seed", seed), ("hall", k.hall), ("leaves", EMPTY)] { o.push(name, std.json.Value.from_u64(n)) }
+    (move o).finish().encode()
+}
+
+fn Keeper.starts(mut k: Keeper, now: u64) needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Random } fails { Trouble } {
+    k.dir = "${k.home}/rooms/${stamped(std.sys.Clock.wall())}-${secret()?[..8]}"
+    k.key = secret()?
+    std.sys.Fs.create_dir_mode(k.dir, 0x1c0) catch { e => fail wrong(k.dir, e) }
+    saved("${k.dir}/key", k.key)?
+    saved("${k.dir}/port", "${k.line}")?
+    certified(k.dir)?
+    let seed = std.bytes.load_u32_le(std.sys.Random.bytes(4) catch { _ => fail Trouble { why: "This computer gives no random numbers" } }, 0).to_u64()
+    let command = std.sys.command(k.exe)
+    std.sys.arg(mut command, "server")
+    std.sys.arg(mut command, k.job(seed))
+    let options = std.sys.SpawnOptions { stdin: .Pipe, stdout: .Null, stderr: .Inherit, own_group: true, reset_sigpipe: true }
+    k.children.push_linear(std.sys.spawn_io(command, options) catch { e => fail Trouble { why: "${k.exe}: $e" } })
+    k.watch.started(now)
+}
+
+/// Whether it listens. It writes its name last of all that stands before the desk, and the desk before the hash.
+fn Keeper.looks(mut k: Keeper, now: u64) needs { std.sys.Fs } {
+    if !(std.sys.Fs.exists("${k.dir}/room-1") ?? false) { return }
+    k.desk = std.num.parse_u64((std.sys.Fs.read_text("${k.dir}/desk") ?? "").trim()) ?? return
+    k.watch.opened(now)
+}
+
+/// One line for the desk and one from it.
+fn Keeper.asks(k: Keeper, wish: str) -> Vec<str> needs { std.sys.Net, std.sys.Clock } {
+    let end = std.sys.Clock.now() + ASKED
+    let fd = std.sys.Net.connect(std.sys.SocketAddr.localhost(k.desk.to_u16()), .None) ?? return []
+    defer std.sys.Net.close_quiet(move fd)
+    std.sys.Net.set_nonblocking(fd, true) ?? return []
+    let out = std.bytes.Bytes.new()
+    out.push_str("${k.key} $wish\n")
+    let _ = std.sys.Net.send_from(fd, out, 0) ?? return []
+    let heard = std.bytes.Bytes.new()
+    while std.sys.Clock.now() < end {
+        let n = try { std.sys.Net.recv_upto(fd, mut heard, 256)? } catch {
+            std.sys.IoError { kind, .. } => { if kind != .WouldBlock { return [] }; std.sys.Clock.sleep(std.time.millis(1)); continue }
+        }
+        let line = std.text.from_utf8_lossy(heard.view_of())
+        if line.ends_with("\n") { return std.text.split_whitespace(line) }
+        if n == 0 { return [] }
+    }
+    []
+}
+
+/// A ticket for somebody, and the hash of the room's certificate. `.None` while there is no room or it has no place.
+pub fn Keeper.ticket(mut k: Keeper, who: u32) -> Option<(str, str)> needs { std.sys.Net, std.sys.Clock, std.sys.Fs } {
+    if !k.watch.open { return .None }
+    let words = k.asks("$who")
+    if words.len() != 2 || words[1].len() % 2 != 0 { k.watch.doubts(std.sys.Clock.now()); return .None }
+    if k.hash == "" { k.hash = (std.sys.Fs.read_text("${k.dir}/hash") ?? "").trim().clone() }
+    .Some((words[1].clone(), k.hash.clone()))
+}
+
+/// Notes that the room is over and keeps its recording.
+fn Keeper.over(mut k: Keeper, good: bool, now: u64) needs { std.sys.Fs } {
+    k.watch.ended(good, now)
+    k.desk = 0
+    k.hash = ""
+    if k.dir == "" { return }
+    let kept = put_away(k.home, k.dir)
+    k.dir = ""
+    if kept != "" { k.said.push("The match is over. Its recording is $kept") }
+}
+
+/// Does what is due. Call it a few times a second.
+pub fn Keeper.turn(mut k: Keeper) needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Random, std.sys.Net } {
+    let now = std.sys.Clock.now()
+    if !k.children.is_empty() {
+        let exit = std.sys.IoChild.try_wait(mut k.children[0]) ?? .None
+        if exit is .Some(status) {
+            let child = k.children.swap_remove(0) ?? return
+            let _ = std.sys.IoChild.close_exit(move child) ?? .Unknown
+            let good = status == (.Code { code: 0 })
+            if !good { k.said.push("The room stopped without finishing its match${if status is .Code { code } { " (exit $code)" } else if status is .Signal { number } { " (signal $number)" } else { "" }}") }
+            k.over(good, now)
+        }
+    }
+    match k.watch.step(now) {
+        .Rest => (),
+        .Start => {
+            try { k.starts(now)? } catch { Trouble { why } => { k.said.push("The room cannot start. $why"); k.over(false, now) } }
+        },
+        .Look => k.looks(now),
+        .Ask => {
+            let words = k.asks("status")
+            let people: Option<u64> = if words.len() == 3 { try std.num.parse_u64(words[1]) } else { .None }
+            k.watch.heard(people, std.sys.Clock.now())
+        },
+        .End => { if !k.children.is_empty() { std.sys.IoChild.close_stdin(mut k.children[0]) }; k.watch.told(now) },
+        .Kill => {
+            k.said.push("The room does not answer and has to go")
+            let child = k.children.swap_remove(0) ?? return
+            std.sys.IoChild.abort(move child)
+            k.over(false, now)
+        }
+    }
+}
+
+/// Ends the room and waits until it has written down the rest.
+pub fn Keeper.close(move k: Keeper) needs { std.sys.Fs, std.sys.Process } {
+    let Keeper { children, home, dir, .. } = move k
+    children.drain_with { move child =>
+        std.sys.IoChild.close_stdin(mut child)
+        let _ = std.sys.IoChild.wait_within(mut child, ENDS) ?? .None
+        std.sys.IoChild.abort(move child)
+    }
+    if dir != "" { let _ = put_away(home, dir) }
+}
+
+/// Removes recordings that are too old or too many.
+pub fn Keeper.sweeps(k: Keeper) needs { std.sys.Fs, std.sys.Clock } {
+    let files: Vec<(str, u64, u64)> = []
+    for one in std.sys.Fs.list("${k.home}/played") ?? [] {
+        let stat = std.sys.Fs.stat("${k.home}/played/${one.name}") ?? continue
+        files.push((one.name.clone(), (std.num.max(0i64, stat.modified.ns) / 1_000_000_000).to_u64(), stat.len))
+    }
+    for name in outdated(files, (std.sys.Clock.wall().ns / 1_000_000_000).to_u64(), KEEPS, SHELF) { std.sys.Fs.remove("${k.home}/played/$name") ?? () }
+}

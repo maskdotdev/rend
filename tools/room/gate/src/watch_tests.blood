@@ -1,0 +1,101 @@
+namespace gate
+
+const ZERO: u64 = 1000 * SECOND
+const LONG: u64 = 1 << 40
+
+/// Steps through `seconds` with a room that behaves as `acts` says in each second of its life, and writes down what happened.
+struct Story { watch: Watch = Watch {}, now: u64 = ZERO, log: Vec<str> = [] }
+
+/// How a room is: the second in which it listens, in which it falls silent, in which it ends by itself and whether well.
+@derive(Copy) struct Kind { opens: u64 = 1, mute: u64 = LONG, ends: u64 = LONG, good: bool = true, stuck: bool = false, people: u64 = 0 }
+
+fn Story.plays(mut s: Story, kind: Kind, seconds: u64) {
+    for _ in 0..seconds {
+        let life = (s.now - s.watch.began) / SECOND
+        if s.watch.runs && (life >= kind.ends || s.watch.told > 0 && !kind.stuck) {
+            s.log.push("${s.now / SECOND - 1000} over")
+            s.watch.ended(kind.good, s.now)
+        }
+        life = (s.now - s.watch.began) / SECOND
+        match s.watch.step(s.now) {
+            .Start => { s.log.push("${s.now / SECOND - 1000} start"); s.watch.started(s.now) },
+            .Look => { if life >= kind.opens { s.watch.opened(s.now) } },
+            .Ask => s.watch.heard(if life >= kind.mute { .None } else { .Some(kind.people) }, s.now),
+            .End => { s.log.push("${s.now / SECOND - 1000} end"); s.watch.told(s.now) },
+            .Kill => { s.log.push("${s.now / SECOND - 1000} kill"); s.watch.ended(false, s.now) },
+            .Rest => ()
+        }
+        s.now += SECOND
+    }
+}
+
+fn story(kind: Kind, seconds: u64) -> str {
+    let s = Story {}
+    s.plays(kind, seconds)
+    std.text.join(s.log, ", ")
+}
+
+test "another room follows each match at once" {
+    assert story(Kind { ends: 300, people: 3 }, 650) == "0 start, 300 over, 300 start, 600 over, 600 start"
+}
+
+test "a room that fails begins again after longer and longer pauses, and the next good one forgets that" {
+    assert story(Kind { opens: 99, ends: 0, good: false }, 132) == "0 start, 1 over, 2 start, 3 over, 5 start, 6 over, 10 start, 11 over, 19 start, 20 over, 36 start, 37 over, 69 start, 70 over, 130 start, 131 over"
+    let s = Story {}
+    s.plays(Kind { ends: 2, good: false }, 40)
+    assert s.watch.fails > 3
+    s.plays(Kind { ends: 60 }, 120)
+    assert s.watch.fails == 0
+    // Ending well right after the start would otherwise start rooms without end.
+    assert story(Kind { ends: 3 }, 13) == "0 start, 3 over, 4 start, 7 over, 9 start, 12 over"
+    // So would one that never listened, whatever it says at the end.
+    assert story(Kind { opens: 99, ends: 10 }, 12) == "0 start, 10 over, 11 start"
+}
+
+test "a room that never listens or falls silent is killed" {
+    assert story(Kind { opens: 1000 }, 25) == "0 start, 20 kill, 21 start"
+    // One question without an answer happens. Three in a row do not.
+    assert story(Kind { mute: 30, people: 2 }, 40).starts_with("0 start, 34 kill, 35 start")
+    let s = Story {}
+    s.plays(Kind {}, 15)
+    s.watch.heard(.None, s.now)
+    s.watch.heard(.None, s.now)
+    s.plays(Kind {}, 60)
+    assert s.log.len() == 1 && s.watch.mute == 0
+}
+
+test "whoever gets no ticket makes it ask the room how it is, but not without end" {
+    let s = Story {}
+    s.plays(Kind {}, 15)
+    s.watch.heard(.Some(1), s.now)
+    s.watch.doubts(s.now + SECOND / 2)
+    assert s.watch.step(s.now + SECOND / 2) == .Rest
+    s.watch.doubts(s.now + SECOND)
+    assert s.watch.step(s.now + SECOND) == .Ask
+}
+
+test "an empty room is replaced once a day, and any room before its certificate ends" {
+    let day = 24u64 * 3600
+    assert story(Kind {}, day + 10) == "0 start, $day end, ${day + 1} over, ${day + 1} start"
+    assert story(Kind { people: 1 }, 11 * day + 5) == "0 start, ${11 * day} end, ${11 * day + 1} over, ${11 * day + 1} start"
+    assert OLDEST / SECOND + DAY <= CERTIFICATE * DAY
+}
+
+test "a room that does not end when it is told is killed" {
+    let s = Story {}
+    s.plays(Kind {}, 5)
+    s.watch.told(s.now)
+    assert !s.watch.open
+    s.plays(Kind { stuck: true }, 20)
+    assert std.text.join(s.log, ", ") == "0 start, 20 kill, 21 start"
+}
+
+test "recordings go after their days, and the oldest first when they are too many" {
+    let files: Vec<(str, u64, u64)> = [("b", T, 50), ("a", T - 3 * DAY, 30), ("c", T - DAY, 40)]
+    assert outdated(files, T, 7, 1000).is_empty()
+    assert outdated(files, T, 7, 90) == ["a"]
+    assert outdated(files, T, 7, 60) == ["a", "c"]
+    assert outdated(files, T + 4 * DAY - 3601, 7, 1000).is_empty()
+    assert outdated(files, T + 4 * DAY - 3600, 7, 1000) == ["a"]
+    assert outdated(files, T + 30 * DAY, 7, 1000) == ["a", "c", "b"]
+}

@@ -213,7 +213,8 @@ fn play_server<R: rooms.Room + std.Storable, B: rooms.Bot + std.Storable, S: roo
     for i in 0..job.bots { bots.push_linear(Player.new<B>(host.plan.clone(), job.seed * 1000 + job.windows + i, false)?) }
     let lines = sockets.Lines.open(here(job, port), papers, seats * 2 + 64) catch { sockets.Trouble { why } => fail Stuck { why } }
     // A browser asks for a ticket before it calls, so of those who are really there one connection each is enough.
-    let browsers = hall.Lines.open(here(job, session), papers, WAY, seats * 2 + 64) catch { sockets.Trouble { why } => { lines.close(); fail Stuck { why } } }
+    let browsers = hall.Lines.open(if job.hall > 0 { std.sys.SocketAddr.unspecified(job.hall.to_u16()) } else { here(job, session) }, papers, WAY, seats * 2 + 64) catch { sockets.Trouble { why } => { lines.close(); fail Stuck { why } } }
+    if job.front != "" { lines.behind(job.front) }
     let desk = Desk.open(here(job, door), key, job.life) catch { Stuck { why } => { lines.close(); browsers.close(); fail Stuck { why } } }
     desk.people = move people
     let books: Books<S> = match move shop { .Some(till) => Books<S> { shop: move till, shelf: Shelf.open("${dir}/books-${job.life}") }, .None => Books.open("${dir}/books") }
@@ -244,9 +245,13 @@ fn play_server<R: rooms.Room + std.Storable, B: rooms.Bot + std.Storable, S: roo
     let empty = job.open
     let extra: Vec<u64> = []
     let leash_loose = false
+    let seen = due // when somebody had a seat for the last time
     while true {
         let now = std.sys.Clock.now()
         if now >= job.end() || s.host.over || leash_loose { break }
+        if job.leaves > 0 && !empty {
+            if taken(s.host) > 0 { seen = now } else if now > seen + job.leaves * SECOND { break }
+        }
         // The first tick waits for the first person. Tickets need their random numbers before that.
         if empty {
             while s.host.thirsty() { s.host.drink(secret()?) }
@@ -255,7 +260,7 @@ fn play_server<R: rooms.Room + std.Storable, B: rooms.Bot + std.Storable, S: roo
                 bot_port = noted("$dir/way", 0)
                 if bot_port == 0 { fail Stuck { why: "The bots have no way to the room." } }
             }
-            if empty { due = now + tick } else { began = now; due = now }
+            if empty { due = now + tick } else { began = now; due = now; seen = now }
         }
         let hall_due = s.browsers.next_due()
         let desk_due = s.desk.next_due()

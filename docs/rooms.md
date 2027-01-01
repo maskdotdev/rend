@@ -241,6 +241,50 @@ hash 07…07
 
 `ticket` opens one seat, once, within half a minute. `socket` is the WebSocket and always there. `session` is WebTransport, which a page tries first. Each `hash` is the SHA-256 of a certificate that no authority has signed. Whoever runs a server of their own decides there who gets a ticket.
 
+### Play with friends over the internet
+
+One command packs the room, its page and everything around them. Unpacked on a rented computer, it is a private address that your friends open in a browser.
+
+```sh
+./rend room vigil --pack .rend/vigil.tar --cpu arm64
+```
+
+**What to rent.** One virtual server with Ubuntu 26.04, 2 cores, 2 GB of memory or more and a public IPv4 address, near the people who play. Every 1,000 km add about 10 to 15 ms there and back. It should do nothing else, because the setup takes over its firewall and its web server. `--cpu` has to be its processor, `x86-64` or `arm64`. Docker makes the package and can only do so for a processor whose programs it can run.
+
+**Before the setup.** Put your SSH key on the server when you order it. Give it a name with an A record, such as `play.example.com`, and no AAAA record, since the room does not listen on IPv6. At Cloudflare choose "DNS only", because the game goes past a proxy. If the provider has a firewall of its own, let in TCP 22, 80 and 443 and UDP 443. Set an alert for the costs.
+
+**Set it up.** The command prints this line with your file. Put in the address of the server and your name for it. Running it accepts the terms of Let's Encrypt, which signs the certificate.
+
+```sh
+ssh root@ADDRESS 'rm -rf rend-room && mkdir rend-room && tar x -C rend-room && rend-room/setup play.example.com' < .rend/vigil.tar
+```
+
+Do the same for a new version. Invitations, people and recordings stay, and the match that is being played ends.
+
+**Invite people.** These run on the server as root.
+
+```sh
+rend-invite Ada Ben          # a link for each of them
+rend-invite --shared 10      # one link for a group chat, which ten people can take
+rend-invite --list           # who has a link and who plays
+rend-invite --remove 3       # sends number 3 away, with everybody who came by that link
+journalctl -u rend-room -f   # how it goes
+```
+
+| | |
+| --- | --- |
+| A link | works for 14 days. One for a person opens up to three browsers, because a link in a message often opens in a browser of its own first |
+| Looking at it | does not use it up. The programs that preview links in a chat open them too. Only the button does |
+| A person | stays known to their browser for 30 days after the last visit |
+| Sent away | no new page and no new ticket. Whoever plays at that moment stays until the match ends |
+| A match | ends 30 seconds after the last player left, and the next room is open about a second later |
+| A recording | stays on the server for 7 days, in `/var/lib/rend-room/played`. All of them together get at most 2 GiB, and then the oldest go. `./rend replay` and `./rend inspect` read them, with the version of the game that made them |
+| Updates of Ubuntu | come by themselves. If one needs it, the server starts again at 05:30 of its own clock |
+
+**What stands where.** nginx ends the encryption for the page and for WebSockets. Behind it, a small Blood program in [`tools/room/gate`](../tools/room/gate) checks invitations, serves the page, asks the room for tickets and keeps one room running. WebTransport goes past nginx, straight to the room at UDP 443, with a new certificate for every match. Programs and room run as a user without rights who can write into one folder. The server stores links and cookies only as their SHA-256, and no password, key or connection to anything else of yours has to be on it.
+
+**What it is not.** It is one room for people you know. There are no accounts, and the server sees the addresses of its players as every server does, without writing them down. A provider can stop a server that somebody floods, and nothing here prevents that. The phone and desktop apps do not join it yet.
+
 ## Try it
 
 | Command | What it does |
@@ -386,7 +430,7 @@ Seats start at 0. Without `--save` the recording goes beside the match, as `matc
 
 ## Who gets in
 
-The room never sees a password. Whoever knows the players, such as a login service, asks the room for a ticket and hands it to the player.
+The room never sees a password. Whoever knows the players, such as a login service, asks the room for a ticket and hands it to the player. On [a server for friends](#play-with-friends-over-the-internet) that is the program with the invitations.
 
 | | |
 | --- | --- |
@@ -428,11 +472,11 @@ A room could go on from its last complete piece instead. Then up to a minute wou
 
 ## Before this meets the internet
 
-- **WebSockets are not encrypted here.** Blood's own cryptography is not audited, so it encrypts nothing that a player uses. Something with OpenSSL has to stand in front of the WebSocket port and end the encryption there. It hides the players' addresses, so the limits for an address need the one that it passes on. QUIC is encrypted by OpenSSL and ngtcp2 already.
+- **WebSockets are not encrypted here.** Blood's own cryptography is not audited, so it encrypts nothing that a player uses. Something with OpenSSL has to stand in front of the WebSocket port and end the encryption there. It hides the players' addresses, so the limits for an address need the one that it passes on. `Lines.behind` names the header for it, and a caller without one or with two gets nothing. Nobody else may reach that port. `./rend room GAME --pack` sets this up with nginx. QUIC is encrypted by OpenSSL and ngtcp2 already.
 - **A player on a Mac encrypts a WebSocket whenever the system has to trust the server**, so it reaches nothing until something with OpenSSL stands there. Only the lab, which names the certificate that it expects, does without.
-- **The lab hands out tickets to whoever has the key of the match.** That stands in for a login service. A public server must not have such a door.
+- **The lab hands out tickets to whoever has the key of the match.** That stands in for a login service. A public server must not have such a door, and the one from `--pack` keeps it on its own computer, behind a key that only its program can read.
 - **The stand-in for the store survives the death of its process** and not a power cut.
-- **`quic` has no address check before a handshake**, so a forged address costs the server some work.
+- **`quic` has no address check before a handshake**, so a forged address costs the server some work. Enough of them take the places for WebTransport, and then browsers come in over a WebSocket.
 
 ## How it is kept
 
@@ -446,5 +490,6 @@ A room could go on from its last complete piece instead. Then up to a minute wou
 ./tools/checks/run rooms --preview  # the same with the room beside ./rend dev GAME --players N
 ./tools/checks/run rooms --mac      # the same with the calls of a Mac, whose server is in Docker
 ./tools/checks/run rooms --app      # the same with the Mac app of a room, which plays without a person
+./tools/checks/run gate             # the same with the program in front of a public room
 BLOOD_TEST_TIMEOUT_MS=600000 ./rend blood test tests/commands -k "room:" --engine native
 ```

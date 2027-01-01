@@ -1,0 +1,56 @@
+# The gate and the room that it keeps, as a user without rights. It can write into its own folder alone.
+[Unit]
+Description=A room that friends reach from everywhere
+Wants=network-online.target
+After=network-online.target
+StartLimitIntervalSec=0
+
+[Service]
+User=rend-room
+Group=rend-room
+StateDirectory=rend-room
+StateDirectoryMode=0700
+UMask=0077
+Environment=LD_LIBRARY_PATH=/opt/rend-room/lib
+ExecStart=/opt/rend-room/gate serve /opt/rend-room/settings.json
+Restart=always
+RestartSec=2
+# The gate ends the room and waits for its recording. Whatever is left after that has to go.
+KillMode=mixed
+TimeoutStopSec=25
+
+# WebTransport needs a port below 1024, and nothing else here needs a right.
+AmbientCapabilities=CAP_NET_BIND_SERVICE
+CapabilityBoundingSet=CAP_NET_BIND_SERVICE
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectClock=yes
+ProtectControlGroups=yes
+ProtectHostname=yes
+ProtectKernelLogs=yes
+ProtectKernelModules=yes
+ProtectKernelTunables=yes
+ProtectProc=invisible
+RemoveIPC=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallFilter=~@privileged
+SystemCallErrorNumber=EPERM
+
+MemoryMax=1G
+CPUQuota=150%
+TasksMax=128
+LimitNOFILE=8192
+LimitCORE=0
+
+[Install]
+WantedBy=multi-user.target

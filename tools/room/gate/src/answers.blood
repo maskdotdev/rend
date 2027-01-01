@@ -1,0 +1,143 @@
+namespace gate
+
+// What the program in front of a public room says to a browser. It hears from nginx alone, which has ended the encryption.
+// A link shows a small page with one button, because the programs that preview links in a chat open them too, and they
+// must not use them up. The button trades the link for a cookie, and the cookie gets the game and its tickets.
+
+/// A request, as far as it matters here.
+pub struct Ask { pub method: str = "GET", pub path: str = "/", pub origin: str = "", pub cookie: str = "" }
+
+pub struct Answer { pub status: u64 = 200, pub kind: str = "text/plain; charset=utf-8", pub headers: Vec<(str, str)> = [], pub body: std.bytes.Bytes = std.bytes.Bytes.new() }
+
+pub enum Reply {
+    Done(Answer),
+    /// This person wants a ticket, and only the room has one.
+    Ticket(u32)
+}
+
+pub struct Sheet { pub kind: str, pub bytes: Vec<u8> }
+
+pub struct Gate {
+    pub guests: Guests,
+    pub name: str, // of the host, as it stands in the address
+    pub title: str, // of the game
+    pub reach: u64 = 443, // the port at which browsers ask for WebTransport
+    pub sheets: Map<str, Sheet> = Map.new<str, Sheet>(), // the files of the page, by what comes after /play/
+    priv lately: Map<u64, (u64, u64)> = Map.new<u64, (u64, u64)>() // how many tickets a person may still ask for, and when that was so
+}
+
+const COOKIE: str = "__Host-room" // a browser takes such a name only from this host itself, and only encrypted
+const BURST: u64 = 8 // tickets that somebody may ask for at once, for a page that is loaded again or a bad line. Then one a second
+const STYLE: str = "<style>:root{color-scheme:light dark}body{font:17px/1.5 system-ui,sans-serif;max-width:32em;margin:18vh auto 0;padding:0 24px}h1{font-size:28px;line-height:1.2}button{font:inherit;font-weight:600;padding:12px 24px;border:0;border-radius:8px;background:#1f6feb;color:#fff;cursor:pointer}p.small{font-size:14px;opacity:.75;margin-top:32px}</style>"
+
+fn escaped(text: str) -> str { text.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace("\"", "&quot;") }
+
+/// The value of a cookie in what a browser sent.
+fn crumb(header: str, name: str) -> str {
+    for part in header.split(";") {
+        let at = part.find("=") ?? continue
+        if part[..at].trim() == name { return part[at + 1..].trim().clone() }
+    }
+    ""
+}
+
+/// A page of a game may start a worker and talk to its room. All others may do nothing but show themselves.
+fn Gate.headers(g: Gate, plays: bool) -> Vec<(str, str)> {
+    let policy = if plays {
+        let room = if g.reach == 443 { "https://${g.name}" } else { "https://${g.name}:${g.reach}" }
+        "default-src 'none'; script-src 'self' 'unsafe-inline' 'wasm-unsafe-eval'; style-src 'unsafe-inline'; img-src data: blob:; worker-src blob:; connect-src 'self' blob: wss://${g.name} $room; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
+    } else { "default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'" }
+    // With no-referrer a browser would hide from us where the button was. The link is a secret, so nobody else may learn it.
+    [("Cache-Control", "no-store"), ("Content-Security-Policy", policy), ("Cross-Origin-Resource-Policy", "same-origin"), ("Cross-Origin-Opener-Policy", "same-origin"),
+        ("X-Content-Type-Options", "nosniff"), ("Referrer-Policy", "same-origin"), ("X-Robots-Tag", "noindex, nofollow")]
+}
+
+pub fn Gate.says(g: Gate, status: u64, text: str) -> Answer {
+    let a = Answer { status, headers: g.headers(false) }
+    a.body.push_str(text)
+    a
+}
+
+fn Gate.page(g: Gate, status: u64, head: str, body: str) -> Answer {
+    let a = g.says(status, "<!doctype html><html lang=en><meta charset=utf-8><meta name=viewport content=\"width=device-width\"><title>${escaped(g.title)}</title>$STYLE<h1>${escaped(head)}</h1>$body</html>\n")
+    a.kind = "text/html; charset=utf-8"
+    a
+}
+
+fn Gate.sends(g: Gate, to: str) -> Answer {
+    let a = g.says(303, "")
+    a.headers.push(("Location", to.clone()))
+    a
+}
+
+fn baked(cookie: str) -> (str, str) { ("Set-Cookie", "$COOKIE=$cookie; Path=/; Max-Age=$VISIT_LASTS; Secure; HttpOnly; SameSite=Lax") }
+
+fn Gate.stranger(g: Gate, status: u64) -> Answer {
+    g.page(status, "${g.title} is a private game", "<p>To play, you need a link from whoever runs this server. If you had one on another device or in another browser, ask for a new one.</p>")
+}
+
+/// Whether the request comes from a page of this very host.
+fn Gate.own(g: Gate, a: Ask) -> bool { a.origin == "https://${g.name}" }
+
+fn Gate.may(mut g: Gate, number: u64, now: u64) -> bool {
+    let (left, since) = g.lately.lookup(number) ?? (BURST, now)
+    let have = std.num.min(BURST, left + now.saturating_sub(since))
+    if g.lately.len() > 4096 { g.lately.clear() }
+    g.lately.insert(number, (have.saturating_sub(1), now))
+    have > 0
+}
+
+/// Somebody follows an invitation or takes it.
+fn Gate.invited(mut g: Gate, a: Ask, word: str, known: bool, now: u64) -> Answer needs { std.sys.Fs, std.sys.Random } {
+    if a.method == "POST" && !g.own(a) { return g.says(403, "This did not come from the page of the invitation.\n") }
+    // Whoever is in keeps their place, and the link stays as it was.
+    if known { return g.sends("/play/") }
+    if a.method == "POST" {
+        let cookie = g.guests.enters(word, now) catch { Trouble { .. } => return g.says(500, "The server could not write this down. Try again later.\n") }
+        if cookie is .Some(c) { let answer = g.sends("/play/"); answer.headers.push(baked(c)); return answer }
+    } else if g.guests.invite(word, now) is .Some(_) {
+        return g.page(200, "You are invited to play ${g.title}", "<form method=post><button>Play</button></form><p class=small>You need a keyboard. The server records what happens in the game, so that mistakes in it can be found, and deletes that after 7 days. Your name and your address are not in it. A cookie remembers that you were invited.</p>")
+    }
+    g.page(404, "This link no longer works", "<p>It was used already, or it is too old. Ask whoever sent it for a new one.</p>")
+}
+
+/// Answers a request. `now` is the time of the calendar in seconds.
+pub fn Gate.answer(mut g: Gate, a: Ask, now: u64) -> Reply needs { std.sys.Fs, std.sys.Random } {
+    let reads = a.method == "GET" || a.method == "HEAD"
+    if !reads && a.method != "POST" { return .Done(g.says(405, "")) }
+    let cookie = crumb(a.cookie, COOKIE)
+    let person = g.guests.person(cookie, now)
+    if a.path.starts_with("/i/") { return .Done(g.invited(a, a.path[3..].clone(), person.is_some(), now)) }
+    let who = person ?? return .Done(if a.path == "/" && reads { g.stranger(200) } else if reads && a.path.starts_with("/play") { g.sends("/") } else { g.says(404, "Not found.\n") })
+    if a.path == "/play/room" {
+        if a.method != "POST" || !g.own(a) { return .Done(g.says(403, "Only the game asks for this.\n")) }
+        if !g.may(who.number, now) { return .Done(g.says(429, "Too many at once. Try again in a moment.\n")) }
+        return .Ticket(who.number.to_u32())
+    }
+    if !reads { return .Done(g.says(404, "Not found.\n")) }
+    if a.path == "/" || a.path == "/play" { return .Done(g.sends("/play/")) }
+    if !a.path.starts_with("/play/") { return .Done(g.says(404, "Not found.\n")) }
+    let name = if a.path == "/play/" { "index.html" } else { a.path[6..].clone() }
+    let sheet = g.sheets.lookup(name) ?? return .Done(g.says(404, "Not found.\n"))
+    let answer = Answer { kind: sheet.kind.clone(), headers: g.headers(true) }
+    answer.body.push_bytes(sheet.bytes)
+    if name.starts_with("files/") { answer.headers[0].1 = "private, max-age=31536000, immutable" }
+    else if g.guests.stays(cookie, who, now) { answer.headers.push(baked(cookie)) }
+    .Done(answer)
+}
+
+/// The invitation as packages/rooms reads it.
+pub fn Gate.ticket(g: Gate, ticket: str, hash: str) -> Answer {
+    let session = if hash == "" { "" } else { "session https://${g.name}:${g.reach}/room\nhash $hash\n" }
+    g.says(200, "ticket $ticket\nsocket wss://${g.name}/line\n$session")
+}
+
+/// Whether this can be the name of a host. It goes into addresses and into the rules for browsers.
+pub fn hosted(name: str) -> bool {
+    if name.len() == 0 || name.len() > 253 || !name.contains(".") { return false }
+    for part in name.split(".") {
+        if part.len() == 0 || part.len() > 63 || part.starts_with("-") || part.ends_with("-") { return false }
+        for i in 0..part.len() { let c = part.byte(i); if !(c >= 'a' && c <= 'z' || c >= '0' && c <= '9' || c == '-') { return false } }
+    }
+    true
+}

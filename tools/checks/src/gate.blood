@@ -1,0 +1,124 @@
+// ./tools/checks/run gate
+// The program in front of a public room, tools/room/gate. Takes one safeguard after the other out of a private copy and has
+// the test that is named beside it notice. The second list is for what only shows when the finished program runs a room.
+namespace checks
+
+priv const GATE_GUARDS: [Guard; 55] = [
+    // Who may play.
+    Guard { name: "a link is for so many browsers", file: "guests", from: "one.left == 0 || now >", to: "now >", finds: "one person gets in" },
+    Guard { name: "the button uses up a place", file: "guests", from: "    one.left -= 1\n", to: "", finds: "one person gets in" },
+    Guard { name: "a link that nobody takes ends", file: "guests", from: "one.left == 0 || now > one.made + LINK_LASTS", to: "one.left == 0", finds: "links and cookies end" },
+    Guard { name: "a cookie that nobody uses ends", file: "guests", from: "if now > one.seen + VISIT_LASTS || g.gone(one.number) || g.gone(one.by) { return .None }", to: "if g.gone(one.number) || g.gone(one.by) { return .None }", finds: "links and cookies end" },
+    Guard { name: "whoever comes keeps their cookie", file: "guests", from: "Person { seen: now, ..one.clone() }", to: "one", finds: "links and cookies end" },
+    Guard { name: "a visit is written down once a day", file: "guests", from: "    if now < one.seen + DAY { return false }\n", to: "", finds: "links and cookies end" },
+    Guard { name: "a link that is over leaves the disk", file: "guests", from: "if now > one.made + LINK_LASTS || g.gone(one.number) { std", to: "if false { std", finds: "links and cookies end" },
+    Guard { name: "a person who is gone leaves the disk", file: "guests", from: "if now > one.seen + VISIT_LASTS || g.gone(one.number) || g.gone(one.by) { std", to: "if false { std", finds: "links and cookies end" },
+    Guard { name: "somebody who was sent away is a stranger", file: "guests", from: "VISIT_LASTS || g.gone(one.number) || g.gone(one.by) { return .None }", to: "VISIT_LASTS || g.gone(one.by) { return .None }", finds: "whoever was sent away" },
+    Guard { name: "whoever came by a link goes with it", file: "guests", from: "VISIT_LASTS || g.gone(one.number) || g.gone(one.by) { return .None }", to: "VISIT_LASTS || g.gone(one.number) { return .None }", finds: "whoever was sent away" },
+    Guard { name: "a link that was taken back lets nobody in", file: "guests", from: "LINK_LASTS || g.gone(one.number) { return .None }", to: "LINK_LASTS { return .None }", finds: "whoever was sent away" },
+    Guard { name: "only somebody who is there can be sent away", file: "guests", from: "    if !(std.sys.Fs.exists(\"$${g.home}/numbers/$$number\") ?? false) { fail Trouble { why: \"Nobody has number $$number\" } }\n", to: "", finds: "whoever was sent away" },
+    Guard { name: "each person has a number of their own", file: "guests", from: "if one.shared { g.number(one.name)? } else { one.number }", to: "one.number", finds: "a link for several people" },
+    Guard { name: "something too short is no secret", file: "guests", from: "    if secret.len() != 32 { return .None }\n", to: "", finds: "no address leads out" },
+    Guard { name: "the disk does not know the secrets", file: "guests", from: ".Some(std.text.to_hex(digest))", to: ".Some(secret.clone())", finds: "no address leads out" },
+    Guard { name: "a name is one line", file: "guests", from: " || name.contains(\"\\n\")", to: "", finds: "a name is one short line" },
+    Guard { name: "a name is short", file: "guests", from: " || name.len() > 40", to: "", finds: "a name is one short line" },
+    Guard { name: "a link is not for everybody", file: "guests", from: "    if shared > MOST_SHARED { fail Trouble { why: \"A link is for at most $$MOST_SHARED people\" } }\n", to: "", finds: "a name is one short line" },
+
+    // What a browser hears.
+    Guard { name: "looking at a link does not use it up", file: "answers", from: "g.guests.invite(word, now) is .Some(_)", to: "(try { g.guests.enters(word, now)? } catch { _ => .None }) is .Some(_)", finds: "a link leads to the game" },
+    Guard { name: "whoever is in leaves the link as it is", file: "answers", from: "    if known { return g.sends(\"/play/\") }\n", to: "", finds: "a link leads to the game" },
+    Guard { name: "no script reads the cookie", file: "answers", from: " HttpOnly;", to: "", finds: "a link leads to the game" },
+    Guard { name: "the cookie travels encrypted", file: "answers", from: " Secure;", to: "", finds: "a link leads to the game" },
+    Guard { name: "the cookie stays with this site", file: "answers", from: "SameSite=Lax", to: "SameSite=None", finds: "a link leads to the game" },
+    Guard { name: "only its own page takes an invitation", file: "answers", from: "    if a.method == \"POST\" && !g.own(a) { return g.says(403, \"This did not come from the page of the invitation.\\n\") }\n", to: "", finds: "strangers get neither" },
+    Guard { name: "only the game asks for a ticket", file: "answers", from: "if a.method != \"POST\" || !g.own(a) {", to: "if a.method != \"POST\" {", finds: "strangers get neither" },
+    Guard { name: "an address alone asks for no ticket", file: "answers", from: "if a.method != \"POST\" || !g.own(a) {", to: "if !g.own(a) {", finds: "strangers get neither" },
+    Guard { name: "a stranger does not play", file: "answers", from: "    let person = g.guests.person(cookie, now)\n", to: "    let person: Option<Person> = .Some(g.guests.person(cookie, now) ?? Person { number: 1, by: 1, name: \"\", seen: now })\n", finds: "strangers get neither" },
+    Guard { name: "somebody gets only so many tickets", file: "answers", from: "if !g.may(who.number, now) {", to: "if false {", finds: "somebody who asks for tickets" },
+    Guard { name: "each person waits alone", file: "answers", from: "g.may(who.number, now)", to: "g.may(0, now)", finds: "somebody who asks for tickets" },
+    Guard { name: "waiting helps", file: "answers", from: "left + now.saturating_sub(since)", to: "left", finds: "somebody who asks for tickets" },
+    Guard { name: "nobody saves tickets up", file: "answers", from: "std.num.min(BURST, left + now.saturating_sub(since))", to: "left + now.saturating_sub(since)", finds: "somebody who asks for tickets" },
+    Guard { name: "no other page shows this one inside", file: "answers", from: "; frame-ancestors 'none'", to: "", finds: "every answer tells" },
+    Guard { name: "a page without a game runs no script", file: "answers", from: "\"default-src 'none'; style-src", to: "\"default-src 'none'; script-src 'self'; style-src", finds: "every answer tells" },
+    Guard { name: "a game talks to its own room alone", file: "answers", from: "connect-src 'self' blob: wss://$${g.name} $$room;", to: "connect-src https: wss:;", finds: "every answer tells" },
+    Guard { name: "no other site learns the link", file: "answers", from: "(\"Referrer-Policy\", \"same-origin\"), ", to: "", finds: "every answer tells" },
+    Guard { name: "a file is only what it says", file: "answers", from: "(\"X-Content-Type-Options\", \"nosniff\"), ", to: "", finds: "every answer tells" },
+    Guard { name: "no cache keeps a page", file: "answers", from: "(\"Cache-Control\", \"no-store\")", to: "(\"Cache-Control\", \"public\")", finds: "every answer tells" },
+    Guard { name: "a title is only text", file: "answers", from: "<title>$${escaped(g.title)}</title>", to: "<title>$${g.title}</title>", finds: "every answer tells" },
+    Guard { name: "nothing but a name gets into the rules", file: "answers", from: "if !(c >= 'a' && c <= 'z' || c >= '0' && c <= '9' || c == '-') { return false }", to: "let _ = c", finds: "only the name of a host" },
+
+    // When a room begins and ends.
+    Guard { name: "a room has to listen soon", file: "watch", from: "return if now >= w.began + OPENS { .Kill } else { .Look }", to: "return .Look", finds: "a room that never listens" },
+    Guard { name: "a room has to answer", file: "watch", from: "    if w.mute >= DEAF { return .Kill }\n", to: "", finds: "a room that never listens" },
+    Guard { name: "one answer makes good for the silence", file: "watch", from: "w.people = n; w.mute = 0", to: "w.people = n", finds: "a room that never listens" },
+    Guard { name: "nobody makes it ask without end", file: "watch", from: "if w.open && now >= w.asked + SECOND {", to: "if w.open {", finds: "whoever gets no ticket" },
+    Guard { name: "a certificate never runs out", file: "watch", from: "now >= w.began + OLDEST || ", to: "", finds: "an empty room is replaced" },
+    Guard { name: "an empty room does not get old", file: "watch", from: " || w.people == 0 && now >= w.began + FRESH", to: "", finds: "an empty room is replaced" },
+    Guard { name: "nobody is sent home for a fresh room", file: "watch", from: "w.people == 0 && now >= w.began + FRESH", to: "now >= w.began + FRESH", finds: "an empty room is replaced" },
+    Guard { name: "a room that does not end is ended", file: "watch", from: "return if now >= w.told + ENDS { .Kill } else { .Rest }", to: "return .Rest", finds: "a room that does not end" },
+    Guard { name: "nobody gets into a room that ends", file: "watch", from: "w.open = false; w.told = now", to: "w.told = now", finds: "a room that does not end" },
+    Guard { name: "a broken room is no endless loop", file: "watch", from: "SECOND << (fails - 1)", to: "SECOND", finds: "a room that fails" },
+    Guard { name: "after a failure it never waits for hours", file: "watch", from: "std.num.min(WAITS, SECOND << (fails - 1))", to: "SECOND << (fails - 1)", finds: "a room that fails" },
+    Guard { name: "a room that ends at once did not work", file: "watch", from: " && now >= w.began + SHORT", to: "", finds: "a room that fails" },
+    Guard { name: "a room that never listened did not work", file: "watch", from: "good && w.open_once() && ", to: "good && ", finds: "a room that fails" },
+    Guard { name: "a recording goes after its days", file: "watch", from: "now + 3600 < ended + days * DAY && total <= most", to: "total <= most", finds: "recordings go after" },
+    Guard { name: "recordings never fill the disk", file: "watch", from: "ended + days * DAY && total <= most", to: "ended + days * DAY", finds: "recordings go after" },
+
+    // What stays behind.
+    Guard { name: "the keys of a room go with it", file: "keeper", from: "    std.sys.Fs.remove_tree(dir) ?? ()\n", to: "", finds: "what a crash left" }
+]
+
+/// These need the finished programs and a room that runs. The file stands below the whole project.
+priv const GATE_PLAYED: [Guard; 3] = [
+    Guard { name: "others on the computer cannot read the key", file: "tools/room/gate/src/keeper", from: "k.dir, 0x1c0)", to: "k.dir, 0x1ed)", finds: "a public room lets in" },
+    Guard { name: "the room knows that a program stands in front", file: "tools/room/gate/src/keeper", from: "(\"front\", k.front.clone())", to: "(\"front\", \"\")", finds: "a public room lets in" },
+    Guard { name: "a room ends with the program in front", file: "tools/room/gate/src/keeper", from: "        std.sys.IoChild.close_stdin(mut child)\n        let _ = std.sys.IoChild.wait_within(mut child, ENDS) ?? .None\n        std.sys.IoChild.abort(move child)\n", to: "        let _ = std.sys.IoChild.detach(move child)\n", finds: "a public room lets in" }
+]
+
+priv fn room_gate(root: str) needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Random, std.sys.Stdio, std.tasks.Tasks } fails { Wrong } {
+    let whole = bench_open(root, "gate", false)?
+    defer bench_close(whole)
+    let blood = ran("$root/rend", ["blood-path"], root, [])?.out.trim().clone()
+    let sound = whole.kept("sound")
+    write("$sound/workspace.blood", "Workspace { members: [\"gate\"] }\n")?
+    copied("$root/tools/room/gate", "$sound/gate")?
+    let all = gate_asked(blood, sound, [])?
+    need(all.code == 0, "The tests fail before anything is taken out:\n${all.out}${all.err}")?
+    say("As it is, all tests pass.")
+    let jobs: Vec<u64> = [i for i in 0u64..GATE_GUARDS.len()]
+    let done = std.tasks.par_map_dynamic(jobs, 1, { i => try {
+        let g = GATE_GUARDS[i].clone()
+        let place = "$sound-$i"
+        copied(sound, place)?
+        edited("$place/gate/src/${g.file}.blood", g.from, g.to)?
+        gate_asked(blood, place, ["-k", g.finds.clone()])?
+    } })
+    let missed: Vec<str> = []
+    for i in 0..done.len() {
+        match done[i] {
+            .Err(Wrong { message }) => fail Wrong { message: message.clone() },
+            .Ok(ran) => if !piece_noticed(GATE_GUARDS[i], ran)? { missed.push(GATE_GUARDS[i].name.clone()) }
+        }
+    }
+    need(missed.is_empty(), "No test notices when these are missing: ${std.text.join(missed, "; ")}")?
+
+    let b = room_checkout(mut whole, "checkout")?
+    let args = ["blood", "test", "tools/export/projects/src/room_pack_tests.blood", "-k", "room: ${GATE_PLAYED[0].finds}", "--format=compact"]
+    let fine = ran("${b.root}/rend", args, b.root, ["BLOOD_NO_VERDICT_CACHE=1"])?
+    need(fine.code == 0, "A public room fails before anything is taken out:\n${fine.out}${fine.err}")?
+    for g in GATE_PLAYED {
+        edited("${b.root}/${g.file}.blood", g.from, g.to)?
+        let less = ran("${b.root}/rend", args, b.root, ["BLOOD_NO_VERDICT_CACHE=1"])?
+        need(piece_noticed(g, less)?, "No test notices when this is missing: ${g.name}\n${less.out}${less.err}")?
+        copied_over("$root/${g.file}.blood", "${b.root}/${g.file}.blood")?
+    }
+    say("The tests noticed all ${GATE_GUARDS.len + GATE_PLAYED.len} missing safeguards.")
+}
+
+/// The tests write into a folder of their own there.
+priv fn gate_asked(blood: str, place: str, more: Vec<str>) -> Ran needs { std.sys.Fs, std.sys.Process } fails { Wrong } {
+    try { std.sys.Fs.make_dir_all("$place/tmp")? } catch { e => fail file_trouble(e) }
+    let args: Vec<str> = ["test", "gate", "--format=compact"]
+    for one in more { args.push(one.clone()) }
+    ran(blood, args, place, ["BLOOD_NO_VERDICT_CACHE=1", "BLOOD_JOBS=1", "TMPDIR=$place/tmp"])?
+}

@@ -2,7 +2,7 @@ namespace room_live
 
 // Stands in for the login service, which knows the players and fetches a ticket from the room for each of them. Whoever
 // has the key of this match says who they are and gets a ticket. A public server must never have such a door: there only
-// the login service may ask, and the players ask the login service.
+// the login service may ask, and the players ask the login service. It can also ask how the room is.
 
 const DESK_MOST: u64 = 64 // callers at once
 const DESK_NS: u64 = 5_000_000_000 // that one of them may take
@@ -55,17 +55,19 @@ fn Desk.work<R: rooms.Room + std.Storable>(mut d: Desk, mut lines: sockets.Lines
         let line = std.text.from_utf8_lossy(d.customers[i].rx.view_of())
         if line.ends_with("\n") {
             d.customers[i].done = true
-            if d.who(line.trim()) is .Some(who) {
+            let out = std.bytes.Bytes.new()
+            let wish = d.wish(line.trim()) ?? ""
+            if wish == "status" { out.push_str("${d.life} ${taken(h)} ${h.tick}\n") }
+            else if d.who(wish) is .Some(who) {
                 // A room that is full of tickets gives none. Whoever asked tries again.
                 if h.ticket(who, now) is .Some(ticket) {
                     let raw = std.bytes.Bytes.new()
                     ticket.write(mut raw)
-                    let out = std.bytes.Bytes.new()
                     out.push_str("${d.life} ${std.text.to_hex(raw.view_of().to_vec())}\n")
-                    let _ = std.sys.Net.send_from(d.customers[i].fd, out, 0) catch { _ => 0 }
                     d.served += 1
                 }
             } else { d.turned += 1 }
+            if !out.is_empty() { let _ = std.sys.Net.send_from(d.customers[i].fd, out, 0) catch { _ => 0 } }
         }
         if d.customers[i].done {
             let c = d.customers.swap_remove(i) ?? return
@@ -77,10 +79,23 @@ fn Desk.work<R: rooms.Room + std.Storable>(mut d: Desk, mut lines: sockets.Lines
     lines.minds(d.door.borrow(), TOKEN_DESK_DOOR, d.customers.len() < DESK_MOST, mut d.shut)
 }
 
-fn Desk.who(d: Desk, line: str) -> Option<u32> {
+/// How many seats have somebody, also those whose line is down and who may come back.
+fn taken<R: rooms.Room + std.Storable>(h: rooms.Host<R>) -> u64 {
+    let n = 0u64
+    for seat in 0..h.plan.seats { if h.occupant(seat).is_some() { n += 1 } }
+    n
+}
+
+/// What somebody wants who has the key.
+fn Desk.wish(d: Desk, line: str) -> Option<str> {
     let at = line.find(" ") ?? return .None
     if !std.crypto.ct_eq(std.bytes.of_str(line[..at]).view_of(), std.bytes.of_str(d.key).view_of()) { return .None }
-    let who = std.num.parse_u64(line[at + 1..]) ?? return .None
+    .Some(line[at + 1..].clone())
+}
+
+/// Whose ticket that is.
+fn Desk.who(d: Desk, wish: str) -> Option<u32> {
+    let who = std.num.parse_u64(wish) ?? return .None
     if who == 0 || who > 0xffff_ffff { return .None }
     if d.people.is_empty() { return .Some(who.to_u32()) }
     if who > d.people.len() { return .None }

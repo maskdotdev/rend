@@ -59,9 +59,9 @@ priv fn serve_text_reply(status: u64, text: str) -> ServeReply {
 
 priv fn serve_reason(status: u64) -> str {
     match status {
-        200 => "OK", 302 => "Found", 400 => "Bad Request", 401 => "Unauthorized", 403 => "Forbidden", 404 => "Not Found", 405 => "Method Not Allowed",
+        200 => "OK", 302 => "Found", 303 => "See Other", 400 => "Bad Request", 401 => "Unauthorized", 403 => "Forbidden", 404 => "Not Found", 405 => "Method Not Allowed",
         409 => "Conflict", 413 => "Content Too Large", 415 => "Unsupported Media Type", 417 => "Expectation Failed",
-        431 => "Request Header Fields Too Large", 500 => "Internal Server Error", 501 => "Not Implemented",
+        429 => "Too Many Requests", 431 => "Request Header Fields Too Large", 500 => "Internal Server Error", 501 => "Not Implemented",
         503 => "Service Unavailable", 505 => "HTTP Version Not Supported", _ => "Status"
     }
 }

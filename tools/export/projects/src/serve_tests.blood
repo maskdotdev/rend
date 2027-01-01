@@ -41,8 +41,11 @@ test "serve: requests are read however they arrive" {
     let r = ServeReader { most: 0 }
     r.held.push_str("GET / HTTP/1.1\r\nHost: a\r\nCookie: ")
     r.held.push_bytes([0xe9u8, 0xff])
-    r.held.push_str("\r\n\r\n")
-    assert serve_read(mut r)?.is_some()
+    r.held.push_str("\r\ncookie: a=1\r\nCOOKIE:b=2 \r\n\r\nGET / HTTP/1.1\r\nHost: a\r\n\r\n")
+    let first = serve_read(mut r)? ?? return
+    let second = serve_read(mut r)? ?? return
+    // And what one request had, the next one does not have.
+    assert first.cookie == "a=1; b=2" && second.cookie == ""
 }
 
 test "serve: a request with two readings is refused" {

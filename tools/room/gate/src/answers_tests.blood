@@ -1,0 +1,131 @@
+namespace gate
+
+const HERE: str = "https://play.example"
+
+fn gate() -> Gate needs { std.sys.Env, std.sys.Fs, std.sys.Random } fails { Trouble } {
+    let g = Gate { guests: Guests.open(fresh()?)?, name: "play.example", title: "Ants & <Bees>" }
+    g.sheets.insert("index.html", Sheet { kind: "text/html; charset=utf-8", bytes: std.bytes.of_str("<title>game</title>") })
+    g.sheets.insert("files/0a.bin", Sheet { kind: "application/octet-stream", bytes: [1, 2, 3] })
+    g
+}
+
+fn told(a: Answer, name: str) -> str {
+    for (key, value) in a.headers { if key == name { return value.clone() } }
+    ""
+}
+
+/// What came back in one line: the status, where it leads, whether there is a cookie, or that it is a ticket.
+fn Gate.heard(mut g: Gate, a: Ask, now: u64) -> str needs { std.sys.Fs, std.sys.Random } {
+    match g.answer(a, now) {
+        .Ticket(n) => "ticket $n",
+        .Done(one) => {
+            let to = told(one, "Location")
+            "${one.status}${if to == "" { "" } else { " $to" }}${if told(one, "Set-Cookie") == "" { "" } else { " cookie" }}"
+        }
+    }
+}
+
+fn ask(method: str, path: str, origin: str = "", cookie: str = "") -> Ask {
+    Ask { method: method.clone(), path: path.clone(), origin: origin.clone(), cookie: if cookie == "" { "" } else { "a=b; __Host-room=$cookie" } }
+}
+
+/// Takes the link and returns the cookie.
+fn Gate.takes(mut g: Gate, word: str, now: u64) -> str needs { std.sys.Fs, std.sys.Random } fails { Trouble } {
+    let .Done(one) = g.answer(ask("POST", "/i/$word", HERE), now) else { fail Trouble { why: "a ticket" } }
+    let said = told(one, "Set-Cookie")
+    if !said.starts_with("__Host-room=") || !said.contains("; Secure; HttpOnly; SameSite=Lax") || !said.contains("; Path=/;") { fail Trouble { why: "cookie $said" } }
+    said["__Host-room=".len()..said.find(";") ?? 0].clone()
+}
+
+/// Goes through a list of requests and says which one was answered in another way.
+fn Gate.walks(mut g: Gate, steps: Vec<(Ask, str)>) -> str needs { std.sys.Fs, std.sys.Random } {
+    for (a, wanted) in steps { let got = g.heard(a, T); if got != wanted { return "${a.method} ${a.path} from ${a.origin}: $got instead of $wanted" } }
+    ""
+}
+
+fn link_to_game() -> str needs { std.sys.Env, std.sys.Fs, std.sys.Random } fails { Trouble } {
+    let g = gate()?
+    let (number, word) = g.guests.invites("Ada", 0, T)?
+    // Programs that preview a link open it, and so may a browser before anybody clicks.
+    let wrong = g.walks([(ask("GET", "/i/$word"), "200"), (ask("HEAD", "/i/$word"), "200"), (ask("GET", "/i/$word"), "200"), (ask("GET", "/i/$word"), "200"), (ask("GET", "/i/$word"), "200")])
+    if wrong != "" { return wrong }
+    let c = g.takes(word, T)?
+    g.walks([
+        (ask("GET", "/", "", c), "303 /play/"), (ask("GET", "/play", "", c), "303 /play/"), (ask("GET", "/play/", "", c), "200"), (ask("HEAD", "/play/files/0a.bin", "", c), "200"),
+        (ask("GET", "/play/files/../index.html", "", c), "404"), (ask("GET", "/play/files/0b.bin", "", c), "404"), (ask("GET", "/room", "", c), "404"),
+        (ask("POST", "/play/room", HERE, c), "ticket $number"),
+        // Once in, neither the link nor the button uses up another place.
+        (ask("GET", "/i/$word", "", c), "303 /play/"), (ask("POST", "/i/$word", HERE, c), "303 /play/"), (ask("POST", "/i/$word", HERE, c), "303 /play/"), (ask("POST", "/i/$word", HERE, c), "303 /play/"),
+        (ask("POST", "/i/$word", HERE), "303 /play/ cookie"), (ask("POST", "/i/$word", HERE), "303 /play/ cookie"), (ask("POST", "/i/$word", HERE), "404"), (ask("GET", "/i/$word"), "404")
+    ])
+}
+
+test "a link leads to the game, and only the button uses it up" { provide { std.sys.Host } { assert (try { link_to_game()? } catch { Trouble { why } => why }) == "" } }
+
+fn strangers() -> str needs { std.sys.Env, std.sys.Fs, std.sys.Random } fails { Trouble } {
+    let g = gate()?
+    let (_, word) = g.guests.invites("Ada", 0, T)?
+    let c = g.takes(word, T)?
+    let no = "0123456789abcdef0123456789abcdef"
+    let wrong = g.walks([
+        (ask("GET", "/"), "200"), (ask("GET", "/play/"), "303 /"), (ask("GET", "/play/files/0a.bin"), "303 /"), (ask("POST", "/play/room", HERE), "404"), (ask("POST", "/play/room", HERE, no), "404"),
+        (ask("GET", "/i/$no"), "404"), (ask("POST", "/i/$no", HERE), "404"), (ask("GET", "/i/"), "404"), (ask("GET", "/favicon.ico"), "404"), (ask("DELETE", "/play/", HERE, c), "405"),
+        // Another page can have a browser send its cookie, but not say that it comes from here.
+        (ask("POST", "/play/room", "https://elsewhere.example", c), "403"), (ask("POST", "/play/room", "null", c), "403"), (ask("POST", "/play/room", "", c), "403"), (ask("GET", "/play/room", "", c), "403"), (ask("GET", "/play/room", HERE, c), "403"),
+        (ask("POST", "/i/$word", "https://elsewhere.example"), "403"), (ask("POST", "/i/$word", "http://play.example"), "403"), (ask("POST", "/i/$word"), "403")
+    ])
+    if wrong != "" { return wrong }
+    g.guests.removes(1)?
+    g.walks([(ask("GET", "/play/", "", c), "303 /"), (ask("POST", "/play/room", HERE, c), "404")])
+}
+
+test "strangers get neither the game nor a ticket" { provide { std.sys.Host } { assert (try { strangers()? } catch { Trouble { why } => why }) == "" } }
+
+fn pace() -> str needs { std.sys.Env, std.sys.Fs, std.sys.Random } fails { Trouble } {
+    let g = gate()?
+    let (_, one) = g.guests.invites("Ada", 0, T)?
+    let (_, two) = g.guests.invites("Grace", 0, T)?
+    let (a, b) = (g.takes(one, T)?, g.takes(two, T)?)
+    for i in 0..BURST { if g.heard(ask("POST", "/play/room", HERE, a), T) != "ticket 1" { return "no ticket $i" } }
+    for (c, later, wanted) in [(a.clone(), 0u64, "429"), (b, 0, "ticket 2"), (a.clone(), 1, "ticket 1"), (a.clone(), 1, "429"), (a.clone(), 3, "ticket 1"), (a.clone(), 3, "ticket 1"), (a.clone(), 3, "429")] {
+        let got = g.heard(ask("POST", "/play/room", HERE, c), T + later)
+        if got != wanted { return "$got after $later s instead of $wanted" }
+    }
+    // However long somebody waits, they have no more than at the beginning.
+    for i in 0..BURST + 1 {
+        let got = g.heard(ask("POST", "/play/room", HERE, a), T + 3600)
+        if got != (if i < BURST { "ticket 1" } else { "429" }) { return "$got for ticket $i an hour later" }
+    }
+    ""
+}
+
+test "somebody who asks for tickets without end has to wait, and nobody else does" { provide { std.sys.Host } { assert (try { pace()? } catch { Trouble { why } => why }) == "" } }
+
+fn rules() -> str needs { std.sys.Env, std.sys.Fs, std.sys.Random } fails { Trouble } {
+    let g = gate()?
+    g.reach = 4433
+    let (_, word) = g.guests.invites("Ada", 0, T)?
+    let c = g.takes(word, T)?
+    for (a, plays) in [(ask("GET", "/"), false), (ask("GET", "/i/$word"), false), (ask("GET", "/nothing"), false), (ask("GET", "/play/", "", c), true)] {
+        let .Done(one) = g.answer(a, T) else { return "a ticket" }
+        if told(one, "Referrer-Policy") != "same-origin" || told(one, "X-Content-Type-Options") != "nosniff" || told(one, "Cache-Control") != "no-store" { return "${a.path}: a header is missing" }
+        let policy = told(one, "Content-Security-Policy")
+        if !policy.starts_with("default-src 'none';") || !policy.contains("frame-ancestors 'none'") || policy.contains("script-src") != plays || policy.contains("connect-src 'self' blob: wss://play.example https://play.example:4433;") != plays { return "${a.path}: $policy" }
+        let text = std.text.from_utf8_lossy(one.body.view_of())
+        if text.contains("<Bees>") || text.contains(word) { return "${a.path}: $text" }
+    }
+    let .Done(file) = g.answer(ask("GET", "/play/files/0a.bin", "", c), T) else { return "a ticket" }
+    if !told(file, "Cache-Control").starts_with("private, ") || file.body.view_of().to_vec() != [1, 2, 3] { return "the file" }
+    // Whoever plays keeps their place, and their browser hears of it once a day.
+    if g.heard(ask("GET", "/play/", "", c), T + DAY) != "200 cookie" || g.heard(ask("GET", "/play/", "", c), T + DAY) != "200" { return "the cookie is not renewed once" }
+    let said = std.text.from_utf8_lossy(g.ticket("ab", "cd").body.view_of())
+    if said != "ticket ab\nsocket wss://play.example/line\nsession https://play.example:4433/room\nhash cd\n" { return said }
+    std.text.from_utf8_lossy(g.ticket("ab", "").body.view_of()).replace("ticket ab\nsocket wss://play.example/line\n", "")
+}
+
+test "every answer tells the browser what the page may do" { provide { std.sys.Host } { assert (try { rules()? } catch { Trouble { why } => why }) == "" } }
+
+test "only the name of a host is one" {
+    for good in ["play.example", "a-1.b.example"] { assert hosted(good) }
+    for bad in ["", "localhost", "Play.example", "play.example.", ".example", "-a.example", "a-.example", "a b.example", "a;.example", "a.example/x", "a.example:1", "${"a".repeat(64)}.example"] { assert !hosted(bad) }
+}
