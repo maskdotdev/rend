@@ -2,11 +2,11 @@
 // The session, campaign worker and recording format never select a renderer.
 namespace projects
 
-const DRAW_PACKET_WORDS: u64 = 40 + 1024 * 12
-const DRAW_CLIP_SLOTS: u64 = 255
-const DRAW_VALUE_SLOTS: u64 = 2 // VALUE_ROWS of the engine. With clips they are the first two of those
-const DRAW_USUAL_QUADS: u64 = 1024
-const DRAW_MOST_QUADS: u64 = 1_048_576
+priv const DRAW_PACKET_WORDS: u64 = 40 + 1024 * 12
+priv const DRAW_CLIP_SLOTS: u64 = 255
+priv const DRAW_VALUE_SLOTS: u64 = 2 // VALUE_ROWS of the engine. With clips they are the first two of those
+priv const DRAW_USUAL_QUADS: u64 = 1024
+priv const DRAW_MOST_QUADS: u64 = 1_048_576
 
 /// `selected` holds what the requested renderer adds to a project and `renderers` describes each variant.
 pub struct Views { pub selected: std.json.Value, pub renderers: std.json.Value }
@@ -258,16 +258,6 @@ priv fn draw_word(text: str, wide: bool) -> bool {
         if !plain && !(wide && (c >= 65 && c <= 90 || c == 45)) { return false }
     }
     !text.is_empty()
-}
-
-priv fn draw_truthy(value: std.json.Value) -> bool {
-    match value {
-        .Null => false,
-        .Bool { value: yes } => yes,
-        .Number { .. } => (value.as_f64() ?? 0.0) != 0.0,
-        .Str { value: text } => !text.is_empty(),
-        _ => true,
-    }
 }
 
 priv fn draw_own(given: std.json.Value, name: str) -> Option<std.json.Value> {

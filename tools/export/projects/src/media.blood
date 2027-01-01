@@ -1,7 +1,5 @@
 namespace projects
 
-priv const MEDIA_EXACT: f64 = 9007199254740992.0
-
 /// Checks the settings for sound, music, vibration, the screen reader and the development server.
 /// `config` names the manifest in errors and `home` is the game's folder from `root`. The result
 /// holds only the settings that the manifest has, with their defaults filled in.
@@ -51,11 +49,6 @@ pub fn media(project: std.json.Value, config: str, root: str, home: str) -> std.
 }
 
 priv fn media_invalid(where: str, why: str) -> Invalid { Invalid { message: "${where} ${why}" } }
-
-priv fn media_number(number: f64) -> std.json.Value {
-    if number.trunc() == number && number.abs() <= MEDIA_EXACT { std.json.Value.from_i64(number.to_i64()) }
-    else { std.json.Value.from_f64(number) }
-}
 
 /// Events have ids from 1 to 31, written without a leading zero.
 priv fn media_event(id: str) -> bool {
@@ -184,8 +177,6 @@ priv fn media_vibration(vibration: std.json.Value, config: str) -> std.json.Valu
     }
     (move out).finish()
 }
-
-priv fn media_list(move items: Vec<std.json.Value>) -> std.json.Value { .List { items: (move items).items } }
 
 priv fn media_server(server: std.json.Value, config: str, root: str, home: str) -> std.json.Value
     needs { std.sys.Fs } fails { Invalid } {

@@ -430,10 +430,6 @@ priv fn player_size(path: str) -> u64 needs { std.sys.Fs } {
     try { std.sys.Fs.stat_follow_os(std.path.OsPath.from_bytes(path))?.len } catch { std.sys.IoError { .. } => 0 }
 }
 
-priv fn player_bytes(path: str) -> Vec<u8> needs { std.sys.Fs } fails { Invalid } {
-    try { std.sys.Fs.read(path)? } catch { std.sys.IoError { kind, .. } => fail path_failure(kind, "open", path) }
-}
-
 /// Writes the pointers to a world or a picture in the declarations of a header as pointers to words.
 priv fn player_words(header: str) -> str {
     let lines: Vec<str> = []

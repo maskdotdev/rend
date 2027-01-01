@@ -5,8 +5,6 @@ namespace projects
 priv const SCRIPT_FILE: u64 = 2097152 // more than an hour that changes input on every tick
 priv const SCRIPT_TICKS: u64 = 216000 // one hour at 60 ticks per second
 // The kinds of the engine messages, as in engine/src/fingers.blood and engine/src/wheel.blood.
-priv const SCRIPT_FINGERS: u64 = 2
-priv const SCRIPT_WHEEL: u64 = 5
 
 priv struct ScriptKey { name: str, mask: u64 }
 
@@ -215,11 +213,6 @@ priv fn script_option(text: str, name: str, max: u64) -> u64 fails { Invalid } {
     }
     if !good || n > max { fail Invalid { message: "--$name must be a whole number from 0 to $max" } }
     n
-}
-
-priv fn script_digits(text: str) -> bool {
-    for i in 0..text.len() { if text.byte(i) < '0' || text.byte(i) > '9' { return false } }
-    !text.is_empty()
 }
 
 priv fn script_keys(stage: ScriptStage, text: str) -> u64 fails { Invalid } {

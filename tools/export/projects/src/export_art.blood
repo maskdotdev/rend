@@ -122,28 +122,6 @@ priv fn export_shows(one: [Vec<u8>], two: [Vec<u8>]) -> bool {
     true
 }
 
-/// The backdrops of a game: none, one picture or a list with a directory before it.
-priv fn export_backdrops(bytes: [u8]) -> Vec<Vec<u8>> fails { Invalid } {
-    if bytes.is_empty() { return [] }
-    if bytes.len() < 4 || !packet_has(bytes, 0, "RBG1") { return [bytes.to_vec()] }
-    let count = if bytes.len() < 8 { 0 } else { packet_u32(bytes, 4) }
-    let at = 8 + count * 4
-    if count == 0 || count > 64 || at > bytes.len() { fail packet_invalid("Invalid background list") }
-    let out: Vec<Vec<u8>> = []
-    for i in 0..count {
-        let size = packet_u32(bytes, 8 + i * 4)
-        if size == 0 || at + size > bytes.len() { fail packet_invalid("Invalid background list") }
-        out.push(bytes[at..at + size].to_vec())
-        at += size
-    }
-    if at != bytes.len() { fail packet_invalid("Invalid background list") }
-    out
-}
-
-priv fn export_colors(page: [u8]) -> Texture fails { Invalid } {
-    if page.len() > 0 && page[0] == 82 { recipe_webp("An atlas page", page)? } else { texture_png(page, "An atlas page")? }
-}
-
 /// A color as the card gets it, multiplied by its alpha.
 priv fn export_card(color: u32) -> u32 {
     let alpha = color >> 24

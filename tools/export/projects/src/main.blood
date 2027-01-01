@@ -18,30 +18,8 @@ priv fn games(root: str, cwd: str, args: [str]) -> str needs { std.sys.Fs } fail
     fail Invalid { message: USAGE }
 }
 
-priv fn renderer_for(root: str, game: Found) -> Option<str> needs { std.sys.Env } {
-    let target = std.os.env("REND_RENDERER_GAME") ?? ""
-    if target == game.name || target == path_resolve(root, game.home) { return .Some(std.os.env("REND_RENDERER") ?? "") }
-    .None
-}
-
 // A device comparison can ask for many projects, including folders outside the checkout.
 // Preserve argument order and report both paths when two different games share a name.
-priv fn selection(root: str, cwd: str, asked: [str]) -> str needs { std.sys.Fs, std.sys.Env } fails { Invalid } {
-    let rows: Vec<str> = []
-    let known = Map.new<str, (str, str)>()
-    for arg in asked {
-        let found = find_game(root, cwd, arg)?
-        let game = resolve_game(root, found, renderer_for(root, found), false, true)?
-        if known.lookup(found.name) is .Some(previous) {
-            if previous.0 != found.home {
-                fail Invalid { message: "${previous.1} and ${arg} are both called ${found.name}. Rename one" }
-            }
-        }
-        known.insert(found.name, (found.home, arg.clone()))
-        rows.push(game.project.encode())
-    }
-    "[${std.text.join(rows, ",")}]"
-}
 
 // Private operations let the remaining hosts consume the same resolved project. The root and the
 // caller's directory are separate so that ./rend games . works in a project outside the checkout.

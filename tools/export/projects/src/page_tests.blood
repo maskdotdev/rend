@@ -16,7 +16,7 @@ priv const PAGE_READY: str = r#"window.old ? "" : window.rendTest ? "ready" : do
 priv const PAGE_CARD: str = r#"document.getElementById("game").getContext("webgl2")"#
 
 /// Opens an address as somebody who was never there, and waits until its game can start.
-fn Chrome.visit(mut c: Chrome, url: str, size: [u64], clock: bool, still: bool = false, sharp: u64 = 1) -> str needs { std.sys.Process, std.sys.Clock } fails { Invalid } {
+priv fn chrome_visit(mut c: Chrome, url: str, size: [u64], clock: bool, still: bool = false, sharp: u64 = 1) -> str needs { std.sys.Process, std.sys.Clock } fails { Invalid } {
     let tab = c.open(size, if clock { PAGE_CLOCK } else { "" }, still)?
     if sharp != 1 { c.size(tab, size, sharp)? }
     c.go(tab, url)?
@@ -24,16 +24,16 @@ fn Chrome.visit(mut c: Chrome, url: str, size: [u64], clock: bool, still: bool =
     tab
 }
 
-fn Chrome.hold(mut c: Chrome, tab: str, code: str) needs { std.sys.Process } fails { Invalid } { c.key(tab, code, if c.kit { "keyDown" } else { "rawKeyDown" })? }
-fn Chrome.release(mut c: Chrome, tab: str, code: str) needs { std.sys.Process } fails { Invalid } { c.key(tab, code, "keyUp")? }
+priv fn chrome_hold(mut c: Chrome, tab: str, code: str) needs { std.sys.Process } fails { Invalid } { chrome_key(mut c, tab, code, if c.kit { "keyDown" } else { "rawKeyDown" })? }
+priv fn chrome_release(mut c: Chrome, tab: str, code: str) needs { std.sys.Process } fails { Invalid } { chrome_key(mut c, tab, code, "keyUp")? }
 
-priv fn Chrome.key(mut c: Chrome, tab: str, code: str, kind: str) needs { std.sys.Process } fails { Invalid } {
+priv fn chrome_key(mut c: Chrome, tab: str, code: str, kind: str) needs { std.sys.Process } fails { Invalid } {
     let more = if c.kit { ",\"modifiers\":0,\"windowsVirtualKeyCode\":0" } else { "" }
     let _ = c.order(tab, "Input.dispatchKeyEvent", "{\"type\":\"$kind\",\"code\":\"$code\",\"key\":\"$code\"$more}")?
 }
 
 /// The picture that the page shows, in RGBA.
-fn Chrome.look(mut c: Chrome, tab: str) -> Vec<u8> needs { std.sys.Process } fails { Invalid } {
+priv fn chrome_look(mut c: Chrome, tab: str) -> Vec<u8> needs { std.sys.Process } fails { Invalid } {
     html_unbase64(c.say(tab, "new Uint8Array(rendTest.pixels()).toBase64()")?) ?? fail Invalid { message: "The page shows nothing" }
 }
 
@@ -52,25 +52,25 @@ priv fn page_world(p: Pond, ticks: u64) -> u32 fails { Invalid } {
 }
 
 /// The words that a list expression of the page gives, as bytes.
-fn Chrome.words(mut c: Chrome, tab: str, text: str) -> Vec<u8> needs { std.sys.Process } fails { Invalid } {
+priv fn chrome_words(mut c: Chrome, tab: str, text: str) -> Vec<u8> needs { std.sys.Process } fails { Invalid } {
     let list = c.ask(tab, "Array.from($text)")?
     let words: Vec<u32> = [(explain_item(list, i).as_u64() ?? 0).to_u32() for i in 0..list.len()]
     picture_bytes(words)
 }
 
 /// Moves one of the settings as its slider or its switch would.
-fn Chrome.choose(mut c: Chrome, tab: str, name: str, value: str) needs { std.sys.Process } fails { Invalid } {
+priv fn chrome_choose(mut c: Chrome, tab: str, name: str, value: str) needs { std.sys.Process } fails { Invalid } {
     let found = "[...settings.querySelectorAll(\"label\")].find(one => one.textContent === \"$name\").querySelector(\"input\")"
     let _ = c.ask(tab, "(input => { input[input.type === \"checkbox\" ? \"checked\" : \"value\"] = $value; input.dispatchEvent(new Event(\"input\")) })($found)")?
 }
 
-priv fn Chrome.settings(mut c: Chrome, tab: str, wanted: [str], what: str) needs { std.sys.Process } fails { Invalid } {
+priv fn chrome_settings(mut c: Chrome, tab: str, wanted: [str], what: str) needs { std.sys.Process } fails { Invalid } {
     let chosen = c.say(tab, PAGE_CHOSEN)?
     for one in wanted { if !chosen.contains("$one;") { fail Invalid { message: "$what: $chosen" } } }
 }
 
 /// Loses the graphics card and gives it back.
-fn Chrome.lose(mut c: Chrome, tab: str) needs { std.sys.Process, std.sys.Clock } fails { Invalid } {
+priv fn chrome_lose(mut c: Chrome, tab: str) needs { std.sys.Process, std.sys.Clock } fails { Invalid } {
     let _ = c.ask(tab, "(window.lost = $PAGE_CARD.getExtension(\"WEBGL_lose_context\")).loseContext()")?
     c.until(tab, "String($PAGE_CARD.isContextLost())", "true")?
     std.sys.Clock.sleep(std.time.millis(100))
@@ -81,40 +81,40 @@ fn Chrome.lose(mut c: Chrome, tab: str) needs { std.sys.Process, std.sys.Clock }
 /// Plays the pier on one tier, chosen in the middle of the run, and returns what it shows in the end.
 priv fn page_tier(mut c: Chrome, url: str, tier: u64, world: u32) -> Vec<u8> needs { std.sys.Process, std.sys.Clock } fails { Invalid } {
     let name = POND_TIERS[tier]
-    let tab = c.visit(url, PAGE_WIDE, true)?
+    let tab = chrome_visit(mut c, url, PAGE_WIDE, true)?
     let _ = c.ask(tab, "advance(1)")?
-    c.settings(tab, ["Detail=100", "Less motion=false"], "the settings of a new player")?
+    chrome_settings(mut c, tab, ["Detail=100", "Less motion=false"], "the settings of a new player")?
     if c.ask(tab, "document.getElementById(\"settings\").checkVisibility()")?.as_bool() != .Some(true) { fail Invalid { message: "The settings are out of sight before a run" } }
-    c.hold(tab, "Space")?
+    chrome_hold(mut c, tab, "Space")?
     let _ = c.ask(tab, "advance(100)")?
-    c.choose(tab, "Detail", ["100", "50", "0"][tier])?
+    chrome_choose(mut c, tab, "Detail", ["100", "50", "0"][tier])?
     let _ = c.ask(tab, "advance(100)")?
-    let ended = c.words(tab, "rendTest.snapshot()")?
+    let ended = chrome_words(mut c, tab, "rendTest.snapshot()")?
     if module_fold_words(2166136261, ended, 0, ended.len() / 4) != world { fail Invalid { message: "$name changed the run" } }
     let own = false
-    for kind in pond_kinds(c.words(tab, "rendTest.packets()")?) { if kind >= 128 { own = true } }
+    for kind in pond_kinds(chrome_words(mut c, tab, "rendTest.packets()")?) { if kind >= 128 { own = true } }
     if own != (tier == 0) { fail Invalid { message: "$name has the wrong materials" } }
     // Losing the graphics card loses the shaders and the pictures. The same moment has to come back, byte for byte.
-    c.hold(tab, "KeyP")?
+    chrome_hold(mut c, tab, "KeyP")?
     let _ = c.ask(tab, "advance(2)")?
-    let before = c.look(tab)?
+    let before = chrome_look(mut c, tab)?
     let light = 0u64
     for i in 0..before.len() { if i % 4 < 3 && before[i] > 200 { light += 1 } }
     if light == 0 { fail Invalid { message: "$name drew nothing" } }
-    c.lose(tab)?
+    chrome_lose(mut c, tab)?
     let end = std.sys.Clock.now() + 10 * SERVE_SECOND
     loop {
         let _ = c.ask(tab, "advance(1, 0)")?
-        if c.look(tab)? == before { break }
+        if chrome_look(mut c, tab)? == before { break }
         if std.sys.Clock.now() > end { fail Invalid { message: "$name came back changed" } }
         std.sys.Clock.sleep(std.time.millis(100))
     }
     if tier == 2 {
-        c.choose(tab, "Less motion", "true")?
+        chrome_choose(mut c, tab, "Less motion", "true")?
         let _ = c.ask(tab, "window.old = true")?
         let _ = c.order(tab, "Page.reload")?
         c.until(tab, PAGE_READY, "ready")?
-        c.settings(tab, ["Detail=0", "Less motion=true"], "a refresh forgot the settings")?
+        chrome_settings(mut c, tab, ["Detail=0", "Less motion=true"], "a refresh forgot the settings")?
     }
     before
 }
@@ -130,8 +130,8 @@ priv fn page_detail(root: str, mut c: Chrome) needs { std.sys.Fs, std.sys.Env, s
         std.sys.Stdio.eprintln("${POND_TIERS[tier]} and ${POND_TIERS[tier + 1]} differ in ${by.off} pixels")
         if by.off == 0 { fail Invalid { message: "Two tiers drew the same picture" } }
     }
-    let calm = c.visit(url, PAGE_WIDE, true, true)?
-    c.settings(calm, ["Less motion=true"], "the page ignores what the system says about motion")?
+    let calm = chrome_visit(mut c, url, PAGE_WIDE, true, true)?
+    chrome_settings(mut c, calm, ["Less motion=true"], "the page ignores what the system says about motion")?
 }
 
 @tag("browser") @timeout(ms: 180000)
@@ -148,7 +148,7 @@ test "page: detail and calm change the picture at once, survive a refresh and ne
 
 /// Shows this many new pictures, each so long after the one before. A run that has ended draws nothing new by itself, so
 /// the other setting turns to and fro.
-priv fn Chrome.pictures(mut c: Chrome, tab: str, count: u64, gap: str) needs { std.sys.Process } fails { Invalid } {
+priv fn chrome_pictures(mut c: Chrome, tab: str, count: u64, gap: str) needs { std.sys.Process } fails { Invalid } {
     let motion = "[...settings.querySelectorAll(\"input\")].at(-1)"
     let _ = c.ask(tab, "(input => { for (let i = 0; i < $count; i++) { input.click(); advance(1, $gap) } })($motion)")?
 }
@@ -157,41 +157,41 @@ priv fn Chrome.pictures(mut c: Chrome, tab: str, count: u64, gap: str) needs { s
 priv fn page_eases(root: str, mut c: Chrome) needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { Invalid } {
     let p = pond_build(root)?
     let url = "file://${html_build(root, p.project, std.json.object().finish())?}?seed=$PAGE_SEED&test"
-    let tab = c.visit(url, PAGE_WIDE, true)?
+    let tab = chrome_visit(mut c, url, PAGE_WIDE, true)?
     let _ = c.ask(tab, "advance(1)")?
-    c.hold(tab, "Space")?
-    c.pictures(tab, 200, "1000 / 60")?
-    c.settings(tab, ["Detail=100"], "a device that keeps up lost detail")?
-    c.pictures(tab, 70, "40")?
-    c.settings(tab, ["Detail=50"], "a late device kept all detail")?
-    c.pictures(tab, 115, "40")?
-    c.settings(tab, ["Detail=0"], "a device that stayed late kept some detail")?
-    c.pictures(tab, 300, "1000 / 60")?
-    c.settings(tab, ["Detail=0"], "detail came back by itself")?
+    chrome_hold(mut c, tab, "Space")?
+    chrome_pictures(mut c, tab, 200, "1000 / 60")?
+    chrome_settings(mut c, tab, ["Detail=100"], "a device that keeps up lost detail")?
+    chrome_pictures(mut c, tab, 70, "40")?
+    chrome_settings(mut c, tab, ["Detail=50"], "a late device kept all detail")?
+    chrome_pictures(mut c, tab, 115, "40")?
+    chrome_settings(mut c, tab, ["Detail=0"], "a device that stayed late kept some detail")?
+    chrome_pictures(mut c, tab, 300, "1000 / 60")?
+    chrome_settings(mut c, tab, ["Detail=0"], "detail came back by itself")?
     let ticks = c.ask(tab, "rendTest.stats().recorded")?.as_u64() ?? 0
-    let ended = c.words(tab, "rendTest.snapshot()")?
+    let ended = chrome_words(mut c, tab, "rendTest.snapshot()")?
     if ticks < 250 || module_fold_words(2166136261, ended, 0, ended.len() / 4) != page_world(p, ticks)? { fail Invalid { message: "Less detail changed the run after $ticks ticks" } }
 
     // Nothing was stored, so the next visit judges anew. From then on the player's word counts.
     let _ = c.ask(tab, "window.old = true")?
     let _ = c.order(tab, "Page.reload")?
     c.until(tab, PAGE_READY, "ready")?
-    c.settings(tab, ["Detail=100"], "a late visit was remembered")?
-    c.choose(tab, "Detail", "100")?
-    c.hold(tab, "Space")?
-    c.pictures(tab, 300, "40")?
-    c.settings(tab, ["Detail=100"], "the page overruled its player")?
+    chrome_settings(mut c, tab, ["Detail=100"], "a late visit was remembered")?
+    chrome_choose(mut c, tab, "Detail", "100")?
+    chrome_hold(mut c, tab, "Space")?
+    chrome_pictures(mut c, tab, 300, "40")?
+    chrome_settings(mut c, tab, ["Detail=100"], "the page overruled its player")?
 
     let phone = c.open(PAGE_WIDE, PAGE_CLOCK, false)?
     let _ = c.order(phone, "Emulation.setTouchEmulationEnabled", "{\"enabled\":true}")?
     c.go(phone, url)?
     c.until(phone, PAGE_READY, "ready")?
-    c.settings(phone, ["Detail=50"], "a phone starts with")?
-    c.choose(phone, "Detail", "100")?
+    chrome_settings(mut c, phone, ["Detail=50"], "a phone starts with")?
+    chrome_choose(mut c, phone, "Detail", "100")?
     let _ = c.ask(phone, "window.old = true")?
     let _ = c.order(phone, "Page.reload")?
     c.until(phone, PAGE_READY, "ready")?
-    c.settings(phone, ["Detail=100"], "a phone forgot what was chosen")?
+    chrome_settings(mut c, phone, ["Detail=100"], "a phone forgot what was chosen")?
 }
 
 @tag("browser") @timeout(ms: 180000)
@@ -248,7 +248,7 @@ priv fn page_pond(mut c: Chrome, tab: str, size: [u64], what: str) needs { std.s
     let end = std.sys.Clock.now() + 10 * SERVE_SECOND
     loop {
         let now = c.say(tab, "[game.width, game.height].join(' ')")?
-        let wrong = if now != "${size[0]} ${size[1]}" { "the canvas has $now pixels" } else { pond_wrong(c.look(tab)?, size) }
+        let wrong = if now != "${size[0]} ${size[1]}" { "the canvas has $now pixels" } else { pond_wrong(chrome_look(mut c, tab)?, size) }
         if wrong == "" { return }
         if std.sys.Clock.now() > end { fail Invalid { message: "$what: $wrong" } }
         std.sys.Clock.sleep(std.time.millis(100))
@@ -258,7 +258,7 @@ priv fn page_pond(mut c: Chrome, tab: str, size: [u64], what: str) needs { std.s
 priv fn page_water(mut c: Chrome, mut dev: PictureHost, file: str) needs { std.sys.Fs, std.sys.Process, std.sys.Clock } fails { Invalid } {
     let url = page_line(mut dev)?
     while !url.starts_with("http://") { url = page_line(mut dev)? }
-    let tab = c.visit("$url&test", POND_WIDE, false)?
+    let tab = chrome_visit(mut c, "$url&test", POND_WIDE, false)?
     page_pond(mut c, tab, POND_WIDE, "at first")?
     for size in [POND_TALL, [900u64, 500], POND_WIDE] {
         c.size(tab, size)?
@@ -271,7 +271,7 @@ priv fn page_water(mut c: Chrome, mut dev: PictureHost, file: str) needs { std.s
     let line = good[..brace].clone().split("\n").len()
     if !broken.contains("line $line of planks.frag") { fail Invalid { message: "A broken shader said '$broken'" } }
     page_pond(mut c, tab, POND_WIDE, "after a broken shader")?
-    c.lose(tab)?
+    chrome_lose(mut c, tab)?
     page_pond(mut c, tab, POND_WIDE, "after losing the card with a broken shader on disk")?
     let mended = page_edit(mut dev, file, "$good\n// mended\n")?
     if mended != "" { fail Invalid { message: "The mended shader was refused. $mended" } }

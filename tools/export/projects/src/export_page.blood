@@ -21,8 +21,6 @@ priv struct ExportParts { module: Vec<u8>, art: Vec<u8>, sizes: std.json.Value, 
 
 priv fn export_need(passed: bool, message: str) fails { Invalid } { if !passed { fail Invalid { message: message.clone() } } }
 
-priv fn export_sha(bytes: [u8]) -> str { std.text.to_hex(pages_sum(bytes)) }
-
 priv fn export_file(name: str, bytes: [u8]) -> ExportFile { ExportFile { name: name.clone(), bytes: bytes.len(), sha256: export_sha(bytes) } }
 
 priv fn export_files(files: [ExportFile]) -> std.json.Value {

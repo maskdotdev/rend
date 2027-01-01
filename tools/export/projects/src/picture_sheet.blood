@@ -210,7 +210,6 @@ priv fn sheet_png(width: u64, height: u64, data: [u8], channels: u64) -> Vec<u8>
     sheet_rows(width, height, rows, channels)
 }
 
-
 // ---- Words ----
 
 /// Text that fits into this many pixels.

@@ -216,3 +216,55 @@ priv fn runs_rounds(m: WasmModule, bytes: [u8], project: std.json.Value, names: 
         verified: runs_hash(seat) == tape.final_hash,
     }
 }
+
+priv const RUNS_NAME: u64 = 12 // letters of a build's name
+priv const RUNS_LEFT: u64 = 8 // builds to name when the wanted one is gone
+
+/// Developer builds of this game that are still here and start with `rules`, newest first. Only they can say how a run ended.
+priv fn runs_builds(root: str, project: std.json.Value, rules: str) -> Vec<str> needs { std.sys.Fs } fails { Invalid } {
+    let home = "$root/.rend/pixels/${explain_text(project, "name")}/web"
+    let found: Vec<(i64, str)> = []
+    if !path_exists(home) { return [] }
+    for entry in path_list(home)? {
+        let at = "$home/${entry.name}"
+        if !runs_hex(entry.name, 24) || !entry.name.starts_with(rules) || !path_exists("$at/game.wasm") { continue }
+        if typed_flag(project, "typed") && !path_exists("$at/game.h") { continue }
+        if !runs_holds(player_bytes("$at/game.wasm")?, "rend_outcome") { continue }
+        let stat = std.sys.Fs.stat_follow_os(std.path.OsPath.from_bytes(at)) ?? continue
+        found.push((stat.modified.ns, at))
+    }
+    found.sort_by({ (a: (i64, str), b: (i64, str)) -> Ordering => b.0.cmp(a.0) })
+    [one.1.clone() for one in found]
+}
+
+/// The folder of the build with these rules.
+priv fn runs_earlier(root: str, project: std.json.Value, rules: str) -> str needs { std.sys.Fs } fails { Invalid } {
+    let name = explain_text(project, "name")
+    let found = runs_builds(root, project, rules)?
+    if found.len() == 1 { return found[0].clone() }
+    if found.len() > 1 { fail Invalid { message: "Several builds of $name match rules '$rules'. Write more of the name" } }
+    let all = runs_builds(root, project, "")?
+    let native = false
+    for kept in ["workers", "recorders"] {
+        let folder = "$root/.rend/$kept/$name"
+        if path_exists(folder) { for entry in path_list(folder)? { if entry.name.starts_with(rules) { native = true } } }
+    }
+    let names: Vec<str> = [runs_last(all[i])[0..RUNS_NAME].clone() for i in 0..std.num.min(all.len(), RUNS_LEFT)]
+    let left = if all.is_empty() { "None is left. Check out the older rules and inspect the recording there" }
+        else { "These are left, newest first: ${std.text.join(names, ", ")}" }
+    fail Invalid { message: "No build of $name here matches rules '$rules'. ${if native { "That names a build for runs without pictures. " } else { "" }}$left" }
+}
+
+priv fn runs_holds(bytes: [u8], text: str) -> bool {
+    let wanted: [u8] = text
+    for at in 0..(bytes.len() + 1).saturating_sub(wanted.len()) {
+        if bytes[at] == wanted[0] && bytes[at..at + wanted.len()] == wanted { return true }
+    }
+    false
+}
+
+/// The name at the end of a path.
+priv fn runs_last(path: str) -> str {
+    let at = path.rfind("/") ?? return path.clone()
+    path[at + 1..].clone()
+}

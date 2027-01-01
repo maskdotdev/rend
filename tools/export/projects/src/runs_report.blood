@@ -2,7 +2,6 @@
 // was fun.
 namespace projects
 
-priv const RUNS_NAME: u64 = 12 // letters of a build's name
 priv const RUNS_LOOK: u64 = 5 // moments to suggest
 priv const RUNS_SOON: f64 = 600.0 // seconds. After a longer break a player came back
 

@@ -5,11 +5,11 @@ namespace projects
 
 /// One number of a world. `kind` is its C type and `at` the byte where it starts. Other files call its methods, which
 /// neither a private type nor a private method allows.
-struct Lens { path: str, kind: str, at: u64, row: Option<LensRow> = .None }
+pub struct Lens { path: str, kind: str, at: u64, row: Option<LensRow> = .None }
 /// The number belongs to row `index` of a list from a server. The byte `count` starts the number of rows and the byte `order`
 /// the place that this row has now, out of `room` places of `wide` bytes. Then `at` is where it would start in the first place.
 @derive(Copy)
-struct LensRow { index: u64, count: u64, order: u64, wide: u64, room: u64 }
+priv struct LensRow { index: u64, count: u64, order: u64, wide: u64, room: u64 }
 /// Numbers in memory order. `left` counts the entries that were not listed by the name of their array.
 priv struct Lenses { fields: Vec<Lens>, left: std.json.Value }
 
@@ -104,7 +104,7 @@ priv fn lens_size(kind: str) -> u64 {
 }
 
 /// The byte where a number starts now, or nothing while its list has no such row.
-fn Lens.place(f: Lens, words: [u32]) -> Option<u64> {
+pub fn Lens.place(f: Lens, words: [u32]) -> Option<u64> {
     let .Some(row) = f.row else { return .Some(f.at) }
     if row.index >= words[row.count / 4].to_u64() { return .None }
     .Some(f.at + (words[row.order / 4] >> (if row.order % 4 == 0 { 0 } else { 16 }) & 0xffff).to_u64() * row.wide)
@@ -144,7 +144,7 @@ priv fn Lens.read(f: Lens, words: [u32]) -> LensNumber {
 
 /// A field's value as JSON can hold it. A 64-bit number too large for JSON becomes text, and a float the shortest
 /// number that means the same to the field. A row that is not there has none.
-fn Lens.value(f: Lens, words: [u32]) -> std.json.Value {
+pub fn Lens.value(f: Lens, words: [u32]) -> std.json.Value {
     if f.place(words).is_none() { return .Null }
     match f.read(words) {
         .Whole { below, size } => {
@@ -175,7 +175,7 @@ priv fn lens_short(value: f64) -> f64 {
 }
 
 /// The value for sums and charts. It rounds a 64-bit number that a double cannot hold.
-fn Lens.number(f: Lens, words: [u32]) -> f64 {
+pub fn Lens.number(f: Lens, words: [u32]) -> f64 {
     match f.read(words) {
         .Whole { below, size } => if below { -size.to_f64() } else { size.to_f64() },
         .Real { value } => value,
@@ -184,7 +184,7 @@ fn Lens.number(f: Lens, words: [u32]) -> f64 {
 }
 
 /// Whether a field did not change. A float that is no number stays the same, and 0 differs from -0.
-fn Lens.same(f: Lens, a: [u32], b: [u32]) -> bool {
+pub fn Lens.same(f: Lens, a: [u32], b: [u32]) -> bool {
     if f.row.is_some() && f.place(a).is_some() != f.place(b).is_some() { return false }
     let one = f.bits(a)
     let two = f.bits(b)
@@ -333,7 +333,7 @@ priv const LENS_GRAMMAR: str = "Compare a field with a number or a field using =
 
 /// A condition such as "hearts < 3 and speed changed", with the fields it compares. It holds when every test in one
 /// of the groups does.
-struct Condition { fields: Vec<Lens>, groups: Vec<Vec<LensTest>> }
+pub struct Condition { fields: Vec<Lens>, groups: Vec<Vec<LensTest>> }
 priv enum LensTest { Words { first: u64, end: u64 }, Changed { list: Vec<Lens> }, Compare { left: LensSide, sign: str, right: LensSide } }
 priv enum LensSide { Field { lens: Lens }, Fixed { number: LensNumber } }
 
@@ -363,7 +363,7 @@ priv fn condition(fields: [Lens], text: str) -> Condition fails { Invalid } {
 }
 
 /// `before` holds the words of the tick before and is empty at the start, where nothing has changed yet.
-fn Condition.holds(c: Condition, now: [u32], before: [u32]) -> bool {
+pub fn Condition.holds(c: Condition, now: [u32], before: [u32]) -> bool {
     for group in c.groups {
         let all = true
         for one in group {

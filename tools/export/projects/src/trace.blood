@@ -2,7 +2,7 @@ namespace projects
 
 // A worker sends little-endian frames, then one short JSON trailer. Own the
 // process as a linear value, so even an invalid condition closes the pipe.
-struct Trace {
+pub struct Trace {
     child: std.sys.PipeChild,
     buf: std.bytes.Bytes = std.bytes.Bytes.with_capacity(65536), cursor: u64 = 0,
     seed: u32 = 0, profile: u32 = 0, length: u32 = 0, tick: u32 = 0,
@@ -39,7 +39,7 @@ priv fn Trace.word(mut t: Trace) -> u32 needs { std.sys.Process } fails { Invali
     n
 }
 
-fn Trace.start(mut t: Trace) needs { std.sys.Process } fails { Invalid } {
+pub fn Trace.start(mut t: Trace) needs { std.sys.Process } fails { Invalid } {
     t.child.close_stdin()
     let version = t.word()?
     if version == 0x31544e52 { t.used.clear() }
@@ -58,7 +58,7 @@ fn Trace.start(mut t: Trace) needs { std.sys.Process } fails { Invalid } {
     t.words = Vec.filled(size, 0u32)
 }
 
-fn Trace.next(mut t: Trace) -> bool needs { std.sys.Process } fails { Invalid } {
+pub fn Trace.next(mut t: Trace) -> bool needs { std.sys.Process } fails { Invalid } {
     if !t.end.is_null() { return false }
     let tick = t.word()?
     if tick == 0xffffffff {
@@ -116,10 +116,4 @@ priv fn finish_trace(move t: Trace, move report: Result<std.json.Value, Invalid>
     let status = child.close_exit() ?? fail Invalid { message: "Could not finish inspection" }
     if status != .Code(0) { fail Invalid { message: "Inspection worker stopped unexpectedly" } }
     match move report { .Ok(value) => value, .Err(problem) => fail Invalid { message: problem.message.clone() } }
-}
-
-priv fn without_keys(obj: std.json.Value, keys: [str]) -> std.json.Value {
-    let b = std.json.object()
-    for name in core_keys(obj) { if !core_among(keys, name) { b.push(name, field(obj, name)) } }
-    b.finish()
 }

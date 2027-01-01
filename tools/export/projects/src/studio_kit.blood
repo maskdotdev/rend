@@ -52,31 +52,6 @@ priv fn studio_packages(s: Studio, stamp: str) -> Vec<str>
     paths
 }
 
-/// The hash and the folder of each package in a lock file.
-priv fn studio_locked(lock: str) -> Vec<(str, str)> {
-    let out: Vec<(str, str)> = []
-    let hash = ""
-    for row in lock.split("\n") {
-        let line = row.trim()
-        if line.starts_with("hash: \"blake3:") { hash = line.split(":")[2].replace("\"", "") }
-        if line.starts_with("path: \"pkg/") && hash != "" {
-            out.push((hash, line.split("\"")[1].clone()))
-            hash = ""
-        }
-    }
-    out
-}
-
-priv fn studio_copy(from: str, to: str) needs { std.sys.Fs } fails { Invalid } {
-    build_make(to)?
-    try {
-        for entry in std.fs_ops.walk_dir(from)? {
-            let path = "$to/${path_relative(from, entry.path)}"
-            if entry.is_dir { std.sys.Fs.make_dir_all(path)? } else { std.sys.Fs.copy_file(entry.path, path)? }
-        }
-    } catch { std.sys.IoError { kind, path } => fail path_failure(kind, "copy", path) }
-}
-
 /// Links wgpu into the Linux binary so a second computer only needs the system display and font libraries.
 priv fn studio_gpu(s: Studio) needs { std.sys.Fs, std.sys.Stdio, std.sys.Process } fails { Invalid } {
     let arm = s.arch == "arm64"

@@ -319,10 +319,10 @@ priv fn sample_result(root: str, sample: Sample, web: SamplePlayed) -> std.json.
     let result = sample.result.clone()
     let file = explain_text(result, "bytes")
     if !web.saved.is_empty() {
-        runs_write("$root/$file.web", web.saved)?
+        packet_publish("$root/$file.web", web.saved)?
         result = assess_with(result, "bytes", string_value("$file.web"))
     }
-    if web.flash is .Some(_) && sample.after > 0 { runs_write("$root/$file.web.tail", web.tail)? }
+    if web.flash is .Some(_) && sample.after > 0 { packet_publish("$root/$file.web.tail", web.tail)? }
     sample_joined(result, sample.from, file, web)
 }
 

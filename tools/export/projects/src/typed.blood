@@ -242,8 +242,6 @@ priv fn typed_entry(template: str, project: std.json.Value) -> str {
     out
 }
 
-priv fn typed_whole(value: std.json.Value, key: str) -> u64 { field(value, key).as_u64() ?? 0 }
-priv fn typed_flag(value: std.json.Value, key: str) -> bool { field(value, key).as_bool() ?? false }
 priv fn typed_at(value: std.json.Value, i: u64) -> u64 { (value.at(i) ?? .Null).as_u64() ?? 0 }
 
 // The layout of the world, read from the header that the compiler wrote.

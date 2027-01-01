@@ -229,23 +229,23 @@ priv fn lagoon_rest(mut c: Chrome, tab: str) needs { std.sys.Process, std.sys.Cl
 
 priv fn lagoon_play(root: str, dir: str, mut c: Chrome, night: bool) needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { Invalid } {
     let l = lagoon_build(root, dir, night)?
-    let tab = c.visit(l.url, [480, 320], true)?
+    let tab = chrome_visit(mut c, l.url, [480, 320], true)?
     for (round, code, ticks) in [(1u64, "ArrowRight", 40u64), (2, "", 90), (3, "ArrowRight", 151)] {
-        if code != "" { c.hold(tab, code)? }
+        if code != "" { chrome_hold(mut c, tab, code)? }
         let _ = c.ask(tab, "advance($ticks)")?
-        if code != "" { c.release(tab, code)? }
+        if code != "" { chrome_release(mut c, tab, code)? }
         for tier in 0..3u64 {
-            c.choose(tab, "Detail", ["100", "50", "0"][tier])?
+            chrome_choose(mut c, tab, "Detail", ["100", "50", "0"][tier])?
             lagoon_rest(mut c, tab)?
-            let wanted = lagoon_wanted(l, c.words(tab, "rendTest.snapshot()")?, tier, c.words(tab, "rendTest.packets()")?)?
-            let look = c.look(tab)?
+            let wanted = lagoon_wanted(l, chrome_words(mut c, tab, "rendTest.snapshot()")?, tier, chrome_words(mut c, tab, "rendTest.packets()")?)?
+            let look = chrome_look(mut c, tab)?
             pond_agrees("lagoon, ${POND_TIERS[tier]}, ${round}", wanted, look, 480)?
         }
     }
-    c.lose(tab)?
+    chrome_lose(mut c, tab)?
     lagoon_rest(mut c, tab)?
-    let again = lagoon_wanted(l, c.words(tab, "rendTest.snapshot()")?, 2, c.words(tab, "rendTest.packets()")?)?
-    pond_agrees("lagoon with a new card", again, c.look(tab)?, 480)?
+    let again = lagoon_wanted(l, chrome_words(mut c, tab, "rendTest.snapshot()")?, 2, chrome_words(mut c, tab, "rendTest.packets()")?)?
+    pond_agrees("lagoon with a new card", again, chrome_look(mut c, tab)?, 480)?
     std.sys.Stdio.eprintln("pieces: ${c.say(tab, "JSON.stringify(rendPieces())")?}")
 }
 

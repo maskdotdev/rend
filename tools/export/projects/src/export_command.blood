@@ -333,19 +333,13 @@ priv fn export_page(root: str, project: std.json.Value, target: str, version: u6
     export_joined(move out, (move more).finish())
 }
 
-priv fn export_copy(from: str, to: str) needs { std.sys.Fs } fails { Invalid } {
-    let _ = try { std.sys.Fs.copy_file_with(from, to, std.sys.CopyOptions {})? } catch {
-        std.sys.IoError { kind, path } => fail path_failure(kind, "copy", path)
-    }
-}
-
 /// What the site and the tests ask for: one page or Mac app without a release around it. `page-export TARGET VERSION FILE`
 /// writes one and `page-check TARGET VERSION FILE [HASH] [FOLDER]` opens a page, and leaves its game in a folder. Both
 /// answer with the measurements.
 priv fn export_request(root: str, cwd: str, op: str, args: [str]) -> str
     needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Process, std.sys.Clock } fails { Invalid } {
     let mac = args.len() > 0 && args[0] == "macos" && op == "page-export"
-    if args.len() < 3 || args.len() > 5 || !mac && export_arches(args[0]) != ["wasm32"] { fail Invalid { message: USAGE } }
+    if args.len() < 3 || args.len() > 5 || !mac && export_arches(args[0]) != ["wasm32"] { fail Invalid { message: "$op needs a target, a version and a file" } }
     let version = export_whole(args[1], 99999999) ?? fail Invalid { message: "Expected a version" }
     let project = player_settings()?
     let file = path_resolve(cwd, args[2])

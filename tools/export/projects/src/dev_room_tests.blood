@@ -362,7 +362,7 @@ priv const DEV_STATE: str = "window.rendTest ? [...rendTest.snapshot().slice(0, 
 /// Leaves the title of the game, and waits for a place in the room.
 priv fn dev_enters(mut c: Chrome, tab: str, seat: str) needs { std.sys.Process, std.sys.Clock } fails { Invalid } {
     c.until(tab, DEV_STATE, "0,0")?
-    c.hold(tab, "Space")?
+    chrome_hold(mut c, tab, "Space")?
     c.until(tab, DEV_STATE, "2,$seat")?
 }
 
@@ -435,16 +435,16 @@ priv fn dev_meeting(mut c: Chrome, mut dev: PictureHost, home: str, pictures: st
     page_want("the number of windows", "${urls.len()}", "3")?
     let tabs: Vec<str> = []
     for i in 0..3u64 {
-        tabs.push(c.visit("${urls[i]}&test", DEV_MEETS, false)?)
+        tabs.push(chrome_visit(mut c, "${urls[i]}&test", DEV_MEETS, false)?)
         dev_enters(mut c, tabs[i], "$i")?
     }
     dev_picks(mut c, tabs[1], tabs[0])?
     // The first one walks, and every page shows it somewhere else afterwards.
-    let before = c.look(tabs[1])?
-    c.hold(tabs[0], "ArrowRight")?
+    let before = chrome_look(mut c, tabs[1])?
+    chrome_hold(mut c, tabs[0], "ArrowRight")?
     std.sys.Clock.sleep(std.time.millis(1200))
     for i in 0..3u64 { build_save("$pictures/${i + 1}.png", c.shot(tabs[i], DEV_MEETS)?)? }
-    if c.look(tabs[1])? == before { fail Invalid { message: "Nobody moved in the second window" } }
+    if chrome_look(mut c, tabs[1])? == before { fail Invalid { message: "Nobody moved in the second window" } }
     // Someone who loads the page again has the same seat.
     c.go(tabs[2], "")?
     c.until(tabs[2], PAGE_READY, "ready")?
@@ -516,7 +516,7 @@ priv fn dev_mixed(mut c: Chrome, mut dev: PictureHost, root: str, name: str, hom
     for entry in path_list("$root/.rend/pixels")? {
         if (path_read("$root/.rend/pixels/${entry.name}/$DEV_LAUNCHED") ?? "").contains(name) { shared = "$root/.rend/pixels/${entry.name}" }
     }
-    let tab = c.visit("${urls[0]}&test", DEV_MEETS, false)?
+    let tab = chrome_visit(mut c, "${urls[0]}&test", DEV_MEETS, false)?
     for turn in 0..2u64 {
         dev_enters(mut c, tab, "0")?
         for words in ["pause", "step 3 --keys Space", "resume"] {
@@ -581,7 +581,7 @@ priv fn dev_ring(mut c: Chrome, mut dev: PictureHost, pictures: str) needs { std
     let urls = stage_strings(field(html_json(dev_says(mut dev, "\"urls\"")?), "urls"))
     let tabs: Vec<str> = []
     for i in 0..4u64 {
-        tabs.push(c.visit("${urls[i]}&test", DEV_MEETS, false)?)
+        tabs.push(chrome_visit(mut c, "${urls[i]}&test", DEV_MEETS, false)?)
         if i != 1 { dev_enters(mut c, tabs[i], "$i")?; continue }
         // The second one has no keys.
         c.until(tabs[1], DEV_STATE, "0,0")?
@@ -590,8 +590,8 @@ priv fn dev_ring(mut c: Chrome, mut dev: PictureHost, pictures: str) needs { std
         dev_finger(mut c, tabs[1], "touchEnd", 0, 0)?
     }
     // One runs into the lower right corner, one follows a finger, and somebody else sees both of them there.
-    c.hold(tabs[0], "ArrowRight")?
-    c.hold(tabs[0], "ArrowDown")?
+    chrome_hold(mut c, tabs[0], "ArrowRight")?
+    chrome_hold(mut c, tabs[0], "ArrowDown")?
     dev_finger(mut c, tabs[1], "touchStart", 100, 60)?
     std.sys.Clock.sleep(std.time.millis(4500))
     for i in 0..4u64 { build_save("$pictures/ring-${i + 1}.png", c.shot(tabs[i], DEV_MEETS)?)? }
@@ -627,11 +627,11 @@ priv fn dev_reels(mut c: Chrome, mut dev: PictureHost, root: str, home: str) nee
     let urls = stage_strings(field(html_json(dev_says(mut dev, "\"urls\"")?), "urls"))
     let tabs: Vec<str> = []
     for i in 0..2u64 {
-        tabs.push(c.visit("${urls[i]}&test", DEV_MEETS, false)?)
+        tabs.push(chrome_visit(mut c, "${urls[i]}&test", DEV_MEETS, false)?)
         dev_enters(mut c, tabs[i], "$i")?
     }
     for (code, ticks) in [("ArrowRight", 500u64), ("ArrowDown", 900), ("ArrowLeft", 1310)] {
-        c.hold(tabs[0], code)?
+        chrome_hold(mut c, tabs[0], code)?
         c.until(tabs[0], "'' + (rendTest.stats().recorded > $ticks)", "true")?
     }
     c.press(tabs[0], "V")?
@@ -734,17 +734,17 @@ priv fn dev_with_bots(mut c: Chrome, mut dev: PictureHost, root: str, home: str,
     let parent = "$root/.rend/pixels/rooms/grove$name"
     let dir = ""
     for e in std.sys.Fs.list(parent) ?? [] { if e.name.starts_with("dev-${typed_whole(first, "pid")}-") { dir = "$parent/${e.name}" } }
-    let tab = c.visit("${urls[0]}&test", DEV_MEETS, false)?
+    let tab = chrome_visit(mut c, "${urls[0]}&test", DEV_MEETS, false)?
     let seat = if from { 1u64 } else { 0u64 }
     let own = 5 + 5 * seat
     let place = ""
     for turn in 0..(if from { 4u64 } else { 1u64 }) {
         if turn == 1 || turn == 3 {
             c.until(tab, DEV_STATE, "5,$seat")?
-            c.hold(tab, "Space")?
+            chrome_hold(mut c, tab, "Space")?
             c.until(tab, DEV_STATE, "2,$seat")?
         } else { dev_enters(mut c, tab, "$seat")? }
-        c.release(tab, "Space")?
+        chrome_release(mut c, tab, "Space")?
         let start = dev_numbers(mut c, tab)?
         if from && (start[2] < 300 || start[2] > 450) { fail Invalid { message: "Expected tick 300, saw ${start[2]}" } }
         let here = "${start[own]} ${start[own + 1]}"

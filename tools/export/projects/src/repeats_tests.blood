@@ -278,7 +278,7 @@ priv fn quilt_compare(p: Pond, dir: str, mut c: Chrome)
     let options = std.json.object()
     options.push("tape", string_value(html_base64(tape)))
     let page = html_build(p.root, p.project, options.finish())?
-    let tab = c.visit("file://$page?test", [480, 320], true)?
+    let tab = chrome_visit(mut c, "file://$page?test", [480, 320], true)?
     let at = 0u64
     let stacks = [quilt_stack(quilt_picture(0)), quilt_stack(quilt_picture(1))]
     let far = 0.0f64
@@ -288,8 +288,8 @@ priv fn quilt_compare(p: Pond, dir: str, mut c: Chrome)
         let tick = (2 * i + 1) * length / 8
         let _ = c.ask(tab, "advance(${tick - at})")?
         at = tick
-        lists.push(c.words(tab, "rendTest.packets()")?)
-        shown.push(c.look(tab)?)
+        lists.push(chrome_words(mut c, tab, "rendTest.packets()")?)
+        shown.push(chrome_look(mut c, tab)?)
         far = std.num.max(far, quilt_apart(shown[i], stacks, tick, (tick * 5 % 1536).to_f64() / 256.0))
     }
     std.sys.Stdio.eprintln("quilt in a page: at most $far levels apart")
@@ -297,12 +297,12 @@ priv fn quilt_compare(p: Pond, dir: str, mut c: Chrome)
     if far > 2.0 { fail Invalid { message: "The page shows other numbers than the files" } }
     // The page let go of the opened pictures, so every new card needs them from their files.
     if dir == "" { for card in 1..3u64 {
-        c.lose(tab)?
+        chrome_lose(mut c, tab)?
         let tries = 0u64
         loop {
             // It draws again without letting time pass for the game.
             let _ = c.ask(tab, "advance(1, 0)")?
-            if c.look(tab)? == shown[3] { break }
+            if chrome_look(mut c, tab)? == shown[3] { break }
             tries += 1
             if tries > 100 { fail Invalid { message: "Card $card shows another picture than the first one" } }
             std.sys.Clock.sleep(std.time.millis(50))
@@ -362,7 +362,7 @@ priv fn quilt_shows(mut c: Chrome, tab: str, stacks: [QuiltStack], name: str) ne
     let tries = 0u64
     loop {
         let _ = c.ask(tab, "advance(1, 0)")?
-        let far = quilt_apart(c.look(tab)?, stacks, 40, 200.0 / 256.0)
+        let far = quilt_apart(chrome_look(mut c, tab)?, stacks, 40, 200.0 / 256.0)
         if far <= 2.0 { break }
         tries += 1
         if tries > 100 { fail Invalid { message: "$name: $far levels apart" } }
@@ -381,14 +381,14 @@ priv fn quilt_troubles(p: Pond, mut c: Chrome) needs { std.sys.Fs, std.sys.Env, 
         let tab = quilt_opened(mut c, url, starts)?
         c.until(tab, PAGE_READY, "ready")?
         let _ = c.ask(tab, "advance(40)")?
-        let first = c.look(tab)?
+        let first = chrome_look(mut c, tab)?
         let far = quilt_apart(first, stacks, 40, 200.0 / 256.0)
         if far > 2.0 { fail Invalid { message: "$starts: $far levels apart" } }
         c.until(tab, "[held.size, seen > 1].join()", "0,true")?
-        c.lose(tab)?
+        chrome_lose(mut c, tab)?
         c.until(tab, "advance(1, 0); [held.size, seen > 3].join()", "0,true")?
         let tries = 0u64
-        while c.look(tab)? != first {
+        while chrome_look(mut c, tab)? != first {
             tries += 1
             if tries > 100 { fail Invalid { message: "$starts: a new card shows another picture" } }
             let _ = c.ask(tab, "advance(1, 0)")?
@@ -396,7 +396,7 @@ priv fn quilt_troubles(p: Pond, mut c: Chrome) needs { std.sys.Fs, std.sys.Env, 
         }
         // The card fails while the page fills it again.
         let _ = c.ask(tab, "window.broken = true")?
-        c.lose(tab)?
+        chrome_lose(mut c, tab)?
         quilt_stops(mut c, tab, "broken on purpose")?
         c.close_tab(tab)?
     }

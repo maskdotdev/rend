@@ -135,11 +135,11 @@ priv fn flow_built(root: str, project: std.json.Value, to: str, tape: [u8] = [])
 // ---- Runs without a page ----
 
 /// The rules of a game and one world in them.
-struct FlowWorld { project: std.json.Value, module: WasmModule, seat: RunsSeat }
+pub struct FlowWorld { project: std.json.Value, module: WasmModule, seat: RunsSeat }
 
 /// A picture that a world asked for, or that arrived.
 @derive(Copy, Eq)
-struct FlowPicture { place: u32, file: u32 }
+priv struct FlowPicture { place: u32, file: u32 }
 
 priv fn flow_world(root: str, project: std.json.Value) -> FlowWorld needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { Invalid } {
     let dir = player_checked(root, project, "web", "")?
@@ -150,12 +150,12 @@ priv fn flow_world(root: str, project: std.json.Value) -> FlowWorld needs { std.
     FlowWorld { project: sized, module, seat }
 }
 
-fn FlowWorld.reset(mut w: FlowWorld, seed: u32, initial: [u32] = []) fails { Invalid } { runs_open(w.module, mut w.seat, seed, 0, w.seat.game.version, initial)? }
+pub fn FlowWorld.reset(mut w: FlowWorld, seed: u32, initial: [u32] = []) fails { Invalid } { runs_open(w.module, mut w.seat, seed, 0, w.seat.game.version, initial)? }
 
-fn FlowWorld.step(mut w: FlowWorld, keys: u32, batch: [u32]) fails { Invalid } { runs_step(w.module, mut w.seat, Press { keys, x: 0, y: 0, start: 0, end: 0 }, batch)? }
+pub fn FlowWorld.step(mut w: FlowWorld, keys: u32, batch: [u32]) fails { Invalid } { runs_step(w.module, mut w.seat, Press { keys, x: 0, y: 0, start: 0, end: 0 }, batch)? }
 
 /// What the world waits for. The first tick marks a request as new, and only one that is `old` can arrive.
-fn FlowWorld.open(w: FlowWorld, old: bool) -> Vec<FlowPicture> {
+pub fn FlowWorld.open(w: FlowWorld, old: bool) -> Vec<FlowPicture> {
     let places = typed_whole(field(w.project, "pictures"), "places")
     let past = w.seat.room.past
     let out: Vec<FlowPicture> = []
@@ -167,7 +167,7 @@ fn FlowWorld.open(w: FlowWorld, old: bool) -> Vec<FlowPicture> {
 }
 
 /// The message that these pictures arrived.
-fn FlowWorld.arrived(w: FlowWorld, pictures: [FlowPicture]) -> Vec<u32> {
+pub fn FlowWorld.arrived(w: FlowWorld, pictures: [FlowPicture]) -> Vec<u32> {
     if pictures.is_empty() { return [] }
     let out: Vec<u32> = [typed_whole(field(w.project, "pictures"), "kind").to_u32(), 2 * pictures.len().to_u32()]
     for one in pictures { out.push(one.place); out.push(one.file) }
@@ -175,7 +175,7 @@ fn FlowWorld.arrived(w: FlowWorld, pictures: [FlowPicture]) -> Vec<u32> {
 }
 
 /// The same tick with this word as the only fact of the server.
-fn FlowWorld.told(mut w: FlowWorld, word: u32, batch: [u32]) -> Vec<u32> fails { Invalid } {
+pub fn FlowWorld.told(mut w: FlowWorld, word: u32, batch: [u32]) -> Vec<u32> fails { Invalid } {
     let server = field(field(w.project, "messages"), "server")
     let past = w.seat.room.past
     let at = past.at + 4 * (w.seat.game.tail + 2 + typed_whole(server, "asks"))
@@ -189,7 +189,7 @@ fn FlowWorld.told(mut w: FlowWorld, word: u32, batch: [u32]) -> Vec<u32> fails {
 }
 
 /// The pictures in the messages of a tick, and how many messages there are.
-fn FlowWorld.heard(w: FlowWorld, batch: [u32]) -> (Vec<FlowPicture>, u64) {
+pub fn FlowWorld.heard(w: FlowWorld, batch: [u32]) -> (Vec<FlowPicture>, u64) {
     let kind = typed_whole(field(w.project, "pictures"), "kind").to_u32()
     let out: Vec<FlowPicture> = []
     let many = 0u64
@@ -204,9 +204,9 @@ fn FlowWorld.heard(w: FlowWorld, batch: [u32]) -> (Vec<FlowPicture>, u64) {
 }
 
 /// A recording in the making. `runs` are keys and how many ticks they were down.
-struct FlowTape { runs: Vec<(u32, u32)> = [], heard: Vec<u32> = [], length: u32 = 0 }
+pub struct FlowTape { runs: Vec<(u32, u32)> = [], heard: Vec<u32> = [], length: u32 = 0 }
 
-fn FlowTape.add(mut t: FlowTape, keys: u32, batch: [u32], most: u32) {
+pub fn FlowTape.add(mut t: FlowTape, keys: u32, batch: [u32], most: u32) {
     let last = t.runs.len()
     if last > 0 && t.runs[last - 1].0 == keys && t.runs[last - 1].1 < most { t.runs[last - 1].1 += 1 } else { t.runs.push((keys, 1)) }
     if !batch.is_empty() { t.heard.push(t.length); t.heard.push(batch.len().to_u32()); t.heard.append_copy(batch.to_vec()) }
@@ -214,7 +214,7 @@ fn FlowTape.add(mut t: FlowTape, keys: u32, batch: [u32], most: u32) {
 }
 
 /// The file of a recording that ends with this hash.
-fn FlowTape.file(t: FlowTape, format: TapeFormat, seed: u32, hash: u32) -> Vec<u8> {
+pub fn FlowTape.file(t: FlowTape, format: TapeFormat, seed: u32, hash: u32) -> Vec<u8> {
     let heard = !t.heard.is_empty()
     let words: Vec<u32> = [format.magics[format.magics.len() - 1], seed, 0, t.length | (if heard { TAPE_FLAG } else { 0u32 }), hash, 0]
     for run in t.runs { words.push(run.0); words.push((run.1 - 1) << format.run) }

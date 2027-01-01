@@ -31,7 +31,7 @@ priv struct TapeFormat {
 
 priv struct TapeRetired { magic: u32, why: str }
 
-struct Recording {
+pub struct Recording {
     seed: u32,
     profile: u32,
     version: u32, // from 1
@@ -57,7 +57,7 @@ struct Recording {
 
 /// One tick. Its messages are data[start..end], including the first screen.
 @derive(Copy)
-struct Press { keys: u32, x: u32, y: u32, start: u64, end: u64 }
+priv struct Press { keys: u32, x: u32, y: u32, start: u64, end: u64 }
 
 /// Checks the size of the header and the runs, in bytes.
 priv fn tape_size(size: u64) fails { Invalid } {
@@ -198,7 +198,7 @@ priv fn tape_batch(format: TapeFormat, data: [u32], start: u64, end: u64) -> u64
 }
 
 /// What the player did at a tick below `length`. Any order works and nothing is allocated.
-fn Recording.input(t: Recording, tick: u32) -> Press {
+pub fn Recording.input(t: Recording, tick: u32) -> Press {
     let run = t.near[(tick / TAPE_STRIDE).to_u64()].to_u64()
     while t.ends[run] <= tick { run += 1 }
     let packed = t.data[TAPE_HEADER + run * 2 + 1]

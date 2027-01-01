@@ -77,15 +77,6 @@ priv fn live_wait(file: str) -> std.json.Value needs { std.sys.Fs, std.sys.Clock
     }
 }
 
-/// Writes a file that must not exist yet.
-priv fn live_write(file: str, bytes: [u8]) needs { std.sys.Fs } fails { Invalid } {
-    try {
-        let fd = std.sys.Fs.open_mode_os(std.path.OsPath.from_bytes(file), .CreateNew, 0x1a4)?
-        defer std.sys.Fs.close_quiet(move fd)
-        std.sys.Fs.write_all(fd, bytes)?
-    } catch { std.sys.IoError { kind, .. } => fail path_failure(kind, "open", file) }
-}
-
 /// An RGBA picture as a PNG. The Mac app gives its pixels with blue first.
 priv fn live_picture(player: str, client: std.json.Value) -> Vec<u8> fails { Invalid } {
     let width = typed_whole(client, "width")

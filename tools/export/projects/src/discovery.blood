@@ -93,30 +93,6 @@ priv fn path_named(root: str, name: str) -> Found needs { std.sys.Fs } fails { I
     Found { name: name.clone(), home: if measured { "benchmarks/$name" } else { "examples/$name" } }
 }
 
-priv fn path_folder(file: str) -> str { file[0..file.rfind("/") ?? 0].clone() }
-
-priv fn path_resolve(folder: str, path: str) -> str {
-    if path.starts_with("/") { path_normal(path) } else { path_join(folder, path) }
-}
-
-/// The way from one absolute folder to another. It is empty when they are the same.
-priv fn path_relative(from: str, to: str) -> str {
-    let a = path_parts(from)
-    let b = path_parts(to)
-    let same = 0u64
-    while same < a.len() && same < b.len() && a[same] == b[same] { same = same + 1 }
-    let out: Vec<str> = []
-    for _ in same..a.len() { out.push("..") }
-    for i in same..b.len() { out.push(b[i].clone()) }
-    std.text.join(out, "/")
-}
-
-priv fn path_parts(path: str) -> Vec<str> {
-    let out: Vec<str> = []
-    for part in path_normal(path).split("/") { if part != "" { out.push(part.clone()) } }
-    out
-}
-
 priv fn path_outside(path: str) -> bool { path == ".." || path.starts_with("../") }
 
 /// Says why a command ended early, unless whoever read its output had simply left. Its exit code is 2.
@@ -128,32 +104,9 @@ priv fn path_stopped(kind: std.sys.IoKind, path: str) -> u8 needs { std.sys.Stdi
     2
 }
 
-/// Follows links, so one that leads nowhere does not count.
-priv fn path_exists(path: str) -> bool needs { std.sys.Fs } {
-    try {
-        std.sys.Fs.stat_follow_os(std.path.OsPath.from_bytes(path))?
-        true
-    } catch { std.sys.IoError { .. } => false }
-}
-
 priv fn path_is_dir(path: str) -> bool needs { std.sys.Fs } {
     try { std.sys.Fs.stat_follow_os(std.path.OsPath.from_bytes(path))?.kind is .Dir } catch {
         std.sys.IoError { .. } => false
-    }
-}
-
-priv fn path_list(path: str) -> Vec<std.sys.DirEntry> needs { std.sys.Fs } fails { Invalid } {
-    // Not every file system lists a folder through a link, or in order.
-    let entries = try { std.sys.Fs.list(std.sys.Fs.resolve(path)?)? } catch {
-        std.sys.IoError { kind, .. } => fail path_failure(kind, "scandir", path)
-    }
-    entries.sort_by_key(|entry| entry.name.clone())
-    entries
-}
-
-priv fn path_read(path: str) -> str needs { std.sys.Fs } fails { Invalid } {
-    try { std.text.from_utf8_lossy(std.sys.Fs.read(path)?) } catch {
-        std.sys.IoError { kind, .. } => fail path_failure(kind, "open", path)
     }
 }
 

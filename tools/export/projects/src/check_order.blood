@@ -6,9 +6,6 @@ namespace projects
 priv const CHECK_SHAKES: u64 = 24 // times that each recording is played
 priv const CHECK_ROUNDS: u64 = 8 // of them in one process
 
-/// Whether the game hears messages of its own.
-priv fn check_hears(project: std.json.Value) -> bool { typed_whole(field(project, "messages"), "queue") != 0 }
-
 priv fn check_heard(mut s: CheckState)
     needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock } fails { Invalid } {
     if !check_hears(s.project) { return }

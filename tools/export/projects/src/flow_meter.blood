@@ -8,13 +8,13 @@ namespace projects
 /// the computer took. Only a page can do this, so it is JavaScript.
 priv const FLOW_PAGE: str = r#"{ const gl = WebGL2RenderingContext.prototype, units = new Map(), shown = new WeakMap(), sent = new WeakMap(), jobs = new Map()
 let unit = 0, count = 0, error = 0, program
-const now = () => Math.round(performance.now() * 1000), world = () => window.rendTest ? [...window.rendTest.snapshot().subarray(0, 5)] : []
-const fault = { memory: 0, upload: 0, reply: 0, late: null, pace: 0 }, say = (...row) => { flow.log.push([now(), ...row]) }
-const flow = window.flow = { log: [], moved: 0, fault, say, take: () => [now(), flow.log.splice(0)], press: async (code, times, ms) => {
+priv const now = () => Math.round(performance.now() * 1000), world = () => window.rendTest ? [...window.rendTest.snapshot().subarray(0, 5)] : []
+priv const fault = { memory: 0, upload: 0, reply: 0, late: null, pace: 0 }, say = (...row) => { flow.log.push([now(), ...row]) }
+priv const flow = window.flow = { log: [], moved: 0, fault, say, take: () => [now(), flow.log.splice(0)], press: async (code, times, ms) => {
   for (; times > 0; times--) { for (const type of ["keydown", "keyup"]) dispatchEvent(new KeyboardEvent(type, { code })); await new Promise(done => setTimeout(done, ms)) } } }
-const hit = name => { if (!fault[name]) return false; fault[name]--; say("hit", name); return true }
-const wrap = (name, make) => { const old = gl[name]; gl[name] = function(...all) { return make(this, all, () => old.apply(this, all)) } }
-const put = (level, bytes) => { const id = units.get(unit)?.flow; if (id) { flow.moved += bytes; say("put", id, level, bytes) } }
+priv const hit = name => { if (!fault[name]) return false; fault[name]--; say("hit", name); return true }
+priv const wrap = (name, make) => { const old = gl[name]; gl[name] = function(...all) { return make(this, all, () => old.apply(this, all)) } }
+priv const put = (level, bytes) => { const id = units.get(unit)?.flow; if (id) { flow.moved += bytes; say("put", id, level, bytes) } }
 wrap("activeTexture", (g, [u], go) => { unit = u - g.TEXTURE0; return go() })
 wrap("bindTexture", (g, [target, texture], go) => { if (target === g.TEXTURE_2D) units.set(unit, texture); return go() })
 wrap("texStorage2D", (g, [, levels, format, wide, high], go) => {
@@ -38,7 +38,7 @@ wrap("getError", (g, all, go) => { const own = error; error = 0; return own || g
 wrap("getExtension", (g, [name], go) => /compressed/.test(name) && /[?&]plain/.test(location.search) ? null : go())
 addEventListener("webglcontextlost", () => { say("lost"); units.clear() }, true)
 requestAnimationFrame(function frame(at) { if (window.rendTest) say("frame", Math.round(at * 1000), ...world()); requestAnimationFrame(frame) })
-const arrived = data => {
+priv const arrived = data => {
   if (data.place < 0 || !data.levels) return
   const key = data.place + ":" + data.ticket, { port } = data
   if (port) {
@@ -75,36 +75,36 @@ priv const FLOW_BLOCKS: [u64; 3] = [0x83f3, 0x9278, 0x93b0] // one byte for each
 
 /// A page on the card. `base` is the level of the whole page that its first one holds, `lod` the finest that may be seen, `shown`
 /// the finest that was, and `put` the bytes for each level.
-struct FlowTexture { id: u64, levels: u64, wide: u64, unit: u64, base: u64, bytes: u64, lod: u64 = 99, shown: u64 = 99, put: Vec<u64> }
+priv struct FlowTexture { id: u64, levels: u64, wide: u64, unit: u64, base: u64, bytes: u64, lod: u64 = 99, shown: u64 = 99, put: Vec<u64> }
 /// Levels that the worker sent and that wait for the card, by batch.
-struct FlowJob { id: u64, batches: Vec<(u64, u64)> = [], over: bool = false }
-struct FlowPlan { before: Vec<u32>, plan: Vec<u32> }
+priv struct FlowJob { id: u64, batches: Vec<(u64, u64)> = [], over: bool = false }
+priv struct FlowPlan { before: Vec<u32>, plan: Vec<u32> }
 /// One picture on the screen: how long it stood, the stop of the way and the levels that it showed.
-struct FlowFrame { time: u64, stop: u64, levels: Vec<u64> }
-struct FlowPhase { name: str, moved: u64 = 0, wasted: u64 = 0, peak: u64, blanks: u64 = 0, queued: u64, plans: Vec<FlowPlan> = [], frames: Vec<FlowFrame> = [] }
+priv struct FlowFrame { time: u64, stop: u64, levels: Vec<u64> }
+priv struct FlowPhase { name: str, moved: u64 = 0, wasted: u64 = 0, peak: u64, blanks: u64 = 0, queued: u64, plans: Vec<FlowPlan> = [], frames: Vec<FlowFrame> = [] }
 
 /// `room` is how many ticks Foxfire stays at a stop, or 0 for the walk. The last phase is `open` until it ends.
-struct FlowMeter {
+pub struct FlowMeter {
     textures: Vec<FlowTexture> = [], jobs: Vec<FlowJob> = [], phases: Vec<FlowPhase> = [], open: bool = false, room: u64 = 0,
     levels: Vec<u64> = [], world: Vec<u64> = [], plan: Vec<u32> = [], hits: Vec<str> = [],
     now: u64 = 0, frame: u64 = 0, bytes: u64 = 0, peak: u64 = 0, moved: u64 = 0, wasted: u64 = 0, made: u64 = 0, blanks: u64 = 0, blank: u64 = 0, returned: u64 = 0, most: u64 = 0,
 }
 
-fn FlowMeter.queued(m: FlowMeter) -> u64 {
+pub fn FlowMeter.queued(m: FlowMeter) -> u64 {
     let sum = 0u64
     for job in m.jobs { for batch in job.batches { sum += batch.1 } }
     sum
 }
 
-fn FlowMeter.find(m: FlowMeter, id: u64) -> Option<u64> {
+priv fn FlowMeter.find(m: FlowMeter, id: u64) -> Option<u64> {
     for i in 0..m.textures.len() { if m.textures[i].id == id { return .Some(i) } }
     .None
 }
 
-fn FlowMeter.phase(mut m: FlowMeter, change: |mut FlowPhase| -> ()) { if m.open { change(mut m.phases[m.phases.len() - 1]) } }
+priv fn FlowMeter.phase(mut m: FlowMeter, change: |mut FlowPhase| -> ()) { if m.open { change(mut m.phases[m.phases.len() - 1]) } }
 
 /// The level that a texture shows in the frame that was just drawn.
-fn FlowMeter.level(mut m: FlowMeter, id: u64) -> u64 {
+priv fn FlowMeter.level(mut m: FlowMeter, id: u64) -> u64 {
     let .Some(at) = m.find(id) else { return FLOW_NONE }
     if m.textures[at].lod == 99 { return FLOW_NONE }
     let level = m.textures[at].base + m.textures[at].lod
@@ -114,7 +114,7 @@ fn FlowMeter.level(mut m: FlowMeter, id: u64) -> u64 {
 
 priv fn flow_n(row: std.json.Value, i: u64) -> u64 { explain_number(explain_item(row, i)) }
 
-fn FlowMeter.take(mut m: FlowMeter, row: std.json.Value) {
+priv fn FlowMeter.take(mut m: FlowMeter, row: std.json.Value) {
     let at = flow_n(row, 0)
     match explain_item(row, 1).as_str() ?? "" {
         "made" => {
@@ -199,20 +199,20 @@ fn FlowMeter.take(mut m: FlowMeter, row: std.json.Value) {
     }
 }
 
-fn FlowMeter.begin(mut m: FlowMeter, name: str) {
+pub fn FlowMeter.begin(mut m: FlowMeter, name: str) {
     m.phases.push(FlowPhase { name: name.clone(), peak: m.bytes, queued: m.queued() })
     m.open = true
 }
 
 /// How often this fault was met.
-fn FlowMeter.met(m: FlowMeter, name: str) -> u64 {
+pub fn FlowMeter.met(m: FlowMeter, name: str) -> u64 {
     let count = 0u64
     for one in m.hits { if one == name { count += 1 } }
     count
 }
 
 /// Reads what the page wrote down since the last time.
-fn Chrome.meter(mut c: Chrome, tab: str, mut m: FlowMeter) needs { std.sys.Process } fails { Invalid } {
+pub fn chrome_meter(mut c: Chrome, tab: str, mut m: FlowMeter) needs { std.sys.Process } fails { Invalid } {
     let heard = c.ask(tab, "flow.take()")?
     let rows = explain_item(heard, 1)
     for i in 0..rows.len() { m.take(explain_item(rows, i)) }

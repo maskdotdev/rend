@@ -13,7 +13,7 @@ priv struct ExportLiteral { text: str, at: u64, from: u64 = 0, to: u64 = 0 }
 
 priv fn export_unread() -> Invalid { Invalid { message: "the page has no readable settings for its player" } }
 
-fn ExportLiteral.takes(mut r: ExportLiteral, sign: str) -> bool {
+priv fn ExportLiteral.takes(mut r: ExportLiteral, sign: str) -> bool {
     if !r.text[r.at..].starts_with(sign) { return false }
     r.at += sign.len()
     true
@@ -29,13 +29,13 @@ priv fn export_quoted(text: str, from: u64) -> (str, u64) fails { Invalid } {
     (value.as_str() ?? fail export_unread(), at + 1)
 }
 
-fn ExportLiteral.string(mut r: ExportLiteral) -> str fails { Invalid } {
+priv fn ExportLiteral.string(mut r: ExportLiteral) -> str fails { Invalid } {
     let (word, after) = export_quoted(r.text, r.at)?
     r.at = after
     word
 }
 
-fn ExportLiteral.name(mut r: ExportLiteral) -> str fails { Invalid } {
+priv fn ExportLiteral.name(mut r: ExportLiteral) -> str fails { Invalid } {
     if r.at < r.text.len() && r.text.byte(r.at) == 34 { return r.string()? }
     let from = r.at
     while r.at < r.text.len() && export_word(r.text.byte(r.at)) { r.at += 1 }
@@ -43,7 +43,7 @@ fn ExportLiteral.name(mut r: ExportLiteral) -> str fails { Invalid } {
     r.text[from..r.at].clone()
 }
 
-fn ExportLiteral.number(mut r: ExportLiteral) -> std.json.Value fails { Invalid } {
+priv fn ExportLiteral.number(mut r: ExportLiteral) -> std.json.Value fails { Invalid } {
     let sign = if r.takes("-") { "-" } else { "" }
     let from = r.at
     while r.at < r.text.len() {
@@ -55,7 +55,7 @@ fn ExportLiteral.number(mut r: ExportLiteral) -> std.json.Value fails { Invalid 
     std.json.Value.parse("$sign${if digits.starts_with(".") { "0" } else { "" }}$digits") ?? fail export_unread()
 }
 
-fn ExportLiteral.value(mut r: ExportLiteral, depth: u64) -> std.json.Value fails { Invalid } {
+priv fn ExportLiteral.value(mut r: ExportLiteral, depth: u64) -> std.json.Value fails { Invalid } {
     if r.at >= r.text.len() || depth > 16 { fail export_unread() }
     if r.takes("!0") { return .Bool { value: true } }
     if r.takes("!1") { return .Bool { value: false } }

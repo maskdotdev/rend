@@ -127,3 +127,27 @@ priv fn path_failure(kind: std.sys.IoKind, call: str, path: str) -> Invalid {
     }
     Invalid { message }
 }
+
+priv fn path_parts(path: str) -> Vec<str> {
+    let out: Vec<str> = []
+    for part in path_normal(path).split("/") { if part != "" { out.push(part.clone()) } }
+    out
+}
+
+priv fn path_folder(file: str) -> str { file[0..file.rfind("/") ?? 0].clone() }
+
+priv fn path_resolve(folder: str, path: str) -> str {
+    if path.starts_with("/") { path_normal(path) } else { path_join(folder, path) }
+}
+
+/// The way from one absolute folder to another. It is empty when they are the same.
+priv fn path_relative(from: str, to: str) -> str {
+    let a = path_parts(from)
+    let b = path_parts(to)
+    let same = 0u64
+    while same < a.len() && same < b.len() && a[same] == b[same] { same = same + 1 }
+    let out: Vec<str> = []
+    for _ in same..a.len() { out.push("..") }
+    for i in same..b.len() { out.push(b[i].clone()) }
+    std.text.join(out, "/")
+}

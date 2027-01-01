@@ -177,7 +177,6 @@ priv fn art_command(root: str, args: [str]) -> str
     art_made(root, project.finish(), from, true)?.dir
 }
 
-
 /// A file that the recipe made.
 priv fn art_file(made: ArtMade, name: str) -> str needs { std.sys.Fs } fails { Invalid } {
     for entry in path_list(made.dir)? { if entry.name == name && entry.kind is .File { return "${made.dir}/$name" } }
@@ -203,7 +202,6 @@ priv fn art_modules(root: str, file: str) -> Vec<str> needs { std.sys.Fs } fails
     }
     found
 }
-
 
 /// The relative paths in `from "./x"`, `import "./x"` and `import("./x")`.
 priv fn art_imports(source: str) -> Vec<str> {

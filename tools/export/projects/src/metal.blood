@@ -8,7 +8,7 @@ namespace projects
 
 priv const METAL_PRELUDE: str = r#"#include <metal_stdlib>
 using namespace metal;
-struct Picture { texture2d<float> pixels; sampler how; };
+priv struct Picture { texture2d<float> pixels; sampler how; };
 template <typename T> T rend_mod(T a, T b) { return a - b * floor(a / b); }
 // Metal leaves edges in falling order open. GLSL does too, but every browser works out this.
 template <typename T> T rend_smoothstep(T a, T b, T x) { T t = clamp((x - a) / (b - a), T(0), T(1)); return t * t * (T(3) - T(2) * t); }

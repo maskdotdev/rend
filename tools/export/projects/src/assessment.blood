@@ -27,17 +27,6 @@ priv fn assess_called(project: std.json.Value) -> str {
     field(project, "called").as_str() ?? field(project, "name").as_str() ?? ""
 }
 
-priv fn assess_with(obj: std.json.Value, key: str, value: std.json.Value) -> std.json.Value {
-    let out = std.json.object()
-    if obj is .Object { keys, values } {
-        for i in 0..keys.len() {
-            if keys.get(i) != key { out.push(keys.get(i), values.get(i)) }
-        }
-    }
-    out.push(key, value)
-    out.finish()
-}
-
 priv fn assess_patch(project: std.json.Value, absolute_path: str) -> std.json.Value {
     assess_with(project, "patch", string_value(absolute_path))
 }

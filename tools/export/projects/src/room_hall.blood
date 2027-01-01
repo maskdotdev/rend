@@ -91,3 +91,18 @@ priv fn quic_files(root: str, mut files: Map<str, str>) needs { std.sys.Fs, std.
     let from = room_quic(root)?
     for entry in path_list(from)? { if !entry.name.ends_with("_tests.blood") { files.insert("quic/${entry.name}", path_read("$from/${entry.name}")?) } }
 }
+
+/// The hash and the folder of each package in a lock file.
+priv fn studio_locked(lock: str) -> Vec<(str, str)> {
+    let out: Vec<(str, str)> = []
+    let hash = ""
+    for row in lock.split("\n") {
+        let line = row.trim()
+        if line.starts_with("hash: \"blake3:") { hash = line.split(":")[2].replace("\"", "") }
+        if line.starts_with("path: \"pkg/") && hash != "" {
+            out.push((hash, line.split("\"")[1].clone()))
+            hash = ""
+        }
+    }
+    out
+}

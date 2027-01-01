@@ -10,7 +10,7 @@ priv const LIBRARY_PAGES: u64 = 10
 priv const LIBRARY_NAMES: str = "engine/src/art.blood"
 
 /// One of them. `file` counts from the root and `name` is its path in the folder without the ending.
-struct LibraryPicture { file: str, name: str, id: u32, width: u64, height: u64 }
+priv struct LibraryPicture { file: str, name: str, id: u32, width: u64, height: u64 }
 
 priv fn library_of(project: std.json.Value) -> bool { !core_empty(field(project, "library")) }
 

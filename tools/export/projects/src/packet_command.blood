@@ -56,8 +56,26 @@ priv fn packet_command(root: str, cwd: str, args: [str]) -> str needs { std.sys.
     file
 }
 
-priv fn packet_publish(file: str, bytes: [u8]) needs { std.sys.Fs } fails { Invalid } {
-    try { std.sys.Fs.write_atomic(file, bytes)? } catch {
-        std.sys.IoError { kind, .. } => fail path_failure(kind, "write", file)
+priv const PLATE_USAGE: str = "Usage: ./rend plate PAINTING OUTPUT.mrl [--size 960x540] [--quality 76]\n\nMakes a full-screen backdrop for assets/pack.json from a PNG or WebP painting of any size. Keep the painting outside\nof the game folder. Builds read only the finished plate.\n\n  --size WxH     size of the plate, up to 4096x4096\n  --quality N    from 7 to 100. More looks better and takes more room"
+
+priv fn plate_command(cwd: str, args: [str]) -> str needs { std.sys.Fs } fails { Invalid } {
+    let given = dev_given("plate", args, ["--size", "--quality"], [])?
+    if given.values.contains("--help") { return PLATE_USAGE }
+    if given.words.len() != 2 { fail Invalid { message: "Name a painting and its plate. See ./rend plate --help" } }
+    let output = path_resolve(cwd, given.words[1])
+    if !output.ends_with(".mrl") { fail Invalid { message: "The name of a plate ends in .mrl" } }
+    let size = given.values.lookup("--size") ?? "960x540"
+    let parts = size.split("x")
+    let sides = [if part.len() < 5 { dev_whole(part) ?? 0 } else { 0u64 } for part in parts]
+    if sides.len() != 2 || sides[0] == 0 || sides[1] == 0 || sides[0] > 4096 || sides[1] > 4096 {
+        fail Invalid { message: "--size needs WIDTHxHEIGHT, up to 4096x4096" }
     }
+    let quality = dev_whole(given.values.lookup("--quality") ?? "76") ?? 0
+    if quality < 7 || quality > 100 { fail Invalid { message: "--quality needs a whole number from 7 to 100" } }
+    let image = painting_open(player_bytes(path_resolve(cwd, given.words[0]))?, given.words[0])?
+    let words = painting_words(image, sides[0], sides[1], quality.to_f64())?
+    let packed: Vec<u8> = []
+    std.compress.deflate.deflate_zlib_level_into(words, 9, mut packed)
+    packet_publish(output, packed)?
+    output
 }

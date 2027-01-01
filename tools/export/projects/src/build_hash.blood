@@ -41,13 +41,6 @@ priv fn build_fingerprint(by: Builder, files: Map<str, str>, recording: bool = f
     build_hex(hash.finish())
 }
 
-/// The first 24 hexadecimal digits of a digest.
-priv fn build_hex(digest: [u8; 32]) -> str {
-    let bytes: Vec<u8> = []
-    for i in 0..12u64 { bytes.push(digest[i]) }
-    std.text.to_hex(bytes)
-}
-
 /// The paths in order. They are ASCII, where the order of bytes is the order of JavaScript.
 priv fn build_names(files: Map<str, str>) -> Vec<str> {
     let names: Vec<str> = []

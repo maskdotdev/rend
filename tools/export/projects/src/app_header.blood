@@ -194,3 +194,13 @@ priv fn app_parts(text: str, files: Vec<str>) -> Vec<(str, str)> {
     for i in skip..rest.len() { out.push((if i - skip < files.len() { files[i - skip].clone() } else { "the shader" }, rest[i].clone())) }
     out
 }
+
+/// The numbers of a list, or one `key` of each entry.
+priv fn portable_list(list: std.json.Value, key: str, between: str) -> str {
+    let out: Vec<str> = []
+    for i in 0..list.len() {
+        let one = explain_item(list, i)
+        out.push(if key == "" { core_number(one).encode() } else { app_number(one, key, 0) })
+    }
+    std.text.join(out, between)
+}

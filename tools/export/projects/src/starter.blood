@@ -68,7 +68,7 @@ priv fn starter(root: str, cwd: str, args: [str]) -> (str, u8) needs { std.sys.F
 
 // Latin letters with a mark, by the plain letters that stand in for them in a package name. A folder made in
 // Finder can also spell a mark as a character of its own, which is left out like a space.
-const STARTER_MARKS: [(str, str); 24] = [("a", "àáâãåāăą"), ("ae", "äæ"), ("c", "çćĉċč"), ("d", "ďđð"), ("e", "èéêëēĕėęě"),
+priv const STARTER_MARKS: [(str, str); 24] = [("a", "àáâãåāăą"), ("ae", "äæ"), ("c", "çćĉċč"), ("d", "ďđð"), ("e", "èéêëēĕėęě"),
     ("g", "ĝğġģ"), ("h", "ĥħ"), ("i", "ìíîïĩīĭįı"), ("j", "ĵ"), ("k", "ķ"), ("l", "ĺļľŀł"), ("n", "ñńņňŋ"),
     ("o", "òóôõōŏőø"), ("oe", "öœ"), ("r", "ŕŗř"), ("s", "śŝşšș"), ("ss", "ß"), ("t", "ţťŧț"), ("th", "þ"),
     ("u", "ùúûũūŭůűų"), ("ue", "ü"), ("w", "ŵ"), ("y", "ýÿŷ"), ("z", "źżž")]

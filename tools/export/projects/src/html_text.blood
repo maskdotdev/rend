@@ -1,7 +1,6 @@
 // The text of a web page: bytes that a page can hold, the values in a template and style sheets on one line.
 namespace projects
 
-priv const HTML_BASE64: str = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
 /// 116^3, which splits the 48 bits of six bytes into three digits and four.
 priv const HTML_LOW: u64 = 1560896
 
@@ -95,56 +94,6 @@ priv fn html_unembed(text: str) -> Option<Vec<u8>> {
     }
     // Only one text stands for the same bytes.
     if html_embed(out.view_of()) == text { .Some(std.bytes.Bytes.into_vec(move out)) } else { .None }
-}
-
-priv fn html_base64(data: [u8]) -> str {
-    let letters = std.bytes.of_str(HTML_BASE64)
-    let out = std.bytes.Bytes.with_capacity((data.len() + 2) / 3 * 4)
-    let at = 0u64
-    while at < data.len() {
-        let left = data.len() - at
-        let word = data[at].to_u32() << 16
-        if left > 1 { word = word | data[at + 1].to_u32() << 8 }
-        if left > 2 { word = word | data[at + 2].to_u32() }
-        out.push_byte(letters[(word >> 18).to_u64()])
-        out.push_byte(letters[(word >> 12 & 63).to_u64()])
-        out.push_byte(if left > 1 { letters[(word >> 6 & 63).to_u64()] } else { 61 })
-        out.push_byte(if left > 2 { letters[(word & 63).to_u64()] } else { 61 })
-        at += 3
-    }
-    std.text.from_utf8_lossy(out.view_of())
-}
-
-/// The bytes behind what `html_base64` writes, or none for any other text.
-priv fn html_unbase64(text: str) -> Option<Vec<u8>> {
-    if text.len() % 4 != 0 { return .None }
-    let values = Vec.filled<u32>(256, 64)
-    let letters = std.bytes.of_str(HTML_BASE64)
-    for i in 0..64u64 { values[letters[i].to_u64()] = i.to_u32() }
-    let pad = if text.ends_with("==") { 2u64 } else if text.ends_with("=") { 1 } else { 0 }
-    let out: Vec<u8> = []
-    let at = 0u64
-    while at < text.len() {
-        let last = at + 4 == text.len()
-        let word = 0u32
-        for j in 0..4u64 {
-            let value = if last && j + pad > 3 { 0 } else { values[text.byte(at + j).to_u64()] }
-            if value > 63 { return .None }
-            word = word << 6 | value
-        }
-        let count = if last { 3 - pad } else { 3 }
-        for j in 0..count { out.push((word >> (16 - 8 * j).to_u32() & 255).to_u8()) }
-        at += 4
-    }
-    // Only one text stands for the same bytes.
-    if html_base64(out) == text { .Some(out) } else { .None }
-}
-
-/// Deflates what somebody waits for. A download gets `html_dense`.
-priv fn html_deflate(raw: [u8]) -> Vec<u8> {
-    let out: Vec<u8> = []
-    let _ = std.compress.deflate.deflate_zlib_level_into(raw, 9, mut out)
-    out
 }
 
 /// Deflated bytes for a string in the program of a page.

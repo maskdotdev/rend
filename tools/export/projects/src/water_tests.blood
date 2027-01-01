@@ -226,9 +226,9 @@ priv fn pond_apart(a: [u8], b: [u8], width: u64) -> PondApart {
 }
 
 /// Plays the pier in a page until the middle of a tick, while the float dips.
-priv fn Chrome.pond(mut c: Chrome, p: Pond, size: [u64], zoom: u64 = 1) -> str
+priv fn chrome_pond(mut c: Chrome, p: Pond, size: [u64], zoom: u64 = 1) -> str
     needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { Invalid } {
-    let tab = c.visit("file://${html_build(p.root, p.project, std.json.object().finish())?}?seed=3&test", size, true, false, zoom)?
+    let tab = chrome_visit(mut c, "file://${html_build(p.root, p.project, std.json.object().finish())?}?seed=3&test", size, true, false, zoom)?
     let _ = c.ask(tab, "(advance(102), advance(1, 1000 / 120))")?
     // Advancing the test clock does not deliver the browser's first ResizeObserver
     // callback. Present its size without advancing the float or the water.
@@ -237,14 +237,14 @@ priv fn Chrome.pond(mut c: Chrome, p: Pond, size: [u64], zoom: u64 = 1) -> str
 }
 
 /// The list and the picture that a page shows on this tier, without letting time pass.
-priv fn Chrome.shows(mut c: Chrome, tab: str, tier: u64) -> (Vec<u8>, Vec<u8>) needs { std.sys.Process } fails { Invalid } {
-    c.choose(tab, "Detail", ["100", "50", "0"][tier])?
+priv fn chrome_shows(mut c: Chrome, tab: str, tier: u64) -> (Vec<u8>, Vec<u8>) needs { std.sys.Process } fails { Invalid } {
+    chrome_choose(mut c, tab, "Detail", ["100", "50", "0"][tier])?
     let _ = c.ask(tab, "advance(1, 0)")?
-    let list = c.words(tab, "rendTest.packets()")?
+    let list = chrome_words(mut c, tab, "rendTest.packets()")?
     let own = false
     for kind in pond_kinds(list) { if kind >= 128 { own = true } }
     if own != (tier == 0) { fail Invalid { message: "${POND_TIERS[tier]} has the wrong materials" } }
-    (list, c.look(tab)?)
+    (list, chrome_look(mut c, tab)?)
 }
 
 /// Compares what a page shows with what the painter makes of its list.
@@ -259,11 +259,11 @@ priv fn pond_agrees(name: str, painted: [u8], shown: [u8], width: u64) needs { s
 priv fn pond_browse(p: Pond, dry: Pond, mut c: Chrome)
     needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { Invalid } {
     for size in [POND_WIDE, POND_TALL] { for zoom in [1u64, 2] {
-        let tab = c.pond(p, size, zoom)?
+        let tab = chrome_pond(mut c, p, size, zoom)?
         let name = "${size[0]} x ${size[1]} at $zoom"
         let lists: Vec<Vec<u8>> = []
         let shown: Vec<Vec<u8>> = []
-        for tier in 0..3u64 { let (list, picture) = c.shows(tab, tier)?; lists.push(list); shown.push(picture) }
+        for tier in 0..3u64 { let (list, picture) = chrome_shows(mut c, tab, tier)?; lists.push(list); shown.push(picture) }
         let painted = p.paint(move lists, pond_view(size, zoom))?
         for tier in 0..3u64 {
             pond_agrees("${POND_TIERS[tier]}, $name", painted[tier], shown[tier], size[0] * zoom)?
@@ -273,8 +273,8 @@ priv fn pond_browse(p: Pond, dry: Pond, mut c: Chrome)
         let by = pond_apart(shown[0], shown[1], size[0] * zoom)
         if by.mean >= 9000 || by.same { fail Invalid { message: "high and balanced, $name: mean ${by.mean} thousandths" } }
     }
-        let bare = c.pond(dry, size)?
-        let wrong = pond_wrong(c.shows(bare, 0)?.1, size)
+        let bare = chrome_pond(mut c, dry, size)?
+        let wrong = pond_wrong(chrome_shows(mut c, bare, 0)?.1, size)
         if wrong != "a post without a reflection" { fail Invalid { message: "The check missed a pond without reflections and said '$wrong'" } }
     }
 }
@@ -319,7 +319,7 @@ priv fn pond_course(p: Pond, bot: u64, mut c: Chrome)
     let options = std.json.object()
     options.push("tape", string_value(html_base64(tape)))
     let width = typed_whole(p.project, "width")
-    let tab = c.visit("file://${html_build(p.root, p.project, options.finish())?}?test", [width, typed_whole(p.project, "height")], true)?
+    let tab = chrome_visit(mut c, "file://${html_build(p.root, p.project, options.finish())?}?test", [width, typed_whole(p.project, "height")], true)?
     let at = 0u64
     let ticks: Vec<u64> = []
     let lists: Vec<Vec<u8>> = []
@@ -327,7 +327,7 @@ priv fn pond_course(p: Pond, bot: u64, mut c: Chrome)
     for i in 0..12u64 {
         let tick = (2 * i * length + 11) / 24
         let _ = c.ask(tab, "advance(${tick - at})")?
-        let (list, picture) = c.shows(tab, i % 3)?
+        let (list, picture) = chrome_shows(mut c, tab, i % 3)?
         let stats = c.ask(tab, "rendTest.stats()")?
         if typed_whole(stats, "played") != tick { fail Invalid { message: "Bot $bot is not at tick $tick: ${stats.encode()}" } }
         at = tick
@@ -410,15 +410,15 @@ priv fn pond_compare(p: Pond, dir: str, mut c: Chrome)
     needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { Invalid } {
     pond_metal(p, dir)?
     for size in [POND_WIDE, POND_TALL] { for zoom in [1u64, 2] {
-        let tab = c.pond(p, size, zoom)?
-        let (list, shown) = c.shows(tab, 0)?
+        let tab = chrome_pond(mut c, p, size, zoom)?
+        let (list, shown) = chrome_shows(mut c, tab, 0)?
         let ours = pond_mac(p.root, dir, list, size, zoom)?
         pond_agrees("Metal, ${size[0]} x ${size[1]} at $zoom", ours, shown, size[0] * zoom)?
         if zoom != 1 { continue }
         let wrong = pond_wrong(ours, size)
         if wrong != "" { fail Invalid { message: "Metal, ${size[0]} x ${size[1]}: $wrong" } }
         // Without its materials it is another picture, and the limits have to see that.
-        let plain = pond_mac(p.root, dir, c.shows(tab, 1)?.0, size, 1)?
+        let plain = pond_mac(p.root, dir, chrome_shows(mut c, tab, 1)?.0, size, 1)?
         if pond_apart(plain, shown, size[0]).same { fail Invalid { message: "The limits missed the materials" } }
     } }
 }

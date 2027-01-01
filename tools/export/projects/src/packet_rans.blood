@@ -18,7 +18,6 @@ priv fn art_put(mut w: ArtWriter, table: u64, symbol: u64) {
     rans_put(mut w, table, symbol.to_u32())
 }
 
-
 priv fn rans_put(mut w: ArtWriter, table: u64, symbol: u32) {
     let op = table * 16 + symbol.to_u64()
     w.ops.push(op.to_u32())

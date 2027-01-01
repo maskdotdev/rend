@@ -375,9 +375,3 @@ priv fn stage_first(text: str, from: str, to: str) -> str {
 }
 
 priv fn stage_number(obj: std.json.Value, name: str, usual: u64) -> u64 { field(obj, name).as_u64() ?? usual }
-
-priv fn stage_strings(list: std.json.Value) -> Vec<str> {
-    let out: Vec<str> = []
-    if list is .List { items } { for item in items.view_of() { out.push(item.as_str() ?? "") } }
-    out
-}

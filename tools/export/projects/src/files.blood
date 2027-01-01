@@ -1,0 +1,78 @@
+// The files of this computer. Every failure names the path that it is about.
+namespace projects
+
+/// Follows links, so one that leads nowhere does not count.
+priv fn path_exists(path: str) -> bool needs { std.sys.Fs } {
+    try {
+        std.sys.Fs.stat_follow_os(std.path.OsPath.from_bytes(path))?
+        true
+    } catch { std.sys.IoError { .. } => false }
+}
+
+priv fn path_list(path: str) -> Vec<std.sys.DirEntry> needs { std.sys.Fs } fails { Invalid } {
+    // Not every file system lists a folder through a link, or in order.
+    let entries = try { std.sys.Fs.list(std.sys.Fs.resolve(path)?)? } catch {
+        std.sys.IoError { kind, .. } => fail path_failure(kind, "scandir", path)
+    }
+    entries.sort_by_key(|entry| entry.name.clone())
+    entries
+}
+
+priv fn path_read(path: str) -> str needs { std.sys.Fs } fails { Invalid } {
+    try { std.text.from_utf8_lossy(std.sys.Fs.read(path)?) } catch {
+        std.sys.IoError { kind, .. } => fail path_failure(kind, "open", path)
+    }
+}
+
+priv fn player_bytes(path: str) -> Vec<u8> needs { std.sys.Fs } fails { Invalid } {
+    try { std.sys.Fs.read(path)? } catch { std.sys.IoError { kind, .. } => fail path_failure(kind, "open", path) }
+}
+
+priv fn build_make(path: str) needs { std.sys.Fs } fails { Invalid } {
+    try { std.sys.Fs.make_dir_all(path)? } catch { std.sys.IoError { kind, .. } => fail path_failure(kind, "mkdir", path) }
+}
+
+/// Everyone may read what a build writes. `Fs.write` makes a file for its owner alone, which no web server could show.
+priv fn build_write(path: str, text: str) needs { std.sys.Fs } fails { Invalid } {
+    try { std.sys.Fs.write_atomic(path, std.bytes.of_str(text))? } catch {
+        std.sys.IoError { kind, .. } => fail path_failure(kind, "write", path)
+    }
+}
+
+/// Writes a file beside its place and moves it there, so nobody reads half of it.
+priv fn packet_publish(file: str, bytes: [u8]) needs { std.sys.Fs } fails { Invalid } {
+    try { std.sys.Fs.write_atomic(file, bytes)? } catch {
+        std.sys.IoError { kind, .. } => fail path_failure(kind, "write", file)
+    }
+}
+
+/// Writes a file that must not exist yet.
+priv fn live_write(file: str, bytes: [u8]) needs { std.sys.Fs } fails { Invalid } {
+    try {
+        let fd = std.sys.Fs.open_mode_os(std.path.OsPath.from_bytes(file), .CreateNew, 0x1a4)?
+        defer std.sys.Fs.close_quiet(move fd)
+        std.sys.Fs.write_all(fd, bytes)?
+    } catch { std.sys.IoError { kind, .. } => fail path_failure(kind, "open", file) }
+}
+
+priv fn export_copy(from: str, to: str) needs { std.sys.Fs } fails { Invalid } {
+    let _ = try { std.sys.Fs.copy_file_with(from, to, std.sys.CopyOptions {})? } catch {
+        std.sys.IoError { kind, path } => fail path_failure(kind, "copy", path)
+    }
+}
+
+priv fn studio_copy(from: str, to: str) needs { std.sys.Fs } fails { Invalid } {
+    build_make(to)?
+    try {
+        for entry in std.fs_ops.walk_dir(from)? {
+            let path = "$to/${path_relative(from, entry.path)}"
+            if entry.is_dir { std.sys.Fs.make_dir_all(path)? } else { std.sys.Fs.copy_file(entry.path, path)? }
+        }
+    } catch { std.sys.IoError { kind, path } => fail path_failure(kind, "copy", path) }
+}
+
+priv fn build_clear(path: str) needs { std.sys.Fs } fails { Invalid } {
+    try { std.sys.Fs.remove_tree(path)? } catch {
+        std.sys.IoError { kind, .. } => if kind != .NotFound { fail path_failure(kind, "rm", path) }
+    }
+}

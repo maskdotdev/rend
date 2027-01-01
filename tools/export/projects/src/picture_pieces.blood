@@ -85,14 +85,14 @@ priv fn piece_listed(frame: [u8], used: u64) -> Vec<PieceRow> fails { Invalid } 
 
 priv fn piece_order_sum(order: [u8]) -> u32 { module_fold_words(2166136261, order, 0, order.len() / 4) }
 
-priv fn Easel.has(e: Easel, key: [u32; 4]) -> Option<u64> {
+pub fn Easel.has(e: Easel, key: [u32; 4]) -> Option<u64> {
     for i in 0..e.pieces.len() { if e.pieces[i].key == key { return .Some(i) } }
     .None
 }
 
 /// Begins with the next list. Returns whether pieces have to go before it can have all of its own. Pictures with them have to be
 /// finished then.
-fn Easel.crowded(mut e: Easel, frame: [u8], used: u64) -> bool fails { Invalid } {
+pub fn Easel.crowded(mut e: Easel, frame: [u8], used: u64) -> bool fails { Invalid } {
     let more = 0u64
     let other = false
     e.lists += 1
@@ -109,7 +109,7 @@ fn Easel.crowded(mut e: Easel, frame: [u8], used: u64) -> bool fails { Invalid }
 priv fn piece_words(project: std.json.Value, key: [u32; 4]) -> u64 { piece_texels(key) * (if typed_flag(field(project, "pieces"), "beside") { 2 } else { 1 }) }
 
 /// Drops the pieces that this list orders in another way, and then the oldest until its own fit.
-fn Easel.tidy(mut e: Easel, frame: [u8], used: u64) needs { std.sys.Process } fails { Invalid } {
+pub fn Easel.tidy(mut e: Easel, frame: [u8], used: u64) needs { std.sys.Process } fails { Invalid } {
     let sum = 0u64
     for one in e.pieces { sum += one.words }
     for row in piece_listed(frame, used)? {
@@ -127,7 +127,7 @@ fn Easel.tidy(mut e: Easel, frame: [u8], used: u64) needs { std.sys.Process } fa
     }
 }
 
-fn Easel.forget(mut e: Easel, i: u64) needs { std.sys.Process } fails { Invalid } {
+pub fn Easel.forget(mut e: Easel, i: u64) needs { std.sys.Process } fails { Invalid } {
     let key = e.pieces[i].key
     e.say(piece_message(key, 0, false))?
     let _ = e.pieces.remove(i) ?? return
@@ -138,7 +138,7 @@ priv fn piece_message(key: [u32; 4], words: u64, beside: bool) -> Vec<u8> {
 }
 
 /// Paints what a list shows and our painter does not have. `used` is where the orders begin.
-fn Easel.supply(mut e: Easel, frame: [u8], used: u64)
+pub fn Easel.supply(mut e: Easel, frame: [u8], used: u64)
     needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { Invalid } {
     for row in piece_listed(frame, used)? {
         let key = row.key

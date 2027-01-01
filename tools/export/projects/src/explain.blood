@@ -326,17 +326,6 @@ priv fn explain_stretch(stretches: std.json.Value, i: u64) -> str {
     explain_range(explain_number(explain_item(pair, 0)), explain_number(explain_item(pair, 1)))
 }
 
-/// A file as a shell takes it.
-priv fn explain_shell(file: str) -> str {
-    let plain = !file.is_empty()
-    for i in 0..file.len() {
-        let c = file.byte(i)
-        // An underscore, a dot, a slash and a dash.
-        if !std.text.is_ascii_alnum(c) && c != 95 && c != 46 && c != 47 && c != 45 { plain = false }
-    }
-    if plain { file.clone() } else { "'${file.replace("'", "'\\''")}'" }
-}
-
 // ---- Layout ----
 
 priv fn explain_more(count: u64, shown: u64, what: str, mut lines: Vec<str>) {
@@ -440,63 +429,6 @@ priv fn explain_trim(text: str) -> str {
 
 // ---- Values ----
 
-/// A value as JavaScript writes it into text.
-priv fn explain_show(value: std.json.Value) -> str {
-    match value {
-        .Str { value: text } => text.clone(),
-        .Number { .. } => explain_decimal(core_number(value).encode()),
-        _ => value.encode(),
-    }
-}
-
-/// The same digits with the point where JavaScript puts it. It writes an exponent only from 1e21 and below 1e-6.
-priv fn explain_decimal(text: str) -> str {
-    let digits = ""
-    let point: i64 = 0 // digits before the point
-    let whole = true
-    let exponent: i64 = 0
-    let from: u64 = if text.starts_with("-") { 1 } else { 0 }
-    for i in from..text.len() {
-        let c = text.byte(i)
-        if c == 101 || c == 69 {
-            let tail = text[i + 1..text.len()].clone()
-            exponent = std.text.parse_i64(tail.replace("+", "")) ?? 0
-            break
-        }
-        if c == 46 {
-            whole = false
-            continue
-        }
-        // Zeros before the first other digit only move the point.
-        if digits.is_empty() && c == 48 {
-            if !whole { point -= 1 }
-            continue
-        }
-        digits.push(text[i..i + 1])
-        if whole { point += 1 }
-    }
-    let end = digits.len()
-    while end > 0 && digits.byte(end - 1) == 48 { end -= 1 }
-    if end == 0 { return "0" }
-    digits = digits[0..end].clone()
-    point += exponent
-    let sign = if from == 1 { "-" } else { "" }
-    if point > 21 || point <= -6 {
-        let power = point - 1
-        let rest = if end > 1 { ".${digits[1..end]}" } else { "" }
-        return "$sign${digits[0..1]}${rest}e${if power > 0 { "+" } else { "" }}$power"
-    }
-    if point <= 0 { return "${sign}0.${"0".repeat((0 - point).to_u64())}$digits" }
-    let before = point.to_u64()
-    if before >= end { return "$sign$digits${"0".repeat(before - end)}" }
-    "$sign${digits[0..before]}.${digits[before..end]}"
-}
-
-priv fn explain_text(value: std.json.Value, key: str) -> str {
-    let found = field(value, key)
-    if found.is_null() { "" } else { explain_show(found) }
-}
-
 priv fn explain_known(value: std.json.Value, key: str) -> bool {
     if value.get_view(key) is .Some(found) { !found.is_null() } else { false }
 }
@@ -510,8 +442,6 @@ priv fn explain_truthy(value: std.json.Value) -> bool {
         _ => true,
     }
 }
-
-priv fn explain_item(list: std.json.Value, i: u64) -> std.json.Value { list.at(i) ?? .Null }
 
 priv fn explain_number(value: std.json.Value) -> u64 { value.as_u64() ?? 0 }
 

@@ -264,16 +264,6 @@ priv fn portable_headed(root: str, project: std.json.Value) -> str needs { std.s
     portable_header(project, areas)?
 }
 
-/// The numbers of a list, or one `key` of each entry.
-priv fn portable_list(list: std.json.Value, key: str, between: str) -> str {
-    let out: Vec<str> = []
-    for i in 0..list.len() {
-        let one = explain_item(list, i)
-        out.push(if key == "" { core_number(one).encode() } else { app_number(one, key, 0) })
-    }
-    std.text.join(out, between)
-}
-
 /// The name of a key in SDL. The Mac's own names decide which keys there are.
 priv fn portable_key(code: str) -> str fails { Invalid } {
     let _ = core_key_code(code)?

@@ -67,10 +67,10 @@ priv const SIEGE_SIZES: [SiegeSize; 3] = [
 ]
 
 /// What the worker refused, with its exit status. 1 is for a recording that played differently.
-struct SiegeStop { message: str, status: u8 }
+priv struct SiegeStop { message: str, status: u8 }
 
 /// A command without the flag that chose its size. `chosen` says that there was one.
-struct SiegeAsk { size: u64, chosen: bool, words: Vec<str> }
+priv struct SiegeAsk { size: u64, chosen: bool, words: Vec<str> }
 
 priv fn siege_asked(args: [str]) -> SiegeAsk {
     let ask = SiegeAsk { size: 0, chosen: false, words: [] }

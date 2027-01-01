@@ -50,14 +50,6 @@ priv fn runs_digits(text: str) -> bool {
     !text.is_empty()
 }
 
-priv fn runs_hex(text: str, size: u64) -> bool {
-    for i in 0..text.len() {
-        let b = text.byte(i)
-        if (b < 48 || b > 57) && (b < 97 || b > 102) { return false }
-    }
-    text.len() == size
-}
-
 /// When a visit began, in milliseconds since 1970.
 priv fn runs_opened(visit: str) -> i64 {
     let month = std.num.max(runs_part(visit, 4, 6), 1) - 1
@@ -143,16 +135,9 @@ priv fn runs_keep(project: std.json.Value, sent: std.json.Value, to: str) -> Opt
     build_make(to)?
     // The note comes last, so it never describes a recording that is not there.
     note.file = "$file.${explain_text(field(project, "tape"), "extension")}"
-    runs_write(note.file, bytes)?
-    runs_write("$file.json", std.bytes.of_str(runs_encode(project, note)))?
+    packet_publish(note.file, bytes)?
+    packet_publish("$file.json", std.bytes.of_str(runs_encode(project, note)))?
     .Some(note)
-}
-
-/// Writes a file beside its place and moves it there, so nobody reads half of it.
-priv fn runs_write(path: str, bytes: [u8]) needs { std.sys.Fs } fails { Invalid } {
-    try { std.sys.Fs.write_atomic(path, bytes)? } catch {
-        std.sys.IoError { kind, .. } => fail path_failure(kind, "write", path)
-    }
 }
 
 /// The note as it stands beside its recording.

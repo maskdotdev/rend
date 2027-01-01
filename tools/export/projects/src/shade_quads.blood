@@ -108,14 +108,14 @@ priv const SHADE_VALUES: str = r#"        vValues: [view.values[0], view.values[
 priv const SHADE_ONE: str = r#"
 /// What a shader takes for a list of pictures is only ever the one that its quad shows.
 @derive(Copy)
-struct ShadePictures { one: ShadePicture }
+priv struct ShadePictures { one: ShadePicture }
 
-fn shade_layer(s: ShadePictures, x: simd<f32, 4>, y: simd<f32, 4>, z: simd<f32, 4>, level: simd<f32, 4>) -> ShadeTexel { shade_level(s.one, x, y, level) }
+priv fn shade_layer(s: ShadePictures, x: simd<f32, 4>, y: simd<f32, 4>, z: simd<f32, 4>, level: simd<f32, 4>) -> ShadeTexel { shade_level(s.one, x, y, level) }
 "#
 
 priv const SHADE_OWN: str = r#"
 /// The painted piece or the picture of the library that a quad shows, or what lies beside its colors. Any other quad finds nothing there.
-fn shade_own(art: Art, own: bool, texels: [u32], letters: bool, levels: u32) -> ShadePictures {
+priv fn shade_own(art: Art, own: bool, texels: [u32], letters: bool, levels: u32) -> ShadePictures {
     let there = own && texels.len() != 0
     let one = ShadePicture { texels, first: 0, width: if there { art.width.to_u32() } else { 1 }, height: if there { art.height.to_u32() } else { 1 },
         levels: if there { levels } else { 0 }, letters }
@@ -129,9 +129,9 @@ priv const SHADE_REPEATS: str = r#"
 /// Squares of one size, each with all its smaller copies behind it down to a single texel. Their colors are not
 /// multiplied by their alpha.
 @derive(Copy)
-struct ShadePictures { texels: view [u32], side: u32, words: u32, last: u32 }
+priv struct ShadePictures { texels: view [u32], side: u32, words: u32, last: u32 }
 
-fn shade_pictures(texels: view [u32], length: u32, side: u32) -> ShadePictures {
+priv fn shade_pictures(texels: view [u32], length: u32, side: u32) -> ShadePictures {
     // 4/3 of a square without its last third of a texel.
     let words = (4 * side * side - 1) / 3
     ShadePictures { texels, side, words, last: length / words - 1 }
@@ -139,7 +139,7 @@ fn shade_pictures(texels: view [u32], length: u32, side: u32) -> ShadePictures {
 
 @inline
 @overflow(wrap)
-fn shade_wrapped(s: ShadePictures, first: simd<i32, 4>, side: simd<i32, 4>, x: simd<i32, 4>, y: simd<i32, 4>) -> ShadeTexel {
+priv fn shade_wrapped(s: ShadePictures, first: simd<i32, 4>, side: simd<i32, 4>, x: simd<i32, 4>, y: simd<i32, 4>) -> ShadeTexel {
     let last = side - shade_i(1)
     let at = shade_to_u(first + (y & last) * side + (x & last))
     let found = std.simd.u32x4.from_array([
@@ -154,7 +154,7 @@ fn shade_wrapped(s: ShadePictures, first: simd<i32, 4>, side: simd<i32, 4>, x: s
 }
 
 /// The color between the texels of a copy, which may be another one for each of the four pixels.
-fn shade_repeat(s: ShadePictures, first: simd<i32, 4>, copy: simd<i32, 4>, u: simd<f32, 4>, v: simd<f32, 4>) -> ShadeTexel {
+priv fn shade_repeat(s: ShadePictures, first: simd<i32, 4>, copy: simd<i32, 4>, u: simd<f32, 4>, v: simd<f32, 4>) -> ShadeTexel {
     let sides = [s.side.to_i32(); 4]
     let behind = [0i32; 4]
     for n in 0..4u64 {
@@ -186,7 +186,7 @@ fn shade_repeat(s: ShadePictures, first: simd<i32, 4>, copy: simd<i32, 4>, u: si
 }
 
 /// The color of picture `z` at a place that starts over at every whole number, in the copy that `level` names or a mix of two.
-fn shade_layer(s: ShadePictures, x: simd<f32, 4>, y: simd<f32, 4>, z: simd<f32, 4>, level: simd<f32, 4>) -> ShadeTexel {
+priv fn shade_layer(s: ShadePictures, x: simd<f32, 4>, y: simd<f32, 4>, z: simd<f32, 4>, level: simd<f32, 4>) -> ShadeTexel {
     let none = shade_f(0.0)
     let layer = shade_min(shade_max(shade_floor(z + shade_f(0.5)), none), shade_f(s.last.to_f32()))
     let first = std.simd.f32x4.to_i32(layer) * shade_i(s.words.to_i32())
@@ -207,18 +207,18 @@ fn shade_layer(s: ShadePictures, x: simd<f32, 4>, y: simd<f32, 4>, z: simd<f32, 
 
 /// What a list of quads gives its shader. Colors are premultiplied, also those of the pictures.
 priv const SHADE_QUADS: str = r#"
-const MATERIALS: bool = true
-const VALUES: u64 = 0 // how many boxes hold the numbers of the picture
+priv const MATERIALS: bool = true
+priv const VALUES: u64 = 0 // how many boxes hold the numbers of the picture
 
 /// A picture with 0xAABBGGRR for each texel, in rows from the top, and its smaller copies behind it. Outside it, the
 /// nearest texel at its edge is read. `first` is where the copy in use begins. With `letters` its alpha is what a shader finds in red.
 @derive(Copy)
-struct ShadePicture { texels: view [u32], first: u32, width: u32, height: u32, levels: u32, letters: bool }
+priv struct ShadePicture { texels: view [u32], first: u32, width: u32, height: u32, levels: u32, letters: bool }
 
 /// Everything a shader may read at one pixel. Smooth values are those at the point (left, top), which is the middle of
 /// the quad with y growing downward, and how much they grow for each pixel to the right (dx) and down (dy).
 @derive(Copy)
-struct ShadeInputs {
+priv struct ShadeInputs {
     gl_FragCoord: [f32; 4],
     frame_height: f32,
     left: f32,
@@ -242,22 +242,22 @@ struct ShadeInputs {
 // ---- Pictures ----
 
 /// An empty place holds one clear texel. It has no levels, so its texels are never read.
-fn shade_page(pages: [Art], i: u64, letters: bool) -> ShadePicture {
+priv fn shade_page(pages: [Art], i: u64, letters: bool) -> ShadePicture {
     if i >= pages.len() || pages[i].width == 0 { return ShadePicture { texels: pages[0].atlas, first: 0, width: 1, height: 1, levels: 0, letters: false } }
     ShadePicture { texels: pages[i].atlas, first: 0, width: pages[i].width.to_u32(), height: pages[i].height.to_u32(), levels: 4, letters }
 }
 
-fn shade_back(art: Art) -> ShadePicture {
+priv fn shade_back(art: Art) -> ShadePicture {
     if art.back.len() == 0 { return ShadePicture { texels: art.back, first: 0, width: 1, height: 1, levels: 0, letters: false } }
     ShadePicture { texels: art.back, first: 0, width: art.back_width.to_u32(), height: art.back_height.to_u32(), levels: 1, letters: false }
 }
 
 @derive(Copy)
-struct ShadeTexel { r: simd<f32, 4>, g: simd<f32, 4>, b: simd<f32, 4>, a: simd<f32, 4> }
+priv struct ShadeTexel { r: simd<f32, 4>, g: simd<f32, 4>, b: simd<f32, 4>, a: simd<f32, 4> }
 
 @inline
 @overflow(wrap)
-fn shade_texel(s: ShadePicture, x: simd<i32, 4>, y: simd<i32, 4>) -> ShadeTexel {
+priv fn shade_texel(s: ShadePicture, x: simd<i32, 4>, y: simd<i32, 4>) -> ShadeTexel {
     if s.levels == 0 { return ShadeTexel { r: shade_f(0.0), g: shade_f(0.0), b: shade_f(0.0), a: shade_f(0.0) } }
     let column = shade_max_i(shade_min_i(x, shade_i(s.width.to_i32() - 1)), shade_i(0))
     let row = shade_max_i(shade_min_i(y, shade_i(s.height.to_i32() - 1)), shade_i(0))
@@ -276,7 +276,7 @@ fn shade_texel(s: ShadePicture, x: simd<i32, 4>, y: simd<i32, 4>) -> ShadeTexel 
 }
 
 /// The color at a place from 0 to 1, between the texels.
-fn shade_between(s: ShadePicture, x: simd<f32, 4>, y: simd<f32, 4>) -> ShadeTexel {
+priv fn shade_between(s: ShadePicture, x: simd<f32, 4>, y: simd<f32, 4>) -> ShadeTexel {
     let across = shade_clamp(x, shade_f(0.0), shade_f(1.0)) * shade_f(s.width.to_f32()) - shade_f(0.5)
     let down = shade_clamp(y, shade_f(0.0), shade_f(1.0)) * shade_f(s.height.to_f32()) - shade_f(0.5)
     let left = shade_floor(across)
@@ -298,14 +298,14 @@ fn shade_between(s: ShadePicture, x: simd<f32, 4>, y: simd<f32, 4>) -> ShadeTexe
 }
 
 /// One of the copies by itself. Each has half the width and height of the one before.
-fn shade_copy(s: ShadePicture, level: u32) -> ShadePicture {
+priv fn shade_copy(s: ShadePicture, level: u32) -> ShadePicture {
     let at = 0u32
     for n in 0..level { at += (s.width * s.height) >> (2 * n) }
     ShadePicture { first: at, width: s.width >> level, height: s.height >> level, levels: 1, ..s }
 }
 
 /// The color in the copy that `level` names, or a mix of two. Each pixel may ask for another one.
-fn shade_level(s: ShadePicture, x: simd<f32, 4>, y: simd<f32, 4>, level: simd<f32, 4>) -> ShadeTexel {
+priv fn shade_level(s: ShadePicture, x: simd<f32, 4>, y: simd<f32, 4>, level: simd<f32, 4>) -> ShadeTexel {
     if s.levels <= 1 { return shade_between(s, x, y) }
     let depth = shade_pick_f(level > shade_f(0.0), shade_min(level, shade_f((s.levels - 1).to_f32())), shade_f(0.0))
     let near = shade_floor(depth)
@@ -327,7 +327,7 @@ fn shade_level(s: ShadePicture, x: simd<f32, 4>, y: simd<f32, 4>, level: simd<f3
 }
 
 /// The same with the level that fits how far apart neighboring pixels read.
-fn shade_texture(s: ShadePicture, x: simd<f32, 4>, y: simd<f32, 4>) -> ShadeTexel {
+priv fn shade_texture(s: ShadePicture, x: simd<f32, 4>, y: simd<f32, 4>) -> ShadeTexel {
     if s.levels <= 1 { return shade_between(s, x, y) }
     let u = x * shade_f(s.width.to_f32())
     let v = y * shade_f(s.height.to_f32())
@@ -340,7 +340,7 @@ fn shade_texture(s: ShadePicture, x: simd<f32, 4>, y: simd<f32, 4>) -> ShadeTexe
 
 /// Fills the pixels of a quad of kind 128 or above. `p` is already cut to its clip, and `art` is what the quad reads itself. The shader works on squares of 2 x 2
 /// pixels that start at even columns and rows of the whole picture, so it does not matter which rows are asked for.
-fn fill(q: Quad, p: Place, view: View, art: Art, pages: [Art], mask: [u32], mut dst: [u32]) {
+priv fn fill(q: Quad, p: Place, view: View, art: Art, pages: [Art], mask: [u32], mut dst: [u32]) {
     let wide = p.half_width.to_f32() / 4294967296.0
     let high = p.half_height.to_f32() / 4294967296.0
     let cos = p.cos.to_f32() / 65536.0

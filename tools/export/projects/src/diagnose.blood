@@ -8,12 +8,12 @@ priv struct Place { file: str, line: u64, column: u64 }
 priv struct Diagnosis { feature: str, target: str, message: str, cause: str, place: Option<Place>, next: str }
 
 /// Commands whose failures are explained. ./rend export does the same in export_command.blood.
-const DIAGNOSE_COMMANDS: [str; 17] = ["new", "room", "games", "run", "playtest", "fork", "replay", "inspect", "check", "tune", "proof", "test", "runs", "share", "dev", "live", "devices"]
+priv const DIAGNOSE_COMMANDS: [str; 17] = ["new", "room", "games", "run", "playtest", "fork", "replay", "inspect", "check", "tune", "proof", "test", "runs", "share", "dev", "live", "devices"]
 /// Of these, the ones that print one JSON report anyway. With --json their failures are JSON too.
-const DIAGNOSE_REPORTS: [str; 4] = ["run", "playtest", "fork", "replay"]
+priv const DIAGNOSE_REPORTS: [str; 4] = ["run", "playtest", "fork", "replay"]
 /// Options that may stand before the game, without a value and with one.
-const DIAGNOSE_FLAGS: [str; 5] = ["--json", "--demo", "--recorded", "--layout", "--compact"]
-const DIAGNOSE_VALUES: [str; 10] = ["--target", "--seed", "--patch", "--at", "--keys", "--point", "--policy", "--ticks", "--save", "--report"]
+priv const DIAGNOSE_FLAGS: [str; 5] = ["--json", "--demo", "--recorded", "--layout", "--compact"]
+priv const DIAGNOSE_VALUES: [str; 10] = ["--target", "--seed", "--patch", "--at", "--keys", "--point", "--policy", "--ticks", "--save", "--report"]
 
 /// These commands otherwise take no --json. Watching has its own reports.
 priv fn diagnose_args(args: [str]) -> Vec<str> {
@@ -141,9 +141,9 @@ priv fn diagnose_settings(root: str, text: str) -> Option<Place> needs { std.sys
 // What it means
 
 /// How the native worker and the Node hosts say that a recording ended in another world.
-const DIAGNOSE_STALE: str = "Replay diverged from the recorded state."
+priv const DIAGNOSE_STALE: str = "Replay diverged from the recorded state."
 /// How parted_picture says that only the build that draws went wrong. The command that compares the builds follows.
-const DIAGNOSE_DRAWN: str = "so the build that draws plays these inputs differently\nCompare them with "
+priv const DIAGNOSE_DRAWN: str = "so the build that draws plays these inputs differently\nCompare them with "
 
 /// Whether the rules are to blame. When the native worker still replays the recording, they are not.
 priv fn diagnose_stale(message: str) -> bool { message.contains(DIAGNOSE_STALE) && !message.contains(DIAGNOSE_DRAWN) }

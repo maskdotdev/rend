@@ -52,14 +52,14 @@ priv fn album_covers(root: str, g: PieceGame, mut c: Chrome, tab: str, at: u64) 
     let waited = 0u64
     for i in 1..=6u64 {
         let n = (at + i) % 6
-        c.hold(tab, "Space")?
+        chrome_hold(mut c, tab, "Space")?
         let _ = c.ask(tab, "advance(1)")?
         let mean = album_mean(n)
         let cover = album_color(AlbumPicture { name: "", width: 1280, height: 720, kind: 0, number: n }, 20, 20)
         let own = [(cover & 255).to_u64(), (cover >> 8 & 255).to_u64(), (cover >> 16 & 255).to_u64()]
         let end = std.sys.Clock.now() + 20 * SERVE_SECOND
         loop {
-            let now = c.look(tab)?
+            let now = chrome_look(mut c, tab)?
             if album_near(now, 10, 10, own) { break }
             if !album_near(now, 10, 10, mean) || !album_near(now, 630, 350, mean) {
                 let color = std.text.join(["${now[4 * (10 * PIECES_WIDE[0] + 10) + k]}" for k in 0..3u64], ",")
@@ -71,7 +71,7 @@ priv fn album_covers(root: str, g: PieceGame, mut c: Chrome, tab: str, at: u64) 
         }
         album_rest(mut c, tab, "Cover $n")?
         g.agrees(root, mut c, tab, "cover $n")?
-        c.release(tab, "Space")?
+        chrome_release(mut c, tab, "Space")?
         let _ = c.ask(tab, "advance(1)")?
     }
     if waited == 0 { fail Invalid { message: "Every cover was there at once" } }
@@ -79,23 +79,23 @@ priv fn album_covers(root: str, g: PieceGame, mut c: Chrome, tab: str, at: u64) 
 
 priv fn album_walk(root: str, mut c: Chrome) needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { Invalid } {
     let g = album_game(root)?
-    let tab = c.visit("file://${g.url}?seed=5&test", PIECES_WIDE, true)?
+    let tab = chrome_visit(mut c, "file://${g.url}?seed=5&test", PIECES_WIDE, true)?
     // Some may have come by now. A stamp has holes, so while it is missing its place shows what is behind it.
     let _ = c.ask(tab, "advance(1)")?
-    let first = c.look(tab)?
+    let first = chrome_look(mut c, tab)?
     album_rest(mut c, tab, "the start")?
     g.agrees(root, mut c, tab, "the start")?
-    let start = c.look(tab)?
+    let start = chrome_look(mut c, tab)?
     for i in 0..first.len() { if first[i] != ALBUM_GROUND[i % 4] && first[i] != start[i] { fail Invalid { message: "Something wrong shows at first at pixel ${i / 4}" } } }
 
     // The game says which stamps come next, so none is missing on the way.
-    c.hold(tab, "ArrowRight")?
+    chrome_hold(mut c, tab, "ArrowRight")?
     let late = 0u64
     for _ in 0..200u64 {
         if c.ask(tab, "advance(1); rendLibrary().missing")?.as_u64() != .Some(0) { late += 1 }
         std.sys.Clock.sleep(std.time.millis(8))
     }
-    c.release(tab, "ArrowRight")?
+    chrome_release(mut c, tab, "ArrowRight")?
     let _ = c.ask(tab, "advance(1)")?
     if late != 0 { fail Invalid { message: "$late of 200 pictures of a walk lacked something" } }
     album_rest(mut c, tab, "the walk")?
@@ -109,12 +109,12 @@ priv fn album_walk(root: str, mut c: Chrome) needs { std.sys.Fs, std.sys.Env, st
     album_covers(root, g, mut c, tab, 6)?
     album_rest(mut c, tab, "the stamps after the covers")?
     g.agrees(root, mut c, tab, "the stamps after the covers")?
-    let before = c.look(tab)?
-    c.lose(tab)?
+    let before = chrome_look(mut c, tab)?
+    chrome_lose(mut c, tab)?
     album_rest(mut c, tab, "the graphics card that came back")?
     g.agrees(root, mut c, tab, "the new card")?
     // They may lie elsewhere now, where the filter of the card rounds differently.
-    let after = c.look(tab)?
+    let after = chrome_look(mut c, tab)?
     for i in 0..after.len() { if after[i] > before[i].saturating_add(1) || before[i] > after[i].saturating_add(1) { fail Invalid { message: "The pictures came back changed at pixel ${i / 4}" } } }
     std.sys.Stdio.eprintln(c.say(tab, "JSON.stringify(rendLibrary()) + ' ' + $PAGE_CARD.getError()")?)
 }
@@ -123,15 +123,15 @@ priv fn album_walk(root: str, mut c: Chrome) needs { std.sys.Fs, std.sys.Env, st
 priv fn album_all(root: str, mut c: Chrome) needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { Invalid } {
     let g = album_game(root)?
     for size in [PIECES_WIDE, [480u64, 270]] {
-        let tab = c.visit("file://${g.url}?seed=5&test", size, true)?
+        let tab = chrome_visit(mut c, "file://${g.url}?seed=5&test", size, true)?
         let _ = c.ask(tab, "advance(1)")?
-        c.hold(tab, "ArrowUp")?
+        chrome_hold(mut c, tab, "ArrowUp")?
         let _ = c.ask(tab, "advance(1)")?
         let name = "all covers at ${size[0]} x ${size[1]}"
         album_rest(mut c, tab, name)?
         g.agrees(root, mut c, tab, name, size)?
-        c.release(tab, "ArrowUp")?
-        c.hold(tab, "Space")?
+        chrome_release(mut c, tab, "ArrowUp")?
+        chrome_hold(mut c, tab, "Space")?
         let _ = c.ask(tab, "advance(1)")?
         album_rest(mut c, tab, "one cover after them")?
         g.agrees(root, mut c, tab, "one cover after them", size)?
@@ -147,15 +147,15 @@ priv fn album_place(all: [LibraryPicture], name: str) -> u64 {
 /// Files that are damaged, missing or another picture leave only their own place empty, and show once they are right.
 priv fn album_fail(root: str, mut c: Chrome) needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { Invalid } {
     let g = album_game(root)?
-    let tab = c.visit("file://${g.url}?seed=5&test", PIECES_WIDE, true)?
+    let tab = chrome_visit(mut c, "file://${g.url}?seed=5&test", PIECES_WIDE, true)?
     let project = g.project.clone()
     let all = library_pictures(root, project)?
     all.sort_by_key(|one| one.id)
     let hurt = [ALBUM_STAMP.replace("@", "${album_place(all, "stamps/plain_$name")}") for name in ["08", "09", "11"]]
     let _ = c.ask(tab, "window.whole = [${std.text.join(hurt, ",")}].map(e => e.textContent); ${hurt[0]}.textContent = ''; ${hurt[1]}.textContent = 'AAAA'; ${hurt[2]}.textContent = ${ALBUM_STAMP.replace("@", "${album_place(all, "covers/book-1")}")}.textContent")?
-    c.hold(tab, "ArrowRight")?
+    chrome_hold(mut c, tab, "ArrowRight")?
     let _ = c.ask(tab, "advance(60)")?
-    c.release(tab, "ArrowRight")?
+    chrome_release(mut c, tab, "ArrowRight")?
     let _ = c.ask(tab, "advance(1)")?
     c.until(tab, "advance(1, 0); String(rendLibrary().missing)", "3")?
     std.sys.Clock.sleep(std.time.millis(600))
@@ -204,13 +204,13 @@ priv fn album_served(root: str, mut c: Chrome) needs { std.sys.Fs, std.sys.Env, 
         defer stop.store(true, .Relaxed)
         let port = news.recv() ?? 0
         if port == 0 { fail Invalid { message: "The test's server did not start" } }
-        let tab = c.visit("http://127.0.0.1:$port${g.url[cut..]}?seed=5&test", PIECES_WIDE, true)?
+        let tab = chrome_visit(mut c, "http://127.0.0.1:$port${g.url[cut..]}?seed=5&test", PIECES_WIDE, true)?
         let _ = c.ask(tab, "advance(1)")?
         album_rest(mut c, tab, "the served page")?
         g.agrees(root, mut c, tab, "the served page")?
-        c.hold(tab, "ArrowRight")?
+        chrome_hold(mut c, tab, "ArrowRight")?
         let _ = c.ask(tab, "advance(56)")?
-        c.release(tab, "ArrowRight")?
+        chrome_release(mut c, tab, "ArrowRight")?
         let _ = c.ask(tab, "advance(1)")?
         album_rest(mut c, tab, "two rows on")?
         g.agrees(root, mut c, tab, "two rows on")?
@@ -240,29 +240,29 @@ priv fn album_museum(root: str, more: [(str, str, str)] = []) -> PieceGame needs
 /// Painted pieces and pictures by name on one page, which share the time of a frame.
 priv fn album_both(root: str, mut c: Chrome) needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { Invalid } {
     let g = album_museum(root)?
-    let tab = c.visit(g.url, PIECES_WIDE, true)?
+    let tab = chrome_visit(mut c, g.url, PIECES_WIDE, true)?
     let _ = c.ask(tab, "advance(1)")?
     pieces_rest(mut c, tab, "the start")?
     album_rest(mut c, tab, "the start")?
     g.agrees(root, mut c, tab, "the start")?
-    c.hold(tab, "ArrowRight")?
+    chrome_hold(mut c, tab, "ArrowRight")?
     let late = 0u64
     for _ in 0..100u64 {
         if c.ask(tab, "advance(1); rendPieces().empty")?.as_u64() != .Some(0) { late += 1 }
         std.sys.Clock.sleep(std.time.millis(16))
     }
-    c.release(tab, "ArrowRight")?
+    chrome_release(mut c, tab, "ArrowRight")?
     if late != 0 { fail Invalid { message: "$late of 100 pictures of a walk had an empty drawer" } }
     // The lamp asks for every piece in view again, and for a cover.
-    c.hold(tab, "Space")?
+    chrome_hold(mut c, tab, "Space")?
     let _ = c.ask(tab, "advance(1)")?
-    c.release(tab, "Space")?
+    chrome_release(mut c, tab, "Space")?
     let _ = c.ask(tab, "advance(1)")?
     for what in ["the lamp", "the new card"] {
         pieces_rest(mut c, tab, what)?
         album_rest(mut c, tab, what)?
         g.agrees(root, mut c, tab, what)?
-        if what == "the lamp" { c.lose(tab)? }
+        if what == "the lamp" { chrome_lose(mut c, tab)? }
     }
 }
 
@@ -270,11 +270,11 @@ priv fn album_both(root: str, mut c: Chrome) needs { std.sys.Fs, std.sys.Env, st
 priv fn album_views(mut c: Chrome, tab: str, what: str) -> (Vec<Vec<u8>>, std.json.Value) needs { std.sys.Process, std.sys.Clock } fails { Invalid } {
     let out: Vec<Vec<u8>> = []
     for key in ["", "ArrowUp", "Space"] {
-        if key != "" { c.hold(tab, key)? }
+        if key != "" { chrome_hold(mut c, tab, key)? }
         let _ = c.ask(tab, "advance(1)")?
         album_rest(mut c, tab, "$what with '$key'")?
-        out.push(c.look(tab)?)
-        if key != "" { c.release(tab, key)? }
+        out.push(chrome_look(mut c, tab)?)
+        if key != "" { chrome_release(mut c, tab, key)? }
     }
     (out, c.ask(tab, "rendLibrary()")?)
 }
@@ -296,7 +296,7 @@ priv fn album_room(now: std.json.Value) -> u64 {
 
 /// Blocks of every kind look like the files and take a quarter of the card, also when the browser gives another card back.
 priv fn album_blocks(root: str, mut c: Chrome) needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { Invalid } {
-    let (exact, plain) = album_views(mut c, c.visit("file://${album_game(root)?.url}?seed=5&test", PIECES_WIDE, true)?, "pixels")?
+    let (exact, plain) = album_views(mut c, chrome_visit(mut c, "file://${album_game(root)?.url}?seed=5&test", PIECES_WIDE, true)?, "pixels")?
     let url = "file://${album_game(root, "{}", 0, true)?.url}?seed=5&test"
     // In thousandths of a level. BC7 and ASTC have finer colors than BC3 and ETC2.
     // The names that the card does not know, and those of the card that comes after it.
@@ -327,10 +327,10 @@ priv fn album_blocks(root: str, mut c: Chrome) needs { std.sys.Fs, std.sys.Env, 
         let sent = 0u64
         for round in 0..3u64 {
             for _ in 0..6u64 {
-                c.hold(tab, "Space")?
+                chrome_hold(mut c, tab, "Space")?
                 let _ = c.ask(tab, "advance(1)")?
                 album_rest(mut c, tab, "a cover $what")?
-                c.release(tab, "Space")?
+                chrome_release(mut c, tab, "Space")?
                 let _ = c.ask(tab, "advance(1)")?
             }
             let all = c.ask(tab, "rendLibrary().sent")?.as_u64() ?? 0
@@ -342,7 +342,7 @@ priv fn album_blocks(root: str, mut c: Chrome) needs { std.sys.Fs, std.sys.Env, 
 
 /// Blocks that a driver names and then refuses give way to the next kind, after one try each.
 priv fn album_refused(root: str, mut c: Chrome) needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { Invalid } {
-    let (exact, plain) = album_views(mut c, c.visit("file://${album_game(root)?.url}?seed=5&test", PIECES_WIDE, true)?, "pixels")?
+    let (exact, plain) = album_views(mut c, chrome_visit(mut c, "file://${album_game(root)?.url}?seed=5&test", PIECES_WIDE, true)?, "pixels")?
     let url = "file://${album_game(root, "{}", 0, true)?.url}?seed=5&test"
     for (formats, loses, tries) in [("0x8e8c", false, 1u64), ("0x8e8c", true, 1), ("0x8e8c, 0x93b0, 0x83f3, 0x9278", false, 4)] {
         let what = "with a driver that refuses $formats${if loses { " and loses the card" } else { "" }}"
@@ -363,7 +363,7 @@ priv fn album_refused(root: str, mut c: Chrome) needs { std.sys.Fs, std.sys.Env,
 
 /// A driver that loses without a word all blocks of an array that do not begin at the top of a layer. The library has none.
 priv fn album_dropped(root: str, mut c: Chrome) needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { Invalid } {
-    let (exact, plain) = album_views(mut c, c.visit("file://${album_game(root)?.url}?seed=5&test", PIECES_WIDE, true)?, "pixels")?
+    let (exact, plain) = album_views(mut c, chrome_visit(mut c, "file://${album_game(root)?.url}?seed=5&test", PIECES_WIDE, true)?, "pixels")?
     let tab = c.open(PIECES_WIDE, "$PAGE_CLOCK\n$PIECES_DROPS")?
     c.go(tab, "file://${album_game(root, "{}", 0, true)?.url}?seed=5&test")?
     c.until(tab, PAGE_READY, "ready")?
@@ -384,11 +384,11 @@ priv fn album_narrow(root: str, mut c: Chrome) needs { std.sys.Fs, std.sys.Env, 
     let _ = c.ask(tab, "advance(1)")?
     album_rest(mut c, tab, "the start")?
     for i in 1..5u64 {
-        c.hold(tab, "Space")?
+        chrome_hold(mut c, tab, "Space")?
         let _ = c.ask(tab, "advance(1)")?
         album_rest(mut c, tab, "cover $i")?
         g.agrees(root, mut c, tab, "cover $i of a narrow card", [1280, 720])?
-        c.release(tab, "Space")?
+        chrome_release(mut c, tab, "Space")?
         let _ = c.ask(tab, "advance(1)")?
     }
     let lowest = c.ask(tab, "lowest")?.as_u64() ?? 0
@@ -440,7 +440,7 @@ priv fn album_late(root: str, mut c: Chrome) needs { std.sys.Fs, std.sys.Env, st
     c.until(tab, PAGE_READY, "ready")?
     let _ = c.ask(tab, "holding = true; advance(1)")?
     c.until(tab, "advance(1, 0); String(waiting.length)", "1")?
-    c.hold(tab, "ArrowUp")?
+    chrome_hold(mut c, tab, "ArrowUp")?
     let _ = c.ask(tab, "hidden = 'compress'; (window.lost = $PAGE_CARD.getExtension('WEBGL_lose_context')).loseContext()")?
     c.until(tab, "String($PAGE_CARD.isContextLost())", "true")?
     std.sys.Clock.sleep(std.time.millis(100))

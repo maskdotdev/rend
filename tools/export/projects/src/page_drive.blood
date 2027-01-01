@@ -14,11 +14,11 @@ priv const PAGE_CONFIRMS: u64 = 1_000_000_000
 
 /// One browser context per page. WebKit gives the page successive targets and
 /// runs `starts` in each one before anything of its own.
-struct PageTab { proxy: str, target: str, starts: str, context: str = "" }
+priv struct PageTab { proxy: str, target: str, starts: str, context: str = "" }
 
 /// `waits` holds answers that came while another one was needed, `fresh` targets of WebKit that wait for their script, and `saved`
 /// the files that pages have downloaded. `over` says why the browser ended by itself.
-struct Chrome {
+pub struct Chrome {
     host: PictureHost, dir: str, kit: bool, orders: u64 = 0, wrong: Vec<str> = [], waits: Vec<std.json.Value> = [], starts: str = "",
     tabs: Vec<PageTab> = [], fresh: Vec<PageTab> = [], saved: Vec<str> = [], over: str = "",
 }
@@ -158,7 +158,7 @@ priv fn Chrome.answer(mut c: Chrome, id: u64, method: str, target: str = "") -> 
 }
 
 /// Gives an order and returns what the browser answers. `params` is JSON.
-fn Chrome.order(mut c: Chrome, tab: str, method: str, params: str = "{}") -> std.json.Value needs { std.sys.Process } fails { Invalid } {
+pub fn Chrome.order(mut c: Chrome, tab: str, method: str, params: str = "{}") -> std.json.Value needs { std.sys.Process } fails { Invalid } {
     c.orders += 1
     let id = c.orders
     let whose = if tab == "" { "" } else if c.kit { "\"pageProxyId\":\"$tab\"," } else { "\"sessionId\":\"$tab\"," }
@@ -183,7 +183,7 @@ priv fn Chrome.begin(mut c: Chrome, tab: PageTab) needs { std.sys.Process } fail
 }
 
 /// Gives an order to whatever a WebKit page shows now.
-fn Chrome.shown(mut c: Chrome, tab: str, method: str, params: str) -> std.json.Value needs { std.sys.Process } fails { Invalid } {
+priv fn Chrome.shown(mut c: Chrome, tab: str, method: str, params: str) -> std.json.Value needs { std.sys.Process } fails { Invalid } {
     loop {
         let target = ""
         for one in c.tabs { if one.proxy == tab { target = one.target.clone() } }
@@ -195,7 +195,7 @@ fn Chrome.shown(mut c: Chrome, tab: str, method: str, params: str) -> std.json.V
 priv fn page_quoted(text: str) -> str { string_value(text).encode() }
 
 /// What an expression is worth in the page, or what the promise that it gives comes to.
-fn Chrome.ask(mut c: Chrome, tab: str, text: str) -> std.json.Value needs { std.sys.Process } fails { Invalid } {
+pub fn Chrome.ask(mut c: Chrome, tab: str, text: str) -> std.json.Value needs { std.sys.Process } fails { Invalid } {
     if !c.kit {
         let said = c.order(tab, "Runtime.evaluate", "{\"expression\":${page_quoted(text)},\"returnByValue\":true,\"awaitPromise\":true}")?
         if has(said, "exceptionDetails") { fail Invalid { message: "$text: ${field(said, "exceptionDetails").encode()}" } }
@@ -211,10 +211,10 @@ fn Chrome.ask(mut c: Chrome, tab: str, text: str) -> std.json.Value needs { std.
     field(field(said, "result"), "value").clone()
 }
 
-fn Chrome.say(mut c: Chrome, tab: str, text: str) -> str needs { std.sys.Process } fails { Invalid } { c.ask(tab, text)?.as_str() ?? "" }
+pub fn Chrome.say(mut c: Chrome, tab: str, text: str) -> str needs { std.sys.Process } fails { Invalid } { c.ask(tab, text)?.as_str() ?? "" }
 
 /// Waits until an expression is this text.
-fn Chrome.until(mut c: Chrome, tab: str, text: str, wanted: str) needs { std.sys.Process, std.sys.Clock } fails { Invalid } {
+pub fn Chrome.until(mut c: Chrome, tab: str, text: str, wanted: str) needs { std.sys.Process, std.sys.Clock } fails { Invalid } {
     let end = std.sys.Clock.now() + 20 * SERVE_SECOND
     loop {
         let said = c.say(tab, text)?
@@ -225,13 +225,13 @@ fn Chrome.until(mut c: Chrome, tab: str, text: str, wanted: str) needs { std.sys
 }
 
 /// Gives a page a window of this size, on a screen with `sharp` times as many pixels each way.
-fn Chrome.size(mut c: Chrome, tab: str, size: [u64], sharp: u64 = 1) needs { std.sys.Process } fails { Invalid } {
+pub fn Chrome.size(mut c: Chrome, tab: str, size: [u64], sharp: u64 = 1) needs { std.sys.Process } fails { Invalid } {
     let kind = if c.kit { "\"fixedLayout\":false" } else { "\"mobile\":false" }
     let _ = c.order(tab, "Emulation.setDeviceMetricsOverride", "{\"width\":${size[0]},\"height\":${size[1]},\"deviceScaleFactor\":$sharp,$kind}")?
 }
 
 /// An empty page of somebody who was never anywhere. `starts` runs in it before every page that it goes to.
-fn Chrome.open(mut c: Chrome, size: [u64], starts: str = "", still: bool = false) -> str needs { std.sys.Process } fails { Invalid } {
+pub fn Chrome.open(mut c: Chrome, size: [u64], starts: str = "", still: bool = false) -> str needs { std.sys.Process } fails { Invalid } {
     let motion = if still { "reduce" } else { "no-preference" }
     let saves = "\"downloadPath\":${page_quoted("${c.dir}/saved")}"
     if c.kit {
@@ -260,7 +260,7 @@ fn Chrome.open(mut c: Chrome, size: [u64], starts: str = "", still: bool = false
 
 /// Each page has its own browser context. Closing only the page keeps a network process
 /// alive in WebKit for every measurement until the browser itself closes.
-fn Chrome.close_tab(mut c: Chrome, tab: str) needs { std.sys.Process } fails { Invalid } {
+pub fn Chrome.close_tab(mut c: Chrome, tab: str) needs { std.sys.Process } fails { Invalid } {
     for i in 0..c.tabs.len() {
         if c.tabs[i].proxy != tab { continue }
         let page = c.tabs.remove(i) ?? break
@@ -272,7 +272,7 @@ fn Chrome.close_tab(mut c: Chrome, tab: str) needs { std.sys.Process } fails { I
 }
 
 /// Goes to an address, or loads the page again without one. The new page is there afterwards and may still be loading.
-fn Chrome.go(mut c: Chrome, tab: str, url: str = "") needs { std.sys.Process, std.sys.Clock } fails { Invalid } {
+pub fn Chrome.go(mut c: Chrome, tab: str, url: str = "") needs { std.sys.Process, std.sys.Clock } fails { Invalid } {
     let _ = c.ask(tab, "window.pageBefore = true")?
     if url == "" {
         if c.kit { let _ = c.shown(tab, "Page.reload", "{}")? } else { let _ = c.order(tab, "Page.reload")? }
@@ -291,7 +291,7 @@ fn Chrome.go(mut c: Chrome, tab: str, url: str = "") needs { std.sys.Process, st
 }
 
 /// Presses and lets go of a letter as a keyboard would, which allows a page more than an event of its own.
-fn Chrome.press(mut c: Chrome, tab: str, letter: str) needs { std.sys.Process } fails { Invalid } {
+pub fn Chrome.press(mut c: Chrome, tab: str, letter: str) needs { std.sys.Process } fails { Invalid } {
     let upper = letter.upper()
     let key = "\"code\":\"Key$upper\",\"key\":\"$letter\",\"modifiers\":0,\"windowsVirtualKeyCode\":${upper.byte(0)}"
     let _ = c.order(tab, "Input.dispatchKeyEvent", "{\"type\":\"${if c.kit { "keyDown" } else { "rawKeyDown" }}\",$key}")?
@@ -299,13 +299,13 @@ fn Chrome.press(mut c: Chrome, tab: str, letter: str) needs { std.sys.Process } 
 }
 
 /// The next file that a page saved.
-fn Chrome.save(mut c: Chrome) -> Vec<u8> needs { std.sys.Fs, std.sys.Process } fails { Invalid } {
+pub fn Chrome.save(mut c: Chrome) -> Vec<u8> needs { std.sys.Fs, std.sys.Process } fails { Invalid } {
     while c.saved.is_empty() { let heard = c.hear()?; c.take(heard)? }
     player_bytes(c.saved.remove(0) ?? "")?
 }
 
 /// What the page looks like, as a PNG.
-fn Chrome.shot(mut c: Chrome, tab: str, size: [u64]) -> Vec<u8> needs { std.sys.Process } fails { Invalid } {
+pub fn Chrome.shot(mut c: Chrome, tab: str, size: [u64]) -> Vec<u8> needs { std.sys.Process } fails { Invalid } {
     let text = if c.kit {
         explain_text(c.shown(tab, "Page.snapshotRect", "{\"x\":0,\"y\":0,\"width\":${size[0]},\"height\":${size[1]},\"coordinateSystem\":\"Viewport\"}")?, "dataURL").replace("data:image/png;base64,", "")
     } else { explain_text(c.order(tab, "Page.captureScreenshot", "{\"format\":\"png\"}")?, "data") }

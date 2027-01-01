@@ -64,15 +64,11 @@ priv fn proof_args(args: [str], allowed: [str]) -> ProofArgs fails { Invalid } {
     asked
 }
 
-priv fn proof_read(path: str) -> Vec<u8> needs { std.sys.Fs } fails { Invalid } {
-    try { std.sys.Fs.read(path)? } catch { std.sys.IoError { kind, .. } => fail path_failure(kind, "open", path) }
-}
-
 // ---- The candidate ----
 
 /// Whether a package is still the one that its receipt describes. An online one is a folder.
 priv fn proof_intact(path: str, sha256: str, site: std.json.Value) -> bool needs { std.sys.Fs } fails { Invalid } {
-    if !path_is_dir(path) { return export_sha(proof_read(path)?) == sha256 }
+    if !path_is_dir(path) { return export_sha(player_bytes(path)?) == sha256 }
     let files = try { export_site(path)? } catch { Invalid { .. } => return false }
     files[0].sha256 == sha256 && export_same(site, export_files(files))
 }
@@ -127,7 +123,7 @@ priv fn proof_gather(root: str, candidate: ProofCandidate) -> ProofFound needs {
             if entry.name.starts_with(".") || !entry.name.ends_with(".json") { continue }
             let file = ".rend/$part/${candidate.game}/${entry.name}"
             try {
-                let bytes = proof_read("$folder/${entry.name}")?
+                let bytes = player_bytes("$folder/${entry.name}")?
                 if part == "pace" {
                     let pace = proof_pace_read(bytes)?
                     if proof_text(pace.about, "schema") == "rend.pace.1" && proof_text(pace.about, "game") != candidate.game { fail Invalid { message: "it measured another game" } }
@@ -511,7 +507,7 @@ priv fn proof_note(root: str, cwd: str, args: [str]) -> str
     let tape: Vec<u8> = []
     if given.lookup("recording") is .Some(file) {
         let path = path_resolve(cwd, file)
-        tape = proof_read(path)?
+        tape = player_bytes(path)?
         // The replay runs in another process and another runtime than the one that recorded it.
         let replay = parse_settings(recording_command(root, cwd, "replay", [asked.words[0].clone(), path])?.0)?
         let row = std.json.object()

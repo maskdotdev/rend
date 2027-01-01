@@ -263,13 +263,13 @@ priv fn loupe_browse(root: str, mut c: Chrome)
         let (tape, length) = p.played(0, [])?
         let options = std.json.object()
         options.push("tape", string_value(html_base64(tape)))
-        let tab = c.visit("file://${html_build(root, p.project, options.finish())?}?test", [480, 320], true)?
+        let tab = chrome_visit(mut c, "file://${html_build(root, p.project, options.finish())?}?test", [480, 320], true)?
         let at = 0u64
         for i in 0..4u64 {
             let tick = (2 * i + 1) * length / 8
             let _ = c.ask(tab, "advance(${tick - at})")?
             at = tick
-            let (list, shown) = (c.words(tab, "rendTest.packets()")?, c.look(tab)?)
+            let (list, shown) = (chrome_words(mut c, tab, "rendTest.packets()")?, chrome_look(mut c, tab)?)
             let painted = p.paint([list.clone(), loupe_with(list, 0, loupe_values(list)[0] + 64)], pond_view([480, 320]))?
             pond_agrees("$name, moment $i", painted[0], shown, 480)?
             // Four pixels to the right is another picture.
@@ -277,27 +277,27 @@ priv fn loupe_browse(root: str, mut c: Chrome)
         }
 
         // On an even sheet nothing moves by itself. Then the card has nothing to do, and one number is enough to wake it.
-        let still = c.visit("file://${html_build(root, p.project, std.json.object().finish())?}?seed=4&test", [480, 320], true)?
+        let still = chrome_visit(mut c, "file://${html_build(root, p.project, std.json.object().finish())?}?seed=4&test", [480, 320], true)?
         let _ = c.ask(still, "advance(5)")?
         let _ = c.ask(still, "((p, d) => { window.sent = 0; p.drawArraysInstanced = function (...a) { sent++; return d.apply(this, a) } })(WebGL2RenderingContext.prototype, WebGL2RenderingContext.prototype.drawArraysInstanced)")?
-        let rest = c.words(still, "rendTest.packets()")?
+        let rest = chrome_words(mut c, still, "rendTest.packets()")?
         let _ = c.ask(still, "advance(20)")?
         let idle = c.ask(still, "sent")?.as_u64() ?? 99
         if idle != 0 { fail Invalid { message: "A picture that rests was drawn $idle times" } }
-        c.hold(still, "ArrowRight")?
+        chrome_hold(mut c, still, "ArrowRight")?
         let _ = c.ask(still, "advance(4)")?
-        let (list, sent) = (c.words(still, "rendTest.packets()")?, c.ask(still, "sent")?.as_u64() ?? 0)
+        let (list, sent) = (chrome_words(mut c, still, "rendTest.packets()")?, c.ask(still, "sent")?.as_u64() ?? 0)
         let same = list.clone()
         for which in 0..8u64 { same = loupe_with(same, which, loupe_values(rest)[which]) }
         // The clock of the scene is one more word, which a picture without a moving shader ignores.
         std.bytes.store_u32_le_slice(mut same, 4, module_word(rest, 0, 1).to_u32())
         if same != rest || loupe_values(list) == loupe_values(rest) { fail Invalid { message: "More than the numbers has changed" } }
         if sent == 0 { fail Invalid { message: "New numbers drew nothing" } }
-        pond_agrees("$name after new numbers", p.paint([list.clone()], pond_view([480, 320]))?[0], c.look(still)?, 480)?
-        c.lose(still)?
+        pond_agrees("$name after new numbers", p.paint([list.clone()], pond_view([480, 320]))?[0], chrome_look(mut c, still)?, 480)?
+        chrome_lose(mut c, still)?
         let _ = c.ask(still, "advance(1)")?
-        let again = c.words(still, "rendTest.packets()")?
-        pond_agrees("$name with a new card", p.paint([again], pond_view([480, 320]))?[0], c.look(still)?, 480)?
+        let again = chrome_words(mut c, still, "rendTest.packets()")?
+        pond_agrees("$name with a new card", p.paint([again], pond_view([480, 320]))?[0], chrome_look(mut c, still)?, 480)?
     }
 }
 

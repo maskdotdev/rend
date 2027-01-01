@@ -51,3 +51,54 @@ priv fn build_run(exe: str, args: Vec<str>, cwd: str, env: Option<Vec<str>> = .N
         _ => BuildRun { status: -1, killed: true, out, err },
     }
 }
+
+/// What a finished program left behind. `killed` is true when a signal ended it.
+priv struct BuildRun { status: i64, killed: bool, out: str, err: str }
+
+pub struct PictureHost { child: std.sys.IoChild, title: str, got: std.bytes.Bytes = std.bytes.Bytes.with_capacity(65536), cursor: u64 = 0 }
+
+priv fn picture_host(root: str, exe: str, args: [str], title: str) -> PictureHost needs { std.sys.Process } fails { Invalid } {
+    let cmd = std.sys.command(exe)
+    for arg in args { std.sys.arg(mut cmd, arg) }
+    std.sys.in_dir(mut cmd, root)
+    let child = std.sys.spawn_io(cmd, std.sys.SpawnOptions.piped()) ?? fail Invalid { message: "Cannot start $title" }
+    PictureHost { child: move child, title: title.clone() }
+}
+
+/// What a program that hears or says nothing more left behind as its reason.
+priv fn picture_reason(mut h: PictureHost) -> str needs { std.sys.Process } {
+    h.child.close_stdin()
+    let said = std.bytes.Bytes.new()
+    while (h.child.read_stderr_some(mut said) ?? 0) != 0 {}
+    std.text.from_utf8_lossy(said.view_of()).trim().clone()
+}
+
+pub fn PictureHost.wrong(mut h: PictureHost) -> Invalid needs { std.sys.Process } {
+    let why = picture_reason(mut h)
+    Invalid { message: if why == "" { "${h.title} stopped without a reason" } else { why } }
+}
+
+pub fn PictureHost.say(mut h: PictureHost, bytes: [u8]) needs { std.sys.Process } fails { Invalid } {
+    if try { h.child.write_all(bytes)? } is .Err(_) { fail h.wrong() }
+}
+
+/// The next `n` bytes, borrowed until more are taken.
+pub fn PictureHost.take(mut h: PictureHost, n: u64) -> [u8] needs { std.sys.Process } fails { Invalid } {
+    if h.got.len() - h.cursor < n {
+        let rest = std.bytes.Bytes.with_capacity(std.num.max(65536, n))
+        rest.push_bytes(h.got.view_of()[h.cursor..])
+        h.got = rest
+        h.cursor = 0
+        while h.got.len() < n { if (h.child.read_stdout_some(mut h.got) ?? 0) == 0 { fail h.wrong() } }
+    }
+    let first = h.cursor
+    h.cursor += n
+    h.got.view_of()[first..h.cursor]
+}
+
+/// Lets go of a program that has answered everything.
+priv fn picture_leave(move host: PictureHost) needs { std.sys.Process } {
+    let PictureHost { child, .. } = move host
+    child.close_stdin()
+    let _ = child.close_exit() ?? .Unknown
+}

@@ -53,17 +53,17 @@ priv fn covers_edited(root: str, project: std.json.Value, changes: [(str, str, s
 }
 
 priv fn covers_open(mut c: Chrome, page: PieceGame, all: PieceGame, seed: u64) -> CoversPair needs { std.sys.Process, std.sys.Clock } fails { Invalid } {
-    let first = c.visit(page.url.replace("seed=5", "seed=$seed"), PIECES_WIDE, true)?
-    CoversPair { page: first, all: c.visit(all.url.replace("seed=5", "seed=$seed"), PIECES_WIDE, true)? }
+    let first = chrome_visit(mut c, page.url.replace("seed=5", "seed=$seed"), PIECES_WIDE, true)?
+    CoversPair { page: first, all: chrome_visit(mut c, all.url.replace("seed=5", "seed=$seed"), PIECES_WIDE, true)? }
 }
 
 fn CoversPair.close(p: CoversPair, mut c: Chrome) needs { std.sys.Process } fails { Invalid } { c.close_tab(p.page)?; c.close_tab(p.all)? }
 
 /// Holds a key for so many ticks and plays one without it.
 priv fn covers_press(mut c: Chrome, tab: str, key: str, ticks: u64) needs { std.sys.Process } fails { Invalid } {
-    c.hold(tab, key)?
+    chrome_hold(mut c, tab, key)?
     let _ = c.ask(tab, "advance($ticks)")?
-    c.release(tab, key)?
+    chrome_release(mut c, tab, key)?
     let _ = c.ask(tab, "advance(1)")?
 }
 fn CoversPair.press(p: CoversPair, mut c: Chrome, key: str, ticks: u64) needs { std.sys.Process } fails { Invalid } { for tab in p.tabs() { covers_press(mut c, tab, key, ticks)? } }
@@ -72,7 +72,7 @@ fn CoversPair.press(p: CoversPair, mut c: Chrome, key: str, ticks: u64) needs { 
 priv fn covers_frame(mut c: Chrome, tab: str) -> CoversFrame needs { std.sys.Process } fails { Invalid } {
     let now = c.ask(tab, "advance(1, 0); rendPieces()")?
     let (empty, unfinished) = (field(now, "empty").as_u64() ?? 999, field(now, "unfinished").as_u64() ?? 999)
-    CoversFrame { list: c.words(tab, "rendTest.packets()")?, empty, unfinished, busy: field(now, "painting").as_u64() != .Some(0) }
+    CoversFrame { list: chrome_words(mut c, tab, "rendTest.packets()")?, empty, unfinished, busy: field(now, "painting").as_u64() != .Some(0) }
 }
 
 /// How often a list paints its stage, in all and with dust, as ./rend replay --paint counts it.
@@ -98,7 +98,7 @@ priv fn covers_rest(mut c: Chrome, tab: str, what: str, open: u64, whole: [u8] =
     let end = std.sys.Clock.now() + 20 * SERVE_SECOND
     let quiet = 0u64
     let way = CoversWay {}
-    let size = c.words(tab, "[game.width, game.height]")?
+    let size = chrome_words(mut c, tab, "[game.width, game.height]")?
     // The dust left out of each picture that changed, whether its pieces were finished, and the picture.
     let seen: Vec<(Vec<u64>, bool, Vec<u8>)> = []
     loop {
@@ -116,7 +116,7 @@ priv fn covers_rest(mut c: Chrome, tab: str, what: str, open: u64, whole: [u8] =
         if gone.is_empty() { way.kept += 1 }
         let done = now.unfinished == open
         if done || gone.len() != 0 {
-            let picture = c.look(tab)?
+            let picture = chrome_look(mut c, tab)?
             let same = seen.len() != 0 && seen[seen.len() - 1].0 == gone && seen[seen.len() - 1].1 == done && seen[seen.len() - 1].2 == picture
             if !same { seen.push((move gone, done, move picture)) }
         }
@@ -124,7 +124,7 @@ priv fn covers_rest(mut c: Chrome, tab: str, what: str, open: u64, whole: [u8] =
         if std.sys.Clock.now() > end { fail Invalid { message: "$what never came to rest with ${now.unfinished} unfinished pieces" } }
         std.sys.Clock.sleep(std.time.millis(4))
     }
-    let last = c.look(tab)?
+    let last = chrome_look(mut c, tab)?
     for (gone, done, picture) in seen {
         if picture == last { continue }
         if done { fail Invalid { message: "$what: a picture with all of its pieces changed" } }
@@ -199,10 +199,10 @@ priv fn covers_apart(a: [u8], b: [u8], box: [u64; 4], size: [u8]) -> u64 fails {
 /// Compares both pages. `under` says how many quads from the first dust on stand in. All others have to be alike, and the page has to
 /// paint less by exactly what it left out. Returns how many quads those are.
 fn CoversPair.same(p: CoversPair, mut c: Chrome, what: str, under: u64 = 2) -> u64 needs { std.sys.Process, std.sys.Stdio } fails { Invalid } {
-    if c.words(p.page, "rendTest.snapshot()")? != c.words(p.all, "rendTest.snapshot()")? { fail Invalid { message: "$what: the pages play different worlds" } }
-    let (page, all) = (c.look(p.page)?, c.look(p.all)?)
+    if chrome_words(mut c, p.page, "rendTest.snapshot()")? != chrome_words(mut c, p.all, "rendTest.snapshot()")? { fail Invalid { message: "$what: the pages play different worlds" } }
+    let (page, all) = (chrome_look(mut c, p.page)?, chrome_look(mut c, p.all)?)
     if page.is_empty() || page != all { fail Invalid { message: "$what: the pictures differ without what stands in" } }
-    covers_lists(what, c.words(p.page, "rendTest.packets()")?, c.words(p.all, "rendTest.packets()")?, under)?
+    covers_lists(what, chrome_words(mut c, p.page, "rendTest.packets()")?, chrome_words(mut c, p.all, "rendTest.packets()")?, under)?
 }
 
 /// Holds the list of a player against the whole one, as `same` says.
@@ -237,14 +237,14 @@ priv fn covers_want(what: str, got: u64, good: u64) fails { Invalid } { if got !
 /// Lets both rest and compares them. Returns how many quads were left out, and what the page showed on the way.
 fn CoversPair.rest(p: CoversPair, mut c: Chrome, what: str, open: u64 = 0, under: u64 = 2) -> (u64, CoversWay) needs { std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { Invalid } {
     let _ = covers_rest(mut c, p.all, what, open)?
-    let way = covers_rest(mut c, p.page, what, open, c.words(p.all, "rendTest.packets()")?, under)?
+    let way = covers_rest(mut c, p.page, what, open, chrome_words(mut c, p.all, "rendTest.packets()")?, under)?
     (p.same(mut c, what, under)?, way)
 }
 
 /// Takes the graphics card from the page. It has nothing left then, so all that stands in has to come back before the pieces do.
 fn CoversPair.lose(p: CoversPair, mut c: Chrome) needs { std.sys.Process, std.sys.Clock } fails { Invalid } {
-    let dust = covers_area(c.words(p.all, "rendTest.packets()")?).1
-    c.lose(p.page)?
+    let dust = covers_area(chrome_words(mut c, p.all, "rendTest.packets()")?).1
+    chrome_lose(mut c, p.page)?
     let end = std.sys.Clock.now() + 20 * SERVE_SECOND
     loop {
         let now = covers_frame(mut c, p.page)?
@@ -257,7 +257,7 @@ fn CoversPair.lose(p: CoversPair, mut c: Chrome) needs { std.sys.Process, std.sy
 fn CoversPair.size(p: CoversPair, mut c: Chrome, size: [u64]) needs { std.sys.Process } fails { Invalid } {
     for tab in p.tabs() {
         let _ = c.ask(tab, "game.width = ${size[0]}, game.height = ${size[1]}, advance(1)")?
-        if c.look(tab)?.len() != 4 * size[0] * size[1] { fail Invalid { message: "A picture does not have ${size[0]} x ${size[1]} pixels" } }
+        if chrome_look(mut c, tab)?.len() != 4 * size[0] * size[1] { fail Invalid { message: "A picture does not have ${size[0]} x ${size[1]} pixels" } }
     }
 }
 
@@ -285,11 +285,11 @@ fn CoversPair.time(p: CoversPair, mut c: Chrome, kind: str) needs { std.sys.Proc
         let key = if round % 2 == 0 { "ArrowRight" } else { "ArrowLeft" }
         for i in 0..2u64 {
             let tab = if i == 0 { p.page } else { p.all }
-            c.hold(tab, key)?
+            chrome_hold(mut c, tab, key)?
             let from = std.sys.Clock.now()
             let _ = c.ask(tab, "advance(20); rendTest.pixels().length")?
             times[i].push((std.sys.Clock.now() - from) / 20_000)
-            c.release(tab, key)?
+            chrome_release(mut c, tab, key)?
             let _ = c.ask(tab, "advance(1)")?
         }
     }
@@ -302,14 +302,14 @@ priv fn covers_play(root: str, mut c: Chrome, kind: str) needs { std.sys.Fs, std
     let all = covers_game(root, true, false)?
     let p = covers_open(mut c, page, all, 5)?
     // A page draws once as it opens. No painter has begun by then, so nothing but what stands in is there.
-    let start = covers_area(c.words(p.page, "rendTest.packets()")?)
+    let start = covers_area(chrome_words(mut c, p.page, "rendTest.packets()")?)
     if !covers_near(start.1, 1.0) || start.0 > 1.1 { fail Invalid { message: "The first picture paints ${start.0} with ${start.1} of dust" } }
     covers_want("The first picture", p.same(mut c, "The first picture")?, 0)?
     let (gone, way) = p.rest(mut c, "The start")?
     covers_want("The start", gone, 2)?
     if way.kept == 0 { fail Invalid { message: "No picture had dust until the slabs came" } }
-    let less = covers_area(c.words(p.page, "rendTest.packets()")?).0
-    let full = covers_area(c.words(p.all, "rendTest.packets()")?).0
+    let less = covers_area(chrome_words(mut c, p.page, "rendTest.packets()")?).0
+    let full = covers_area(chrome_words(mut c, p.all, "rendTest.packets()")?).0
     std.sys.Stdio.eprintln("$kind: the stage is painted $less times and not $full times")
     if less > 1.05 || less > full - 1.9 { fail Invalid { message: "The picture at rest is painted $less times after $full" } }
     page.agrees(root, mut c, p.page, "the atrium")?

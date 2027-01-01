@@ -127,3 +127,26 @@ priv fn resolve_game(root: str, game: Found, requested: Option<str>, cartridge: 
     }
     Resolved { project: out.finish(), renderers: data.renderers }
 }
+
+priv fn renderer_for(root: str, game: Found) -> Option<str> needs { std.sys.Env } {
+    let target = std.os.env("REND_RENDERER_GAME") ?? ""
+    if target == game.name || target == path_resolve(root, game.home) { return .Some(std.os.env("REND_RENDERER") ?? "") }
+    .None
+}
+
+priv fn selection(root: str, cwd: str, asked: [str]) -> str needs { std.sys.Fs, std.sys.Env } fails { Invalid } {
+    let rows: Vec<str> = []
+    let known = Map.new<str, (str, str)>()
+    for arg in asked {
+        let found = find_game(root, cwd, arg)?
+        let game = resolve_game(root, found, renderer_for(root, found), false, true)?
+        if known.lookup(found.name) is .Some(previous) {
+            if previous.0 != found.home {
+                fail Invalid { message: "${previous.1} and ${arg} are both called ${found.name}. Rename one" }
+            }
+        }
+        known.insert(found.name, (found.home, arg.clone()))
+        rows.push(game.project.encode())
+    }
+    "[${std.text.join(rows, ",")}]"
+}

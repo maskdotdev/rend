@@ -1,7 +1,6 @@
 // Pages of artwork as each player reads them. An encoder takes seconds, so .rend/pages keeps every result.
 namespace projects
 
-
 /// What a page becomes.
 /// Smaller: a lossless WebP, or the same PNG if that is no smaller.
 /// Mask: the letters of a font.
@@ -61,12 +60,6 @@ priv fn pages_convert(root: str, what: [str], page: [u8]) -> Vec<u8> needs { std
         "gpu" => pages_get(pages, .Gpu { format: build_number(what[1]).to_u32(), layout: build_number(what[2]).to_u8(), early: what.len() > 3 }, page)?,
         _ => fail Invalid { message: "Unknown page conversion ${what[0]}" },
     }
-}
-
-priv fn pages_sum(bytes: [u8]) -> Vec<u8> {
-    let hash = std.crypto.Sha256.new()
-    hash.update(bytes)
-    hash.finish().to_vec()
 }
 
 /// The place of an atlas in an unpacked block of artwork, which ends in eleven words about it.

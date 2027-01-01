@@ -7,9 +7,6 @@ priv const BUILD_REUSE: u64 = 200 // builds in one folder. The compiler adds abo
 priv const BUILD_OUTGROWN: i64 = 3 // the status of a worker whose world needs more room
 priv const BUILD_ROOM: u64 = 1024
 
-/// What a finished program left behind. `killed` is true when a signal ended it.
-priv struct BuildRun { status: i64, killed: bool, out: str, err: str }
-
 priv struct BuildJob { root: str, name: str, project: std.json.Value, by: Builder, single: bool, room: u64, revision: str }
 
 /// The absolute path of an executable built from the current sources.
@@ -98,22 +95,6 @@ priv fn build_grown(words: u64) -> u64 {
     let room = 1u64
     while room < words { room = room * 2 }
     room
-}
-
-/// A whole number with white space around it, or 0 for anything else.
-priv fn build_number(text: str) -> u64 {
-    let value = 0u64
-    let ended = false
-    let bytes: [u8] = text
-    for byte in bytes {
-        if byte == 32 || (byte >= 9 && byte <= 13) {
-            if value > 0 { ended = true }
-            continue
-        }
-        if ended || byte < '0' || byte > '9' || value > 0xffffffff { return 0 }
-        value = value * 10 + (byte - '0').to_u64()
-    }
-    value
 }
 
 /// Builds in the folder that the last build left, by renaming it. If two start together, the second finds
@@ -268,26 +249,9 @@ priv fn build_sync(dir: str, files: Map<str, str>) needs { std.sys.Fs } fails { 
     }
 }
 
-priv fn build_make(path: str) needs { std.sys.Fs } fails { Invalid } {
-    try { std.sys.Fs.make_dir_all(path)? } catch { std.sys.IoError { kind, .. } => fail path_failure(kind, "mkdir", path) }
-}
-
-/// Everyone may read what a build writes. `Fs.write` makes a file for its owner alone, which no web server could show.
-priv fn build_write(path: str, text: str) needs { std.sys.Fs } fails { Invalid } {
-    try { std.sys.Fs.write_atomic(path, std.bytes.of_str(text))? } catch {
-        std.sys.IoError { kind, .. } => fail path_failure(kind, "write", path)
-    }
-}
-
 /// The text of a file, or nothing if there is none.
 priv fn build_kept_text(path: str) -> Option<str> needs { std.sys.Fs } fails { Invalid } {
     try { .Some(std.text.from_utf8_lossy(std.sys.Fs.read(path)?)) } catch {
         std.sys.IoError { kind, .. } => if kind == .NotFound { .None } else { fail path_failure(kind, "open", path) }
-    }
-}
-
-priv fn build_clear(path: str) needs { std.sys.Fs } fails { Invalid } {
-    try { std.sys.Fs.remove_tree(path)? } catch {
-        std.sys.IoError { kind, .. } => if kind != .NotFound { fail path_failure(kind, "rm", path) }
     }
 }

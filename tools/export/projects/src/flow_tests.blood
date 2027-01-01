@@ -63,7 +63,7 @@ fn FlowPage.rest(mut p: FlowPage, mut c: Chrome, what: str) needs { std.sys.Proc
     let moved = 0u64
     while still < 7 {
         std.sys.Clock.sleep(std.time.millis(50))
-        c.meter(p.tab, mut p.meter)?
+        chrome_meter(mut c, p.tab, mut p.meter)?
         let calm = p.shows() && p.meter.plan[129] == 0 && moved == p.meter.moved
         still = if calm { still + 1 } else { 0 }
         moved = p.meter.moved
@@ -80,7 +80,7 @@ fn FlowPage.expect(p: FlowPage, what: str, right: bool, wrong: str) fails { Inva
 fn FlowPage.stands(p: FlowPage, what: str) fails { Invalid } { p.expect(what, p.meter.world[1] == p.stop, "stands at stop ${p.meter.world[1]} instead of ${p.stop}")? }
 
 fn FlowPage.begin(mut p: FlowPage, mut c: Chrome, what: str) needs { std.sys.Process, std.sys.Clock } fails { Invalid } {
-    c.meter(p.tab, mut p.meter)?
+    chrome_meter(mut c, p.tab, mut p.meter)?
     p.meter.begin(what)
     p.began = std.sys.Clock.now()
 }
@@ -152,7 +152,7 @@ priv fn flow_faults(mut c: Chrome, file: str, name: str, budget: u64) needs { st
     p.begin(mut c, "memory refused")?
     let _ = c.ask(p.tab, "flow.fault.memory = 1")?
     p.press(mut c, "Space", 5, 300)?
-    c.meter(p.tab, mut p.meter)?
+    chrome_meter(mut c, p.tab, mut p.meter)?
     p.expect("memory refused", p.meter.met("memory") == 1, "nothing was refused")?
     let _ = c.ask(p.tab, "dispatchEvent(new Event(\"pageshow\"))")?
     p.end(mut c, .Moves)?
@@ -244,11 +244,11 @@ fn FlowPage.steady(mut p: FlowPage, mut c: Chrome, rooms: u64) needs { std.sys.P
         let stop = p.meter.world[1] + 1
         let end = std.sys.Clock.now() + FLOW_REST
         p.press(mut c, "Space")?
-        c.meter(p.tab, mut p.meter)?
+        chrome_meter(mut c, p.tab, mut p.meter)?
         while p.meter.world[1] != stop || !p.shows() {
             p.expect("stop $stop", std.sys.Clock.now() < end, "shows no picture after 12 s")?
             flow_sleep(10)
-            c.meter(p.tab, mut p.meter)?
+            chrome_meter(mut c, p.tab, mut p.meter)?
         }
     }
     let _ = c.ask(p.tab, "flow.fault.pace = 0")?
@@ -371,7 +371,7 @@ priv fn flow_watch(mut c: Chrome, mut w: FlowWorld, file: str, name: str, budget
     }
     let played = explain_number(c.ask(p.tab, "rendTest.stats().played")?)
     p.expect("the recording", played == 540, "played $played ticks")?
-    c.meter(p.tab, mut p.meter)?
+    chrome_meter(mut c, p.tab, mut p.meter)?
     let moved = p.meter.moved
     p.press(mut c, "Space", 9, 160)?
     p.press(mut c, "Space", 8, 60)?

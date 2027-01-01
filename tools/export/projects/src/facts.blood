@@ -129,3 +129,6 @@ priv fn facts_files(mut files: Map<str, str>, messages: std.json.Value) {
 priv fn facts_each(numbers: Vec<str>) -> str {
     if numbers.is_empty() { "[u32; 1] = [0]" } else { "[u32; ${numbers.len()}] = [${std.text.join(numbers, ", ")}]" }
 }
+
+/// Whether the game hears messages of its own.
+priv fn check_hears(project: std.json.Value) -> bool { typed_whole(field(project, "messages"), "queue") != 0 }

@@ -38,7 +38,7 @@ priv const RIFT_HELP: str = "Check the arguments with ./rend riftfall --help"
 /// An hour of inputs and their header.
 priv const RIFT_LONGEST: u64 = 24 + 216000 * 8
 
-struct RiftAsk { words: Vec<str> = [], given: Vec<str> = [], values: Map<str, str>, help: bool = false }
+pub struct RiftAsk { words: Vec<str> = [], given: Vec<str> = [], values: Map<str, str>, help: bool = false }
 
 priv fn riftfall_command(root: str, cwd: str, args: [str])
     -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } {
@@ -73,9 +73,9 @@ priv fn rift_asked(args: [str]) -> RiftAsk fails { Invalid } {
     ask
 }
 
-fn RiftAsk.text(ask: RiftAsk, name: str) -> str { ask.values.lookup(name) ?? "" }
+pub fn RiftAsk.text(ask: RiftAsk, name: str) -> str { ask.values.lookup(name) ?? "" }
 
-fn RiftAsk.number(ask: RiftAsk, name: str, usual: str, min: u64, max: u64) -> u64 fails { Invalid } {
+pub fn RiftAsk.number(ask: RiftAsk, name: str, usual: str, min: u64, max: u64) -> u64 fails { Invalid } {
     play_whole(ask.values.lookup(name) ?? usual, name, min, max)?
 }
 

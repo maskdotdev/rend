@@ -11,7 +11,7 @@ return at ? [Math.round(at.x + at.width / 2), Math.round(at.y + at.height / 2)] 
 priv const EVIDENCE_CLOCK: str = r#"{ let next, now = 100, looking = false
 window.requestAnimationFrame = callback => { next = callback; return 1 }
 window.cancelAnimationFrame = () => { next = null }
-const frame = ms => { if (!next) throw Error(document.getElementById("failure").textContent); next(now += ms) }
+priv const frame = ms => { if (!next) throw Error(document.getElementById("failure").textContent); next(now += ms) }
 window.advance = ticks => { for (; ticks > 0; ticks--) frame(1000 / 60) }
 window.redraw = () => { document.getElementById("game").dispatchEvent(new Event("contextrestored")); looking = true; frame(0); looking = false }
 const { prototype } = WebGL2RenderingContext, paint = prototype.drawArraysInstanced

@@ -146,7 +146,7 @@ priv fn flow_measured(mut c: Chrome, file: str, size: u64, rooms: bool, slow: bo
     let m = FlowMeter { room: if rooms { FLOW_ROOM } else { 0 } }
     let said = c.say(tab, if rooms { FLOW_REPLAY } else { FLOW_WALK })?
     if said != "done" { fail flow_wrong("$file stopped. $said") }
-    c.meter(tab, mut m)?
+    chrome_meter(mut c, tab, mut m)?
     let card = explain_number(c.ask(tab, "document.getElementById(\"game\").getContext(\"webgl2\").getError()")?)
     let _ = c.go(tab, "about:blank")?
     (m, card)

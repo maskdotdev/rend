@@ -14,7 +14,7 @@ priv const BUG_PRIME: u64 = 0x9e3779b97f4a7c15
 priv const BUG_SEED: u64 = 0x5265636f72644331
 /// The exit code of a recorder whose run stopped and that wrote the report of it.
 priv const BUG_STOPPED: i64 = 3
-const BUG_OPTIONS: [str; 2] = ["rules", "patch"]
+priv const BUG_OPTIONS: [str; 2] = ["rules", "patch"]
 
 /// Who made a report. `rules` is the name of its build and empty when neither cover can be read.
 priv struct BugReport { rules: str = "", game: str = "" }
