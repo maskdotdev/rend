@@ -82,7 +82,7 @@ priv fn device_prepare(root: str, game: std.json.Value, called: str, ticks: u64,
     let sources: Vec<str> = ["$root/$file" for file in DEVICE_SOURCES]
     let dir = kept_folder("$root/.rend/pixels/$name/devices", title, || {
         let rows: Vec<str> = [header.clone(), build_hex(std.crypto.sha256(bytes)), build_hex(std.crypto.sha256(painted)), kept_contents(sources)? ?? ""]
-        rows.append_cloned(kept_code(root, ["devices_build.", "devices_apps.", "course"])?)
+        rows.push(package_code(root, "projects")?)
         kept_hash(rows)[..24].clone()
     }, { stage =>
         build_write("$stage/project.h", header)?

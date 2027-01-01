@@ -120,7 +120,7 @@ test "finished artwork follows an edit of the game's own shader and is there aga
         defer { temp.close() ?? () }
         let dir = std.sys.Fs.resolve(temp.path())?
         for folder in ["game", "engine/shaders", STREAM_CODE] { build_make("$dir/$folder")? }
-        for name in ["rend", "engine/shaders/stage.vert", "engine/shaders/draw.frag"] { build_write("$dir/$name", path_read(name)?)? }
+        for name in ["rend", "engine/shaders/stage.vert", "engine/shaders/draw.frag", "tools/export/projects/package.blood", "$STREAM_CODE/art_build.blood"] { build_write("$dir/$name", path_read(name)?)? }
         let project = std.json.Value.parse(r#"{"name":"paint","title":"Paint","home":"game","width":640,"height":360,"renderer":"stage","presentation":{"material":[0,1,1,0],"fragment":["paint.frag"]}}"#)?
         let files: Vec<str> = []
         for shade in ["0.0", "0.0", "1.0", "0.0"] {

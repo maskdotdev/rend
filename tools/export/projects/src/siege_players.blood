@@ -3,8 +3,6 @@
 namespace projects
 
 priv const SIEGE_WEB: str = "platform/web"
-/// The code of this tool that decides what these players become.
-priv const SIEGE_CODE: [str; 1] = ["siege_players"]
 priv const SIEGE_ASKS: [str; 8] = ["open", "forks", "jobs", "launch", "pending", "poll", "wait", "close"]
 
 /// What a player does when it opens. Without any of these it waits at its first screen.
@@ -139,7 +137,7 @@ priv fn siege_app(root: str, size: SiegeSize, proof: bool) -> str
     let header = "${std.path.parent(library) ?? "."}/game.h"
     let inputs: Vec<str> = ["$root/$APP_MAC/siege.m", "$root/$APP_MAC/siege.plist", library.clone(), header.clone(), field.clone(), icon.clone()]
     let name = if proof { "Siege Proof.app" } else { "${size.title}.app" }
-    let settings = kept_hash([name.clone(), size.id.clone(), kept_hash(kept_code(root, SIEGE_CODE)?),
+    let settings = kept_hash([name.clone(), size.id.clone(), package_code(root, "projects")?,
         app_run("xcrun", ["clang", "--version"], root)?, app_run("xcrun", ["--show-sdk-version"], root)?])
     let dir = kept_folder("$root/.rend/siege/${size.folder}/mac", size.title, || kept_hash([settings.clone(), kept_contents(inputs)? ?? ""]), { dir =>
         let contents = "$dir/$name/Contents"
@@ -175,7 +173,7 @@ priv fn siege_batch(root: str, size: SiegeSize) -> std.json.Value
     let home = "$root/platform/agents"
     let name = if player_mac() { "worlds.dylib" } else { "worlds.so" }
     let cc = std.os.env("CC") ?? player_ask("$root/rend", ["tools", "native"], root, player_tools(root, "native")?.env)?.trim().clone()
-    let settings = kept_hash([name.clone(), kept_hash(kept_code(root, SIEGE_CODE)?), app_run(cc, ["--version"], root)?])
+    let settings = kept_hash([name.clone(), package_code(root, "projects")?, app_run(cc, ["--version"], root)?])
     let inputs: Vec<str> = [world.clone(), header.clone(), "$home/worlds.c", "$home/worlds.h"]
     let dir = kept_folder("$root/.rend/siege/batch", "The training library", || kept_hash([settings.clone(), kept_contents(inputs)? ?? ""]), { dir =>
         export_copy(header, "$dir/world.h")?

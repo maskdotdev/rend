@@ -7,8 +7,6 @@ priv const HTML_UNPACK: str = "platform/web/unpack.mjs"
 priv const HTML_OPEN: str = "platform/web/open.mjs"
 priv const HTML_OPENING: str = "platform/web/opening.mjs"
 priv const HTML_BUNDLER: str = "tools/bundle"
-/// The code here, besides that for artwork, that decides what a page contains.
-priv const HTML_CODE: [str; 5] = ["html_", "kept.", "library.", "stage.", "typed."]
 
 /// The path of the finished page. `options` are those of `web` in tools/pixels/build.mjs, with a recording as base64.
 priv fn html_build(root: str, given: std.json.Value, options: std.json.Value) -> str
@@ -44,7 +42,7 @@ priv fn html_build(root: str, given: std.json.Value, options: std.json.Value) ->
     let inputs = ["$root/$file" for file in files]
     for file in [module.clone(), art.clone(), strips.clone(), painter.clone()] { if file != "" { inputs.push(file.clone()) } }
 
-    let settings = kept_hash([project.encode(), html_question(plan.ask), kept_hash(kept_code(root, HTML_CODE)?), pages.code.clone()])
+    let settings = kept_hash([project.encode(), html_question(plan.ask), package_code(root, "projects")?, pages.code.clone()])
     let title = explain_text(project, "title")
     let dir = kept_folder("$root/.rend/pixels/${explain_text(project, "name")}/page", title,
         || kept_hash([settings.clone(), kept_contents(inputs)? ?? ""]),
@@ -107,7 +105,7 @@ priv fn html_command(root: str) -> str
 }
 
 /// The files that a running page of a game asks for, as it converts them.
-priv fn html_picture_paths(root: str, project: std.json.Value) -> std.json.Value needs { std.sys.Fs } fails { Invalid } {
+priv fn html_picture_paths(root: str, project: std.json.Value) -> std.json.Value needs { std.sys.Process, std.sys.Fs } fails { Invalid } {
     let dir = "$root/.rend/pixels/${explain_text(project, "name")}"
     let paths: Vec<std.json.Value> = []
     for one in html_picture_list(root, project, pages_open(root)?, false)? {

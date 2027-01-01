@@ -2,8 +2,6 @@
 namespace projects
 
 priv const ART_LIMIT: u32 = 16 << 20
-/// The code that decides what a package contains.
-priv const ART_CODE: [str; 6] = ["packet", "texture", "media_recipe", "art_build", "kept", "core"]
 
 /// The path of game.rpk, or an empty text for a game without art.
 priv fn art_build(root: str, project: std.json.Value) -> str
@@ -44,7 +42,7 @@ priv fn art_build(root: str, project: std.json.Value) -> str
         for file in packet_inputs(root, project, atlas)? { files.push("$root/$file") }
     }
     let settings = player_cache_settings(project)
-    let code = "${path_read("$root/rend")?}\0${kept_hash(kept_code(root, ART_CODE)?)}"
+    let code = "${path_read("$root/rend")?}\0${package_code(root, "projects")?}"
     let dir = kept_folder("$root/.rend/pixels/${explain_text(project, "name")}/art", explain_text(project, "title"),
         || kept_hash([settings.clone(), code.clone(), kept_contents(files)? ?? ""])[0..24].clone(),
         { dir =>

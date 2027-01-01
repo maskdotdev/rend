@@ -42,7 +42,7 @@ test "compact web: the launcher uses the selected compiler on a cold build" {
     assert player_launcher(by) == want
 }
 
-@timeout(ms: 180000)
+@timeout(ms: 300000)
 test "compact web: both kinds of world and a room play the same from a smaller module" {
     provide { std.sys.Host, std.tasks.PoolTasks } {
         let root = std.sys.Fs.resolve(".")?

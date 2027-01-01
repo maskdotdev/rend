@@ -387,81 +387,134 @@ test_game() {
     run_blood_compiler test --db .blood "$@"
 }
 
-# These tools have no dependencies. Hash only its production sources, never game data.
-# Compile in isolation so even an invalid workspace can be diagnosed by "games".
-# Keep the warm host lookup in tools/export/resolver.mjs byte-for-byte equivalent.
-projects_key() (
+# hash_sources BASE FOLDER... prints a hash and a path for each manifest and source of these packages, without tests.
+# Hash only these, never game data, and compile in isolation so even an invalid workspace can be diagnosed by "games".
+hash_sources() (
     export LC_ALL=C
     # select_tool reports this failure once, including on shells that diagnose cd.
     cd "$1" 2>/dev/null || exit 1
-    set -- package.blood
-    for file in src/*.blood; do
-        case $file in *_tests.blood) ;; *) set -- "$@" "$file" ;; esac
+    shift
+    homes=$*
+    set --
+    for home in $homes; do
+        [ -d "$home" ] || exit 1
+        set -- "$@" "$home/package.blood"
+        for file in "$home"/src/*.blood; do
+            case $file in *_tests.blood) ;; *) set -- "$@" "$file" ;; esac
+        done
+        [ ! -f "$home/entry.blood.in" ] || set -- "$@" "$home/entry.blood.in"
     done
-    [ ! -f entry.blood.in ] || set -- "$@" entry.blood.in
-    if command -v sha256sum >/dev/null 2>&1; then hash=sha256sum; else hash='shasum -a 256'; fi
-    sources=$($hash "$@") || exit 1
-    # A built resolver stays usable when the build tools are offline (e.g. export check).
-    digest=$({ printf '%s\n' "$project_platform" "$blood_version" "$sources"; } | $hash) || exit 1
-    printf '%s\n' "${digest%% *}"
+    $hash "$@"
 )
 
-# select_tool NAME FOLDER
+# hash_text prints one hash for what it reads.
+hash_text() { text=$($hash) || return 1; printf '%s\n' "${text%% *}"; }
+
+# sources_key BASE FOLDER... names a build. Keep the warm host lookup in tools/export/resolver.mjs byte-for-byte equivalent.
+sources_key() {
+    # A built resolver stays usable when the build tools are offline (e.g. export check).
+    sources=$(hash_sources "$@") || return 1
+    printf '%s\n' "$project_platform" "$blood_version" "$sources" | hash_text
+}
+
+# describe_packages BASE FOLDER... writes a line for each package: its name, a hash of its sources and the packages it
+# names. The program reads it to name what it makes, see kept.blood.
+describe_packages() {
+    base=$1
+    shift
+    for home in "$@"; do
+        sources=$(hash_sources "$base" "$home") && digest=$(printf '%s\n' "$sources" | hash_text) || return 1
+        rest=$(cat "$base/$home/package.blood") && line=
+        while :; do
+            case $rest in *'name: "'*) rest=${rest#*name: \"} ;; *) break ;; esac
+            line="$line${line:+ }${rest%%\"*}"
+            [ -z "$digest" ] || line="$line $digest"
+            digest=
+        done
+        printf '%s\n' "$line"
+    done
+}
+
+# select_tool NAME FOLDER...
 select_tool() {
+    if command -v sha256sum >/dev/null 2>&1; then hash=sha256sum; else hash='shasum -a 256'; fi
     # The resolver cache and worker target must describe the same host.
     project_platform=$(uname -sm) || die 'could not identify host'
-    key=$(projects_key "$root/$2") || die "could not read the sources of $2"
-    tool=$state/$1/$key/$1
+    name=$1
+    shift
+    key=$(sources_key "$root" "$@") || die "could not read the sources of $*"
+    tool=$state/$name/$key/$name
+}
+
+# The program behind most commands is every package in tools/kiln and the one that they are split from.
+project_homes() {
+    homes=tools/export/projects
+    for home in "$root"/tools/kiln/*/package.blood; do
+        [ ! -f "$home" ] || { home=${home%/package.blood}; homes="$homes ${home#"$root/"}"; }
+    done
 }
 
 select_projects() {
-    select_tool projects tools/export/projects
+    project_homes
+    # shellcheck disable=SC2086 # no folder here has a space in its name
+    select_tool projects $homes
     projects=$tool
 }
 
-# build_tool NAME FOLDER. The package has the tool's name and needs no other.
+# build_tool NAME FOLDER... The program is NAME.main, and its packages need no others.
 build_tool() {
-    select_tool "$1" "$2"
+    select_tool "$@"
     [ ! -x "$tool" ] || return 0
     need_clang 16 'Native builds'
     # This workspace has a single writer under the tool's lock. Replace
     # its entire input set (including deletions) while retaining Blood's
     # incremental cache. Never execute anything out of the staging tree.
     name=$1
-    folder=$2
+    shift
     stage=$state/$name/.workspace
     mkdir -p "$stage"
-    rm -rf "$stage/$name" "$stage/resolver"
-    printf 'Workspace { members: ["%s"] }\n' "$name" > "$stage/workspace.blood"
-    mkdir -p "$stage/$name/src"
-    cp "$root/$folder/package.blood" "$stage/$name/"
-    set --
-    for file in "$root/$folder"/src/*.blood; do
-        case $file in *_tests.blood) ;; *) set -- "$@" "$file" ;; esac
+    rm -rf "$stage/tools" "$stage/${name:?}" "$stage/resolver"
+    members=
+    for folder in "$@"; do
+        members="$members${members:+, }\"$folder\""
+        mkdir -p "$stage/$folder/src"
+        cp "$root/$folder/package.blood" "$stage/$folder/"
+        for file in "$root/$folder"/src/*.blood; do
+            case $file in *_tests.blood) ;; *) cp "$file" "$stage/$folder/src/" ;; esac
+        done
+        [ ! -f "$root/$folder/entry.blood.in" ] || cp "$root/$folder/entry.blood.in" "$stage/$folder/"
     done
-    cp "$@" "$stage/$name/src/"
-    [ ! -f "$root/$folder/entry.blood.in" ] || cp "$root/$folder/entry.blood.in" "$stage/$name/"
-    built=$(projects_key "$stage/$name")
-    [ ! -f "$stage/$name/entry.blood.in" ] || mv "$stage/$name/entry.blood.in" "$stage/$name/src/entry.blood"
+    printf 'Workspace { members: [%s] }\n' "$members" > "$stage/workspace.blood"
+    built=$(sources_key "$stage" "$@")
+    describe_packages "$stage" "$@" > "$stage/packages" || die "could not describe the sources of $name"
+    for folder in "$@"; do
+        [ ! -f "$stage/$folder/entry.blood.in" ] || mv "$stage/$folder/entry.blood.in" "$stage/$folder/src/entry.blood"
+    done
     # A guarded test can build the bundler on first use. Keep its allocation
     # guards on the tool it runs, without instrumenting the compiler as well.
     (cd "$stage" && unset BLOOD_RT_GUARD BLOOD_RT_SCRUB &&
         "$blood" build --db .blood "$name.main" --release -o "$stage/resolver") </dev/null >"$stage/log" 2>&1 ||
         { cat "$stage/log" >&2; die "$name tool build failed"; }
-    select_tool "$name" "$folder"
+    select_tool "$name" "$@"
     [ "$key" = "$built" ] || die "$name tool sources changed during the build. Try again."
     mkdir -p "$state/$name/$key"
+    # Nobody may find the program without the list that it reads.
+    mv -f "$stage/packages" "$state/$name/$key/packages"
     mv -f "$stage/resolver" "$tool"
 }
 
 build_projects() {
-    build_tool projects tools/export/projects
+    project_homes
+    # shellcheck disable=SC2086
+    build_tool projects $homes
     projects=$tool
 }
 
 # Font generation alone needs the locked Blood Brotli decoder.
 select_fonts() {
-    key=$(toolchain=$blood_version fingerprint tools/art/fonts tools/export/projects/src tools/export/projects/package.blood) || die 'could not read font sources'
+    project_homes
+    # shellcheck disable=SC2086
+    key=$(toolchain=$blood_version fingerprint tools/art/fonts $homes) || die 'could not read font sources'
     fonts=$state/fonts/$key/fonts
 }
 
@@ -497,6 +550,13 @@ if [ "${1:-}" = bundle ]; then
         with_lock bundle build_tool bundle tools/bundle
     fi
     exec "$tool" "$@"
+fi
+# What describe_packages says of the checkout, without a build.
+if [ "${1:-}" = projects-list ]; then
+    select_projects
+    # shellcheck disable=SC2086
+    describe_packages "$root" $homes
+    exit
 fi
 project_command=${1:-}
 if [ -n "$recording_command" ]; then project_command=playtest; fi

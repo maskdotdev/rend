@@ -3,8 +3,6 @@
 namespace projects
 
 priv const APP_MAC: str = "platform/native/macos"
-/// The code of this tool that decides what an app becomes.
-priv const APP_CODE: [str; 9] = ["app_", "metal", "shade_read", "shade_types", "html_tape", "html_text", "packet", "pieces_build", "library"]
 
 priv struct AppAsk { practice: bool, qa: bool, header: str, version: u64, preview: bool, updates: bool }
 
@@ -94,7 +92,7 @@ priv fn app_build(root: str, given: std.json.Value, options: std.json.Value) -> 
 
     let quads = draw_truthy(field(field(project, "presentation"), "quads"))
     let compiler = if quads { app_compiler(root)? } else { "" }
-    let settings = kept_hash([player_cache_settings(project), "${ask.version} ${ask.qa} ${ask.preview} ${ask.updates} ${ask.practice}", kept_hash(kept_code(root, APP_CODE)?),
+    let settings = kept_hash([player_cache_settings(project), "${ask.version} ${ask.qa} ${ask.preview} ${ask.updates} ${ask.practice}", package_code(root, "projects")?,
         app_run("xcrun", ["clang", "--version"], root)?, app_run("xcrun", ["--show-sdk-version"], root)?, compiler.clone()])
     let title = explain_text(project, "title")
     let kind = if ask.qa { "qa" } else if ask.updates { "updates" } else { "mac" }

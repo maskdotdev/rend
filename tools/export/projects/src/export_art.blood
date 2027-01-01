@@ -154,7 +154,7 @@ priv fn export_card(color: u32) -> u32 {
 
 /// The pictures that a game asks for in its first second, before anyone has pressed or said anything. A visit fetches
 /// them at once.
-priv fn export_first(root: str, project: std.json.Value, module: [u8], art: [u8]) -> std.json.Value needs { std.sys.Fs } fails { Invalid } {
+priv fn export_first(root: str, project: std.json.Value, module: [u8], art: [u8]) -> std.json.Value needs { std.sys.Process, std.sys.Fs } fails { Invalid } {
     let m = wasm_read(module)?
     let opened = module_open(m, module, project, art)?
     let asked = export_waits(m, mut opened.0, opened.1, opened.2)?
