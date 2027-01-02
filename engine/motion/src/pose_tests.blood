@@ -1,7 +1,7 @@
 namespace motion
 
-priv const TAIL: Chain = Chain { at: 1, parts: 3, how: pull(18, 220) }
-priv const BODY: Chain = Chain { at: TAIL.end(), how: pull(12, 180) }
+priv const TAIL: Chain = Chain { at: 1, parts: 3, how: coil(18, 220) }
+priv const BODY: Chain = Chain { at: TAIL.end(), how: coil(12, 180) }
 priv const LOOK: Clips = Clips { at: BODY.end() }
 
 /// A pose with words around its parts that belong to somebody else.

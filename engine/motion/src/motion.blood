@@ -15,6 +15,9 @@ const FARTHEST: i64 = 0x2000000 // units from a target. From farther away a spri
 const PAST: i64 = 111515 // how far `Back` and `Over` go past an end, which is a tenth of the way
 const SWUNG: i64 = 212992 // turns of `Swing`. It ends on a quarter of one, where it crosses its key.
 const WHOLE: i64 = 65536
+const UNIT: i64 = 0x40000000 // in `coil`
+const TURN: i64 = 6746518852 // 2 pi
+const HALF_LN2: i64 = 372130559
 
 /// How a value comes to a key from the one before it. `In` starts slowly, `Out` ends slowly and `Both` does both.
 /// `Step` keeps the value from before until the time of the key. The ones called `Hard` do the same as those above with more
@@ -31,10 +34,11 @@ pub struct Key { at: u32, to: i32, ease: Ease = .Line }
 @derive(Copy, Eq)
 pub struct Cel { from: rend.Rect, ticks: u32 }
 
-/// How something follows a target, made by `pull`. `stiff` is what it takes of the way in each tick, in 2^24ths, and
-/// `kept` the thousandths of the speed that stay.
+/// How something follows a target, made by `coil` or `pull`. `stiff` is the speed that it takes from the way in each tick, in 2^24ths,
+/// and `kept` what stays of the speed, for a pull in thousandths. A coil also has in 2^24ths how far the way and the speed
+/// move it.
 @derive(Copy, Eq)
-pub struct Pull { swing: i64, kept: i64, stiff: i64 }
+pub struct Pull { swing: i64, kept: i64, stiff: i64, reach: i64 = 0, carry: i64 = 0, exact: bool = false }
 
 /// Something that hangs behind a target, for a world to keep and step. `at` is its place in units of the world, or a
 /// turn for `aim`. The rest is what is left below one unit and the speed, both in 4096ths.
@@ -187,8 +191,63 @@ pub fn stretch(p: rend.Put, by: i32, foot: i32 = 0) -> rend.Put {
 @inline
 pub fn turned(angle: i32) -> u32 { (angle.to_i64() & 0xffff).to_u32() }
 
-/// How a spring moves, for a constant: `swing` is how many ticks it takes to the other side and back, from 4 to 500, and
-/// `brake` how many thousandths of its speed it loses in every tick, from 1 to 1000. With 1000 it is at its target at once.
+/// The damped spring of physics, for a constant: `swing` is how many ticks it takes to the other side and back, from 4 to 500, and
+/// `brake` how many thousandths of its speed friction takes in every tick, from 1 to 1000. With 1000 it is at its target at once.
+///
+/// It obeys  way'' = -2 a way' - (a^2 + w^2) way,  where w is the turn of one tick and e^-2a the speed that friction leaves. That has
+/// a solution, and a tick goes along it instead of guessing from the slope:
+///     way   = e^-a ((cos w + a sin w / w) way + sin w / w speed)
+///     speed = e^-a ((cos w - a sin w / w) speed - (a^2 + w^2) sin w / w way)
+/// So its places are those of the real one for every swing, brake and push, and it cannot run away.
+pub fn coil(swing: u32 = 24, brake: u32 = 300) -> Pull {
+    let ticks = std.num.clamp(swing, SHORTEST_SWING, LONGEST_SWING).to_i64()
+    let kept = 1000 - std.num.clamp(brake, 1, 1000).to_i64()
+    if kept == 0 { return Pull { swing: ticks, kept: 0, stiff: 0, reach: 0x1000000, exact: true } }
+    // All of these have 30 bits behind the point.
+    let w = (TURN + ticks / 2) / ticks
+    let square = (w * w) >> 30
+    let sine = UNIT // of w, divided by w
+    let cosine = UNIT
+    let term = UNIT
+    for n in 1..9i64 {
+        term = 0 - ((term * square) >> 30) / ((2 * n - 1) * (2 * n))
+        cosine += term
+        sine += term / (2 * n + 1)
+    }
+    let a = friction(kept)
+    let left = rend.root(((kept << 52) / 1000).to_u64()).to_i64() << 4 // e^-a
+    let drag = (a * sine) >> 30
+    let carry = (left * sine) >> 30
+    let stiff = (((((carry * a) >> 30) * a) >> 30) + ((((carry * w) >> 30) * w) >> 30))
+    Pull { swing: ticks, kept: rounded((left * (cosine - drag)) >> 30), stiff: rounded(stiff), reach: rounded(UNIT - ((left * (cosine + drag)) >> 30)),
+        carry: rounded(carry), exact: true }
+}
+
+/// Half the logarithm of 1000 / kept, in 2^30ths.
+priv fn friction(kept: i64) -> i64 {
+    let near = kept
+    let halves: i64 = 0
+    while near < 500 {
+        near *= 2
+        halves += 1
+    }
+    // ln(x) / 2 is the series z + z^3 / 3 + z^5 / 5 ... of z = (x - 1) / (x + 1), which is at most a third here.
+    let z = ((1000 - near) << 30) / (1000 + near)
+    let power = z
+    let sum: i64 = 0
+    for n in 0..10i64 {
+        sum += power / (2 * n + 1)
+        power = (((power * z) >> 30) * z) >> 30
+    }
+    sum + halves * HALF_LN2
+}
+
+/// From 2^30ths to the closest 2^24th.
+priv fn rounded(n: i64) -> i64 { (n + 32) >> 6 }
+
+/// A spring that begins half a tick early, for a constant with the same numbers as a `coil`. It swings and dies away like one, but
+/// takes the last step for its speed, so a start from rest comes too soon and a push reaches less far. A world that
+/// keeps a spring with it has recordings that depend on that. Use `coil` for everything new.
 pub fn pull(swing: u32 = 24, brake: u32 = 300) -> Pull {
     let ticks = std.num.clamp(swing, SHORTEST_SWING, LONGEST_SWING).to_i64()
     let kept = 1000 - std.num.clamp(brake, 1, 1000).to_i64()
@@ -229,15 +288,17 @@ pub fn Spring.show(s: Spring, before: Spring, blend: u32) -> i32 {
 @overflow(wrap)
 priv fn Spring.step(mut s: Spring, how: Pull, way: i64) -> i64 {
     let left = std.num.clamp(way, 0 - FARTHEST, FARTHEST) * PARTS - s.rest.to_i64()
-    let speed = narrow(s.speed.to_i64() * how.kept / 1000 + ((left * how.stiff + 0x800000) >> 24)).to_i64()
-    let still = left - speed
+    let old = s.speed.to_i64()
+    let speed = narrow(if how.exact { (old * how.kept + left * how.stiff + 0x800000) >> 24 } else { old * how.kept / 1000 + ((left * how.stiff + 0x800000) >> 24) }).to_i64()
+    let far = if how.exact { (old * how.carry + left * how.reach + 0x800000) >> 24 } else { speed }
+    let still = left - far
     // What is left of the swing would stay within one unit.
     if still < PARTS && still > 0 - PARTS && speed * how.swing < 6 * PARTS && speed * how.swing > -6 * PARTS {
         s.rest = 0
         s.speed = 0
         return way
     }
-    let moved = s.rest.to_i64() + speed
+    let moved = s.rest.to_i64() + far
     s.rest = (moved & (PARTS - 1)).to_i32()
     s.speed = speed.to_i32()
     moved >> 12

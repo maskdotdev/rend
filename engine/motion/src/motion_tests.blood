@@ -276,9 +276,9 @@ test "a spring swings and brakes as it says" {
     assert apart(peaks[2] * 1000 / peaks[0], 476) <= 15
 }
 
-test "a spring goes as far past its target as docs/drawing.md says" {
-    for (swing, brake, past, rest) in [(24u32, 60u32, 69i64, 321u32), (24u32, 150u32, 38i64, 123u32), (24u32, 300u32, 12i64, 58u32), (24u32, 500u32, 2i64, 32u32), (60u32, 150u32, 9i64, 128u32)] {
-        let how = pull(swing, brake)
+test "a coil goes as far past its target as docs/drawing.md says" {
+    for (swing, brake, past, rest) in [(24u32, 60u32, 69i64, 321u32), (24u32, 150u32, 38i64, 127u32), (24u32, 300u32, 12i64, 58u32), (24u32, 500u32, 2i64, 32u32), (60u32, 150u32, 9i64, 128u32)] {
+        let how = coil(swing, brake)
         let s = Spring { at: -25600 }
         let far: i64 = 0
         for _ in 0..rest {
@@ -288,6 +288,90 @@ test "a spring goes as far past its target as docs/drawing.md says" {
         }
         assert s == Spring {} && (far + 128) / 256 == past
     }
+}
+
+// The damped spring of physics in floating point, solved and not stepped:  way'' = -2 a way' - (a^2 + w^2) way
+priv fn solved(way: f64, speed: f64, a: f64, w: f64, t: f64) -> f64 {
+    std.f64.exp(0.0 - a * t) * (way * std.f64.cos(w * t) + (speed + a * way) / w * std.f64.sin(w * t))
+}
+
+test "a coil is the damped spring of physics, from rest and after a push" {
+    for swing in [4u32, 5, 8, 14, 24, 60, 119, 500] {
+        for brake in [1u32, 60, 150, 300, 500, 900, 999] {
+            let how = coil(swing, brake)
+            let w = 6.283185307179586 / swing.to_f64()
+            let a = 0.0 - std.f64.ln(1.0 - brake.to_f64() / 1000.0) / 2.0
+            // Let go at rest, pushed at rest, and both with a target that jumps while it still swings.
+            let free = Spring { at: 200000 }
+            let hit = Spring {}
+            hit.kick(20000)
+            let both = Spring { at: -90000 }
+            both.kick(-15000)
+            for tick in 1..121u32 {
+                let t = tick.to_f64()
+                free.follow(how, 0)
+                hit.follow(how, 0)
+                both.follow(how, 0)
+                // A thousandth of the way, or the one unit in which it comes to rest.
+                assert std.f64.abs(free.at.to_f64() - solved(200000.0, 0.0, a, w, t)) < 200.0
+                assert std.f64.abs(hit.at.to_f64() - solved(0.0, 20000.0, a, w, t)) < 20.0 + 0.001 * 20000.0 / w
+                assert std.f64.abs(both.at.to_f64() - solved(-90000.0, -15000.0, a, w, t)) < 90.0 + 0.001 * 15000.0 / w
+            }
+        }
+    }
+}
+
+test "a coil goes on exactly when its target jumps in the middle of a swing" {
+    let (swing, brake, jump) = (24u32, 60u32, 7u32)
+    let w = 6.283185307179586 / swing.to_f64()
+    let a = 0.0 - std.f64.ln(1.0 - brake.to_f64() / 1000.0) / 2.0
+    // The speed at the jump is the slope of the solution there.
+    let way = solved(200000.0, 0.0, a, w, 7.0)
+    let speed = (solved(200000.0, 0.0, a, w, 7.0001) - solved(200000.0, 0.0, a, w, 6.9999)) / 0.0002
+    let s = Spring { at: 200000 }
+    for _ in 0..jump { s.follow(coil(swing, brake), 0) }
+    for tick in 1..100u32 {
+        s.follow(coil(swing, brake), 150000)
+        assert std.f64.abs(s.at.to_f64() - 150000.0 - solved(way - 150000.0, speed, a, w, tick.to_f64())) < 350.0
+    }
+}
+
+test "every coil arrives exactly, rests and never runs away" {
+    for swing in [4u32, 5, 7, 12, 24, 60, 119, 240, 500] {
+        for brake in [2u32, 20, 150, 500, 999, 1000] {
+            for from in [-1i32, 1, 3, 1000, -256000] {
+                let far: i64 = 0
+                assert rests(coil(swing, brake), from, 0, 0, mut far) != 0
+                assert far <= apart(from.to_i64(), 0) + 1
+            }
+        }
+    }
+    let far: i64 = 0
+    assert coil(0, 0) == coil(4, 1) && coil(0xffffffff, 0xffffffff) == coil(500, 1000) && coil() == coil(24, 300)
+    assert rests(coil(9, 1000), 900, -900, 0, mut far) == 1
+    for how in [coil(4, 1), coil(), coil(500, 1), coil(500, 999)] {
+        let s = Spring {}
+        for tick in 0..2000u32 {
+            let to = if tick / 7 % 2 == 0 { -0x7fffffffi32 - 1 } else { 0x7fffffff }
+            if tick % 5 == 0 { s.kick(to) }
+            if tick % 3 == 0 { s.aim(how, rend.roll(1, tick)) } else { s.follow(how, to) }
+            assert s.rest >= 0 && s.rest < 4096
+        }
+        for _ in 0..20000 { s.follow(coil(), 500) }
+        assert s == Spring { at: 500 }
+    }
+}
+
+// A world that keeps a spring has recordings, so these numbers may never change.
+test "a pull moves as it did in the first recordings" {
+    let s = Spring { at: 25600 }
+    s.kick(300)
+    let went: [i32; 8] = [0; 8]
+    for i in 0..8 {
+        s.follow(pull(24, 300), 0)
+        went[i] = s.at
+    }
+    assert went == [23668, 20335, 16301, 12113, 8168, 4723, 1916, -209] && s.rest == 3050 && s.speed == -8704138
 }
 
 test "a turn takes the shorter way around" {

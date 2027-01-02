@@ -3,7 +3,7 @@ namespace motion
 // What moves by itself, in the words of a pose. A game with `poses` has them beside its world, so its recordings do not. Each part
 // is a constant that knows its place there:
 //
-//     const SCARF: motion.Chain = motion.Chain { at: 0, parts: 4, how: motion.pull(20, 180) }
+//     const SCARF: motion.Chain = motion.Chain { at: 0, parts: 4, how: motion.coil(20, 180) }
 //     const LOOK: motion.Clips = motion.Clips { at: SCARF.end() }
 //
 // `settle` of the game puts them where they rest, `animate` moves each of them once and `draw_posed` shows them. The same words
@@ -12,8 +12,8 @@ namespace motion
 const SPRING: u64 = 3 // words
 
 /// Springs that hang one behind the other, in `parts` times three words from `at`. The first one follows the target and each of the
-/// others the one before it, so a pull runs through them. That is a tail, a scarf or hair. One alone is a body that squashes, a
-/// needle or an arm that goes on after a blow.
+/// others the one before it, so a pull runs through them. None pulls back, which is right for a tail, a scarf or hair on something
+/// much heavier. One alone is a body that squashes, a needle or an arm that goes on after a blow. Make `how` with `coil`.
 @derive(Copy, Eq)
 pub struct Chain { at: u64, parts: u64 = 1, how: Pull }
 

@@ -969,7 +969,7 @@ const SWING: [motion.Key; 4] = [
 const WALK: [motion.Cel; 2] = [
     motion.Cel { from: rend.Rect { x: 0, y: 0, w: 48, h: 48 }, ticks: 6 }, motion.Cel { from: rend.Rect { x: 48, y: 0, w: 48, h: 48 }, ticks: 9 }
 ]
-const TAIL: motion.Pull = motion.pull(24, 150) // swing and brake
+const TAIL: motion.Pull = motion.coil(24, 150) // swing and brake
 
 @derive(Copy) @repr(C)
 pub struct World {
@@ -1033,15 +1033,19 @@ A table begins when `began` is the current tick, so start `now` late enough that
 
 ### Springs
 
-A `Spring` is for something that follows a target nobody knows in advance, like a tail, a rope or a needle. It is a field of three words that steps once per tick. `follow` goes to a place, `aim` to a turn by the shorter way, `kick` pushes it and `show` gives the place between two ticks. `pull(swing, brake)` says how it moves: `swing` is how many ticks it takes to the other side and back, from 4 to 500, and `brake` how many thousandths of its speed it loses in a tick. Write it as a constant, as `TAIL` above. Then the compiler works out the roots and sines in it, and a tick is a few multiplications. It always arrives and then rests. Begin it with `at` where its target is, or it comes flying from 0.
+A `Spring` is for something that follows a target nobody knows in advance, like a tail, a rope or a needle. It is a field of three words that steps once per tick. `follow` goes to a place, `aim` to a turn by the shorter way, `kick` pushes it and `show` gives the place between two ticks. `coil(swing, brake)` says how it moves: `swing` is how many ticks it takes to the other side and back, from 4 to 500, and `brake` how many thousandths of its speed friction takes in a tick. Write it as a constant, as `TAIL` above. Then the compiler works out the roots and sines in it, and a tick is a few multiplications. It always arrives and then rests. Begin it with `at` where its target is, or it comes flying from 0.
 
 | `swing` | `brake` | Goes past its target by | Rests after moving 100 pixels |
 | ---: | ---: | ---: | ---: |
 | 24 | 60 | 69% | 321 ticks |
-| 24 | 150 | 38% | 123 ticks |
+| 24 | 150 | 38% | 127 ticks |
 | 24 | 300 | 12% | 58 ticks |
 | 24 | 500 | 2% | 32 ticks |
 | 60 | 150 | 9% | 128 ticks |
+
+**A coil is the damped spring of physics.** Each tick goes along the solution of its equation, so it does not depend on small steps, and no swing, brake or push makes it run away. Against the same solution in floating point its places differ by less than a thousandth of the way. The target stands still within a tick, and a picture between two ticks is on the straight line between them.
+
+`pull(swing, brake)` is the older one. It swings and dies away the same, but starts half a tick early, and a push does not reach as far as it should, with 24 and 300 by 15%. It stays as it is, because worlds that keep a spring with it have recordings. Use `coil` for everything new.
 
 ### Animation that no recording has
 
@@ -1054,8 +1058,8 @@ A `Spring` in the world is a part of every recording, and adding one [ends the o
 Three functions of the contract then work with a pose. None of them can change the world.
 
 ```blood
-const BODY: motion.Chain = motion.Chain { at: 0, how: motion.pull(13, 210) } // one spring, which is 3 words
-const TAIL: motion.Chain = motion.Chain { at: BODY.end(), parts: 3, how: motion.pull(20, 180) } // each part follows the one before
+const BODY: motion.Chain = motion.Chain { at: 0, how: motion.coil(13, 210) } // one spring, which is 3 words
+const TAIL: motion.Chain = motion.Chain { at: BODY.end(), parts: 3, how: motion.coil(20, 180) } // each part follows the one before
 const LOOK: motion.Clips = motion.Clips { at: TAIL.end() } // 2 words, which makes 14
 
 fn World.stands(w: World) -> bool { w.y >= FLOOR }
@@ -1084,7 +1088,7 @@ fn draw_posed(w: Self, before: Self, blend: u32, pose: [u32], past: [u32], mut c
 
 | Part of a pose | What it does |
 | --- | --- |
-| `Chain { at, parts, how }` | Springs one behind the other, three words each from `at`. The first follows a target and each other one the spring before it, so a movement runs through them and the end comes to rest last. That is the follow-through of a tail, a scarf or hair. With one part it is a body that squashes, a needle or a camera. `settle`, `follow`, `aim`, `kick` and `show` do what they do for a `Spring` |
+| `Chain { at, parts, how }` | Springs one behind the other, three words each from `at`. The first follows a target and each other one the spring before it, so a movement runs through them and the end comes to rest last. None of them pulls back at the one before, as if each were much lighter. That is the follow-through of a tail, a scarf or hair, and not a heavy rope. With one part it is a body that squashes, a needle or a camera. `settle`, `follow`, `aim`, `kick` and `show` do what they do for a `Spring` |
 | `Clips { at }` | Which drawn movement a figure is in and for how long, in two words. `play` goes on with a movement or begins another, and `begin` starts the same one again. Its `pace` is 256 for the ticks of the table. A walk that gets it from the distance keeps its feet on the ground |
 | `end()` | The first word behind it, where the next part begins |
 
