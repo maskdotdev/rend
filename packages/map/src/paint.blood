@@ -337,10 +337,10 @@ fn Demand.fits(d: Demand, only: str, bytes: [u8], v: Value) -> bool {
     let from = d.from
     for i in d.from..d.to + 1 {
         if i < d.to && only.byte(i) != '|' { continue }
-        if v.is_text {
-            if d.sign != '<' && d.sign != '>' && same(only, from, i, bytes, v.text) { return true }
-        } else if whole(only, from, i) is .Some(n) {
-            if d.sign == '<' { if v.number <= n { return true } } else if d.sign == '>' { if v.number >= n { return true } } else if v.number == n { return true }
+        if v is .Text(text) {
+            if d.sign != '<' && d.sign != '>' && same(only, from, i, bytes, text) { return true }
+        } else if v is .Number(value) && whole(only, from, i) is .Some(n) {
+            if d.sign == '<' { if value <= n { return true } } else if d.sign == '>' { if value >= n { return true } } else if value == n { return true }
         }
         from = i + 1
     }
