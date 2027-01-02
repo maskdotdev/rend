@@ -4,7 +4,7 @@
 
 **Make Rend [self-sufficient in Blood](#blood-self-sufficiency).** Write as much of the engine, players and development tools in Blood as we can while preserving performance, efficiency and correctness. Make it possible to finish a game without writing JavaScript.
 
-Start with the [implementation queue](#implementation-queue). The [roadmap](roadmap.md) records prior milestones and the [frontier](frontier.md) holds research. Targets below are proposed unless linked to an existing enforced check. They are not measurements or release claims.
+Start with the [current targets, experiments and parallel assignments](frontier-targets.md). That plan sets the next build order. This document gives the design constraints, earlier measurements and [integration checks](#verification-before-integration). The [roadmap](roadmap.md) and [original frontier study](frontier.md) preserve earlier work. Targets are proposals unless linked to an enforced check.
 
 ## The demonstration that matters
 
@@ -858,6 +858,8 @@ Keep the [existing Studio](../site/README.md) running. Focus engineering on the 
 
 ## Implementation queue
 
+**Current queue** · [Start these projects alongside networking](frontier-targets.md#what-can-start-now). The table below tracks the earlier foundation work. Carry its unfinished checks into the corresponding projects.
+
 Work that can start together shares a row number. Each row should produce usable evidence even if later work stops.
 
 The first implementation includes [baseline reports](baseline.md), [six-platform package evidence and hardware gaps](platform-baseline.md), [signed update tests](../tools/check-updates), [project diagnostics](games.md#read-what-a-game-resolves-to), [typed replay practice](worlds.md), [Lantern](first-game.md) and [bounded saves on Mac and web](save-trial.md). The remaining work includes paired update rollback, portable player storage and upgrade tests on physical hardware.
@@ -875,7 +877,7 @@ The first implementation includes [baseline reports](baseline.md), [six-platform
 | 3B | First signed remote content update | Two machines prove download, staged activation, rollback, partial transfer size and preservation of progress. Repeat on a second game. |
 | 4 | Release rehearsal | Test the actual release artifacts, update route and published budgets. Resolve each platform row with evidence or a dated waiver. Document unsupported combinations. |
 
-**Start with 1A.** [Record a baseline](baseline.md) from a clean checkout with no other builds running. Keep its private folder and compare a candidate with `--against`. Rerun the original checkout with `--verify` to check the source, recorded files and seed results. Run the following investigations separately from timing trials.
+**Reproduce 1A.** [Record a baseline](baseline.md) from a clean checkout with no other builds running. Keep its private folder and compare a candidate with `--against`. Rerun the original checkout with `--verify` to check the source, recorded files and seed results. Run the following investigations separately from timing trials.
 
 ```sh
 git rev-parse HEAD

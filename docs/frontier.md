@@ -1,6 +1,6 @@
 # The frontier plan
 
-> The milestones below include historical targets and examples. See [the game catalog](games.md) for current projects and [the engineering plan](engineering-plan.md) for ongoing work.
+> This is the original research proposal. See [current targets and proof requirements](frontier-targets.md), [the game catalog](games.md) and [the engineering plan](engineering-plan.md) for ongoing work.
 
 [Quickstart](../README.md) · [Architecture](architecture.md) · [Roadmap](roadmap.md) · [Delivery](delivery.md)
 
