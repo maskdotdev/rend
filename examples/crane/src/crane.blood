@@ -1,7 +1,7 @@
 namespace crane
 
 // A trolley runs along its rail and a crate hangs below it. Let it go above the tower, and it stays if at least its middle has
-// something to stand on. These are all of the rules. scene.blood has the picture.
+// something to stand on. These are all of the rules. scene.blood has the picture and moves.blood what moves in it.
 
 const CRATES: u32 = 10 // to win
 const LOST: u32 = 3 // and it is over
@@ -125,5 +125,9 @@ impl rend.play.Game for World {
         .Some(rend.pixels.Scene { id: if w.over() { 1 } else { 0 }, clock: w.tick, action: !w.over(), home: w.over() })
     }
 
-    fn draw(w: Self, before: Self, blend: u32, mut c: rend.Canvas) { scene(w, before, blend, mut c) }
+    // ---- What only the picture knows ----
+
+    fn settle(w: Self, mut pose: [u32]) { rest(w, mut pose) }
+    fn animate(w: Self, before: Self, mut pose: [u32]) { moves(w, before, mut pose) }
+    fn draw_posed(w: Self, before: Self, blend: u32, pose: [u32], past: [u32], mut c: rend.Canvas) { scene(w, before, blend, pose, past, mut c) }
 }

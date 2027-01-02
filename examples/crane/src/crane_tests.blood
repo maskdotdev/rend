@@ -63,3 +63,39 @@ test "two runs end as they always did" {
     let lost = played(4, 1)
     assert World.outcome(lost) == 2 && lost.count == 7 && lost.clean == 0 && lost.lost == 3
 }
+
+// ---- What only the picture knows ----
+
+test "the tower is still again before the next crate can reach it" {
+    let w = dropped(HOLD)
+    let pose = [0u32; 52] // `poses` in export.json
+    assert COUNT.end() == pose.len()
+    World.settle(w, mut pose)
+    let most = 0
+    for _ in 0..FALL + LOAD + FALL {
+        let before = w
+        World.step(mut w, rend.play.Input {})
+        World.animate(w, before, mut pose)
+        if w.count == 0 { assert LEAN.show(pose, pose, 256) == 0 && GIVE.show(pose, pose, 256) == 0 }
+        most = std.num.max(most, LEAN.show(pose, pose, 256))
+    }
+    assert w.count == 1 && most > 3 * PX
+    for below in 0..4u64 {
+        assert runs_down(LEAN, pose, pose, 256, below).abs() < PX / 4
+        assert motion.mix(0, TALL, runs_down(GIVE, pose, pose, 256, below)).abs() < PX / 4
+    }
+    assert (VIEW.show(pose, pose, 256) - TALL).abs() < PX / 4
+}
+
+test "a crate is level when it lands" {
+    let w = dropped(0)
+    let pose = [0u32; 52]
+    World.settle(w, mut pose)
+    TILT.settle(mut pose, 0x900)
+    for _ in 0..FALL {
+        let before = w
+        World.step(mut w, rend.play.Input {})
+        World.animate(w, before, mut pose)
+    }
+    assert w.state == LOADS && TILT.show(pose, pose, 256).abs() < 0x40
+}

@@ -1,0 +1,74 @@
+namespace crane
+
+// What moves by itself, in the words of a pose. The world has none of it, so the rules cannot ask for it and no recording knows it.
+// What happened in a tick shows in the worlds before and after it.
+
+const VIEW: motion.Chain = motion.Chain { at: 0, how: motion.pull(60, 260) } // how far the crane has gone up with the tower
+const TILT: motion.Chain = motion.Chain { at: VIEW.end(), how: motion.pull(44, 90) } // of the crate on the hook, as a turn
+const FREE: motion.Chain = motion.Chain { at: TILT.at, how: motion.pull(40, 320) } // the same crate in the air, where it soon is level
+const ROPE: motion.Chain = motion.Chain { at: TILT.end(), parts: 3, how: motion.pull(26, 230) } // how far its thirds trail the trolley
+const LONGER: motion.Chain = motion.Chain { at: ROPE.end(), how: motion.pull(10, 300) } // the crate that falls
+const GIVE: motion.Chain = motion.Chain { at: LONGER.end(), parts: 4, how: motion.pull(14, 260) } // the crates of the tower from the top
+const LEAN: motion.Chain = motion.Chain { at: GIVE.end(), parts: 4, how: motion.pull(24, 260) } // and how far each is pushed aside
+const GULL_X: motion.Chain = motion.Chain { at: LEAN.end(), how: motion.pull(46, 270) }
+const GULL_Y: motion.Chain = motion.Chain { at: GULL_X.end(), how: motion.pull(38, 270) }
+const GULL: motion.Clips = motion.Clips { at: GULL_Y.end() }
+const COUNT: motion.Clips = motion.Clips { at: GULL.end() } // how long the number has been there. Its end is `poses` in export.json
+
+const SITS: u32 = 0
+const FLIES: u32 = 1
+const RIGHT: u32 = 2 // comes on top when it looks that way
+const GRAB: u32 = 11 // ticks until the hook is out of sight and has the next crate
+
+/// A crate hangs on the hook, also on its way down.
+fn World.carries(w: World) -> bool { w.state == HANGS || w.state == LOADS && w.count < CRATES && w.age() >= GRAB }
+
+/// A crate is in the air, or what is left of the fall of a lost one.
+fn World.falls(w: World) -> bool { w.state == FALLS || w.state == SINKS }
+
+/// Where the gull wants to be: on the tower, or on the safe side of it while something falls there.
+fn World.perch(w: World) -> (i32, i32) {
+    let top = 0 - w.count.to_i32() * TALL
+    if !w.falls() { return (w.goal(), top) }
+    (w.goal() + if w.from > w.goal() { -92 * PX } else { 92 * PX }, top + 2 * PX)
+}
+
+fn rest(w: World, mut pose: [u32]) {
+    VIEW.settle(mut pose, w.count.to_i32() * TALL)
+    let (x, y) = w.perch()
+    GULL_X.settle(mut pose, x)
+    GULL_Y.settle(mut pose, y)
+    COUNT.begin(mut pose, w.count)
+    COUNT.play(mut pose, w.count, LONG * 256) // it is an old one
+}
+
+fn moves(w: World, before: World, mut pose: [u32]) {
+    let roll = w.x - before.x
+    VIEW.follow(mut pose, w.count.to_i32() * TALL)
+    if w.carries() { TILT.follow(mut pose, roll * 5 / 4) } else { FREE.follow(mut pose, 0) }
+    if w.carries() { ROPE.settle(mut pose, 0) } else { ROPE.follow(mut pose, roll * -4) } // a load pulls it straight
+    LONGER.follow(mut pose, if w.state == FALLS { motion.flex(w.high() - before.high(), 7 * PX, 13000) } else { 0 })
+
+    // A landing presses the tower flat and pushes it to the side on which the crate stands out. One that only hits the edge pushes too.
+    let off = w.from - before.goal()
+    if w.count != before.count {
+        GIVE.kick(mut pose, -6400)
+        LEAN.kick(mut pose, off / 9)
+    } else if before.state == FALLS && w.state == SINKS && off.abs() < WIDE { LEAN.kick(mut pose, off / 18) }
+    GIVE.follow(mut pose, 0)
+    LEAN.follow(mut pose, 0)
+    COUNT.play(mut pose, w.count)
+
+    // The gull beats its wings faster on its way up.
+    let (x, y) = w.perch()
+    let old = GULL_Y.show(pose, pose, 256)
+    GULL_X.follow(mut pose, x)
+    GULL_Y.follow(mut pose, y)
+    let now = GULL_Y.show(pose, pose, 256)
+    let far = (x - GULL_X.show(pose, pose, 256)).abs() + (y - now).abs()
+    // It turns away from the crate, looks back from where it waits and keeps looking that way when it is home again.
+    let right = if !w.falls() { pose[GULL.at] >= RIGHT } else { (x > w.goal()) == (w.state == FALLS && w.age() < 13) }
+    let looks = if right { RIGHT } else { 0 }
+    if w.falls() || far > 4 * PX { GULL.play(mut pose, FLIES + looks, (220 + std.num.clamp((old - now) / 3, 0, 260)).to_u32()) }
+    else { GULL.play(mut pose, SITS + looks) }
+}

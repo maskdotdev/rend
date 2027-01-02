@@ -1,1 +1,1 @@
-Package { name: "crane", caps: [], deps: [Dep { name: "rend" }] }
+Package { name: "crane", caps: [], deps: [Dep { name: "rend" }, Dep { name: "motion" }] }
