@@ -51,13 +51,14 @@ fn scene(w: World, before: World, blend: u32, pose: [u32], past: [u32], mut c: r
 
     // Each crate stands on what the one below it leaves. None of them feels the next crate before it is there.
     let felt = if s.count == w.count { blend } else { 0 }
-    let floor = 0
-    for i in 0..s.count {
-        let below = (s.count - 1 - i).to_u64()
-        let by = runs_down(GIVE, pose, past, felt, below)
-        let at = rend.Put { x: s.crates[i.to_u64()] + runs_down(LEAN, pose, past, felt, below), y: floor - TALL / 2, scale: HALF }
-        c.put(CRATE[(i % 3).to_u64()], motion.stretch(at, by, TALL / 2))
-        floor -= TALL + motion.mix(0, TALL, by)
+    let firm = s.count.to_u64() - s.row(GIVE).parts
+    let low = 0 // how far the lid below it is above its place
+    for i in 0..s.count.to_u64() {
+        let high = if i < firm { 0 } else { GIVE.show(pose, past, felt, i - firm) }
+        let aside = if i < firm { 0 } else { LEAN.show(pose, past, felt, i - firm) }
+        let at = rend.Put { x: s.crates[i] + aside, y: 0 - i.to_i32() * TALL - low - TALL / 2, scale: HALF }
+        c.put(CRATE[i % 3], motion.stretch(at, (high - low) * 65536 / TALL, TALL / 2))
+        low = high
     }
     let (count, since) = COUNT.show(pose, past, blend)
     if count != 0 { landing(s, since, mut c) }
@@ -76,12 +77,6 @@ fn scene(w: World, before: World, blend: u32, pose: [u32], past: [u32], mut c: r
     gull(time, pose, past, blend, mut c)
     c.stage(256)
     board(s, age, since, mut c)
-}
-
-/// What a push at the top does to the crate so many below it. It gets weaker on its way to the pier.
-fn runs_down(push: motion.Chain, pose: [u32], past: [u32], blend: u32, below: u64) -> i32 {
-    if below >= push.parts { return 0 }
-    push.show(pose, past, blend, below) * (push.parts - below).to_i32() / push.parts.to_i32()
 }
 
 /// How far a crate has come at an age in 256ths of a tick.
@@ -111,20 +106,22 @@ fn landing(s: World, age: i64, mut c: rend.Canvas) {
     c.put(STAR, rend.Put { x: x + side, y: top - up + TALL / 2, scale: motion.mix(0, 190, size).to_u32(), turn })
 }
 
-/// The rope, the hook and the crate on it. After a release the hook jumps up and trails the trolley, and its swing runs down the rope.
+/// The rope, the hook and the crate on it. After a release the hook jumps up, and the rope trails the trolley and swings out.
 fn hoist(s: World, x: i32, up: i32, age: i64, next: rend.Rect, pose: [u32], past: [u32], blend: u32, mut c: rend.Canvas) {
     let low = up - DROP - TALL - 6 * PX
     if s.state == LOADS { low -= motion.track(FETCH, age) }
     else if s.state != HANGS { low -= motion.mix(0, 7 * PX, motion.wobble(age, 16, 7)) }
     let (from_x, from_y) = (x, up - ROOF)
+    let turn = 0u32
     for i in 0..3i32 {
-        let to_x = x + ROPE.show(pose, past, blend, i.to_u64()) * (i + 1) / 3
+        let to_x = ROPE.show(pose, past, blend, i.to_u64())
         let to_y = up - ROOF + (low - up + ROOF) * (i + 1) / 3
         c.line(from_x, from_y, to_x, to_y, 2 * 256, INK)
+        turn = motion.turned(rend.bearing(to_x - from_x, to_y - from_y).to_i32() - 0x4000) // the hook hangs on in the same line
         from_x = to_x
         from_y = to_y
     }
-    c.put(HOOK, rend.Put { x: from_x, y: low, scale: HALF, turn: motion.turned((x - from_x) * 3 / 4) })
+    c.put(HOOK, rend.Put { x: from_x, y: low, scale: HALF, turn })
     let held = s.state == HANGS || s.carries() && age >= GRAB.to_i64() * 256
     if held { c.put(next, rend.Put { x, y: low + TALL / 2 + 6 * PX, scale: HALF, turn: motion.turned(TILT.show(pose, past, blend)) }) }
 }

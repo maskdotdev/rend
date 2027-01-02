@@ -80,11 +80,40 @@ test "the tower is still again before the next crate can reach it" {
         most = std.num.max(most, LEAN.show(pose, pose, 256))
     }
     assert w.count == 1 && most > 3 * PX
-    for below in 0..4u64 {
-        assert runs_down(LEAN, pose, pose, 256, below).abs() < PX / 4
-        assert motion.mix(0, TALL, runs_down(GIVE, pose, pose, 256, below)).abs() < PX / 4
-    }
+    assert LEAN.show(pose, pose, 256).abs() < PX / 4 && GIVE.show(pose, pose, 256).abs() < PX / 4
     assert (VIEW.show(pose, pose, 256) - TALL).abs() < PX / 4
+}
+
+test "a landing runs down the tower to the firm crates and back up" {
+    for policy in 0..2u32 {
+        let w = World {}
+        World.reset(mut w, 3, 0)
+        let notes = [0u32; 32]
+        let pose = [0u32; 52]
+        World.settle(w, mut pose)
+        let felt = [0u32; 4] // the tick after the landing in which each of four feels it
+        let least = 0
+        while !w.over() {
+            let before = w
+            let keys = World.agent(w, policy, mut notes)
+            World.step(mut w, rend.play.Input { keys })
+            // All of them stand still again when the next one comes.
+            if w.count != before.count { for part in 0..4u64 { assert GIVE.show(pose, pose, 256, part).abs() < PX / 4 && LEAN.show(pose, pose, 256, part).abs() < PX / 4 } }
+            World.animate(w, before, mut pose)
+            let low = 0
+            for part in 0..4u64 {
+                let high = GIVE.show(pose, pose, 256, part)
+                // None is ever pressed to less than half of its height, and none leaves the one below it by much.
+                assert high - low > -TALL / 2 && high - low < TALL / 3
+                least = std.num.min(least, high - low)
+                low = high
+                if w.count == 6 && felt[part] == 0 && high.abs() > PX { felt[part] = w.age() + 1 }
+            }
+        }
+        assert least < -TALL / 8
+        // From the top down, one after the other.
+        if policy == 0 { assert felt[3] > 0 && felt[3] < felt[2] && felt[2] < felt[1] && felt[1] < felt[0] && felt[0] < 8 }
+    }
 }
 
 test "a crate is level when it lands" {
