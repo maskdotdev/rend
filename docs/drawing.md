@@ -1097,7 +1097,7 @@ fn draw_posed(w: Self, before: Self, blend: u32, pose: [u32], past: [u32], mut c
 
 Each tick moves a pose once, so in a hit-stop it goes on. Leave out the calls for what has to stand still. **Nothing ticks after the end of a run,** so let it end a moment after the last blow, or its animation never comes. `animate` runs in every tick of play, and a call there that breaks a rule of Blood ends the game like one in `step`. `./rend check` plays with poses and finds it.
 
-[`tests/games/hopper`](../tests/games/hopper/src/hopper.blood) is a small game with a frog that squashes, a scarf that trails and a view that follows, and its world knows of none of it.
+[`tests/games/hopper`](../tests/games/hopper/src/hopper.blood) is a small game with a frog that squashes, a scarf that trails and a view that follows, and its world knows of none of it. [Crane](../examples/crane/src/moves.blood) got its animation after its rules and its first recordings were done, and they still verify.
 
 ### Devices and close-ups
 
