@@ -68,6 +68,12 @@ pub trait Game {
     /// The picture for the quads, sprites and stage renderers. `blend` runs from 0 for `before` to 256 for `w`.
     /// Drawing cannot change either.
     fn draw(w: Self, before: Self, blend: u32, mut c: rend.Canvas) {}
+    /// Everything that moves by itself comes to rest where this world has it. `pose` is all zeros. // with poses
+    fn settle(w: Self, mut pose: [u32]) {} // with poses
+    /// One tick of what only the picture shows, right after the rules. No rule, bot or recording sees `pose`. // with poses
+    fn animate(w: Self, before: Self, mut pose: [u32]) {} // with poses
+    /// The picture in place of `draw`. `past` is the pose that belongs to `before`. // with poses
+    fn draw_posed(w: Self, before: Self, blend: u32, pose: [u32], past: [u32], mut c: rend.Canvas) { Self.draw(w, before, blend, mut c) } // with poses
     /// The picture for the pixels renderer, one word per pixel from the top left. Fill all of it. `art` holds the
     /// words that `prepare` left.
     fn paint(w: Self, before: Self, blend: u32, art: [u32], mut pixels: [u32]) {}
@@ -164,6 +170,7 @@ pub fn open<W: Game>(rules: Rules, seed: u32, profile: u32, version: u32, access
     if box.queue != 0 || box.engine != 0 {
         if h.len() != history(box) { return 0 }
         if h[NOTES] != 0 && (box.engine == 0 || !batch(box, h, mut size, o, true)) { return 0 }
+    } else if POSES != 0 && h.len() != 0 { if h.len() != history(box) { return 0 } // with poses
     } else if !(h.len() == NOTES || (bare && h.len() == 0)) { return 0 }
     W.reset(mut r[0], seed, profile)
     if SAVE_SCHEMA != 0 && h[NOTES] != 0 {
@@ -282,7 +289,9 @@ priv fn wake(quiet: u32, keys: u32, over: bool, mut o: [u32]) -> bool {
 // After the notes come two lengths, the space for a request and the messages for one tick.
 // Only the host keeps messages between ticks. A waiting tick consumes nothing.
 priv fn history(box: Inbox) -> u64 {
+    if box.queue == 0 && box.engine == 0 { return NOTES + poses_room() } // with poses
     if box.queue == 0 && box.engine == 0 { return NOTES }
+    poses_room() + // with poses
     NOTES + 2 + box.words.to_u64() + box.queue.to_u64() * (2 + box.words.to_u64()) + box.engine + SERVER + PLACES
 }
 
@@ -447,6 +456,7 @@ pub fn advance<W: Game>(rules: Rules, keys: u32, x: u32, y: u32, source: u32,
             o[rend.pixels.CUES] = 0
             return 1
         }
+        let messages = messages || POSES != 0 // with poses
         let press = if messages { W.agent(r[0], 0, mut h[..NOTES]) } else { W.agent(r[0], 0, mut h) }
         input = Input { keys: press }
         if (input.keys | rules.keys) != rules.keys { return 0 }
@@ -481,6 +491,7 @@ pub fn advance<W: Game>(rules: Rules, keys: u32, x: u32, y: u32, source: u32,
         if player && o[rend.pixels.ACCESS] == rend.pixels.ACCESS_LIVE && o[rend.pixels.EARNED] != 0 { flags |= rend.pixels.SAVE }
     }
     if rules.blurs && player { flags |= rend.pixels.CANCEL }
+    pose<W>(r[0], p[0], mut h) // with poses
     show<W>(r[0], p[0], false, input.keys, flags, mut o)
     1
 }
@@ -498,6 +509,7 @@ pub fn agent<W: Game>(rules: Rules, r: [W], policy: u32, mut h: [u32],
         if r.len() != 1 || h.len() != history(box) || policy >= rules.policies { return 0 }
         return W.agent(r[0], policy, mut h[..NOTES])
     }
+    if POSES != 0 { return if r.len() == 1 && h.len() == history(box) && policy < rules.policies { W.agent(r[0], policy, mut h[..NOTES]) } else { 0 } } // with poses
     if r.len() != 1 || h.len() != NOTES || policy >= rules.policies { return 0 }
     W.agent(r[0], policy, mut h)
 }
@@ -545,6 +557,7 @@ pub fn draw<W: Game>(rules: Rules, r: [W], h: [u32], p: [W], art: [u32], mut wal
     if frame.len() != size { return 0 }
     if rules.packets {
         let canvas = rend.Canvas.open()
+        if POSES != 0 { posed<W>(r, p, h, alpha, mut canvas) } else // with poses
         if p.len() == 0 { W.draw(r[0], r[0], WHOLE, mut canvas) } else { W.draw(r[0], p[0], alpha, mut canvas) }
         let count = canvas.write(mut frame[HEADER..])
         if count == 0 { return 0 }
@@ -591,6 +604,7 @@ pub fn present_list<W: Game>(rules: Rules, r: [W], p: [W], alpha: u32, mut lists
     }
     if hint.len() == 1 { rend.classify(mut lists) }
     rend.view(mut lists, choice) // with detail
+    if POSES != 0 { posed<W>(r, p, h, alpha, mut lists[0]) } else // with poses
     if p.len() == 0 { W.draw(r[0], r[0], WHOLE, mut lists[0]) } else { W.draw(r[0], p[0], alpha, mut lists[0]) }
     if hint.len() == 1 { hint[0] = rend.shader_hint(lists) }
     if !lists[0].finish_list() { return 0 }

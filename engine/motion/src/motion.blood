@@ -2,6 +2,7 @@ namespace motion
 
 // Motion that follows from when something began. A world keeps that tick, and these functions say how things stand
 // at any moment. A replay, a fork and the pictures between two ticks need nothing more. Only a `Spring` has a state.
+// pose.blood keeps springs, chains and clips in a pose, which no recording has.
 //
 // Time is in 256ths of a tick here, like in `rend.Burst`, and parts of a whole are in 65536ths, like in `rend.sin`.
 //
@@ -11,11 +12,16 @@ const SHORTEST_SWING: u32 = 4
 const LONGEST_SWING: u32 = 500
 const PARTS: i64 = 4096 // of a unit, in a spring
 const FARTHEST: i64 = 0x2000000 // units from a target. From farther away a spring pulls no harder.
+const PAST: i64 = 111515 // how far `Back` and `Over` go past an end, which is a tenth of the way
+const SWUNG: i64 = 212992 // turns of `Swing`. It ends on a quarter of one, where it crosses its key.
+const WHOLE: i64 = 65536
 
 /// How a value comes to a key from the one before it. `In` starts slowly, `Out` ends slowly and `Both` does both.
-/// `Step` keeps the value from before until the time of the key.
+/// `Step` keeps the value from before until the time of the key. The ones called `Hard` do the same as those above with more
+/// force. `Back` first draws back a tenth of the way, `Over` goes as far past the key and returns, `Bounce` falls on it
+/// and jumps up three times, and `Swing` shoots past it and swings until it rests.
 @derive(Copy, Eq)
-pub enum Ease { Line, In, Out, Both, Step }
+pub enum Ease { Line, In, Out, Both, Step, InHard, OutHard, BothHard, Back, Over, Bounce, Swing }
 
 /// The value `to` in tick `at` after the beginning. A table of these is one movement, with its times going up.
 @derive(Copy, Eq)
@@ -51,11 +57,34 @@ pub fn track(keys: [Key], age: i64) -> i32 {
             let start = from.at.to_i64() * 256
             if age <= start || key.ease is .Step { return from.to }
             let part = key.ease.part(((age - start) << 16) / (end - start))
-            return (from.to.to_i64() + (((key.to.to_i64() - from.to.to_i64()) * part) >> 16)).to_i32()
+            return narrow(from.to.to_i64() + (((key.to.to_i64() - from.to.to_i64()) * part) >> 16))
         }
         from = key
     }
     from.to
+}
+
+/// How much of its way something has gone that takes `ticks`, in 65536ths. It is 0 before it begins and exactly 65536 from its
+/// end on. Some curves go below 0 or above 65536 in between. `mix` turns it into places, sizes and turns.
+@overflow(wrap)
+pub fn ease(age: i64, ticks: u32, how: Ease) -> i32 {
+    let end = ticks.to_i64() * 256
+    if age >= end { return WHOLE.to_i32() }
+    if age <= 0 { return 0 }
+    how.part((age << 16) / end).to_i32()
+}
+
+/// The value at a part of the way between two others, in 65536ths. The part may lie outside.
+@inline @overflow(wrap)
+pub fn mix(from: i32, to: i32, part: i32) -> i32 { narrow(from.to_i64() + (((to.to_i64() - from.to_i64()) * part.to_i64()) >> 16)) }
+
+/// A part for `stretch` that grows with a speed, in either direction, and is `most` from the speed `full` on. Stretch with it what
+/// flies, and give the speed of a fall below 0 as a push to a spring that squashes what lands.
+@overflow(wrap)
+pub fn flex(speed: i32, full: i32, most: i32) -> i32 {
+    let limit = std.num.max(full, 1).to_i64()
+    let fast = if speed < 0 { 0 - speed.to_i64() } else { speed.to_i64() }
+    (most.to_i64() * std.num.min(fast, limit) / limit).to_i32()
 }
 
 /// The picture of a drawn movement at an age. The first one is there before it begins, and the last one stays.
@@ -79,6 +108,43 @@ pub fn cycle(cels: [Cel], age: i64) -> rend.Rect {
     cel(cels, if whole == 0 { 0 } else { std.num.max(age, 0) % whole })
 }
 
+/// The same for a movement that runs to its last picture and back again, and so on. The two at the ends are there once each time.
+@overflow(wrap)
+pub fn shuttle(cels: [Cel], age: i64) -> rend.Rect {
+    if cels.len() < 3 { return cycle(cels, age) }
+    let there = length(cels).to_i64() * 256
+    let whole = 2 * there - (cels[0].ticks.to_i64() + cels[cels.len() - 1].ticks.to_i64()) * 256
+    let left = if whole == 0 { 0 } else { std.num.max(age, 0) % whole }
+    if left < there { return cel(cels, left) }
+    left -= there
+    let at = cels.len() - 2
+    while at > 1 && left >= cels[at].ticks.to_i64() * 256 {
+        left -= cels[at].ticks.to_i64() * 256
+        at -= 1
+    }
+    cels[at].from
+}
+
+/// Which picture `cel` shows at an age, for a table that says something else about each one, such as where its hand is. Take the
+/// rest by `length` for a movement that begins again.
+@overflow(wrap)
+pub fn frame(cels: [Cel], age: i64) -> u64 {
+    let left = std.num.max(age, 0)
+    for i in 0..cels.len() {
+        left -= cels[i].ticks.to_i64() * 256
+        if left < 0 { return i }
+    }
+    std.num.max(cels.len(), 1) - 1
+}
+
+/// How many ticks a drawn movement takes once.
+@overflow(wrap)
+pub fn length(cels: [Cel]) -> u32 {
+    let all: u32 = 0
+    for one in cels { all += one.ticks }
+    all
+}
+
 /// A swing that dies away after one push, between -65536 and 65536. It begins at 0 and goes up first. One swing there
 /// and back takes `period` ticks, and after each `half` ticks it goes only half as far.
 @overflow(wrap)
@@ -87,9 +153,7 @@ pub fn wobble(age: i64, period: u32, half: u32) -> i32 {
     let time = std.num.max(half, 1).to_i64() * 256
     let halved = age / time
     if halved > 16 { return 0 }
-    // 2^-t for t from 0 to 1, with the right slope at both ends so that it goes on smoothly.
-    let t = ((age % time) << 16) / time
-    let left = 65536 - ((t * (45426 - ((t * (15261 - ((t * 2603) >> 16))) >> 16))) >> 16)
+    let left = halved_by(((age % time) << 16) / time)
     let turn = ((age << 8) / std.num.max(period, 1).to_i64() & 0xffff).to_u32()
     ((rend.sin(turn).to_i64() * (left >> halved)) >> 16).to_i32()
 }
@@ -188,8 +252,32 @@ priv fn Ease.part(e: Ease, t: i64) -> i64 {
         .Out => 65536 - ((rest * rest) >> 16),
         .Both => (t * t * (196608 - 2 * t)) >> 32,
         .Step => 0,
+        .InHard => (((t * t) >> 16) * t) >> 16,
+        .OutHard => WHOLE - ((((rest * rest) >> 16) * rest) >> 16),
+        .BothHard => if t < WHOLE / 2 { (((t * t) >> 16) * t) >> 14 } else { WHOLE - ((((rest * rest) >> 16) * rest) >> 14) },
+        .Back => backed(t),
+        .Over => WHOLE - backed(rest),
+        .Bounce => bounced(t),
+        // 2^-10t, so the last swing is too small to see.
+        .Swing => WHOLE - (((halved_by((t * 10) & 0xffff) >> ((t * 10) >> 16)) * rend.cos(((t * SWUNG) >> 16 & 0xffff).to_u32()).to_i64()) >> 16),
     }
 }
+
+/// Goes below 0 first and then up to the whole.
+@overflow(wrap)
+priv fn backed(t: i64) -> i64 { (((t * t) >> 16) * ((((PAST + WHOLE) * t) >> 16) - PAST)) >> 16 }
+
+/// Four arcs of one parabola. Each is as high as what falls from it takes to come down.
+@overflow(wrap)
+priv fn bounced(t: i64) -> i64 {
+    let (middle, low) = if t < 23831 { (0i64, 0i64) } else if t < 47663 { (35747i64, 49152i64) } else if t < 59578 { (53620i64, 61440i64) } else { (62557i64, 64512i64) }
+    let far = t - middle
+    std.num.min(low + ((((far * far) >> 16) * 495616) >> 16), WHOLE)
+}
+
+/// 2^-t for t from 0 to 1, with the right slope at both ends so that it goes on smoothly.
+@inline @overflow(wrap)
+priv fn halved_by(t: i64) -> i64 { 65536 - ((t * (45426 - ((t * (15261 - ((t * 2603) >> 16))) >> 16))) >> 16) }
 
 /// The closest number of 32 bits that also exists with the other sign.
 @inline

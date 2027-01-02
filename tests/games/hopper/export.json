@@ -1,0 +1,10 @@
+{
+  "id": "games.test.hopper", "title": "Hopper", "display": "Hopper", "description": "Hold Space and let go to leap from pad to pad. Eight leaps and it is home.",
+  "renderer": "quads", "width": 320, "height": 180,
+  "keys": 1, "bindings": { "Space": 1 }, "controls": { "primary": 1 },
+  "buttons": { "primary": "Leap" },
+  "policies": ["careful", "wild"], "metrics": { "leaps": "sum", "ticks": "max" },
+  "tape": { "magic": ["HOP1"], "extension": "hopper" },
+  "poses": 23,
+  "presentation": { "atlas": "atlas.png" }
+}

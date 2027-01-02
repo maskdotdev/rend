@@ -103,7 +103,7 @@ priv fn course_stage(project: std.json.Value) -> kiln.course.Stage {
     let messages = kiln.base.field(project, "messages")
     // The inbox lies behind the notes, two lengths and the request, and before what a server and pictures keep.
     let inbox = if kiln.base.truthy(messages) { kiln.course.NOTES.to_u64() + 2 + kiln.base.whole(messages, "words") } else { 0 }
-    let kept = kiln.build.history_rest(project) + inbox
+    let kept = kiln.build.history_rest(project) + kiln.build.poses_room(project) + inbox
     kiln.course.Stage {
         world: words.to_u32(), span: if kiln.base.flag(project, "typed") { 1 } else { words.to_u32() }, history: history.to_u32(),
         wall: if kiln.base.truthy(kiln.base.field(project, "backdrop")) { area.to_u32() } else { 0 }, frame: (kiln.base.field(project, "frameWords").as_u64() ?? area).to_u32(),

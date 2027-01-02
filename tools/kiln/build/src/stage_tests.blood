@@ -149,6 +149,63 @@ test "stage: a game without detail compiles the engine as if there were none" {
     }
 }
 
+/// The engine and rules of the hopper with these words for one pose, and with `more` behind its rules.
+priv fn stage_posed(root: str, words: u64, more: str = "", changes: str = "{}") -> Map<str, str> needs { std.sys.Fs, std.sys.Env, std.sys.Process } fails { kiln.base.Invalid } {
+    let found = Found { name: "hopper", home: "tests/games/hopper" }
+    let project = kiln.base.without(resolve_game(root, found, .None, false, true)?.project, ["poses"])
+    if words != 0 { project = kiln.base.with_field(project, "poses", std.json.Value.from_u64(words)) }
+    let given = kiln.fixtures.json(changes)
+    for name in kiln.base.keys(given) { project = kiln.base.with_field(project, name, kiln.base.field(given, name)) }
+    if more != "" {
+        let edits = std.json.object()
+        let rules = "tests/games/hopper/src/hopper.blood"
+        edits.push(rules, kiln.base.string_value("${kiln.host.read_text("$root/$rules")?}$more"))
+        project = kiln.base.with_field(project, "edits", edits.finish())
+    }
+    let out = Map.new<str, str>()
+    let _ = stage_game(root, project, source_plan(root, found, "game")?, false, mut out)?
+    out
+}
+
+priv fn stage_mark(files: Map<str, str>) -> str { stage_between(files.lookup("engine/src/poses.blood") ?? "", "POSES_MARK: u32 = ", " ") }
+priv fn stage_between(text: str, from: str, to: str) -> str { let parts = text.split(from); if parts.len() != 2 { "" } else { parts[1].split(to)[0].clone() } }
+
+test "stage: a game without poses compiles the engine as if there were none" {
+    provide { std.sys.Host } {
+        let root = std.sys.Fs.resolve(".")?
+        let (play, poses) = ("engine/src/play.blood", "engine/src/poses.blood")
+        let whole = stage_posed(root, 23)?
+        let left = stage_posed(root, 0)?
+        assert whole.contains(poses) && !left.contains(poses)
+        let kept: Vec<str> = []
+        let marked = 0u64
+        for line in (whole.lookup(play) ?? "").split("\n") { if line.ends_with(" // with poses") { marked += 1 } else { kept.push(line.clone()) } }
+        assert marked == kiln.host.read_text("$root/$play")?.split(" // with poses\n").len() - 1 && marked > 0
+        assert left.lookup(play) == .Some(std.text.join(kept, "\n"))
+        for path in left.keys_view() {
+            if path.starts_with("engine/src/") { let text = left.lookup(path) ?? ""; assert !text.contains("POSES") && !text.contains("draw_posed") && !text.contains("W.animate") }
+        }
+    }
+}
+
+test "stage: poses get their room, and a mark that every change to the game changes" {
+    provide { std.sys.Host } {
+        let root = std.sys.Fs.resolve(".")?
+        let poses = "engine/src/poses.blood"
+        let whole = stage_posed(root, 23)?
+        let text = whole.lookup(poses) ?? ""
+        for line in ["POSES: u64 = 23 ", "POSES_BEHIND: u64 = 0 ", "[0u32; 23]"] { assert text.contains(line) }
+        let mark = stage_mark(whole)
+        assert (std.num.parse_u64(mark) ?? 0) > 1
+        // The same files have the same mark, or a page that loads again would begin at rest for no reason.
+        assert stage_mark(stage_posed(root, 23)?) == mark
+        assert stage_mark(stage_posed(root, 24)?) != mark && stage_mark(stage_posed(root, 23, "// Another frog.\n")?) != mark
+        // What a run goes on from lies behind them: two words of the keyboard and nine of pictures.
+        let behind = stage_posed(root, 23, "", r#"{"keyboard":{"KeyQ":2},"pictures":{"places":9,"first":1,"kind":4,"files":[]},"messages":{"words":0,"queue":0,"engineWords":23}}"#)?
+        assert (behind.lookup(poses) ?? "").contains("POSES_BEHIND: u64 = 11 ")
+    }
+}
+
 test "stage: a game without painted pieces has none of their file, lines or room" {
     provide { std.sys.Host } {
         let root = std.sys.Fs.resolve(".")?

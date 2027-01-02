@@ -30,7 +30,7 @@ test "a movement passes through its keys" {
 }
 
 test "no ease goes past its keys or back" {
-    for ease in [Ease.Line, Ease.In, Ease.Out, Ease.Both] {
+    for ease in [Ease.Line, Ease.In, Ease.Out, Ease.Both, Ease.InHard, Ease.OutHard, Ease.BothHard] {
         for (a, b) in [(-5000i32, 70000i32), (70000i32, -5000i32), (-0x7fffffffi32, 0x7fffffffi32)] {
             let keys = [Key { at: 2, to: a }, Key { at: 13, to: b, ease }]
             let last = a.to_i64()
@@ -42,6 +42,78 @@ test "no ease goes past its keys or back" {
             assert last == b.to_i64()
         }
     }
+}
+
+// The same curves in floating point, at every eighth of the way.
+priv const CURVES: [(Ease, [i64; 7]); 7] = [
+    (.InHard, [128, 1024, 3456, 8192, 16000, 27648, 43904]), (.OutHard, [21632, 37888, 49536, 57344, 62080, 64512, 65408]),
+    (.BothHard, [512, 4096, 13824, 32768, 51712, 61440, 65024]), (.Back, [-1397, -4203, -6345, -5747, -335, 11966, 33232]),
+    (.Over, [32304, 53570, 65871, 71283, 71881, 69739, 66933]), (.Bounce, [7744, 30976, 63552, 50176, 52288, 63744, 63040]),
+    (.Swing, [88447, 61103, 64586, 66984, 64691, 65870, 65451])
+]
+
+test "every curve is the one in the books, begins at 0 and ends on the whole" {
+    for (how, at) in CURVES {
+        for i in 0..7 { assert apart(ease(ticks(5) * (i.to_i64() + 1), 40, how).to_i64(), at[i]) <= 40 }
+    }
+    for how in [Ease.Line, Ease.In, Ease.Out, Ease.Both, Ease.InHard, Ease.OutHard, Ease.BothHard, Ease.Back, Ease.Over, Ease.Bounce, Ease.Swing] {
+        assert ease(-1, 40, how) == 0 && ease(0, 40, how) == 0 && ease(ticks(40), 40, how) == 65536 && ease(0x7fffffffffffffff, 40, how) == 65536
+        // Nothing jumps, also not into the end. A line goes 6 or 7 at a time here, and the
+        // steepest one, `Swing`, is at most 15.4 times as fast.
+        let last: i64 = 0
+        for time in 0..ticks(40) + 1 {
+            let now = ease(time, 40, how).to_i64()
+            assert apart(now, last) <= 16 * 7
+            last = now
+        }
+        // The same curve in a table.
+        for time in 0..ticks(40) { assert track([Key { at: 0, to: 0 }, Key { at: 40, to: 65536, ease: how }], time) == ease(time, 40, how) }
+        assert ease(0, 0, how) == 65536 && ease(-1, 0, how) == 0 && ease(ticks(0xffffffff) - 1, 0xffffffff, how) > 65000
+    }
+    assert ease(ticks(40) - 1, 40, .Step) == 0 && ease(ticks(40), 40, .Step) == 65536
+}
+
+test "curves go past an end as far as they say" {
+    let low: i64 = 0
+    let high: i64 = 0
+    let swung: i64 = 0
+    let touches = 0u32
+    for time in 0..ticks(60) {
+        low = std.num.min(low, ease(time, 60, .Back).to_i64())
+        high = std.num.max(high, ease(time, 60, .Over).to_i64())
+        swung = std.num.max(swung, ease(time, 60, .Swing).to_i64())
+        let (before, now, next) = (ease(time - 1, 60, .Bounce), ease(time, 60, .Bounce), ease(time + 1, 60, .Bounce))
+        assert now >= 0 && now <= 65536
+        if before < now && now > next { touches += 1 }
+    }
+    // A tenth of the way, and the floor three times before the end.
+    assert apart(low, -6554) <= 8 && apart(high, 65536 + 6554) <= 8 && swung > 88000 && swung < 92000 && touches == 3
+}
+
+test "a part of the way is a value between two others, or past them" {
+    assert mix(100, 300, 0) == 100 && mix(100, 300, 65536) == 300 && mix(100, 300, 32768) == 200 && mix(300, 100, 72089) == 80
+    assert mix(-0x7fffffff, 0x7fffffff, 90000) == 0x7fffffff && mix(0x7fffffff, -0x7fffffff, 90000) == -0x7fffffff
+    let keys = [Key { at: 0, to: -0x7fffffff }, Key { at: 9, to: 0x7fffffff, ease: .Over }]
+    assert track(keys, ticks(5)) == 0x7fffffff
+}
+
+test "what flies faster stretches more, up to a limit" {
+    assert flex(0, 1000, 9000) == 0 && flex(500, 1000, 9000) == 4500 && flex(-500, 1000, 9000) == 4500 && flex(5000, 1000, 9000) == 9000
+    assert flex(-250, 1000, -8000) == -2000 && flex(-0x7fffffff - 1, 0x7fffffff, 0x7fffffff) == 0x7fffffff && flex(1, 0, 50) == 50 && flex(1, -9, 50) == 50
+}
+
+test "a movement runs there and back with every picture for its ticks" {
+    let four = [Cel { from: ONE, ticks: 3 }, Cel { from: TWO, ticks: 1 }, Cel { from: THREE, ticks: 6 }, Cel { from: TWO, ticks: 2 }]
+    let back = [four[0], four[1], four[2], four[3], four[2], four[1]]
+    let three = [WALK[0], WALK[1], WALK[2], WALK[1]]
+    for time in -3..ticks(60) { assert shuttle(four, time) == cycle(back, time) && shuttle(WALK, time) == cycle(three, time) && shuttle(four[..2], time) == cycle(four[..2], time) }
+    assert shuttle([Cel { from: ONE, ticks: 0 }, Cel { from: TWO, ticks: 0 }, Cel { from: THREE, ticks: 0 }], 77).w == 16
+    assert length(four) == 12 && length([]) == 0
+}
+
+test "a second table finds the picture that is there" {
+    for time in -300..ticks(14) { assert WALK[frame(WALK, time)].from == cel(WALK, time) }
+    assert frame([], 5) == 0 && frame(WALK, 0x7fffffffffffffff) == 2
 }
 
 test "short tables and extreme ages are fine" {

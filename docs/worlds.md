@@ -1221,7 +1221,7 @@ The offline page carries every piece. All of them count toward `downloadLimit`. 
 - **Leave no gaps.** A lone `bool` before a `u32` leaves three bytes that belong to nobody, and hosts hash every byte. Store a flag as `u32`, or put four `bool` fields next to each other. The build names the field when it finds a gap or a value that `reset` left behind.
 - **Change array elements in place.** Write `w.lights[i].y += 1` or pass `mut w.lights[i]`. Copying an element out, changing it and storing it back took nearly twice as long in Wasm. Reading a copy is fine.
 - **Use whole numbers in the rules.** Drawing and bots may use floats.
-- **Leave out what the rules never read.** Whether a bot plays, a pause and a color theme belong to the host. A setting that changes the rules arrives as `profile` in `reset`, up to the mask in `tape.profile`. Return its bits from `profile` too, since a recording and a save start from them. Profile 0 should be the normal game. If another one changes who wins, describe its bits under `odds`, or `./rend check` calls the game broken.
+- **Leave out what the rules never read.** Whether a bot plays, a pause and a color theme belong to the host. A squash, a tail that swings and the picture of a walk belong in [a pose](drawing.md#animation-that-no-recording-has), which no recording has. A setting that changes the rules arrives as `profile` in `reset`, up to the mask in `tape.profile`. Return its bits from `profile` too, since a recording and a save start from them. Profile 0 should be the normal game. If another one changes who wins, describe its bits under `odds`, or `./rend check` calls the game broken.
 
 ## What each function does
 
@@ -1247,6 +1247,7 @@ The offline page carries every piece. All of them count toward `downloadLimit`. 
 - **`restore`**, **`snapshot`** and **`checkpoint`** support [larger saves](save-trial.md) with `save.words` and `save.schema`. A replay brings its own opening state.
 - **`prepare`** and **`paint`** serve a project with `"renderer": "pixels"` or art of its own. `paint` fills one word per pixel.
 - **`draw`** gets the current world, the one a tick earlier and how far between them the display is. It fills [a list of quads](drawing.md), which holds 1,024 unless `export.json` asks for more. The older `sprites` and `stage` renderers take [packets](games.md#add-a-game-or-another-presenter) and only what those can say.
+- **`settle`**, **`animate`** and **`draw_posed`** serve a project with [`poses`](drawing.md#animation-that-no-recording-has): springs and drawn movements that the world does not know. `settle` puts them at rest, `animate` moves them after each tick and `draw_posed` takes the place of `draw`.
 
 `tape.magic` has one name. When an edit should refuse older recordings, change it. Any change to the rules or the fields already makes them fail, since they end in another world.
 
@@ -1275,7 +1276,7 @@ The portable player and the native Mac player share [one interface in C](../plat
 
 In the portable player, use the state from `SDL_AppInit` on the player thread. The Mac player has one session, ignores `state` and takes all of these on its main thread. There a call that breaks a rule ends the player with an alert. A recording that is full stops growing and play goes on. With 32 KiB of messages a second that takes about four minutes.
 
-For a host calling Blood directly, let W be `messages.words` and Q be `messages.queue`. Give even a script the full history of `34 + W + Q * (2 + W)` words. Add 8 words for `screen`, `2 + fingers` for a finger list, 6 for `wheel`, 4 for `axes`, 3 for `keyboard` and `5 + ceil(typing.bytes / 4)` for `typing`. Take W and Q as zero without an adapter queue. For P picture places add `2 + 2 * P` words for the message and P more at the very end for the requests. With `keyboard` the session keeps 2 more behind the messages, before the part of `requests` and `facts`. The first 32 still belong to the bot. For `requests` and `facts` see [below](#compare-facts-with-a-world).
+For a host calling Blood directly, let W be `messages.words` and Q be `messages.queue`. Give even a script the full history of `34 + W + Q * (2 + W)` words. Add 8 words for `screen`, `2 + fingers` for a finger list, 6 for `wheel`, 4 for `axes`, 3 for `keyboard` and `5 + ceil(typing.bytes / 4)` for `typing`. Take W and Q as zero without an adapter queue. For P picture places add `2 + 2 * P` words for the message and P more at the very end for the requests. With `poses` the session keeps `1 + 2 * poses` more behind the messages, and with `keyboard` 2 more after that, both before the part of `requests` and `facts`. The first 32 still belong to the bot. For `requests` and `facts` see [below](#compare-facts-with-a-world).
 
 | Word | Contents |
 | --- | --- |

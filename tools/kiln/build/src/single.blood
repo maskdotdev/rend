@@ -324,7 +324,7 @@ priv fn single_values(files: Map<str, str>, project: std.json.Value, name: str, 
     let part = single_number(server, "part")
     let start = if inbox { SINGLE_NOTES + 2 + single_number(messages, "words") } else { 0u64 }
     let rest = history_rest(project)
-    if start + rest > history { fail kiln.base.Invalid { message: "${name} has no room for its messages" } }
+    if start + poses_room(project) + rest > history { fail kiln.base.Invalid { message: "${name} has no room for its messages" } }
     let opening: Vec<str> = []
     let initial = kiln.base.field(project, "initial")
     for i in 0..initial.len() { opening.push("${single_side(initial, i)}") }
@@ -398,7 +398,7 @@ priv fn single_values(files: Map<str, str>, project: std.json.Value, name: str, 
     out.insert("YSHIFT", "${x_bits}")
     out.insert("RUNSHIFT", "${recording_shift(project)}")
     out.insert("INBOXAT", "${start}")
-    out.insert("INBOXROOM", "${if inbox { history - rest - start } else { 0u64 }}")
+    out.insert("INBOXROOM", "${if inbox { history - rest - poses_room(project) - start } else { 0u64 }}")
     out.insert("PLACES", "${places}")
     out.insert("REST", "${rest}")
     // A world of words hears nothing, so its recordings never come in pieces and its recorder does not link rend.

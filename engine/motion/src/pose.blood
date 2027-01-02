@@ -1,0 +1,104 @@
+namespace motion
+
+// What moves by itself, in the words of a pose. A game with `poses` has them beside its world, so its recordings do not. Each part
+// is a constant that knows its place there:
+//
+//     const SCARF: motion.Chain = motion.Chain { at: 0, parts: 4, how: motion.pull(20, 180) }
+//     const LOOK: motion.Clips = motion.Clips { at: SCARF.end() }
+//
+// `settle` of the game puts them where they rest, `animate` moves each of them once and `draw_posed` shows them. The same words
+// can be an array in a world, which then is a part of every recording.
+
+const SPRING: u64 = 3 // words
+
+/// Springs that hang one behind the other, in `parts` times three words from `at`. The first one follows the target and each of the
+/// others the one before it, so a pull runs through them. That is a tail, a scarf or hair. One alone is a body that squashes, a
+/// needle or an arm that goes on after a blow.
+@derive(Copy, Eq)
+pub struct Chain { at: u64, parts: u64 = 1, how: Pull }
+
+/// The first word behind it, where the next part of a pose can begin.
+pub fn Chain.end(c: Chain) -> u64 { c.at + c.parts * SPRING }
+
+/// Puts all of it at a place or a turn, at rest.
+pub fn Chain.settle(c: Chain, mut pose: [u32], to: i32) { for i in 0..c.parts { Spring { at: to }.save(mut pose, c.at + i * SPRING) } }
+
+/// One tick towards a place.
+pub fn Chain.follow(c: Chain, mut pose: [u32], to: i32) {
+    let to = to
+    for i in 0..c.parts {
+        let s = Spring.load(pose, c.at + i * SPRING)
+        s.follow(c.how, to)
+        s.save(mut pose, c.at + i * SPRING)
+        to = s.at
+    }
+}
+
+/// One tick towards a turn, by the shorter way around.
+pub fn Chain.aim(c: Chain, mut pose: [u32], turn: u32) {
+    let turn = turn
+    for i in 0..c.parts {
+        let s = Spring.load(pose, c.at + i * SPRING)
+        s.aim(c.how, turn)
+        s.save(mut pose, c.at + i * SPRING)
+        turn = turned(s.at)
+    }
+}
+
+/// A push for the first one, in units per tick. The others feel it through their pull.
+pub fn Chain.kick(c: Chain, mut pose: [u32], by: i32) {
+    let s = Spring.load(pose, c.at)
+    s.kick(by)
+    s.save(mut pose, c.at)
+}
+
+/// Where one of them is in a picture between two ticks. For a turn, give it to `turned`.
+pub fn Chain.show(c: Chain, pose: [u32], past: [u32], blend: u32, part: u64 = 0) -> i32 {
+    Spring.load(pose, c.at + part * SPRING).show(Spring.load(past, c.at + part * SPRING), blend)
+}
+
+/// Which of its drawn movements a figure is in and for how long, in two words from `at`. The game numbers them and picks the table.
+@derive(Copy, Eq)
+pub struct Clips { at: u64 }
+
+/// The first word behind it, where the next part of a pose can begin.
+pub fn Clips.end(c: Clips) -> u64 { c.at + 2 }
+
+/// One tick of this movement. It goes on if it was there before and begins otherwise. `pace` is its speed, 256 for the ticks in the
+/// table. A walk that gets it from how far the figure went keeps its feet on the ground, and with 0 it stands still.
+@overflow(wrap)
+pub fn Clips.play(c: Clips, mut pose: [u32], which: u32, pace: u32 = 256) {
+    if pose[c.at] == which { pose[c.at + 1] += pace } else { c.begin(mut pose, which) }
+}
+
+/// Begins a movement in this tick, also the one that is there.
+pub fn Clips.begin(c: Clips, mut pose: [u32], which: u32) {
+    pose[c.at] = which
+    pose[c.at + 1] = 0
+}
+
+/// Which movement a picture between two ticks shows and its age, for `cel`, `cycle` or `shuttle`. On the way to the tick in which
+/// another one begins, the one from before keeps its picture.
+@overflow(wrap)
+pub fn Clips.show(c: Clips, pose: [u32], past: [u32], blend: u32) -> (u32, i64) {
+    let was = past[c.at + 1].to_i64()
+    let now = pose[c.at + 1].to_i64()
+    if blend >= 256 { return (pose[c.at], now) }
+    if pose[c.at] != past[c.at] || now < was { return (past[c.at], was) }
+    (pose[c.at], was + (((now - was) * blend.to_i64()) >> 8))
+}
+
+/// A spring from three words of a pose, for one whose pull changes.
+pub fn Spring.load(pose: [u32], at: u64) -> Spring { Spring { at: signed(pose[at]), rest: signed(pose[at + 1]), speed: signed(pose[at + 2]) } }
+
+pub fn Spring.save(s: Spring, mut pose: [u32], at: u64) {
+    pose[at] = bits(s.at)
+    pose[at + 1] = bits(s.rest)
+    pose[at + 2] = bits(s.speed)
+}
+
+@inline
+priv fn signed(word: u32) -> i32 { wrapped(word.to_i64()) }
+
+@inline
+priv fn bits(n: i32) -> u32 { (n.to_i64() & 0xffffffff).to_u32() }

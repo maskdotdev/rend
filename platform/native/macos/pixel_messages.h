@@ -63,10 +63,13 @@ bool rend_deliver(void *state, uint32_t kind, const uint32_t *words, uint32_t co
 
 #ifdef REND_SERVER
 // The session's part of the history, after the batch. See engine/src/server.blood.
+#ifndef REND_POSED // How many words engine/src/poses.blood has before it.
+#define REND_POSED 0
+#endif
 #ifdef REND_KEYBOARD
-enum { TURN = INBOX + TAPE_BATCH + 2, ASKED, ASKS, KNOWN = ASKS + REND_ASKS }; // engine/src/keyboard.blood keeps two words before it.
+enum { TURN = INBOX + TAPE_BATCH + REND_POSED + 2, ASKED, ASKS, KNOWN = ASKS + REND_ASKS }; // engine/src/keyboard.blood keeps two words before it.
 #else
-enum { TURN = INBOX + TAPE_BATCH, ASKED, ASKS, KNOWN = ASKS + REND_ASKS };
+enum { TURN = INBOX + TAPE_BATCH + REND_POSED, ASKED, ASKS, KNOWN = ASKS + REND_ASKS };
 #endif
 _Static_assert(HISTORY == TURN + REND_SERVER, "wrong message buffers");
 static RendAsked on_ask;

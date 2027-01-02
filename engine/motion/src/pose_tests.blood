@@ -1,0 +1,105 @@
+namespace motion
+
+priv const TAIL: Chain = Chain { at: 1, parts: 3, how: pull(18, 220) }
+priv const BODY: Chain = Chain { at: TAIL.end(), how: pull(12, 180) }
+priv const LOOK: Clips = Clips { at: BODY.end() }
+
+/// A pose with words around its parts that belong to somebody else.
+priv fn fresh() -> [u32; 16] {
+    let pose: [u32; 16] = [0xdeadbeef; 16]
+    TAIL.settle(mut pose, 500)
+    BODY.settle(mut pose, 0)
+    LOOK.begin(mut pose, 3)
+    pose
+}
+
+test "the parts of a pose lie one behind the other" {
+    assert TAIL.end() == 10 && BODY.end() == 13 && LOOK.end() == 15
+    let pose = fresh()
+    TAIL.follow(mut pose, -9000)
+    BODY.kick(mut pose, 77)
+    BODY.follow(mut pose, 0)
+    LOOK.play(mut pose, 3)
+    // Nobody writes into the words of another.
+    assert pose[0] == 0xdeadbeef && pose[15] == 0xdeadbeef
+    assert pose[13] == 3 && pose[14] == 256
+}
+
+test "the first of a chain is a spring and the others come after it" {
+    let pose = fresh()
+    let alone = Spring { at: 500 }
+    let reached: [u32; 3] = [0; 3]
+    for tick in 1..400u32 {
+        let past = pose
+        TAIL.follow(mut pose, 40000)
+        alone.follow(TAIL.how, 40000)
+        assert Spring.load(pose, TAIL.at) == alone
+        for i in 0..3 {
+            let now = TAIL.show(pose, past, 256, i)
+            assert TAIL.show(pose, past, 0, i) == TAIL.show(past, past, 256, i)
+            let half = TAIL.show(pose, past, 128, i).to_i64() * 2
+            assert apart(half, TAIL.show(pose, past, 0, i).to_i64() + now.to_i64()) <= 2
+            if now > 20000 && reached[i] == 0 { reached[i] = tick }
+        }
+    }
+    assert reached[0] > 0 && reached[0] < reached[1] && reached[1] < reached[2]
+    for i in 0..3 { assert Spring.load(pose, TAIL.at + 3 * i) == Spring { at: 40000 } }
+}
+
+test "a chain of turns goes the shorter way around" {
+    let pose = fresh()
+    TAIL.settle(mut pose, 65000)
+    for _ in 0..300 {
+        let past = pose
+        TAIL.aim(mut pose, 700)
+        for i in 0..3 {
+            let at = turned(TAIL.show(pose, past, 200, i))
+            // The last one swings farthest past the turn. Across the other half it would be somewhere in between.
+            assert at >= 64900 || at <= 3000
+        }
+    }
+    for i in 0..3 { assert turned(TAIL.show(pose, pose, 256, i)) == 700 }
+}
+
+test "a push runs through a chain and comes to rest" {
+    let pose = fresh()
+    TAIL.kick(mut pose, -900)
+    let least: [i32; 3] = [500; 3]
+    for _ in 0..400 {
+        TAIL.follow(mut pose, 500)
+        for i in 0..3 { least[i] = std.num.min(least[i], TAIL.show(pose, pose, 256, i)) }
+    }
+    assert least[0] < -500 && least[1] < 300 && least[2] < 400
+    for i in 0..3 { assert Spring.load(pose, TAIL.at + 3 * i) == Spring { at: 500 } }
+}
+
+test "a clip goes on, changes and begins again" {
+    let pose = fresh()
+    for tick in 1..20u32 {
+        LOOK.play(mut pose, 3)
+        assert LOOK.show(pose, pose, 256) == (3, tick.to_i64() * 256)
+    }
+    // A clip may run at any speed and stand still.
+    let past = pose
+    LOOK.play(mut pose, 3, 100)
+    assert LOOK.show(pose, past, 0) == (3, 19 * 256) && LOOK.show(pose, past, 128) == (3, 19 * 256 + 50) && LOOK.show(pose, past, 256) == (3, 19 * 256 + 100)
+    past = pose
+    LOOK.play(mut pose, 3, 0)
+    for blend in 0..257u32 { assert LOOK.show(pose, past, blend) == (3, 19 * 256 + 100) }
+    // Until the tick of a change the old picture is there, on every display.
+    LOOK.play(mut pose, 8)
+    for blend in 0..256u32 { assert LOOK.show(pose, past, blend) == (3, 19 * 256 + 100) }
+    assert LOOK.show(pose, past, 256) == (8, 0)
+    for _ in 0..5 { LOOK.play(mut pose, 8) }
+    past = pose
+    LOOK.begin(mut pose, 8)
+    assert LOOK.show(pose, past, 255) == (8, 5 * 256) && LOOK.show(pose, past, 256) == (8, 0)
+}
+
+test "a pose keeps every number of a spring" {
+    let words: [u32; 5] = [7; 5]
+    for s in [Spring { at: -0x7fffffff - 1, rest: 4095, speed: -1 }, Spring { at: 0x7fffffff, rest: 0, speed: -0x7fffffff }, Spring {}] {
+        s.save(mut words, 1)
+        assert Spring.load(words, 1) == s && words[0] == 7 && words[4] == 7
+    }
+}

@@ -1,0 +1,121 @@
+// The artwork of tests/games/hopper, from plain shapes. ./tools/checks/run poses compares the atlas in the repository with it, and
+// --write draws it anew.
+namespace checks
+
+priv const HOPPER_WIDTH: u64 = 256
+priv const HOPPER_HEIGHT: u64 = 104
+priv const HOPPER_ATLAS: str = "tests/games/hopper/atlas.png"
+priv const HOPPER_LINE: u32 = 0x12302a
+
+/// How the frog holds itself in one picture of 48 x 40, in profile. It looks to the right, and its feet are on the line 38.
+priv struct Hopper {
+    body: [f64; 4], // middle and radii
+    head: [f64; 2], // middle
+    open: bool = true,
+    hind: [f64; 6], // hip, knee and foot
+    fore: [f64; 4], // shoulder and hand
+    swims: bool = false
+}
+
+priv const HOPPER_CELLS: [Hopper; 7] = [
+    Hopper { body: [20.0, 28.0, 12.0, 8.5], head: [30.0, 20.0], hind: [14.0, 30.0, 8.0, 32.0, 16.0, 36.5], fore: [28.0, 28.0, 32.0, 36.5] },
+    Hopper { body: [20.0, 28.0, 12.0, 8.5], head: [30.0, 20.0], open: false, hind: [14.0, 30.0, 8.0, 32.0, 16.0, 36.5], fore: [28.0, 28.0, 32.0, 36.5] },
+    Hopper { body: [19.0, 29.5, 13.0, 7.5], head: [29.0, 23.0], hind: [13.0, 31.0, 6.0, 31.0, 14.0, 36.5], fore: [27.0, 30.0, 33.0, 36.5] },
+    Hopper { body: [23.0, 22.0, 12.0, 7.0], head: [33.0, 14.0], hind: [16.0, 26.0, 10.0, 28.0, 5.0, 36.5], fore: [30.0, 24.0, 33.0, 31.0] },
+    Hopper { body: [23.0, 20.0, 13.5, 6.5], head: [35.0, 15.0], hind: [14.0, 22.0, 7.0, 21.0, 1.5, 26.0], fore: [32.0, 23.0, 39.0, 28.0] },
+    Hopper { body: [22.0, 21.0, 12.0, 7.5], head: [33.0, 17.0], hind: [15.0, 25.0, 10.0, 31.0, 16.0, 35.0], fore: [31.0, 25.0, 38.0, 34.0] },
+    Hopper { body: [20.0, 36.0, 12.0, 6.0], head: [29.0, 27.0], hind: [14.0, 38.0, 9.0, 39.0, 14.0, 39.0], fore: [28.0, 38.0, 32.0, 39.0], swims: true },
+]
+
+/// How far a point is from the line between two others.
+priv fn hopper_far(x: f64, y: f64, ax: f64, ay: f64, bx: f64, by: f64) -> f64 {
+    let (w, h) = (bx - ax, by - ay)
+    let t = std.num.clamp(((x - ax) * w + (y - ay) * h) / std.f64.max(w * w + h * h, 0.01), 0.0, 1.0)
+    let (dx, dy) = (x - ax - t * w, y - ay - t * h)
+    std.f64.sqrt(dx * dx + dy * dy)
+}
+
+/// Below 1 inside of an ellipse.
+priv fn hopper_round(x: f64, y: f64, cx: f64, cy: f64, rx: f64, ry: f64) -> f64 { (x - cx) * (x - cx) / (rx * rx) + (y - cy) * (y - cy) / (ry * ry) }
+
+priv fn hopper_frog(x: f64, y: f64, f: Hopper) -> u32 {
+    if y > (if f.swims { 34.0f64 } else { 38.0f64 }) { return 0 }
+    let (hx, hy) = (f.head[0], f.head[1])
+    // The eye stands on the head.
+    if hopper_round(x, y, hx + 3.0, hy - 6.0, 4.2, 4.2) < 1.0 {
+        if f.open {
+            if hopper_round(x, y, hx + 4.2, hy - 6.0, 1.7, 2.3) < 1.0 { return 0x14201c }
+            if hopper_round(x, y, hx + 3.4, hy - 6.2, 2.9, 2.9) < 1.0 { return 0xfbf6e0 }
+        } else if std.f64.abs(y - hy + 5.5) < 0.7 && x > hx + 0.5 { return 0x1f5a34 }
+        return 0x69c04f
+    }
+    if hopper_far(x, y, f.hind[0], f.hind[1], f.hind[2], f.hind[3]) < 3.6 { return 0x3f9440 }
+    if hopper_far(x, y, f.hind[2], f.hind[3], f.hind[4], f.hind[5]) < 2.0 { return 0x378539 }
+    if hopper_far(x, y, f.hind[4] - 1.0, f.hind[5], f.hind[4] + 4.0, f.hind[5]) < 1.4 { return 0x8fd45f }
+    if hopper_far(x, y, f.fore[0], f.fore[1], f.fore[2], f.fore[3]) < 1.7 { return 0x4aa446 }
+    if hopper_round(x, y, hx, hy, 9.0, 6.8) < 1.0 {
+        if std.f64.abs(y - hy - 2.2) < 0.6 && x > hx + 0.5 { return 0x1f5a34 }
+        return if y > hy + 2.2 { 0xd9ec9au32 } else { 0x5bb34au32 }
+    }
+    let inside = hopper_round(x, y, f.body[0], f.body[1], f.body[2], f.body[3])
+    if inside >= 1.0 { return 0 }
+    if y > f.body[1] + 0.45 * f.body[3] { 0xd9ec9au32 } else if y < f.body[1] - 0.45 * f.body[3] { 0x69c04fu32 } else { 0x4fa847u32 }
+}
+
+/// 56 x 20, a leaf that lies on the water and has a notch.
+priv fn hopper_leaf(x: f64, y: f64) -> u32 {
+    if hopper_round(x, y, 28.0, 11.0, 27.0, 7.5) >= 1.0 { return if hopper_round(x, y, 28.0, 12.5, 27.0, 7.0) < 1.0 { 0x1f5a34 } else { 0 } }
+    let (dx, dy) = (x - 28.0, (y - 10.0) * 3.4)
+    if dx > 2.0 && dy > 0.0 && dy < dx * 0.5 && dy > dx * 0.12 { return 0 }
+    if hopper_round(x, y, 28.0, 11.0, 24.5, 6.2) >= 1.0 { return 0x8fce5a }
+    let vein = std.f64.abs(std.f64.sin(std.f64.atan2(dy, dx) * 4.0))
+    if vein < 0.13 { 0x62ad48u32 } else if y < 8.5 { 0x56a344u32 } else { 0x459540u32 }
+}
+
+/// 24 x 16, a dragonfly whose wings stand at this height.
+priv fn hopper_fly(x: f64, y: f64, high: f64) -> u32 {
+    if hopper_round(x, y, 18.5, 9.0, 2.4, 2.4) < 1.0 { return 0x2c6f9e }
+    if hopper_far(x, y, 3.0, 10.5, 17.0, 9.0) < 1.1 { return if (x / 2.5).to_u32() % 2 == 0 { 0x52b6d8u32 } else { 0x3a8fbcu32 } }
+    for back in [0.0f64, 4.5] {
+        if hopper_far(x, y, 15.0 - back, 8.5, 13.0 - back * 1.6, 8.5 - high) < 1.5 { return 0xd6f4fb }
+    }
+    0
+}
+
+/// 16 x 16, a flower that is shut or open.
+priv fn hopper_flower(x: f64, y: f64, open: bool) -> u32 {
+    let (dx, dy) = (x - 8.0, y - 8.0)
+    let far = std.f64.sqrt(dx * dx + dy * dy)
+    if !open { return if far < 3.0 { 0x2f6a58u32 } else if far < 4.2 { 0x1c4b44u32 } else { 0 } }
+    if far < 2.2 { return 0xffd75e }
+    let edge = 5.2 + 2.2 * std.f64.cos(std.f64.atan2(dy, dx) * 6.0)
+    if far < edge * 0.6 { 0xffb7d3u32 } else if far < edge { 0xf78fb8u32 } else { 0 }
+}
+
+priv fn hopper_atlas() -> Vec<u8> {
+    let atlas = Vec.filled(4 * HOPPER_WIDTH * HOPPER_HEIGHT, 0u8)
+    for n in 0..HOPPER_CELLS.len {
+        let f = HOPPER_CELLS[n]
+        // A dark line runs around it, outside of what it covers.
+        drawn_part(mut atlas, HOPPER_WIDTH, n % 5 * 48, n / 5 * 40, 48, 40, { x, y =>
+            let color = hopper_frog(x, y, f)
+            let low = if f.swims { 34.0f64 } else { 39.0f64 }
+            if color != 0 || y > low { color }
+            else if hopper_frog(x - 1.0, y, f) != 0 || hopper_frog(x + 1.0, y, f) != 0 || hopper_frog(x, y - 1.0, f) != 0 || hopper_frog(x, y + 1.0, f) != 0 { HOPPER_LINE }
+            else { 0 }
+        })
+    }
+    let place = 0u64
+    for high in [6.5f64, 1.5, -3.5] {
+        drawn_part(mut atlas, HOPPER_WIDTH, 96 + 24 * place, 40, 24, 16, |x, y| hopper_fly(x, y, high))
+        place += 1
+    }
+    drawn_part(mut atlas, HOPPER_WIDTH, 0, 80, 56, 20, |x, y| hopper_leaf(x, y))
+    drawn_part(mut atlas, HOPPER_WIDTH, 64, 80, 16, 16, |x, y| hopper_flower(x, y, false))
+    drawn_part(mut atlas, HOPPER_WIDTH, 80, 80, 16, 16, |x, y| hopper_flower(x, y, true))
+    atlas
+}
+
+priv fn hopper_art(root: str, write: bool) needs { std.sys.Fs, std.sys.Stdio } fails { Wrong } {
+    drawn_same(root, HOPPER_ATLAS, hopper_atlas(), HOPPER_WIDTH, HOPPER_HEIGHT, write)?
+}

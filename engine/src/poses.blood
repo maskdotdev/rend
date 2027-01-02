@@ -1,0 +1,48 @@
+namespace rend.play
+
+// Animation that the world does not know, for a project with `poses`. A spring, a tail or the picture of a walk has a state of its
+// own. In the world it would be a part of every recording. Here it is a part of the picture, so the rules, the bots, the hash and
+// the recordings of a game are the same with and without it.
+//
+// The words lie in the history, which every copy of a session has and no recording keeps: a mark, the pose after the last tick and
+// the one a tick earlier. Behind them comes what a run goes on from. Only a tick that somebody can see moves them. A bot that plays
+// without pictures, a verifier and a tick that waits for a press leave them alone.
+//
+// The mark names the build. Where it is missing, after a start, a branch or new code during play, everything begins at rest.
+
+const POSES: u64 = 0 // the words of the project for one pose, zero without any
+const POSES_MARK: u32 = 1 // of this build, never zero
+const POSES_BEHIND: u64 = 0 // the words of the history that come after them
+
+fn poses_room() -> u64 { if POSES == 0 { 0 } else { 1 + 2 * POSES } }
+fn poses_at(words: u64) -> u64 { words - POSES_BEHIND - poses_room() }
+
+/// The pose goes one tick on, from the worlds after and before that tick. Nothing that it does can reach either.
+fn pose<W: Game>(w: W, before: W, mut h: [u32]) {
+    if POSES == 0 { return }
+    let at = poses_at(h.len())
+    let now = at + 1
+    let past = now + POSES
+    if h[at] != POSES_MARK {
+        for i in now..past { h[i] = 0 }
+        W.settle(before, mut h[now..past])
+        h[at] = POSES_MARK
+    }
+    for i in 0..POSES { h[past + i] = h[now + i] }
+    W.animate(w, before, mut h[now..past])
+}
+
+/// Draws with the pose. Before the first tick, or for a host that only has a world, everything is at rest.
+fn posed<W: Game>(r: [W], p: [W], h: [u32], blend: u32, mut c: rend.Canvas) {
+    if h.len() >= NOTES + poses_room() + POSES_BEHIND && h[poses_at(h.len())] == POSES_MARK {
+        let now = poses_at(h.len()) + 1
+        let past = now + POSES
+        if p.len() == 0 { W.draw_posed(r[0], r[0], WHOLE, h[now..past], h[now..past], mut c) }
+        else { W.draw_posed(r[0], p[0], blend, h[now..past], h[past..past + POSES], mut c) }
+        return
+    }
+    let words = [0u32; 1] // the build puts POSES here
+    W.settle(r[0], mut words[..POSES])
+    let rest = words[..POSES]
+    if p.len() == 0 { W.draw_posed(r[0], r[0], WHOLE, rest, rest, mut c) } else { W.draw_posed(r[0], p[0], blend, rest, rest, mut c) }
+}

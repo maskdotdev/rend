@@ -109,6 +109,7 @@ pub fn app_defines(project: std.json.Value, prefix: str, keys: Vec<str>) -> str 
         out.push(("GAME_ID", app_quoted(kiln.base.text(project, "id"))))
         out.push(("SAVE_SCHEMA", "${app_number(save, "schema", 0)}u"))
     }
+    if poses_room(project) != 0 { out.push(("POSED", "${poses_room(project)}")) }
     if core_shift(project) { out.push(("SHIFT", "1")) }
     if core_saver(project) { out.push(("SAVER", "1")) }
     for one in APP_CONTROLS { out.push((one.0.clone(), "${app_number(kiln.base.field(project, "controls"), one.1, 0)}u")) }
