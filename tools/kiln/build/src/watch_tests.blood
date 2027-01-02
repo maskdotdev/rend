@@ -1,0 +1,58 @@
+namespace kiln.build
+
+test "watch: only the fast campaign compiler skips a second finished binary receipt" {
+    provide { std.sys.Env.Test } {
+        std.sys.Env.Test.set("BLOOD_JOBS", "2")
+        std.sys.Env.Test.set("BLOOD_CACHE_DIR", "/a path/cache=one")
+        assert build_watch_env(false, false, "").is_none()
+        assert build_watch_env(true, true, "").is_none()
+        assert build_watch_env(true, false, "COST").is_none()
+        let env = build_watch_env(true, false, "").get()?
+        assert kiln.base.among(env, "BLOOD_DEV_FRESH=1")
+        assert kiln.base.among(env, "BLOOD_JOBS=2")
+        assert kiln.base.among(env, "BLOOD_CACHE_DIR=/a path/cache=one")
+        assert std.sys.Env.var("BLOOD_DEV_FRESH").is_none()
+        for override in ["0", "1", ""] {
+            std.sys.Env.Test.set("BLOOD_DEV_FRESH", override.clone())
+            assert build_watch_env(true, false, "").is_none()
+            assert std.sys.Env.var("BLOOD_DEV_FRESH") == .Some(override.clone())
+        }
+    }
+}
+
+test "watch: compiler receipt preparation and elapsed time are measured independently" {
+    let profile = build_profile(r#"{"profile":1,"wall_ns":98,"stages":[{"stage":"stage","exclusive_ns":5},{"stage":"product_prep","total_ns":60,"exclusive_ns":43},{"stage":"receipt_write","exclusive_ns":0}]}"#)
+    let attempt = build_attempt(profile)
+    assert kiln.base.field(attempt, "wallNs").as_u64() == .Some(98)
+    assert kiln.base.field(attempt, "stageNs").as_u64() == .Some(5)
+    assert kiln.base.field(attempt, "product_prepNs").as_u64() == .Some(43)
+    assert kiln.base.field(attempt, "receipt_writeNs").as_u64() == .Some(0)
+    assert kiln.base.field(attempt, "capture_read_hashNs").is_null()
+    assert kiln.base.field(build_attempt(.Null), "wallNs").is_null()
+}
+
+test "watch: link time comes from the compiler stage, never from an unrelated report" {
+    let report = r#"{"profile":1,"stages":[{"stage":"check","exclusive_ns":10},{"stage":"link","total_ns":9,"exclusive_ns":8}]}"#
+    assert build_phase(build_profile("a warning\n$report\n"), "link") == .Some(8)
+    assert build_phase(build_profile(r#"{"profile":1,"stages":[]}"#), "link") == .None
+    assert build_phase(build_profile(r#"{"stages":[{"stage":"link","exclusive_ns":4}]}"#), "link") == .None
+}
+
+test "watch: incremental compilation does not confuse source and output units" {
+    let profile = build_profile(r#"{"profile":1,"query":{"rechecked":2},"emit":{"compiled":1,"scan_hits":55,"scan_misses":3,"ir_bytes":42,"miss_edited":1,"obj_host_hits":0,"ir_ns":7},"stages":[{"stage":"clang","exclusive_ns":10}]}"#)
+    let attempt = build_attempt(profile)
+    assert kiln.base.field(attempt, "rechecked").as_u64() == .Some(2)
+    assert kiln.base.field(attempt, "compiled").as_u64() == .Some(1)
+    assert kiln.base.field(attempt, "miss_edited").as_u64() == .Some(1)
+    assert kiln.base.field(attempt, "obj_host_hits").as_u64() == .Some(0)
+    assert kiln.base.field(attempt, "ir_ns").as_u64() == .Some(7)
+    assert kiln.base.field(attempt, "plan_ns").is_null()
+    assert kiln.base.field(attempt, "clangNs").as_u64() == .Some(10)
+    assert kiln.base.field(attempt, "linkNs").is_null()
+    assert kiln.base.field(build_attempt(.Null), "compiled").is_null()
+}
+
+test "watch: only fast watch changes ordinary build flags" {
+    assert watch_flags() == ["--release", "--opt", "3", "--lto", "off"]
+    assert build_flags("darwin") == ["--release", "--opt", "3", "--lto", "full"]
+}

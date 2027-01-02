@@ -1,0 +1,64 @@
+namespace hunt
+
+// A committed trade may never have reached either player. Keep the first
+// attempt even when a draft was discarded and the retry became the receipt.
+@derive(std.Json)
+priv struct History {
+    version: u32 = 2, mode: str, restored: u64, first: Order, retry: Order, book: Book
+}
+
+priv fn history(path: str, line: str, expected: Order) -> Order needs { std.sys.Fs } fails { Wrong } {
+    let raw = text("$path/$line")?
+    if raw != std.json.encode(expected) { fail Wrong { why: "Wrong trade in $line" } }
+    expected
+}
+
+priv fn record(path: str, raw: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let packed = std.compress.deflate.deflate_zlib(std.bytes.of_str(raw))
+    std.sys.Fs.write_atomic(path, packed)?
+}
+
+priv fn expand(packed: [u8], limit: u64 = 16384) -> str fails { Wrong } {
+    let bytes: Vec<u8> = []
+    let bad = Wrong { why: "Damaged or incomplete hunt recording" }
+    let options = std.compress.deflate.Options { max_out: limit, max_blocks: 1024 }
+    let read = std.compress.deflate.inflate_zlib_consumed_into(packed, options, mut bytes) ?? fail bad
+    if read.consumed != packed.len() { fail bad }
+    std.text.from_utf8(bytes) ?? fail bad
+}
+
+priv fn validate(h: History, a: Tape, b: Tape) fails { Wrong } {
+    if h.version != 2 { fail Wrong { why: "Unknown hunt version" } }
+    let expected = match h.mode {
+        "clean" => 0u64, "before" | "partial" => 6u64, "after" | "reply" => 7u64,
+        _ => fail Wrong { why: "Unknown fault in recording" }
+    }
+    audit(h.book, a, b, expected != 0)?
+    if h.restored != expected || h.first != h.book.receipts[6].order ||
+        h.retry != (if expected == 0 { Order {} } else { h.first }) {
+        fail Wrong { why: "Server recording disagrees with the trade attempts" }
+    }
+}
+
+priv struct Recording {
+    server: History, a: Tape, b: Tape, raw: u64, packed: u64
+}
+
+// Read just the three recordings. Refuse extra data even if it decodes to
+// the same fields. This path never opens the live book or starts a process.
+priv fn recordings(dir: str) -> Recording needs { std.sys.Fs } fails { Wrong, std.sys.IoError } {
+    let server = std.sys.Fs.read("$dir/server.hunt")?
+    let left = std.sys.Fs.read("$dir/seat-1.hunt")?
+    let right = std.sys.Fs.read("$dir/seat-2.hunt")?
+    let s = expand(server)?
+    let l = expand(left)?
+    let r = expand(right)?
+    let h = std.json.decode<History>(s) ?? fail Wrong { why: "Bad authority tape" }
+    let a = std.json.decode<Tape>(l) ?? fail Wrong { why: "Bad Rowan tape" }
+    let b = std.json.decode<Tape>(r) ?? fail Wrong { why: "Bad Briar tape" }
+    if s != std.json.encode(h) || l != std.json.encode(a) || r != std.json.encode(b) {
+        fail Wrong { why: "Noncanonical recording" }
+    }
+    validate(h, a, b)?
+    Recording { server: h, a, b, raw: s.len() + l.len() + r.len(), packed: server.len() + left.len() + right.len() }
+}

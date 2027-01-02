@@ -139,6 +139,9 @@ fn check() -> u8 needs { std.sys.Process, std.sys.Stdio } fails { Stuck } {
     let _ = blood(STAGE, ["check", "net_lab", "net_page", "--all-errors"])?
     let said = blood(STAGE, ["test", "net_page", "--format=compact"])?.split("\n")
     std.sys.Stdio.eprintln("The types of the lab and the page are right. Tests of the page: ${said[said.len() - 1]}")
+    // The clock tests have no native calls. Run them without Linux's QUIC library on this computer.
+    let clock = blood(STAGE, ["test", "lab/src/evening_tests.blood", "--engine", "vm", "--format=compact"])?.split("\n")
+    std.sys.Stdio.eprintln("Tests of measured play: ${clock[clock.len() - 1]}")
     let mac = ask("./rend", ["blood", "test", "benchmarks/net/browser", "--format=compact"])?.split("\n")
     std.sys.Stdio.eprintln("Tests of the seat at the Mac app: ${mac[mac.len() - 1]}")
     0

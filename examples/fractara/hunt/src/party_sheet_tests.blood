@@ -1,0 +1,24 @@
+namespace hunt
+
+test "party sheet: show the measured link, the retry, each bag and the isolated fork" {
+    for crashed in [false, true] {
+        let (book, tapes) = recorded_party(crashed)?
+        let fork = party_replay(book, tapes, if crashed { 7 } else { 0 })?
+        let sample = PartySample {
+            mode: if crashed { "reply" } else { "clean" }, seed: if crashed { 8 } else { 0 },
+            live_ns: 1_500_000_000, trade_to_equip_ns: 517_900_000, replay_and_fork_ns: 22000,
+            raw_bytes: 50000, tape_bytes: 7000, orders: 36,
+            up: Traffic { packets: 1850, dropped: if crashed { 89 } else { 0 } },
+            down: Traffic { packets: 1627, dropped: if crashed { 78 } else { 0 } },
+            busiest_up_bps: 9000, busiest_down_bps: 8000, max_gap_ns: 200_000_000,
+            work_ns: [], saves_ns: [], first_turn_ns: []
+        }
+        let svg = party_sheet(book, tapes, fork, sample)
+        assert svg.contains("16 hunters, 1 trade receipt") && svg.contains("17 tapes replayed")
+        assert svg.contains("16 rejoined. Briar retried order #5") == crashed
+        assert svg.contains("150 ms RTT") == crashed && svg.contains("89 / 1850 up") == crashed
+        assert svg.contains("78 / 1627 down") == crashed && svg.contains("518 ms")
+        assert svg.contains(">#42</text>") && svg.contains("FIRST CHANGE AT TURN 4")
+        assert svg.contains("All 16 bags held 0 Motes and 0 items")
+    }
+}

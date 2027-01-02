@@ -1,0 +1,114 @@
+namespace hunt
+
+// A tick is one accepted action. Waiting for a connection or repeating a request
+// spends neither a turn nor the stun. Only the writer may publish the next tick.
+pub fn Book.world(b: Book) -> World {
+    let count = b.receipts.len()
+    if count == 0 { World {} } else { b.receipts[count - 1].world }
+}
+
+pub fn Receipt.view(r: Receipt, seat: u32) -> View {
+    if seat != ROWAN && seat != BRIAR { return View { bag: Bag { bolas: 0 } } }
+    let w = r.world
+    let visible = w.phase == 2 && w.winner == seat
+    View {
+        tick: w.tick, phase: w.phase, winner: w.winner, owner: w.owner,
+        loot: if visible { DROP } else { 0 }, ground: if visible { MOTES } else { 0 },
+        bag: if seat == ROWAN { w.rowan } else { w.briar },
+        ack: if seat == r.order.actor { r.order.number } else { 0 }
+    }
+}
+
+// A retry returns that turn's answer even if the item has moved again. Look
+// backwards so a new order normally inspects only the last turn or two.
+pub fn Book.apply(mut b: Book, o: Order) -> Receipt fails { Wrong } {
+    if (o.actor != ROWAN && o.actor != BRIAR) || o.number == 0 {
+        fail Wrong { why: "Unknown hunter or missing order number" }
+    }
+    let i = b.receipts.len()
+    let next = 1u64
+    while i > 0 {
+        i -= 1
+        let r = b.receipts[i]
+        if r.order.actor != o.actor { continue }
+        if r.order.number == o.number {
+            if r.order != o { fail Wrong { why: "Order ID reused with different terms" } }
+            return r.clone()
+        }
+        next = r.order.number.to_u64() + 1
+        if r.order.number < o.number { break }
+    }
+    if o.number.to_u64() != next || b.receipts.len() >= 0xffffffffu64 {
+        fail Wrong { why: "Out of sequence hunt order" }
+    }
+    let world = b.world()
+    world.play(o)?
+    let r = Receipt { order: o, world }
+    b.receipts.push(r.clone())
+    r
+}
+
+// In a larger party these two slots represent the actor and the trade peer.
+pub fn World.play(mut w: World, o: Order, left: u32 = ROWAN, right: u32 = BRIAR) fails { Wrong } {
+    let rowan = o.actor == left
+    let bag = if rowan { w.rowan } else { w.briar }
+    let peer = if rowan { w.briar } else { w.rowan }
+    let selected = if rowan { w.rowan_target } else { w.briar_target }
+    let target = match o.kind {
+        TARGET | THROW | ATTACK => MOB,
+        PICKUP => DROP,
+        CRAFT | TRADE | EQUIP => ITEM,
+        _ => fail Wrong { why: "Unknown hunt action" },
+    }
+    let to = if o.kind == TRADE { if rowan { right } else { left } } else { 0u32 }
+    if o.target != target || o.to != to { fail Wrong { why: "Wrong target or recipient" } }
+    match o.kind {
+        TARGET => {
+            if w.phase >= 2 { fail Wrong { why: "The Skitterer is dead" } }
+            if rowan { w.rowan_target = MOB } else { w.briar_target = MOB }
+        },
+        THROW => {
+            if selected != MOB || w.phase != 0 || bag.bolas == 0 {
+                fail Wrong { why: "Cannot throw Bolas at this target" }
+            }
+            bag.bolas -= 1
+            w.phase = 1
+        },
+        ATTACK => {
+            if selected != MOB || w.phase != 1 { fail Wrong { why: "Select a stunned Skitterer first" } }
+            w.phase = 2
+            w.winner = o.actor
+            w.rowan_target = 0
+            w.briar_target = 0
+        },
+        PICKUP => {
+            if w.phase != 2 || w.winner != o.actor { fail Wrong { why: "No drop for this hunter" } }
+            bag.motes += MOTES
+            w.phase = 3
+        },
+        CRAFT => {
+            if bag.motes < MOTES || w.owner != 0 { fail Wrong { why: "Cannot craft the item" } }
+            bag.motes -= MOTES
+            bag.item = ITEM
+            w.owner = o.actor
+        },
+        TRADE => {
+            if w.owner != o.actor || bag.item != ITEM || bag.equipped || peer.item != 0 {
+                fail Wrong { why: "Cannot transfer the item" }
+            }
+            bag.item = 0
+            peer.item = ITEM
+            w.owner = o.to
+        },
+        EQUIP => {
+            if w.owner != o.actor || bag.item != ITEM || bag.equipped {
+                fail Wrong { why: "Cannot equip the item" }
+            }
+            bag.equipped = true
+        },
+        _ => fail Wrong { why: "Unknown hunt action" },
+    }
+    w.rowan = if rowan { bag } else { peer }
+    w.briar = if rowan { peer } else { bag }
+    w.tick += 1
+}

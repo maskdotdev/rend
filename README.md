@@ -2,7 +2,7 @@
 
 Rend is a game engine written in [Blood](https://blood-lang.org/). Play a game in a native window, run thousands of attempts without drawing a frame, then open one of those attempts in a browser and take control. The same game rules drive all three.
 
-[Build your first game](docs/first-game.md) · [All games and commands](docs/games.md) · [Hot reload](docs/pixels.md#edit-a-running-game) · [Playtesting](docs/pixels.md#change-one-jump) · [Signed updates](docs/pixels.md#test-a-signed-update-locally) · [Architecture](docs/architecture.md)
+[Build your first game](docs/first-game.md) · [All games and commands](docs/games.md) · [Hot reload](docs/pixels.md#edit-a-running-game) · [Playtesting](docs/pixels.md#change-one-jump) · [Signed updates](docs/pixels.md#test-a-signed-update-locally) · [Architecture](docs/architecture.md) · [Engineering targets](docs/frontier-targets.md)
 
 [![Riftfall in the Lost Conservatory. The knight swings as the moths mark the floor.](docs/riftfall.webp)](docs/milestone-10.md)
 

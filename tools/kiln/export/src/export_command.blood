@@ -2,7 +2,7 @@
 // Mac apps are made and opened here, export_portable.blood packs the other players and cartridge.blood compact cartridges.
 namespace kiln.export
 
-priv const EXPORT_FORMAT: str = "rend.export.1"
+pub const EXPORT_FORMAT: str = "rend.export.1"
 
 /// One game on its way into a release. `bundle` holds the built files of a compact cartridge and is empty for a session.
 /// `project` is what gets packed. With a stopwatch it has another name than `source`, the game as its folder has it.

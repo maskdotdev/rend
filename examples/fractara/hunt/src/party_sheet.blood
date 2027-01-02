@@ -1,0 +1,95 @@
+namespace hunt
+
+// One column per actual player tape. An idle input still has a verified
+// reply and a full cartridge checkpoint. Read every final bag from its client.
+priv fn party_column(tape: Tape) -> str {
+    let seat = tape.seat
+    let x = 430 + (seat - 1) * 46
+    let out = "<g transform='translate($x 0)' text-anchor='middle'>"
+    out.push("<text y='259' font-weight='600' fill='#bed3d1'>$seat</text>")
+    for i in 0..tape.frames.len() {
+        let f = tape.frames[i]
+        let y = 295 + 38 * i
+        let key = match f.key {
+            'T' => "T", 'B' => "B", 'A' => "A", 'P' => "P",
+            'F' => "F", 'G' => "G", 'E' => "E", _ => ""
+        }
+        if key == "" {
+            out.push("<circle cy='$y' r='3.5' fill='#617e81'/>")
+        } else {
+            let color = if f.sent.kind == TRADE || f.sent.kind == EQUIP { "#ffcf80" } else { "#86ded3" }
+            out.push("<rect x='-15' y='${y - 14}' width='30' height='28' rx='5' fill='$color'/>")
+            out.push("<text y='${y + 6}' fill='#102529' font-size='17' font-weight='700'>$key</text>")
+        }
+    }
+    let f = tape.frames[7]
+    let slot = f.seen.bag
+    out.push("<text y='631'>${f.words[19]}</text><text y='660'>${f.words[2]}</text>")
+    if slot.equipped { out.push("<text y='689' fill='#ffcf80' font-weight='700'>#${slot.item}</text>") }
+    else { out.push("<text y='689' fill='#809b9a'>–</text>") }
+    out.push("</g>")
+    out
+}
+
+priv fn party_sheet(book: PartyBook, tapes: [Tape], forked: PartyFork, stats: PartySample, atlas: [u8] = []) -> str {
+    let trade = book.receipts[6].orders[1]
+    let receipts = 0u64
+    for r in book.receipts { for o in r.orders { if o.kind == TRADE { receipts += 1 } } }
+    let retries = 0u64
+    for t in tapes { if t.frames[6].retried { retries += 1 } }
+    let link = if stats.seed == 0 { "Unimpaired loopback" } else { "150 ms RTT / 5% seeded loss each way" }
+    let crash = match stats.mode {
+        "partial" => "Server killed halfway through the draft.",
+        "before" => "Server killed before the file rename.",
+        "after" => "Server killed before the directory sync.",
+        "reply" => "Server killed after saving, before replying.",
+        _ => "Uninterrupted control."
+    }
+    let attempt = if retries > 0 { "$retries rejoined. Briar retried order #${trade.number}." }
+        else { "Briar’s order #${trade.number} settled without a restart." }
+    let elapsed = (stats.trade_to_equip_ns + 500_000) / 1_000_000
+    let out = "<svg xmlns='http://www.w3.org/2000/svg' width='1200' height='898' viewBox='0 0 1200 898' "
+    out.push("font-family='Helvetica Neue, Arial, sans-serif' font-size='18' fill='#e8efed'><title>Fractara party hunt and offline fork</title>")
+    out.push("<rect width='1200' height='898' fill='#102023'/>")
+    if atlas.len() > 0 {
+        out.push("<defs><image id='atlas' width='1024' height='512' href='data:image/png;base64,")
+        std.enc.push_base64(mut out, atlas, atlas.len(), .Standard)
+        out.push("'/></defs>")
+        out.push(sheet_sprite(944, 0, 208, "160 0 160 160"))
+    }
+    out.push("<text x='46' y='42' fill='#9ed9d0' letter-spacing='3' font-size='15'>FRACTARA   /   PHASE SKITTERER   /   LOCAL UDP</text>")
+    out.push("<text x='44' y='102' fill='#ffdfa0' font-family='Georgia, serif' font-size='48'>${tapes.len()} hunters, $receipts trade receipt</text>")
+    out.push("<text x='46' y='145' font-size='22'>$crash $attempt</text>")
+    out.push("<rect y='178' width='1200' height='48' fill='#1d373a'/>")
+    out.push("<text x='46' y='209' fill='#aee9de'>$link</text>")
+    out.push("<text x='405' y='209'>Packets dropped     ${stats.up.dropped} / ${stats.up.packets} up     ·     ${stats.down.dropped} / ${stats.down.packets} down</text>")
+    out.push("<text x='1153' y='209' text-anchor='end' fill='#ffdfa0'>Trade to equip   $elapsed ms</text>")
+    out.push("<g font-size='15' fill='#bed3d1' letter-spacing='1.5'><text x='46' y='259'>TURN</text><text x='117' y='259'>ACTION</text><text x='392' text-anchor='end' y='259'>SEAT</text></g>")
+    let moves = ["15 hunters target the foe", "Briar targets the foe", "15 hunters throw Bolas", "Briar kills the Skitterer",
+        "Briar picks up ${forked.pickup_motes} Motes", "Briar crafts item #${trade.target}", "Briar trades with Rowan", "Rowan equips item #${trade.target}"]
+    for i in 0..book.receipts.len() {
+        let y = 295 + 38 * i
+        if i % 2 == 1 || i == 6 {
+            let color = if i == 6 { "#393528" } else { "#182b2e" }
+            out.push("<rect x='37' y='${y - 19}' width='1126' height='38' fill='$color'/>")
+        }
+        out.push("<text x='67' text-anchor='middle' y='${y + 6}' fill='#abc4c1'>${book.receipts[i].world.tick}</text>")
+        out.push("<text x='117' y='${y + 6}'>${moves[i]}</text>")
+    }
+    out.push("<path d='M37 276H1163M37 593H1163M37 709H1163' stroke='#456161'/>")
+    out.push("<text x='46' y='631' fill='#bed3d1' letter-spacing='1.5' font-size='15'>FINAL BAGS</text>")
+    out.push("<text x='213' y='631'>Bolas left</text><text x='213' y='660'>Motes left</text><text x='213' y='689'>Equipped</text>")
+    for t in tapes { out.push(party_column(t)) }
+    out.push("<text x='46' y='744' font-size='17' fill='#bed3d1'>Seat 1 is Rowan. Seat 2 is Briar. Letters show keys. Dots show idle turns.</text>")
+    out.push("<text x='1153' y='744' text-anchor='end' fill='#9ed9d0'>${stats.orders} orders   /   ${tapes.len() + 1} tapes replayed</text>")
+    out.push("<rect y='772' width='1200' height='126' fill='#1b3336'/>")
+    out.push("<text x='46' y='812' fill='#9ed9d0' letter-spacing='2' font-size='15'>OFFLINE FORK   /   FIRST CHANGE AT TURN ${forked.first}</text>")
+    let motes = 0u64
+    let items = 0u64
+    for bag in forked.branch.bags {
+        motes += bag.motes.to_u64()
+        if bag.item != 0 { items += 1 }
+    }
+    out.push("<text x='45' y='858' font-family='Georgia, serif' font-size='26'>Briar tried Bolas instead of Attack. No drop. All ${tapes.len()} bags held $motes Motes and $items items.</text></svg>")
+    out
+}

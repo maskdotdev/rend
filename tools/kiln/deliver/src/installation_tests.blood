@@ -469,6 +469,51 @@ test "installation: damaged downloads never run" {
     }
 }
 
+test "installation: an interrupted room update keeps the save and can be retried before trial" {
+    provide { std.sys.Host } {
+        let old = "<p>Hall: lamp</p><p>Vault: locked</p>"
+        let part = "<p>Hall: lamp</p><p>Vault: op"
+        let page = "${part}en</p>"
+        for renamed in [false, true] {
+            let made = lab_new()?
+            defer lab_end(move made)
+            let dir = made.dir.clone()
+            let object = "$dir/publisher/feed/${lab_shown(page)}"
+            let first = lab_sign(dir, old)?
+            {
+                let it = lab_open(dir)?
+                defer installation_close(move it)
+                assert lab_word(lab_try(mut it, "$dir/publisher") { ask => lab_client(ask) }) == "installed 1/1 -"
+                installation_save(mut it, .Some(219))?
+                let next = lab_sign(dir, page)?
+                // A short download records the signed offer but must never reach the client.
+                kiln.host.write_text(object, part)?
+                assert lab_denied(mut it, "$dir/publisher").contains("Lamp.html is missing or has the wrong size")
+                assert lab_folders(dir)? == first.revision
+                // Model a stop during the write or after the rename, both before the trial record.
+                if renamed {
+                    kiln.host.write_text(object, page)?
+                    installation_stage(it, next, "$dir/publisher")?
+                } else {
+                    let draft = "$dir/installed/releases/.draft-${next.revision}"
+                    kiln.host.make_folder(draft)?
+                    store_write("$draft/Lamp.html", std.bytes.of_str(part), INSTALLED_FILE)?
+                }
+            }
+            std.sys.Fs.rename("$dir/publisher/feed", "$dir/offline")?
+            let again = lab_open(dir)?
+            defer installation_close(move again)
+            assert lab_folders(dir)? == first.revision
+            let resumed = lab_start(mut again) { ask => lab_client(ask) }
+            assert lab_word(resumed) == "started 1/2 219" && resumed.revision == first.revision && resumed.presented == lab_shown(old)
+            std.sys.Fs.rename("$dir/offline", "$dir/publisher/feed")?
+            kiln.host.write_text(object, page)?
+            let retried = lab_try(mut again, "$dir/publisher") { ask => lab_client(ask) }
+            assert lab_word(retried) == "updated 2/2 219" && retried.presented == lab_shown(page)
+        }
+    }
+}
+
 test "installation: only an intact installed file replaces a download" {
     provide { std.sys.Host } {
         for kind in ["none", "same size", "shorter", "longer", "missing", "folder", "link"] {

@@ -32,7 +32,9 @@ pub fn Line.hang_up(mut l: Line, mut port: Port) {
 /// that no authority has signed, 32 bytes each. If nobody answers, the line never opens.
 pub fn Line.dial(mut l: Line, mut port: Port, whole: bool, url: [u8], hashes: [u8]) {
     l.hang_up(mut port)
-    l.number += 1
+    // Two overlapping lines need distinct numbers even after one of them has been put away.
+    port.last += 1
+    l.number = port.last
     l.whole = whole
     l.dead = false
     port.open(l.number, whole, url, hashes)

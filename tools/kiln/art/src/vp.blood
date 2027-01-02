@@ -1,75 +1,8 @@
 namespace kiln.art
 
-// VP8 intra frames (RFC 6386). Each entropy partition owns its own
-// arithmetic decoder. A final byte of lookahead is allowed, never read
-// across a partition boundary.
 priv fn vp_bad() -> kiln.base.Invalid { kiln.base.invalid("Invalid lossy WebP (VP8) bitstream") }
 
-// At a row boundary each partition holds at most 39 unread bits. Store
-// these along with its range, then just the new bytes read by that row.
-// The player never seeks or holds a second full partition in memory.
-priv fn vp_checkpoint(b: kiln.codec.VPBits, mut out: std.bytes.Bytes) {
-    out.push_byte(b.range.to_u8())
-    out.push_byte(b.extra.to_u8())
-    out.push_u64_le(b.window)
-}
-
 priv fn vp_frame(src: [u8], stream: bool, mut chunks: Vec<Vec<u8>>) -> Texture fails { kiln.base.Invalid } {
-    if src.len() < 11 || src[0]&25 != 16 || src[3] != 157 || src[4] != 1 || src[5] != 42 { fail vp_bad() }
-    let end = 10+((kiln.base.u32_at(src,0)&0xffffff)>>5)
-    let width = std.bytes.load_u16_le(src,6).to_u64()&16383
-    let height = std.bytes.load_u16_le(src,8).to_u64()&16383
-    if width == 0 || height == 0 || width > TEXTURE_SIDE || height > TEXTURE_SIDE || end > src.len() { fail vp_bad() }
-    let b = kiln.codec.VPBits { bytes:src[10..end].to_vec() }
-    let h = kiln.codec.vp_header(mut b) ?? fail vp_bad()
-    if stream { chunks.push(b.bytes.view_of()[0..std.num.min(b.pos,b.bytes.len())].to_vec()) }
-    let pos = end+3*(h.parts-1)
-    if pos > src.len() { fail vp_bad() }
-    let streams: Vec<kiln.codec.VPBits> = []
-    for i in 0..h.parts {
-        let stop = src.len()
-        if i+1 < h.parts {
-            let at = end+3*i
-            stop = pos+std.bytes.load_u16_le(src,at).to_u64()+65536*src[at+2].to_u64()
-            if stop > src.len() { fail vp_bad() }
-        }
-        streams.push(kiln.codec.VPBits { bytes:src[pos..stop].to_vec() })
-        pos = stop
-    }
-    let blocks = (width+15)/16
-    let rows = (height+15)/16
-    let area = blocks*rows*256
-    let planes = [Vec.filled<u8>(area,0),Vec.filled<u8>(area/4,0),Vec.filled<u8>(area/4,0)]
-    let above: Vec<kiln.codec.VPContext> = []
-    for _ in 0..blocks { above.push(kiln.codec.VPContext {}) }
-    let filters: Vec<kiln.codec.VPFilter> = []
-    for y in 0..rows {
-        let left = kiln.codec.VPContext {}
-        let partition = y%h.parts
-        let m = std.num.min(b.pos,b.bytes.len())
-        let t = std.num.min(streams[partition].pos,streams[partition].bytes.len())
-        let header = std.bytes.Bytes.new()
-        if stream {
-            vp_checkpoint(b,mut header)
-            vp_checkpoint(streams[partition],mut header)
-        }
-        for x in 0..blocks {
-            filters.push(kiln.codec.vp_block(mut b,mut streams[partition],h,mut above[x],mut left,mut planes,x,y,blocks) ?? fail vp_bad())
-        }
-        if stream {
-            let modes = b.bytes.view_of()[m..std.num.min(b.pos,b.bytes.len())]
-            let tokens = streams[partition].bytes.view_of()[t..std.num.min(streams[partition].pos,streams[partition].bytes.len())]
-            header.push_u32_le(modes.len().to_u32())
-            header.push_bytes(modes)
-            header.push_bytes(tokens)
-            chunks.push(std.bytes.Bytes.into_vec(move header))
-        }
-    }
-    for i in 0..3 {
-        let size = if i == 0 { 16u64 } else { 8u64 }
-        kiln.codec.vp_filter(mut planes[i],blocks*size,blocks,size,filters,h,0)
-    }
-    let pixels = Vec.filled<u32>(width*height,0)
-    kiln.codec.vp_colors(planes,blocks*16,width,height,0,height,mut pixels)
-    Texture { width,height,pixels:move pixels }
+    let (width, height, pixels) = kiln.codec.vp_frame(src, stream, mut chunks) ?? fail vp_bad()
+    Texture { width, height, pixels: move pixels }
 }

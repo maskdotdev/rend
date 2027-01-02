@@ -1,5 +1,13 @@
 # Can a browser do it?
 
+For a half hour of measured play use `./rend blood run net_browser.main -- room browser=1 seconds=1800 delay=150 loss=50 name=half`.
+Each window gets a warm-up after joining. The extra 25 seconds in the room's request give it time to start and finish.
+Only the disposable copy of Orchard gets a later ending when necessary. The game in the repository still ends at 108,000 ticks.
+In `result.json`, `coveredNs` spans the first and last comparisons of the player's position inside the recorded room clock after warm-up.
+`coveredPictures`, `truthTicks` and `wireNs` report the comparisons, server ticks and traffic interval separately.
+If the span is short the check fails, even when the window remained open. Check the gaps, corrections, errors and other seats separately.
+Rejudging reads the original request. An explicit different length is refused.
+
 The [native lab](../README.md) showed that movement in datagrams stays fresh when packets get lost. Here a real page plays the same recorded game: the same `Player`, compiled to WebAssembly, against the same `Room`. It holds one signed-in session over WebTransport, with steering and movement in datagrams and with shots, purchases, chat and arrivals on streams. For comparison it plays over a WebSocket. Linux delays and loses packets below both.
 
 ```sh

@@ -7,7 +7,8 @@ const NAP: u64 = 15 // seconds. The server waits for ten of them and then gives 
 
 linear struct Player<B: rooms.Bot + std.Storable> {
     guest: rooms.Guest<B>,
-    line: sockets.Line,
+    lines: Vec<sockets.Line>, // the current line, then at most one spare
+    last_udp: u64 = 0, // last complete picture on the original line, for this life of the server
     errand: Errand,
     sheet: Sheet = Sheet {},
     life: u32 = 0, // of the server, for which the last ticket was
@@ -34,22 +35,37 @@ fn Player.new<B: rooms.Bot + std.Storable>(move plan: rooms.Plan, seed: u64, log
     let guest: rooms.Guest<B> = rooms.Guest.new(move plan, seed)
     guest.logs = logs
     guest.always_plain = !sockets.has_quic()
-    Player<B> { guest, line: move line, errand: Errand.new() }
+    let lines = Vec.new_linear<sockets.Line>()
+    lines.push_linear(move line)
+    Player<B> { guest, lines: move lines, errand: Errand.new() }
 }
 
 fn Player.close<B: rooms.Bot + std.Storable>(move p: Player<B>) needs { quic.Native, std.sys.Net, std.sys.Poll } {
-    let Player { line, errand, .. } = move p
-    line.close()
+    let Player { lines, errand, .. } = move p
+    lines.drain_with { move l => l.close() }
     errand.close()
+}
+
+/// Retiring the first line leaves the spare in its place. Count traffic on both, including a discarded handshake.
+fn Player.retire<B: rooms.Bot + std.Storable>(mut p: Player<B>, index: u64) needs { quic.Native, std.sys.Net, std.sys.Poll } {
+    let line = p.lines.swap_remove(index) ?? return
+    let (up, down) = line.bytes()
+    p.sheet.up += up
+    p.sheet.down += down
+    line.close()
 }
 
 /// A player in a match and a player beside a window use the same line, greeting and pictures.
 fn Player.listens<B: rooms.Bot + std.Storable>(mut p: Player<B>, job: Job, at: u64, alone: u64, called: u64) -> u64
-    needs { quic.Native, std.sys.Net, std.sys.Clock } {
-    let heard = p.line.hear(at)
+    needs { quic.Native, std.sys.Net, std.sys.Clock, std.sys.Poll } {
+    let heard = p.lines[0].hear(at)
+    if p.lines.len() > 1 {
+        let unexpected = p.lines[1].hear(at)
+        if !unexpected.is_empty() || p.lines[1].is_dead() { p.retire(1) }
+    }
     // Read after the sockets. Before them, a pause of this program would make a message older than the moment it was sent.
     let now = job.now()
-    if p.line.is_open() && !p.greeted {
+    if p.lines[0].is_open() && !p.greeted {
         p.greeted = true
         p.guest.opened()
         if p.guest.logs {
@@ -59,18 +75,25 @@ fn Player.listens<B: rooms.Bot + std.Storable>(mut p: Player<B>, job: Job, at: u
     for m in heard {
         let (begun, wholes) = (p.guest.begun, p.guest.wholes.len())
         p.guest.heard(m.channel, m.bytes.view_of(), now.saturating_sub(m.age))
-        if p.guest.logs && p.guest.begun != begun { p.turns(wholes); p.room = p.life }
+        if !p.guest.logs { continue }
+        if p.guest.begun != begun { p.turns(wholes); p.room = p.life; p.last_udp = 0 }
+        if p.guest.wholes.len() > wholes {
+            let arrived = p.guest.wholes[wholes].at
+            if !p.guest.plain { p.last_udp = arrived }
+            else if p.last_udp > 0 && p.sheet.fallback_ns == 0 { p.sheet.fallback_ns = arrived.saturating_sub(p.last_udp) }
+        }
     }
-    if p.guest.dials > 0 && p.line.is_dead() && !p.guest.anew { p.guest.dropped() }
+    if p.guest.dials > 0 && p.lines[0].is_dead() && !p.guest.anew { p.guest.dropped() }
     now
 }
 
 fn Player.sends<B: rooms.Bot + std.Storable>(mut p: Player<B>, now: u64) needs { quic.Native, std.sys.Net, std.os.Libc } {
     if p.greeted {
-        p.line.begin()
-        for one in move std.mem.replace(mut p.guest.out, []) { p.line.say(one.channel, move one.bytes) }
+        p.lines[0].begin()
+        for one in move std.mem.replace(mut p.guest.out, []) { p.lines[0].say(one.channel, move one.bytes) }
     }
-    p.line.flush(now)
+    p.lines[0].flush(now)
+    if p.lines.len() > 1 { p.lines[1].flush(now) }
 }
 
 fn play_player<B: rooms.Bot + std.Storable>(move plan: rooms.Plan, job: Job)
@@ -116,7 +139,7 @@ fn play_player<B: rooms.Bot + std.Storable>(move plan: rooms.Plan, job: Job)
             }
         }
         if p.life > 0 && !wants && p.guest.calls(now) {
-            p.line.dial(job.server(job.port("port", PORT))?, p.guest.plain, "room.test", certificate, now)
+            p.lines[0].dial(job.server(job.port("port", PORT))?, p.guest.plain, "room.test", certificate, now)
             p.guest.dialed(now)
             if alone == 0 { alone = now }
             if !p.guest.plain { p.sheet.calls.push(0xffff_ffff); called = now }
@@ -125,6 +148,24 @@ fn play_player<B: rooms.Bot + std.Storable>(move plan: rooms.Plan, job: Job)
         now = p.listens(job, now, alone, called)
         // The first ones may still be from before the sleep.
         if woke > 0 && p.sheet.back == 0 && p.guest.seen.tick > before + p.guest.plan.within(NAP * 900) { p.sheet.back = ((now - woke) / 1000).to_u32() | 1 }
+        match p.guest.spare(now, p.lines.len() > 1 && p.lines[1].is_open()) {
+            .Wait => {}
+            .Dial => {
+                if p.lines.len() > 1 { p.retire(1) }
+                let to = job.server(job.port("port", PORT))?
+                try {
+                    let spare = sockets.Line.new()?
+                    spare.dial(to, true, "room.test", certificate, now)
+                    p.lines.push_linear(move spare)
+                } catch { sockets.Trouble { .. } => () }
+            }
+            .Close => { if p.lines.len() > 1 { p.retire(1) } }
+            .Switch => {
+                p.retire(0)
+                p.greeted = true
+                if p.sheet.whole == 0 && now > alone { p.sheet.whole = ((now - alone) / 1000).to_u32() | 1 }
+            }
+        }
         if now >= due {
             if p.guest.dials > 0 { p.guest.frame(now); p.sheet.late.push(std.num.min((now - due) / 1000, 0xffff_ffff).to_u32()) }
             due += FRAME
@@ -132,13 +173,16 @@ fn play_player<B: rooms.Bot + std.Storable>(move plan: rooms.Plan, job: Job)
             if now > due + SECOND / 2 { due = now }
         }
         p.sends(now)
-        p.line.rest(if wants { std.num.min(due, now + 5_000_000) } else { due }, now) catch { sockets.Trouble { why } => fail Stuck { why } }
+        p.lines[0].rest(if wants || p.lines.len() > 1 { std.num.min(due, now + 5_000_000) } else { due }, now) catch { sockets.Trouble { why } => fail Stuck { why } }
     }
     p.turns(p.guest.wholes.len())
     let (_, gone_now) = traffic("way")
-    let (out, back) = p.line.bytes()
-    p.sheet.up = if job.lab { gone_now - gone } else { out }
-    p.sheet.down = back
+    for i in 0..p.lines.len() {
+        let (out, back) = p.lines[i].bytes()
+        p.sheet.up += out
+        p.sheet.down += back
+    }
+    if job.lab { p.sheet.up = gone_now - gone }
     p.sheet.wrong = p.guest.wrong
     p.sheet.lost = p.guest.lost
     p.sheet.refusals = p.guest.refusals

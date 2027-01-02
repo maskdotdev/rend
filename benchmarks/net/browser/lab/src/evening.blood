@@ -19,6 +19,7 @@ const AWAY: u64 = 8_000_000_000 // when somebody puts another page in front
 struct Evening {
     name: str = "evening", windows: Vec<u8> = [CHROMIUM], seconds: u64 = 60, seed: u64 = 1,
     which: u64 = 0, // the window that this program looks after
+    explicit_seconds: bool = false,
     delay: u64 = 150, sway: u64 = 0, loss: u64 = 50, // tenths of a percent
     muted: bool = false, // no UDP gets through to the windows
     hides: bool = false
@@ -38,6 +39,7 @@ fn read_evening(words: [str]) -> Evening fails { Broken } {
     windows.reverse()
     let e = Evening { name, windows, which: word(words, "which", 0)?, seconds: word(words, "seconds", 60)?, seed: word(words, "seed", 1)?, delay: word(words, "delay", 150)?, sway: word(words, "sway", 0)?, loss: word(words, "loss", 50)?, muted: word(words, "muted", 0)? == 1, hides: word(words, "hides", 0)? == 1 }
     if e.windows.is_empty() || e.windows.len() > 8 || e.windows.any({ b => b == NATIVE || b > MAC }) || e.which >= e.windows.len() || e.seconds < 5 { fail Broken { why: "browser=1, 2, 3 or 4, or several of them for windows in the same room, and at least five seconds" } }
+    e.explicit_seconds = words.any({ w => w.starts_with("seconds=") })
     e
 }
 
@@ -291,7 +293,9 @@ fn serve_window(e: Evening) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, st
                 if since > 0 && from == 0 && now >= since + CAME { from = now; sent = traffic("way")?.sent }
                 let order = ""
                 if e.hides && !hidden && since > 0 && now >= since + AWAY { hidden = true; order = "hide" }
-                if since > 0 && now >= since + CAME + e.seconds * 1_000_000_000 { order = "end"; to = now; up = traffic("way")?.sent - sent }
+                // The page polls. The first poll after warm-up may be well after
+                // the three-second mark. Give traffic a full measured interval too.
+                if from > 0 && now >= from + e.seconds * 1_000_000_000 { order = "end"; to = now; up = traffic("way")?.sent - sent }
                 pages.answer(q.visitor, text, std.bytes.of_str(order).view_of())
             },
             "/hide" => pages.answer(q.visitor, text, std.bytes.of_str(hide(browser, true)?).view_of()),

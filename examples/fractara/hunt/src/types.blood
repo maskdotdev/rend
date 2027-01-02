@@ -1,0 +1,51 @@
+namespace hunt
+
+pub struct Wrong { why: str }
+
+priv const ROWAN: u32 = 1
+priv const BRIAR: u32 = 2
+priv const MOB: u32 = 202
+priv const DROP: u32 = 303
+priv const MOTES: u32 = 24
+priv const ITEM: u32 = 42
+priv const TARGET: u32 = 1
+priv const THROW: u32 = 2
+priv const ATTACK: u32 = 3
+priv const PICKUP: u32 = 4
+priv const CRAFT: u32 = 5
+priv const TRADE: u32 = 6
+priv const EQUIP: u32 = 7
+
+@derive(Copy, Eq, std.Json)
+pub struct Order { actor: u32 = 0, number: u32 = 0, kind: u32 = 0, target: u32 = 0, to: u32 = 0 }
+
+@derive(Copy, Eq, std.Json)
+pub struct Bag { bolas: u32 = 3, motes: u32 = 0, item: u32 = 0, equipped: bool = false }
+
+@derive(Copy, Eq, std.Json)
+pub struct World {
+    tick: u32 = 0, phase: u32 = 0, winner: u32 = 0, owner: u32 = 0,
+    rowan: Bag = Bag {}, briar: Bag = Bag {},
+    rowan_target: u32 = 0, briar_target: u32 = 0
+}
+
+@derive(Copy, Eq, std.Json)
+pub struct View {
+    tick: u32 = 0, phase: u32 = 0, winner: u32 = 0, owner: u32 = 0,
+    bag: Bag = Bag {}, ack: u32 = 0, loot: u32 = 0, ground: u32 = 0
+}
+
+@derive(Eq, std.Json)
+pub struct Receipt { order: Order, world: World }
+
+@derive(Eq, std.Json)
+pub struct Book { receipts: Vec<Receipt> = [] }
+
+// Both seats retain their own inputs, the failed attempt, received facts and actual checkpoint.
+@derive(Eq, std.Json)
+pub struct Frame {
+    key: u32, sent: Order, retried: bool, retry: Order, reply: View, seen: View, words: Vec<u32>
+}
+
+@derive(Eq, std.Json)
+pub struct Tape { seat: u32, frames: Vec<Frame> = [] }

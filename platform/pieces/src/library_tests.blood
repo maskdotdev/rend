@@ -640,13 +640,15 @@ test "library: its layers grow only where that keeps more of its pictures" {
     assert opened(mut all[0], forty, 128 << 10, true, SHEET) == 26 && (all[0].wide, all[0].high) == (256, 128)
 }
 
-test "library: with more memory a library never opens with room for fewer of its pictures" {
+// Each limit has its own increasing sequence. Keep every adjacent memory
+// comparison together, including the two sides of each layer boundary.
+priv fn increasing_memory(most: u32) {
     let all = library_of([(60, 41)], 16384)
     let kinds: Vec<Vec<(u32, (u32, u32))>> = [[(240, (512, 512))], [(6, (1280, 720)), (42, (256, 256))], [(40, (600, 600))], [(300, (1000, 1000))], [(33, (500, 500))], [(37, (700, 1500))], [(61, (2048, 90)), (13, (90, 90))],
         [(29, (2048, 2048))], [(3000, (24, 24))], [(53, (340, 680)), (47, (1025, 300))], [(2, (30, 30))]]
     for k in 0..kinds.len() {
         let table = picture_table(kinds[k])
-        for blocks in [true, false] { for most in [1024u32, 2048, 3072, 4096, 8192, 16384] {
+        for blocks in [true, false] {
             let (needed, had) = (1u64, 0u64)
             let layer = if blocks { 1360u32 } else { 5440 }
             for n in 1..400u32 { for memory in [n * layer - 1, n * layer] {
@@ -667,9 +669,16 @@ test "library: with more memory a library never opens with room for fewer of its
                 needed = needs
                 had = has
             } }
-        } }
+        }
     }
 }
+
+test "library: with more memory a library never opens with room for fewer of its pictures at 1024" { increasing_memory(1024) }
+test "library: with more memory a library never opens with room for fewer of its pictures at 2048" { increasing_memory(2048) }
+test "library: with more memory a library never opens with room for fewer of its pictures at 3072" { increasing_memory(3072) }
+test "library: with more memory a library never opens with room for fewer of its pictures at 4096" { increasing_memory(4096) }
+test "library: with more memory a library never opens with room for fewer of its pictures at 8192" { increasing_memory(8192) }
+test "library: with more memory a library never opens with room for fewer of its pictures at 16384" { increasing_memory(16384) }
 
 test "library: as many whole pictures find a place as the choice of the layers counts on" {
     let all = library_of([(60, 41)], 16384)

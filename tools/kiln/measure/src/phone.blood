@@ -1,0 +1,244 @@
+namespace kiln.measure
+
+// A phone checklist is about one measured package. It grants no release verdict and never changes a phone.
+priv struct PhoneLab {
+    game: str, called: str, version: u64, receipt: std.json.Value = .Null, problem: str = "",
+}
+
+priv fn phone_options(ask: PaceOptions, measuring: bool) fails { kiln.base.Invalid } {
+    if !kiln.base.among(["ios", "android"], ask.phone) { fail kiln.base.Invalid { message: "Use --phone ios or --phone android" } }
+    if measuring { fail kiln.base.Invalid { message: "--phone checks a measured package. Leave out browser and player options" } }
+    if ask.version != "" && (std.num.parse_u64(ask.version) ?? 0) == 0 { fail kiln.base.Invalid { message: "--version takes a positive number" } }
+    if (ask.device.trim() == "") != (ask.os.trim() == "") { fail kiln.base.Invalid { message: "Pin both --device MODEL and --os VERSION" } }
+    if ask.from != "" {
+        if ask.hardware != "physical" || ask.power.trim() == "" || ask.device.trim() == "" {
+            fail kiln.base.Invalid { message: "A phone import needs --device MODEL --os VERSION --hardware physical --power MODE" }
+        }
+    } else if ask.hardware != "" || ask.power != "" { fail kiln.base.Invalid { message: "With --phone, --hardware and --power go with --from" } }
+}
+
+priv fn phone_lab(root: str, game: str, name: str, ask: PaceOptions, project: std.json.Value) -> PhoneLab needs { std.sys.Fs } fails { kiln.base.Invalid } {
+    let folder = "$root/.rend/measure/$game"
+    let version = if ask.version == "" { std.num.max(proof_newest(folder)?, 1) } else { std.num.parse_u64(ask.version) ?? 0 }
+    let lab = PhoneLab { game: game.clone(), called: name.clone(), version }
+    let here = "$folder/v$version/${ask.phone}-arm64"
+    let file = "$here/receipt.json"
+    if !kiln.host.exists(file) { lab.problem = "No measured package for this target and version"; return lab }
+    let info = kiln.base.parse_settings(kiln.host.read_text(file)?)?
+    let raw = kiln.base.field(info, "pace")
+    let artifact = proof_text(info, "file")
+    let digest = proof_text(info, "sha256")
+    let measured = kiln.export.export_timed(project)?
+    let title = proof_text(measured, "title")
+    if (kiln.base.has(info, "id") && proof_text(info, "id") != proof_text(measured, "id")) ||
+        (kiln.base.has(info, "game") && proof_text(info, "game") != game) || (kiln.base.has(info, "title") && proof_text(info, "title") != title) ||
+        artifact != kiln.export.export_named(title, ask.phone) {
+        lab.problem = "The measured package belongs to a different game or title"
+    } else if proof_text(info, "target") != ask.phone || !kiln.base.is_hex(proof_text(raw, "id"), 32) ||
+        !proof_digest(proof_text(info, "content")) || !proof_digest(digest) || artifact == "" || artifact.contains("/") ||
+        (kiln.base.field(info, "version").as_u64() ?? 0) != version {
+        lab.problem = "The measurement receipt does not identify this package and version"
+    } else if (kiln.base.field(raw, "seconds").as_u64() ?? 0) < PROOF_SECONDS.to_u64() {
+        lab.problem = "The stopwatch is set for less than 20 minutes"
+    } else if !kiln.host.exists("$here/$artifact") || !proof_intact("$here/$artifact", digest, kiln.base.field(info, "site"))? {
+        lab.problem = "The measured package is missing or has changed"
+    } else { lab.receipt = info }
+    lab
+}
+
+// Source content alone cannot distinguish two encodings of the same pictures. Compare the packaged game
+// files and player choices. The stopwatch has its own application identity, shell and archive digest.
+priv fn phone_pair(release: std.json.Value, measured: std.json.Value, target: str, version: u64) -> bool {
+    let id = proof_text(release, "id")
+    if id == "" || proof_text(measured, "id") != "$id.pace" || kiln.base.has(release, "pace") { return false }
+    let timer = kiln.base.field(measured, "pace")
+    if !kiln.base.is_hex(proof_text(timer, "id"), 32) || (kiln.base.field(timer, "seconds").as_u64() ?? 0) < PROOF_SECONDS.to_u64() { return false }
+    for info in [release.clone(), measured.clone()] {
+        if proof_text(info, "format") != kiln.export.EXPORT_FORMAT || proof_text(info, "target") != target ||
+            (kiln.base.field(info, "version").as_u64() ?? 0) != version || proof_text(info, "arch") != "arm64" ||
+            proof_text(info, "player") != "portable" || kiln.base.field(info, "compiled").as_bool().is_none() ||
+            !proof_digest(proof_text(info, "sha256")) || !proof_digest(proof_text(info, "content")) { return false }
+    }
+    for key in ["content", "compiled", "renderer", "files"] {
+        if !kiln.export.export_same(kiln.base.field(release, key), kiln.base.field(measured, key)) { return false }
+    }
+    let files = kiln.base.field(release, "files")
+    if !files.is_array() || files.len() == 0 || proof_text(kiln.base.item(files, 0), "name") != "game.wasm" { return false }
+    for i in 0..files.len() {
+        let file = kiln.base.item(files, i)
+        if proof_text(file, "name") == "" || !proof_digest(proof_text(file, "sha256")) || (kiln.base.field(file, "bytes").as_u64() ?? 0) == 0 { return false }
+    }
+    true
+}
+
+// Only the selected release (including --out) can supply the other half of this pairing.
+priv fn phone_build(root: str, candidate: ProofCandidate, target: str) -> str needs { std.sys.Fs } fails { kiln.base.Invalid } {
+    let release = std.json.Value.Null
+    for package in candidate.packages {
+        if package.target != target { continue }
+        if !release.is_null() || package.key != "$target-arm64" || !package.intact || package.content != candidate.content { return "" }
+        release = package.mobile.clone()
+    }
+    let folder = "$root/.rend/measure/${candidate.game}/v${candidate.version}/$target-arm64"
+    if release.is_null() || !kiln.host.exists("$folder/receipt.json") { return "" }
+    let info = kiln.base.parse_settings(kiln.host.read_text("$folder/receipt.json")?) ?? return ""
+    if !phone_pair(release, info, target, candidate.version) { return "" }
+    let file = proof_text(info, "file")
+    let digest = proof_text(info, "sha256")
+    if file == "" || file.contains("/") || !kiln.host.exists("$folder/$file") || kiln.host.is_folder("$folder/$file") ||
+        !proof_intact("$folder/$file", digest, .Null)? { return "" }
+    digest
+}
+
+// The original stopwatch does not contain the observed power mode or UTC finish time. Keep a checksum of the exact
+// derived bytes as well. Check both before judging or reusing them without parsing the raw frame list a second time.
+priv fn phone_verify(folder: str, name: str, bytes: [u8], about: std.json.Value) needs { std.sys.Fs } fails { kiln.base.Invalid } {
+    // Ordinary pace receipts may have been renamed, including names such as phone-old.json.
+    if !(name.starts_with("phone-") && name.len() == 75) && !kiln.base.has(about, "stopwatchSha256") { return }
+    let digest = proof_text(about, "stopwatchSha256")
+    if !proof_digest(digest) || name != "phone-$digest.json" { fail kiln.base.Invalid { message: "The phone receipt does not identify its archived stopwatch" } }
+    let raw = "$folder/raw/$digest.json"
+    let check = "$folder/raw/$digest.sha256"
+    if !kiln.host.exists(check) || kiln.host.read_text(check)? != kiln.base.sha256_hex(bytes) { fail kiln.base.Invalid { message: "The phone receipt changed or its checksum is missing" } }
+    if !kiln.host.exists(raw) || kiln.base.sha256_hex(kiln.host.read_bytes(raw)?) != digest { fail kiln.base.Invalid { message: "The archived stopwatch is missing or changed" } }
+}
+
+// Preserve the input exactly once, separately from the derived receipt. Neither file may replace an existing one.
+// The original file's modification time, not the time of this import, is the end of the measurement.
+priv fn phone_keep(root: str, lab: PhoneLab, ask: PaceOptions, bytes: [u8], at: str, revision: std.json.Value) -> str
+    needs { std.sys.Fs, std.sys.Clock, std.sys.Process, std.sys.Stdio } fails { kiln.base.Invalid } {
+    if lab.problem != "" { fail kiln.base.Invalid { message: lab.problem.clone() } }
+    if proof_clock(at) == std.i64.MAX { fail kiln.base.Invalid { message: "The stopwatch has no valid UTC finish time" } }
+    let read = PaceOptions { hardware: "physical", power: ask.power.clone() }
+    let data = pace_stopwatch(bytes, "", read, lab.receipt)?
+    let host = kiln.base.field(data, "host")
+    if proof_text(data, "target") != ask.phone || proof_text(host, "model") != ask.device || proof_text(host, "os") != ask.os {
+        fail kiln.base.Invalid { message: "The stopwatch target, model or OS differs from the pin. Use the exact values reported by the phone" }
+    }
+    let digest = kiln.base.sha256_hex(bytes)
+    let folder = "$root/.rend/pace/${lab.game}"
+    let source = "$folder/raw/$digest.json"
+    let name = "phone-$digest"
+    let saved = "$folder/$name.json"
+    if kiln.host.exists(saved) {
+        let prior = kiln.host.read_bytes(saved)?
+        let existing = proof_pace_read(prior)?.about
+        phone_verify(folder, "$name.json", prior, existing)?
+        if proof_text(existing, "game") != lab.game || proof_text(existing, "build") != proof_text(data, "build") ||
+            !kiln.export.export_same(kiln.base.field(existing, "power"), kiln.base.field(data, "power")) {
+            fail kiln.base.Invalid { message: "The existing import has different metadata. The archive was left alone" }
+        }
+        return "already imported"
+    }
+    if kiln.host.exists(source) && kiln.base.sha256_hex(kiln.host.read_bytes(source)?) != digest { fail kiln.base.Invalid { message: "The archived stopwatch has changed" } }
+    if !kiln.host.exists(source) { kiln.host.make_folder("$folder/raw")?; kiln.host.write_new(source, bytes)? }
+    let about = kiln.base.with_field(data, "stopwatchSha256", kiln.base.string_value(digest))
+    let _ = pace_report(root, lab.game, ask.phone, at, revision, PACE_BOT, false, about, data, .Null, true, digest)?
+    "imported"
+}
+
+priv struct PhoneProgress { good: u64 = 0, simulated: u64 = 0, other: u64 = 0, rejected: u64 = 0, last: str = "", why: str = "", state: str = "missing" }
+
+priv fn phone_progress(root: str, lab: PhoneLab, ask: PaceOptions) -> PhoneProgress needs { std.sys.Fs } fails { kiln.base.Invalid } {
+    let result = PhoneProgress {}
+    let candidate = ProofCandidate { game: lab.game.clone(), called: lab.called.clone(), version: lab.version,
+        content: proof_text(lab.receipt, "content"), quads: true, packages: [] }
+    let found = proof_gather(root, candidate, .Some(proof_text(lab.receipt, "sha256")))?
+    result.rejected = found.rejected.len()
+    let matching = Map.new<str, bool>()
+    for (row, _, about) in found.runs {
+        if row.target != ask.phone && !(ask.phone == "ios" && row.target == "ios-simulator") { continue }
+        let host = kiln.base.field(about, "host")
+        if row.target == "ios-simulator" || kiln.base.field(host, "physical").as_bool() == .Some(false) { result.simulated += 1; continue }
+        if ask.device == "" || lab.problem != "" || proof_text(host, "model") != ask.device || proof_text(host, "os") != ask.os ||
+            proof_text(about, "content") != candidate.content || proof_text(about, "build") != proof_text(lab.receipt, "sha256") ||
+            !kiln.base.flag(host, "physical") { result.other += 1; continue }
+        matching.insert(row.file.clone(), true)
+    }
+    // The same series judge that drives proof has already ordered the runs, checked overlaps and reset the count.
+    let selected: Vec<ProofEvidence> = []
+    for row in found.evidence {
+        if row.stage != "sustained3" || !matching.contains(row.file) { continue }
+        selected.push(row.clone())
+        result.good = if row.state == .Proven { 3 } else { std.num.min(row.matching, 2) }
+        result.last = row.at.clone()
+    }
+    let cell = proof_cell(selected, ask.phone, "sustained3")
+    result.state = proof_state_name(cell.state)
+    result.why = cell.text.clone()
+    result
+}
+
+priv fn phone_report(lab: PhoneLab, ask: PaceOptions, probes: [PhoneProbe], progress: PhoneProgress, imported: str) -> (std.json.Value, str) {
+    let out = std.json.object()
+    let lines: Vec<str> = ["${lab.called} · ${ask.phone} · measured version ${lab.version}"]
+    out.push("schema", kiln.base.string_value("rend.phone.1"))
+    out.push("game", kiln.base.string_value(lab.game))
+    out.push("target", kiln.base.string_value(ask.phone))
+    out.push("version", std.json.Value.from_u64(lab.version))
+    out.push("model", kiln.base.string_value(ask.device))
+    out.push("os", kiln.base.string_value(ask.os))
+    out.push("packageProblem", kiln.base.string_value(lab.problem))
+    out.push("import", kiln.base.string_value(imported))
+    if imported != "" { lines.push("Stopwatch $imported. Connection check skipped.") }
+    else if probes.len() == 0 { lines.push("No phones found.") }
+    let matches = 0u64
+    let devices: Vec<std.json.Value> = []
+    for one in probes {
+        let match_pin = ask.device != "" && one.model == ask.device && one.os == ask.os && one.state == "connected"
+        if match_pin { matches += 1 }
+        let item = std.json.object()
+        item.push("model", kiln.base.string_value(one.model))
+        item.push("os", kiln.base.string_value(one.os))
+        item.push("state", kiln.base.string_value(one.state))
+        item.push("detail", kiln.base.string_value(one.detail))
+        devices.push(item.finish())
+        lines.push("  ${one.model} ${one.os}  ${one.state}  ${one.detail}".trim_end().clone())
+    }
+    out.push("devices", kiln.base.list_value(move devices))
+    out.push("checkedConnection", .Bool { value: imported == "" })
+    out.push("connectedMatches", std.json.Value.from_u64(matches))
+    out.push("matchingRuns", std.json.Value.from_u64(progress.good))
+    out.push("remainingRuns", std.json.Value.from_u64(3 - progress.good))
+    out.push("simulated", std.json.Value.from_u64(progress.simulated))
+    out.push("other", std.json.Value.from_u64(progress.other))
+    out.push("rejected", std.json.Value.from_u64(progress.rejected))
+    out.push("state", kiln.base.string_value(progress.state))
+    out.push("last", kiln.base.string_value(progress.last))
+    out.push("reason", kiln.base.string_value(progress.why))
+    if lab.problem != "" { lines.push(lab.problem.clone()) }
+    else { lines.push("Measured package matches its receipt.") }
+    if ask.device != "" { lines.push("Pin  ${ask.device}  ${ask.os}") }
+    lines.push("${progress.good}/3 matching 20-minute runs. ${3 - progress.good} left. Excluded ${progress.simulated} simulated, ${progress.other} other, ${progress.rejected} unreadable.")
+    if progress.why != "" { lines.push("${progress.state}  ${progress.why}") }
+    let next = if lab.problem != "" { "./rend export ${lab.called} --target ${ask.phone} --pace --version ${lab.version}" }
+        else if ask.device == "" { "Pin the stopwatch identity with --device MODEL --os VERSION." }
+        else if progress.good == 3 { "./rend proof ${lab.called} --version ${lab.version} --require ${ask.phone}:sustained3" }
+        else if imported != "" { "Check the same phone again without --from before the next run." }
+        else if matches == 0 { "Connect and unlock the pinned phone, allow development access and repeat this check." }
+        else if matches > 1 { "Keep only the intended phone connected. These phones have the same model and OS." }
+        else { "Verify the phone is unlocked and has the measured build. Run it for 20 minutes. Keep the finish time when copying pace.json and import with --from pace.json --hardware physical --power MODE." }
+    out.push("next", kiln.base.string_value(next))
+    lines.push("Next  $next")
+    (out.finish(), std.text.join(lines, "\n"))
+}
+
+priv fn phone_run(root: str, cwd: str, game: str, name: str, ask: PaceOptions, project: std.json.Value) -> u8
+    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { kiln.base.Invalid, std.sys.IoError } {
+    let lab = phone_lab(root, game, name, ask, project)?
+    let probes: Vec<PhoneProbe> = []
+    let imported = ""
+    if ask.from == "" { probes = phone_probe(ask.phone) }
+    else {
+        let file = kiln.base.path_resolve(cwd, ask.from)
+        let before = kiln.host.compiler_stamp(file)?
+        let bytes = kiln.host.read_bytes(file)?
+        let stamp = std.sys.Fs.stat_follow_os(std.path.OsPath.from_bytes(file))?.modified
+        if before != kiln.host.compiler_stamp(file)? { fail kiln.base.Invalid { message: "The stopwatch changed during import. Copy it again after the run finishes" } }
+        let at = "${kiln.base.time_stamp(stamp.ns / 1000000, "-", ":", "T", ".")}Z"
+        imported = phone_keep(root, lab, ask, bytes, at, kiln.host.computer_revision(root))?
+    }
+    let (report, text) = phone_report(lab, ask, probes, phone_progress(root, lab, ask)?, imported)
+    std.sys.Stdio.write_out(if ask.json { "${report.encode()}\n" } else { "$text\n" })?
+    0
+}

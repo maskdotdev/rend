@@ -1,0 +1,56 @@
+namespace trade
+
+test "trade: a lost answer stays recoverable by ID after the next trade" {
+    provide { std.sys.Host } {
+        let temp = std.r#test.TempDir.with_prefix("rend-trade")?
+        defer { let _ = try (move temp).close() }
+        let reward = rooms.Order { number: 1, kind: REWARD, words: [42, 0, 1] }
+        let sale = rooms.Order { number: 2, kind: TRADE, words: [42, 1, 2] }
+        let _ = submit(temp.path(), 71, reward)?
+        let _ = submit(temp.path(), 71, sale)?
+        let book = read_book(temp.path())?
+        assert book.first == 0 && book.second == 42 && book.receipts.len() == 2
+        assert book.lookup(71, 2) is .Some(r) && r.owner == 2
+        assert book.lookup(72, 2) is .None
+        assert submit(temp.path(), 71, sale)? == rooms.Order { number: 2, kind: OWNED, words: [42, 2] }
+        assert submit(temp.path(), 71, reward)? == rooms.Order { number: 1, kind: OWNED, words: [42, 1] }
+        assert read_book(temp.path())? == book
+    }
+}
+
+test "trade: changed terms, a second grant and a sale by a former owner cannot move the drop" {
+    let b = empty()
+    let _ = b.apply(71, rooms.Order { number: 1, kind: REWARD, words: [42, 0, 1] })?
+    let _ = b.apply(71, rooms.Order { number: 2, kind: TRADE, words: [42, 1, 2] })?
+    let before = b.clone()
+    let give_back = rooms.Order { number: 2, kind: TRADE, words: [42, 2, 1] }
+    for o in [give_back.clone(), rooms.Order { number: 3, kind: REWARD, words: [42, 0, 1] }, rooms.Order { number: 4, kind: TRADE, words: [42, 1, 2] }] {
+        let result = try b.apply(71, o)
+        assert result is .Err(_)
+        assert b == before
+    }
+    // Room numbers distinguish independent sequences.
+    let _ = b.apply(72, give_back)?
+    assert b.first == 42 && b.second == 0 && b.receipts.len() == 3
+}
+
+test "trade: inconsistent inventories cannot be mistaken for a fresh world" {
+    provide { std.sys.Host } {
+        let temp = std.r#test.TempDir.with_prefix("rend-trade")?
+        defer { let _ = try (move temp).close() }
+        let path = "${temp.path()}/book"
+        let book = Book { first: 42, second: 42, receipts: [] }
+        let raw = std.json.encode(book)
+        {
+            let fd = std.sys.Fs.open(path, .CreateNew)?
+            defer std.sys.Fs.close_quiet(move fd)
+            std.sys.Fs.write_all(fd, std.bytes.of_str(raw).view_of())?
+        }
+        let why = try {
+            let _ = submit(temp.path(), 71, rooms.Order { number: 1, kind: REWARD, words: [42, 0, 1] })?
+            ""
+        } catch { Wrong { why } => why, e => fail e }
+        assert why == "Book disagrees with its orders"
+        assert std.sys.Fs.read_text(path)? == raw
+    }
+}

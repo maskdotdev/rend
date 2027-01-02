@@ -1,0 +1,94 @@
+// FRACTARA_ROOT='' BLOOD_NO_VERDICT_CACHE=1 ./rend blood test benchmarks/opening/src/backdrop_cost_tests.blood --engine native --release --show-output
+// Measure the actual portable conversion. Both timers cover Blood decoders in this process, with bytes
+// already in memory. Neither measures the SDL player, the graphics card, a cold start or peak memory.
+namespace opening
+
+priv fn backdrop_bank(block: [u8]) -> Vec<Vec<u8>> fails { kiln.base.Invalid } {
+    let place = kiln.build.pages_atlas(block)?
+    let start = place.to + kiln.build.packet_repeats(block[place.to..place.end])?.end
+    kiln.play.library_backdrops(block[start..place.end])?
+}
+
+priv struct BackdropCost { times: Vec<u64>, most: u64 }
+
+priv fn backdrop_decode(bytes: [u8], mut cost: BackdropCost) -> kiln.art.Texture fails { kiln.base.Invalid } {
+    let before = std.perf.heap_bytes()
+    let start = std.perf.now_ns()
+    let picture = kiln.art.atlas_page(bytes)?
+    let time = std.perf.now_ns() - start
+    cost.most = std.num.max(cost.most, std.perf.heap_bytes() - before)
+    cost.times.push(time)
+    picture
+}
+
+// An unchecked SDL bank opens every room before the first frame. Sum only the timed decodes in each pass
+// and compare with decoding room zero alone. No read, prefetch or upload is in either number.
+priv fn backdrop_totals(times: [u64], count: u64) -> (u64, u64) {
+    let all: Vec<u64> = []
+    let opening: Vec<u64> = []
+    for pass in 0..times.len() / count {
+        let start = pass * count
+        opening.push(times[start])
+        let total = 0u64
+        for ns in times[start..start + count] { total += ns }
+        all.push(total)
+    }
+    all.sort()
+    opening.sort()
+    let half = (all.len() - 1) / 2
+    (all[half] / 1000, opening[half] / 1000)
+}
+
+@tag("backdrops") @timeout(ms: 180000)
+test "portable: every Riftfall backdrop keeps its pixels" {
+    provide { std.sys.Host } {
+        let root = std.sys.Fs.resolve(".")?
+        let game = kiln.build.resolve_game(root, kiln.build.Found { name: "riftfall", home: "examples/riftfall" }, .None, false, true)?.project.clone()
+        let original = kiln.build.packet_prefix(kiln.host.read_bytes(kiln.build.art_build(root, game)?)?)?
+        let portable = kiln.export.portable_art(game, original.clone())?
+        let webp = backdrop_bank(original)?
+        let png = backdrop_bank(portable)?
+        assert webp.len() == 12 && png.len() == webp.len()
+        // The package test also compares the full artwork. Warm both decoders before timing.
+        for i in 0..webp.len() {
+            let left = kiln.art.atlas_page(webp[i])?
+            let right = kiln.art.atlas_page(png[i])?
+            assert left.width == right.width && left.height == right.height && left.pixels == right.pixels
+        }
+        let before = 0u64
+        let after = 0u64
+        let pixels = 0u64
+        let largest = 0u64
+        for i in 0..webp.len() {
+            assert kiln.base.has_text(webp[i], 8, "WEBP") && kiln.base.has_text(png[i], 1, "PNG")
+            before += webp[i].len()
+            after += png[i].len()
+            let count = kiln.build.packet_side(png[i], 16) * kiln.build.packet_side(png[i], 20)
+            pixels += count
+            largest = std.num.max(largest, count)
+        }
+        std.sys.Stdio.eprintln("Riftfall ${webp.len()} backdrops, bytes WebP $before PNG $after, artwork bytes ${original.len()} -> ${portable.len()}")
+        std.sys.Stdio.eprintln("RGBA8 bytes all ${pixels * 4}, largest ${largest * 4}")
+        let a = BackdropCost { times: [], most: 0 }
+        let b = BackdropCost { times: [], most: 0 }
+        // Alternate the order for the same room. Compare every straight RGBA word outside the timers.
+        for pass in 0..6u64 {
+            for i in 0..webp.len() {
+                let first = pass % 2 == 0
+                let left = if first { backdrop_decode(webp[i], mut a)? } else { backdrop_decode(png[i], mut b)? }
+                let right = if first { backdrop_decode(png[i], mut b)? } else { backdrop_decode(webp[i], mut a)? }
+                assert left.width == right.width && left.height == right.height && left.pixels == right.pixels
+            }
+        }
+        let full = backdrop_totals(a.times, webp.len())
+        let current = backdrop_totals(b.times, png.len())
+        std.sys.Stdio.eprintln("Warm Blood decode p50 us all rooms / opening room, WebP ${full.0}/${full.1}, PNG ${current.0}/${current.1}")
+        a.times.sort()
+        b.times.sort()
+        let n = a.times.len()
+        let half = (n - 1) / 2
+        let tail = (n * 95 - 1) / 100
+        std.sys.Stdio.eprintln("Warm Blood decode per picture ($n samples each), p50/p95 us WebP ${a.times[half] / 1000}/${a.times[tail] / 1000}, PNG ${b.times[half] / 1000}/${b.times[tail] / 1000}")
+        std.sys.Stdio.eprintln("Most cumulative heap bytes allocated in one decode, WebP ${a.most} PNG ${b.most}")
+    }
+}

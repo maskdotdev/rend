@@ -1,0 +1,49 @@
+namespace hunt
+
+test "hunt recording: both sides of publication replay, a false restart does not" {
+    let (book, a, b) = recorded_hunt(true)?
+    let trade = book.receipts[6].order
+    for mode in ["partial", "before", "after", "reply"] {
+        let restored = if mode == "partial" || mode == "before" { 6u64 } else { 7u64 }
+        let h = History { mode: mode.clone(), restored, first: trade, retry: trade, book: book.clone() }
+        validate(h, a, b)?
+        assert replay(book, a, b, restored)?.original == book.world()
+        h.restored = 13 - restored
+        assert (try validate(h, a, b)) is .Err(_)
+        h.restored = restored
+        h.first.number += 1
+        assert (try validate(h, a, b)) is .Err(_)
+        h.first = trade
+        h.retry.target += 1
+        assert (try validate(h, a, b)) is .Err(_)
+        h.retry = trade
+        h.version = 3
+        assert (try validate(h, a, b)) is .Err(_)
+    }
+}
+
+test "hunt recording: a damaged stream, a tail or a missing player never passes" {
+    provide { std.sys.Host } {
+        let temp = std.r#test.TempDir.with_prefix("hunt-record")?
+        defer { let _ = try (move temp).close() }
+        let dir = temp.path()
+        let (book, a, b) = recorded_hunt(true)?
+        let trade = book.receipts[6].order
+        let h = History { mode: "reply", restored: 7, first: trade, retry: trade, book: book.clone() }
+        record("$dir/server.hunt", std.json.encode(h))?
+        record("$dir/seat-1.hunt", std.json.encode(a))?
+        let missing = try { let _ = recordings(dir)?; false } catch { std.sys.IoError { kind: .NotFound, .. } => true, e => fail e }
+        assert missing
+        record("$dir/seat-2.hunt", std.json.encode(b))?
+        let t = recordings(dir)?
+        assert t.server.book == book && t.a == a && t.b == b
+        for name in ["server", "seat-1", "seat-2"] {
+            let data = std.sys.Fs.read("$dir/$name.hunt")?
+            assert (try expand(data[..data.len()-1])) is .Err(_)
+            data.push(0)
+            assert (try expand(data)) is .Err(_)
+            data[0] = 0
+            assert (try expand(data[..data.len()-1])) is .Err(_)
+        }
+    }
+}

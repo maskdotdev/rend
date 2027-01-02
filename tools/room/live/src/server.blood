@@ -237,8 +237,6 @@ fn play_server<R: rooms.Room + std.Storable, B: rooms.Bot + std.Storable, S: roo
     save("${dir}/desk", std.bytes.of_str("$desk_port").view_of())?
     // What a page needs for WebTransport: the port, and the hash of a certificate that no authority has signed.
     if hall.fingerprint(papers.certificate.view_of()) is .Some(hash) { save("${dir}/session", std.bytes.of_str("${s.browsers.port()}").view_of())?; save("${dir}/hash", std.bytes.of_str(hash).view_of())? }
-    let ways: Vec<u64> = []
-    for i in 1..job.players + 1 { ways.push(traffic("way${i}").1) }
     let due = std.num.max(job.zero, std.sys.Clock.now())
     let began = due
     let bot_port = 0u16
@@ -301,6 +299,7 @@ fn play_server<R: rooms.Room + std.Storable, B: rooms.Bot + std.Storable, S: roo
         else if empty || s.lines.has_pending() || s.browsers.has_pending() { s.flush()? } // answer the WebSocket handshake before waiting for a greeting
     }
     let closed = std.sys.Clock.now()
+    let over = s.host.over
     s.host.close(closed)
     let _ = s.sends(closed, false)?
     // Long enough for the last word to arrive.
@@ -325,6 +324,8 @@ fn play_server<R: rooms.Room + std.Storable, B: rooms.Bot + std.Storable, S: roo
     let c = s.host.count
     let cost = process_cost()
     let o = std.json.object()
+    o.push("gameOver", .Bool { value: over })
+    o.push("wireNs", std.json.Value.from_u64(closed.saturating_sub(job.zero)))
     for (name, n) in [
         ("ticks", s.host.tick.to_u64()), ("joined", c.joined), ("cameBack", c.back), ("cutOff", c.cut), ("refused", c.refused), ("outsideLimits", c.wrong), ("ignored", c.ignored),
         ("squeezed", c.squeezed), ("withoutDecoration", c.plain), ("withoutDistance", c.thin), ("slowLines", c.jams), ("leftOut", c.slips), ("tickets", s.desk.served), ("alarms", s.lines.alarms() + s.browsers.alarms()), ("busiest", std.num.max(s.lines.busiest(), s.browsers.busiest())),
@@ -332,15 +333,24 @@ fn play_server<R: rooms.Room + std.Storable, B: rooms.Bot + std.Storable, S: roo
     ] { o.push(name, std.json.Value.from_u64(n)) }
     if s.shelf.why is .Some(why) { o.push("recordingEnded", .Str { value: why.clone() }) }
     let sent = std.buf.new<std.json.Value>()
-    for i in 1..job.players + 1 { sent.push(std.json.Value.from_u64(traffic("way${i}").1 - ways[i - 1])) }
+    let before = if job.lab { std.sys.Fs.read_text("${dir}/down-start") ?? fail Stuck { why: "The initial interface counters are missing" } } else { "" }
+    let after = if job.lab { text("/proc/self/net/dev") } else { "" }
+    for i in 1..job.players + 1 {
+        let start = counted(before, "way${i}").1
+        let end = counted(after, "way${i}").1
+        if job.lab && end <= start { fail Stuck { why: "No downlink traffic counted on way${i}" } }
+        sent.push(std.json.Value.from_u64(end - start))
+    }
     o.push("sent", .List { items: move sent })
     save("${dir}/server-${job.life}.json", std.bytes.of_str(o.finish().encode()).view_of())?
 }
 
 /// Starts the server, and starts it again when it dies. On a real computer the system does this.
-fn play_keeper(job: Job) needs { std.sys.Process, std.sys.Stdio } fails { Stuck } {
+fn play_keeper(job: Job) needs { std.sys.Process, std.sys.Stdio, std.sys.Fs } fails { Stuck } {
     let me = std.sys.Process.self_path() catch { e => fail Stuck { why: "${e}" } }
     for life in 1u64..6 {
+        // Only the keeper outlives a killed server. Use the same start for the bytes as for the match clock.
+        if job.lab && life == 1 { save("${job.dir}/down-start", read("/proc/self/net/dev")?)? }
         let c = std.sys.command(me)
         std.sys.arg(mut c, "server")
         std.sys.arg(mut c, Job { life, ..job.clone() }.words())

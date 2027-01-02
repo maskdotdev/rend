@@ -1,0 +1,149 @@
+namespace hunt
+
+// One private loopback listener per seat. A client tells us its last applied
+// tick, never which bag to charge. Both players finish a turn before the next.
+@derive(std.Json, Eq, Copy)
+priv struct Move { after: u32, order: Order }
+
+priv fn text(path: str) -> str needs { std.sys.Fs } fails { Wrong } {
+    std.sys.Fs.read_text(path) ?? fail Wrong { why: "Cannot read $path" }
+}
+
+priv fn save(path: str, content: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.write_atomic(path, std.bytes.of_str(content))?
+}
+
+priv fn send(fd: std.os.Fd, line: str) needs { std.sys.Net } fails { Wrong, std.sys.IoError } {
+    let data = std.bytes.Bytes.new()
+    data.push_str("$line\n")
+    let at = 0u64
+    while at < data.len() {
+        let n = std.sys.Net.send_from(fd, data, at)?
+        if n == 0 { fail Wrong { why: "Connection closed during send" } }
+        at += n
+    }
+}
+
+// Only a clean EOF before the first byte permits a retry.
+priv fn receive(fd: std.os.Fd) -> str needs { std.sys.Net } fails { Wrong, std.sys.IoError } {
+    let data = std.bytes.Bytes.new()
+    while data.len() < 1024 {
+        if std.sys.Net.recv_upto(fd, mut data, 1024)? == 0 {
+            if data.len() == 0 { return "" }
+            break
+        }
+        let bytes = data.view_of()
+        if bytes[bytes.len() - 1] == 10 {
+            let line = data.to_str() ?? fail Wrong { why: "Non-UTF8 packet" }
+            if line.len() > 1 && line.len() <= 1024 { return line[..line.len()-1].clone() }
+            break
+        }
+    }
+    fail Wrong { why: "Invalid or incomplete packet" }
+}
+
+priv fn request(fd: std.os.Fd, seat: u32, tick: u32) -> Order
+    needs { std.sys.Net } fails { Wrong, std.sys.IoError } {
+    let line = receive(fd)?
+    let m = std.json.decode<Move>(line) ?? fail Wrong { why: "Missing move from player $seat" }
+    if m.after != tick - 1 || (m.order != Order {} && m.order.actor != seat) || std.json.encode(m) != line {
+        fail Wrong { why: "Wrong seat or turn at tick $tick" }
+    }
+    m.order
+}
+
+priv fn serve(dir: str, mode: str, restart: bool)
+    needs { std.sys.Fs, std.sys.Net, std.sys.Process, std.sys.Clock } fails { Wrong, std.sys.IoError } {
+    let held = hunt_lock(dir)?
+    defer std.sys.Fs.close_quiet(move held)
+    let b = read_book(dir)?
+    let count = if !restart { 0u64 } else if mode == "after" || mode == "reply" { 7u64 } else { 6u64 }
+    if b.receipts.len() != count { fail Wrong { why: "Expected $count receipts on start" } }
+    let first = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions {})?
+    defer std.sys.Net.close_quiet(move first)
+    let second = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions {})?
+    defer std.sys.Net.close_quiet(move second)
+    let generation = if restart { 2u32 } else { 1u32 }
+    save("$dir/ports-$generation", "${std.sys.Net.local_port(first)?} ${std.sys.Net.local_port(second)?}")?
+    let a = std.sys.Net.accept(first)?
+    defer std.sys.Net.close_quiet(move a)
+    let z = std.sys.Net.accept(second)?
+    defer std.sys.Net.close_quiet(move z)
+    let start = if restart { 7u32 } else { 1u32 }
+    for tick in start..9 {
+        let l = request(a, ROWAN, tick)?
+        let r = request(z, BRIAR, tick)?
+        if (l == Order {}) == (r == Order {}) { fail Wrong { why: "Expected one action at tick $tick" } }
+        let o = if l.actor == ROWAN { l } else { r }
+        if tick == 7 {
+            if o.kind != TRADE { fail Wrong { why: "Expected a trade" } }
+            save("$dir/attempt-$generation", std.json.encode(o))?
+        }
+        let stop = if tick == 7 && !restart { mode } else { "" }
+        let answer = submit(dir, mut b, o, stop)?
+        if answer.world.tick != tick { fail Wrong { why: "Unexpected receipt at tick $tick" } }
+        if restart && tick == 7 && count == 7 && text("$dir/book")? != std.json.encode(b) {
+            fail Wrong { why: "Retry changed committed history" }
+        }
+        send(a, std.json.encode(answer.view(ROWAN)))?
+        send(z, std.json.encode(answer.view(BRIAR)))?
+    }
+    let trade = b.receipts[6].order
+    let first_try = history(dir, "attempt-1", trade)?
+    let retry = if restart { history(dir, "attempt-2", trade)? } else { Order {} }
+    let h = History { mode: mode.clone(), restored: count, first: first_try, retry, book: b }
+    record("$dir/offline/server.hunt", std.json.encode(h))?
+}
+
+priv fn join(dir: str, seat: u32, generation: u32) -> std.os.Fd
+    needs { std.sys.Fs, std.sys.Net, std.sys.Clock } fails { Wrong, std.sys.IoError } {
+    let path = "$dir/ports-$generation"
+    let limit = std.sys.Clock.now() + 10_000_000_000
+    while !std.sys.Fs.exists(path)? {
+        if std.sys.Clock.now() > limit { fail Wrong { why: "No authority for seat $seat" } }
+        std.sys.Clock.sleep(std.time.millis(1))
+    }
+    let ports = text(path)?.split(" ")
+    if ports.len() != 2 || seat < 1 || seat > 2 { fail Wrong { why: "Missing seat" } }
+    let port = std.num.parse_u64(ports[seat.to_u64()-1]) ?? fail Wrong { why: "Bad port" }
+    std.sys.Net.connect(std.sys.SocketAddr.localhost(port.to_u16()), .None)?
+}
+
+priv fn play(dir: str, seat: u32) needs { std.sys.Fs, std.sys.Net, std.sys.Clock } fails { Wrong, std.sys.IoError } {
+    let p = player(seat)?
+    let tape = Tape { seat }
+    let keys: [u32; 8] = if seat == ROWAN { ['T', 0, 'B', 0, 0, 0, 0, 'E'] } else { [0, 'T', 0, 'A', 'P', 'F', 'G', 0] }
+    let fd = join(dir, seat, 1)?
+    defer std.sys.Net.close_quiet(move fd)
+    let begin = 0u64
+    for i in 0..8u64 {
+        let key = keys[i]
+        if i == 6 { begin = std.sys.Clock.now() }
+        let sent = p.press(key)?
+        let packet = std.json.encode(Move { after: i.to_u32(), order: sent })
+        send(fd, packet)?
+        let line = receive(fd)?
+        let retried = line.is_empty()
+        let retry = Order {}
+        if retried {
+            if i != 6 { fail Wrong { why: "Unexpected lost connection" } }
+            p.disconnected()?
+            let next = join(dir, seat, 2)?
+            std.sys.Net.close_quiet(std.mem.replace(mut fd, move next))
+            p.rejoined()?
+            retry = p.retry()
+            let again = std.json.encode(Move { after: i.to_u32(), order: retry })
+            if again != packet { fail Wrong { why: "The pending request changed" } }
+            send(fd, again)?
+            line = receive(fd)?
+        }
+        let reply = std.json.decode<View>(line) ?? fail Wrong { why: "Missing receipt for player $seat" }
+        p.hear(reply)?
+        let seen = p.seen()
+        let words = p.words()
+        tape.frames.push(Frame { key, sent, retried, retry, reply, seen, words: words[..].to_vec() })
+    }
+    let end = std.sys.Clock.now()
+    save("$dir/time-$seat", "$begin $end")?
+    record("$dir/offline/seat-$seat.hunt", std.json.encode(tape))?
+}

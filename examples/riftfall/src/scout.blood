@@ -5,7 +5,7 @@ namespace riftfall
 // Each combat tick makes one pass over the foes. It scores nine moves, eight directions or standing
 // still, by whether every telegraphed impact can still be walked out of, then by how well the move
 // keeps the closest foe at sword range. A dodge is weighed only when walking is too slow or a dash pays.
-// The duelist adds a second pass, which sorts impacts into those to dodge late and those to leave.
+// The duelist sorts impacts into those to dodge late and those to leave during that same pass.
 //
 // The nine places a full stride can end are worked out once per tick and shared by every score.
 
@@ -85,6 +85,7 @@ priv struct ScoutView {
     pack: u32, // foes in sword range
     pull_x: i32, // average offset to that pack
     pull_y: i32,
+    mark: u64, // first impact the duelist can dodge, or zero
 }
 
 /// Keys for the next tick, for a cursor at 0,0. Policies: 0 waits, 1 competent, 2 reckless,
@@ -104,7 +105,6 @@ pub fn agent(s: [u32], requested: u32) -> u32 {
     let mode = s[MODE]
     if mode == WIN || mode == LOSS { return 0 }
     if mode == PLAY {
-        if policy == SCOUT_DUELIST { return scout_duel(s) }
         return if policy == SCOUT_WAIT { 0 } else { scout_fight(s, policy) }
     }
     // Menus act on fresh presses, so let go of everything first.
@@ -155,17 +155,19 @@ priv fn scout_boon(s: [u32], id: u32, policy: u32) -> u32 {
 }
 
 priv fn scout_fight(s: [u32], policy: u32) -> u32 {
-    let style = scout_style(s, policy)
+    let duel = policy == SCOUT_DUELIST
+    let style = if duel { scout_stance(s) } else { scout_style(s, policy) }
     let xs: [u32; 9] = [0; 9]
     let ys: [u32; 9] = [0; 9]
     scout_spots(s, SCOUT_STRIDE, mut xs, mut ys)
     let cost: [i32; 9] = [0; 9]
     // The first impact each move cannot walk clear of, in ticks. Zero if there is none.
     let impact: [u32; 9] = [0; 9]
-    let view = scout_look(s, style, xs, ys, mut cost, mut impact)
-    scout_weigh(s, style, view, xs, ys, mut cost)
-    let dir = scout_least(cost)
+    let view = scout_look(s, style, duel, xs, ys, mut cost, mut impact)
+    if duel { scout_footing(s, view.mark, xs, ys, mut cost) }
+    let dir = scout_weigh(s, style, view, xs, ys, cost)
     let doom = impact[dir]
+    if duel { return scout_duel(s, style, view, dir, doom) }
 
     let leap = scout_dodge(s, style, view, doom)
     if leap != SCOUT_STAY { return scout_steer(leap) | EVADE }
@@ -193,19 +195,8 @@ priv fn scout_style(s: [u32], policy: u32) -> ScoutStyle {
 // The duelist holds its ground inside a marked impact, dodges at the last call and answers with a
 // riposte. Impacts that land before the dodge is ready again are walked out of like the scout does.
 
-priv fn scout_duel(s: [u32]) -> u32 {
-    let style = scout_stance(s)
-    let xs: [u32; 9] = [0; 9]
-    let ys: [u32; 9] = [0; 9]
-    scout_spots(s, SCOUT_STRIDE, mut xs, mut ys)
-    let cost: [i32; 9] = [0; 9]
-    let impact: [u32; 9] = [0; 9]
-    let view = scout_look(s, style, xs, ys, mut cost, mut impact)
-    let mark = scout_lure(s, style.slack, xs, ys, mut cost, mut impact)
-    scout_weigh(s, style, view, xs, ys, mut cost)
-    scout_footing(s, mark, xs, ys, mut cost)
-    let dir = scout_least(cost)
-    let doom = impact[dir]
+priv fn scout_duel(s: [u32], style: ScoutStyle, view: ScoutView, dir: u64, doom: u32) -> u32 {
+    let mark = view.mark
     let wind = if mark != 0 { s[mark + WIND] } else { 0 }
 
     if scout_brink(s, wind) { return scout_steer(scout_vault(s, style, view)) | EVADE }
@@ -235,27 +226,8 @@ priv fn scout_stance(s: [u32]) -> ScoutStyle {
         slack: calm.slack,
         group: calm.group,
         shy: if wary { calm.shy } else { 0 },
-        rush: true, // scout_lure handles the impacts instead of scout_look
+        rush: true,
     }
-}
-
-/// The foe whose mark covers the hero and lands first among those the next dodge can answer, or 0.
-/// Impacts that land before that dodge is ready add to the cost of every move they threaten.
-priv fn scout_lure(s: [u32], slack: u32, xs: [u32], ys: [u32], mut cost: [i32], mut impact: [u32]) -> u64 {
-    let best: u64 = 0
-    for i in 0..std.num.min(s[LIMIT], CAP) {
-        let u = foe(i)
-        let wind = s[u + WIND]
-        if wind == 0 || s[u + LIFE] == 0 || wind < s[IFRAME] { continue }
-        if wind < s[DASH_CD] {
-            scout_threat(s, u, slack, xs, ys, mut cost, mut impact)
-            continue
-        }
-        if best != 0 && wind >= s[best + WIND] { continue }
-        let radius = danger(s, u)
-        if metric(s[HX], s[HY], s[u + AX], s[u + AY]) <= radius * radius { best = u }
-    }
-    best
 }
 
 /// Charges for stepping out of the chosen mark, and for omens that burst before the dodge is ready.
@@ -295,7 +267,7 @@ priv fn scout_vault(s: [u32], style: ScoutStyle, view: ScoutView) -> u64 {
 }
 
 /// The one pass over all foes. Impacts add to the cost of every move they threaten.
-priv fn scout_look(s: [u32], style: ScoutStyle, xs: [u32], ys: [u32], mut cost: [i32], mut impact: [u32]) -> ScoutView {
+priv fn scout_look(s: [u32], style: ScoutStyle, duel: bool, xs: [u32], ys: [u32], mut cost: [i32], mut impact: [u32]) -> ScoutView {
     let hx = s[HX]
     let hy = s[HY]
     let blade = reach(s)
@@ -308,27 +280,44 @@ priv fn scout_look(s: [u32], style: ScoutStyle, xs: [u32], ys: [u32], mut cost: 
     let pack: u32 = 0
     let pull_x: i32 = 0
     let pull_y: i32 = 0
-    for i in 0..std.num.min(s[LIMIT], CAP) {
+    let mark = 0u64
+    // Only crowd avoidance, a charged burst or a ready trail dodge can read
+    // the pack counts, direction and lord flag. The closest foe always matters.
+    let count = style.shy != 0 || s[FOCUS] >= 100 || (s[DASH_CD] == 0 && s[UP + TRAIL] > 0)
+    for i in wave_start(s)..std.num.min(s[LIMIT], CAP) {
         let u = foe(i)
         if s[u + LIFE] == 0 { continue }
         let x = s[u + EX]
         let y = s[u + EY]
-        let square = metric(hx, hy, x, y)
+        let dx = x.to_i32() - hx.to_i32()
+        let dy = y.to_i32() - hy.to_i32()
+        let square = scout_square(dx, dy)
         if square < closest {
             closest = square
             target_x = x
             target_y = y
         }
-        if square <= SCOUT_BURST * SCOUT_BURST {
-            near += 1
-            if s[u + KIND] == 3 { lord = true }
+        if count {
+            if square <= SCOUT_BURST * SCOUT_BURST {
+                near += 1
+                if s[u + KIND] == 3 { lord = true }
+            }
+            if square <= blade_square {
+                pack += 1
+                pull_x += dx
+                pull_y += dy
+            }
         }
-        if square <= blade_square {
-            pack += 1
-            pull_x += x.to_i32() - hx.to_i32()
-            pull_y += y.to_i32() - hy.to_i32()
+        if style.rush && !duel { continue }
+        let wind = s[u + WIND]
+        if wind == 0 || (duel && wind < s[IFRAME]) { continue }
+        if !duel || wind < s[DASH_CD] {
+            scout_threat(s, u, style.slack, xs, ys, mut cost, mut impact)
+        } else if mark == 0 || wind < s[mark + WIND] {
+            // Keep the first foe in a tie. The dodge needs to cover the hero here.
+            let radius = danger(s, u)
+            if metric(hx, hy, s[u + AX], s[u + AY]) <= radius * radius { mark = u }
         }
-        if !style.rush && s[u + WIND] > 0 { scout_threat(s, u, style.slack, xs, ys, mut cost, mut impact) }
     }
     let share = std.num.max(pack, 1).to_i32()
     ScoutView {
@@ -341,6 +330,7 @@ priv fn scout_look(s: [u32], style: ScoutStyle, xs: [u32], ys: [u32], mut cost: 
         pack: pack,
         pull_x: pull_x / share,
         pull_y: pull_y / share,
+        mark,
     }
 }
 
@@ -379,18 +369,28 @@ priv fn scout_threat(s: [u32], u: u64, slack: u32, xs: [u32], ys: [u32], mut cos
 }
 
 /// Adds what matters once the impacts are handled: sword range, open floor and crowds.
-priv fn scout_weigh(s: [u32], style: ScoutStyle, view: ScoutView, xs: [u32], ys: [u32], mut cost: [i32]) {
+/// Even 1,000 overlapping attacks cost less than 10 million per direction.
+@overflow(wrap)
+priv fn scout_weigh(s: [u32], style: ScoutStyle, view: ScoutView, xs: [u32], ys: [u32], cost: [i32]) -> u64 {
     let crowd = if view.pack >= SCOUT_PACK { std.num.min(view.pack, 12).to_i32() * style.shy } else { 0i32 }
     // Most ticks have no omen about to burst anywhere, so no place needs a closer look.
     let fire = !style.rush && s[ARENA] >= 2 && s[BREACH] == 0 && fire_soon(s, 18)
+    let best = SCOUT_STAY
+    let least = SCOUT_HUGE
     for dir in 0..SCOUT_MOVES {
         let x = xs[dir]
         let y = ys[dir]
         // Range outweighs walls, so a foe in a corner is still reached.
-        cost[dir] += (scout_misfit(style, view, x, y) * 2 + scout_cramped(x, y)).to_i32()
-        if fire && flaming(s, x, y, 18) { cost[dir] += 900 }
-        if crowd != 0 { cost[dir] += scout_toward(view, dir) * crowd / 96 }
+        let price = cost[dir] + (scout_misfit(style, view, x, y) * 2 + scout_cramped(x, y)).to_i32()
+        if fire && flaming(s, x, y, 18) { price += 900 }
+        if crowd != 0 { price += scout_toward(view, dir) * crowd / 96 }
+        // Match scout_least: standing still wins ties, then the first direction.
+        if price < least || (dir == SCOUT_STAY && price == least) {
+            best = dir
+            least = price
+        }
     }
+    best
 }
 
 /// The direction to dodge in, or SCOUT_STAY to save it.
@@ -425,7 +425,7 @@ priv fn scout_landings(s: [u32], style: ScoutStyle, view: ScoutView, through: bo
         if through { cost[dir] -= scout_toward(view, dir) / 4 }
     }
     let far = SCOUT_LEAP + SCOUT_ELBOW + 8 // diagonal dodges run a little longer
-    for i in 0..std.num.min(s[LIMIT], CAP) {
+    for i in wave_start(s)..std.num.min(s[LIMIT], CAP) {
         let u = foe(i)
         if s[u + LIFE] == 0 { continue }
         let ex = s[u + EX]
@@ -471,25 +471,51 @@ priv fn scout_spot(s: [u32], dir: u64, pixels: u32) -> (u32, u32) {
     (x, y)
 }
 
-/// Fills in where each of the nine moves ends.
-priv fn scout_spots(s: [u32], pixels: u32, mut xs: [u32], mut ys: [u32]) {
-    for dir in 0..SCOUT_MOVES {
-        let (x, y) = scout_spot(s, dir, pixels)
-        xs[dir] = x
-        ys[dir] = y
-    }
+/// The nine moves only have five distinct coordinates per axis. Opposite
+/// diagonals share the same clamped offset, six eighths of the full step.
+@overflow(wrap)
+priv fn scout_spots(s: [u32], pixels: u32, mut xs: [u32; 9], mut ys: [u32; 9]) {
+    let x = s[HX].to_i32()
+    let y = s[HY].to_i32()
+    let step = pixels.to_i32()
+    let diagonal = step * 6 / 8
+    xs[0] = clamp_x(x + step)
+    xs[1] = clamp_x(x + diagonal)
+    xs[2] = clamp_x(x)
+    xs[3] = clamp_x(x - diagonal)
+    xs[4] = clamp_x(x - step)
+    xs[5] = xs[3]
+    xs[6] = xs[2]
+    xs[7] = xs[1]
+    xs[SCOUT_STAY] = xs[2]
+    ys[0] = clamp_y(y)
+    ys[1] = clamp_y(y + diagonal)
+    ys[2] = clamp_y(y + step)
+    ys[3] = ys[1]
+    ys[4] = ys[0]
+    ys[5] = clamp_y(y - diagonal)
+    ys[6] = clamp_y(y - step)
+    ys[7] = ys[5]
+    ys[SCOUT_STAY] = ys[0]
 }
+
+/// Only differences of positions in the arena. Even its diagonal is under 1,000 pixels.
+@inline(always)
+@overflow(wrap)
+priv fn scout_square(dx: i32, dy: i32) -> u32 { (dx * dx + dy * dy).to_u32() }
 
 /// How far a place is from the preferred range. An empty room is awaited in the middle.
 @inline
+@overflow(wrap)
 priv fn scout_misfit(style: ScoutStyle, view: ScoutView, x: u32, y: u32) -> u32 {
-    let gap = scout_root(metric(x, y, view.x, view.y))
+    let gap = scout_root(scout_square(x.to_i32() - view.x.to_i32(), y.to_i32() - view.y.to_i32()))
     let want = if view.found { style.gap } else { 0 }
     if gap > want { gap - want } else { want - gap }
 }
 
 /// Grows as a place gets closer to a wall. Places from scout_spot are always inside.
 @inline
+@overflow(wrap)
 priv fn scout_cramped(x: u32, y: u32) -> u32 {
     let across = std.num.min(x - SCOUT_WEST, SCOUT_EAST - x)
     let along = std.num.min(y - SCOUT_NORTH, SCOUT_SOUTH - y)

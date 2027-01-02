@@ -57,7 +57,13 @@ pub fn portable_bundle(job: ExportJob, target: ExportTarget, pace: Option<std.js
     kiln.host.write_new("$bundle/game/game.wasm", module)?
 
     let packed = kiln.build.art_build(root, project)?
-    let art = portable_art(project, if packed == "" { [] } else { kiln.build.packet_prefix(kiln.host.read_bytes(packed)?)? })?
+    let raw: Vec<u8> = if packed == "" { [] } else { kiln.build.packet_prefix(kiln.host.read_bytes(packed)?)? }
+    let code = portable_code(target, job.options.interpret)
+    let bank: std.json.Value = if code == "android-arm64" && kiln.base.truthy(kiln.base.field(kiln.base.field(project, "presentation"), "quads")) && (std.os.env("REND_ANDROID_WEBP") ?? "") == "1" {
+        portable_webp(raw)?
+    } else { std.json.Value.Null }
+    let webp = kiln.base.truthy(bank)
+    let art = if webp { raw } else { portable_art(project, raw)? }
     if !art.is_empty() { kiln.host.write_new("$bundle/game/game.bin", art)? }
     let pictures = kiln.base.field(project, "pictures")
     let streams = kiln.base.truthy(pictures)
@@ -90,8 +96,8 @@ pub fn portable_bundle(job: ExportJob, target: ExportTarget, pace: Option<std.js
     }
 
     // The module goes along with its machine code, for `./rend export check` and for the day an update replaces it.
-    let code = portable_code(target, job.options.interpret)
-    let library = if code == "" { "" } else { kiln.build.player_checked(root, project, code, "")? }
+    let native = if webp { kiln.base.with_field(project, "portableWebp", bank) } else { project.clone() }
+    let library = if code == "" { "" } else { kiln.build.player_checked(root, native, code, "")? }
     let blocks = kiln.base.truthy(kiln.base.field(pictures, "blocks"))
     let baked = kiln.base.truthy(kiln.base.field(pictures, "bake"))
     let adaptive = kiln.base.truthy(kiln.base.field(pictures, "residencyMiB"))
@@ -120,6 +126,7 @@ pub fn portable_bundle(job: ExportJob, target: ExportTarget, pace: Option<std.js
     kiln.host.write_text("$bundle/pixel_tape_format.h", kiln.build.app_tape(project))?
     let config = portable_cmake(project, !atlases.is_empty(), library, kiln.build.player_output(code))
     if target.name == "android" {
+        if webp { config.push("set(REND_WEBP_BACKDROPS ON)\n") }
         let stencil = portable_stencil(project, std.os.env("REND_ANDROID_STENCIL") ?? "OFF")?
         config = "${config}set(REND_QUAD_STENCIL $stencil)\n"
     }
@@ -303,6 +310,35 @@ priv fn portable_bytes(module: [u8]) -> str {
 }
 
 priv fn portable_digit(n: u8) -> u8 { if n < 10 { 48 + n } else { 87 + n } }
+
+/// Only the compiled Android experiment accepts the original bank. Check every VP8 frame with
+/// the same bounded decoder the player gets. Other formats take the ordinary conversion path.
+priv fn portable_webp(block: [u8]) -> std.json.Value fails { kiln.base.Invalid } {
+    if block.is_empty() { return .Null }
+    if block.len() < 44 || !kiln.base.has_text(block, block.len() - 44, "RPA1") { fail kiln.base.invalid("Invalid packet artwork") }
+    let place = kiln.build.pages_atlas(block)?
+    if place.info - place.end > 3 { fail kiln.base.invalid("Truncated packet artwork") }
+    let start = place.to + kiln.build.packet_repeats(block[place.to..place.end])?.end
+    let side = 0u32
+    let mixed = false
+    for page in kiln.play.library_backdrops(block[start..place.end])? {
+        if page[0] == 137 { mixed = true; continue }
+        let empty: Vec<u32> = []
+        let sides = kiln.codec.vp_backdrop(page, mut empty)
+        if sides == 0 { return .Null }
+        let pixels = Vec.filled<u32>((sides & 65535).to_u64() * (sides >> 16).to_u64(), 0)
+        if kiln.codec.vp_backdrop(page, mut pixels) != sides { fail kiln.base.invalid("Invalid portable backdrop") }
+        side = std.num.max(side, std.num.max(sides & 65535, sides >> 16))
+    }
+    if side == 0 { return .Null }
+    // Only a bank we decoded in full can skip the player's check. Include the directory and
+    // any repeat records so that an identical concatenation cannot be split differently.
+    if mixed { return .Bool { value: true } }
+    let bank = std.json.object()
+    bank.push("side", std.json.Value.from_u64(side.to_u64()))
+    bank.push("sha256", kiln.base.string_value(kiln.base.sha256_hex(block[place.to..place.end])))
+    (move bank).finish()
+}
 
 /// The artwork with every backdrop as PNG, which SDL's player can read. The atlas and every word of the game's own art
 /// stay as they are.

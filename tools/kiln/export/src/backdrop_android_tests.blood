@@ -1,0 +1,68 @@
+namespace kiln.export
+
+priv fn backdrop_bank(block: [u8]) -> Vec<Vec<u8>> fails { kiln.base.Invalid } {
+    let place = kiln.build.pages_atlas(block)?
+    let start = place.to + kiln.build.packet_repeats(block[place.to..place.end])?.end
+    kiln.play.library_backdrops(block[start..place.end])?
+}
+
+// Set REND_PNG_ART to the uncompressed game.bin extracted from a pinned, earlier Android APK.
+// Otherwise exercise the ordinary PNG conversion in this checkout.
+@tag("backdrops") @timeout(ms: 180000)
+test "Android backdrops: direct VP8 surfaces match all portable PNGs" {
+    provide { std.sys.Host } {
+        let root = std.sys.Fs.resolve(".")?
+        let game = kiln.build.resolve_game(root, kiln.build.Found { name: "riftfall", home: "examples/riftfall" }, .None, false, true)?.project.clone()
+        let raw = kiln.build.packet_prefix(kiln.host.read_bytes(kiln.build.art_build(root, game)?)?)?
+        let baseline = std.sys.Env.var("REND_PNG_ART") ?? ""
+        let current = if baseline != "" { kiln.host.read_bytes(baseline)? } else { portable_art(game, raw.clone())? }
+        if baseline == "" { assert export_alike(raw, current, false) }
+        let checked = portable_webp(raw)?
+        let place = kiln.build.pages_atlas(raw)?
+        assert kiln.base.whole(checked, "side") == 960 && kiln.base.text(checked, "sha256") == kiln.base.sha256_hex(raw[place.to..place.end])
+        assert portable_webp(current)? is .Null
+        let source = backdrop_bank(raw)?
+        let png = backdrop_bank(current)?
+        assert source.len() == 12 && png.len() == source.len()
+        let count = 0u64
+        let empty: Vec<u32> = []
+        for i in 0..source.len() {
+            let reference = kiln.art.texture_png(png[i], "portable backdrop")?
+            let sides = kiln.codec.vp_backdrop(source[i], mut empty)
+            assert sides != 0 && (sides & 65535).to_u64() == reference.width && (sides >> 16).to_u64() == reference.height
+            let surface = Vec.filled<u32>(reference.width * reference.height, 0)
+            assert kiln.codec.vp_backdrop(source[i], mut surface) == sides && surface == reference.pixels
+            count += surface.len()
+        }
+        std.sys.Stdio.eprintln("${source.len()} pictures, $count exact RGBA pixels, art ${current.len()} -> ${raw.len()} bytes")
+    }
+}
+
+test "Android backdrops: reject invalid input and keep PNG-only players unchanged" {
+    provide { std.sys.Host } {
+        let source = std.sys.Fs.read(std.sys.Fs.resolve("examples/riftfall/assets/chambers/0.webp")?)?
+        let empty: Vec<u32> = []
+        assert kiln.codec.vp_backdrop(source, mut empty) != 0
+        for i in [0u64, 4, 8, 12, 16, 23, 24, 25] {
+            let broken = source.clone()
+            broken[i] = broken[i] ^ 1
+            assert kiln.codec.vp_backdrop(broken, mut empty) == 0
+        }
+        assert kiln.codec.vp_backdrop(source[0..source.len() - 1], mut empty) == 0
+        let short = Vec.filled<u32>(1, 42)
+        assert kiln.codec.vp_backdrop(source, mut short) == 0 && short[0] == 42
+        let large = source.clone()
+        large[27] = 15
+        assert kiln.codec.vp_backdrop(large, mut empty) == 0
+        let broken = source.clone()
+        broken[30] = broken[30] | 128
+        let out = Vec.filled<u32>(960 * 540, 0)
+        assert kiln.codec.vp_backdrop(broken, mut out) == 0
+        let message = try { let _ = portable_webp(portable_block(broken))?; "" } catch { kiln.base.Invalid { message } => message }
+        assert message == "Invalid portable backdrop"
+        let png = kiln.art.empty(2, 2)
+        assert portable_webp(portable_block(png))? is .Null
+        let mixed = portable_webp(portable_block(kiln.build.packet_backgrounds([png, source])?))?
+        assert mixed is .Bool && kiln.base.text(mixed, "sha256") == ""
+    }
+}

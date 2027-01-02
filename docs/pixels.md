@@ -106,6 +106,54 @@ An agent can ask once instead. Each batch names its `rules`. After an edit, pass
 
 Campaign builds stay in `.rend/workers` so an earlier rules ID can still be used. Single runs reuse native builds in `.rend/recorders`. The first build also checks a typed world for padding and reset errors. Removing these caches between runs forces a rebuild and discards the earlier rules available to `--against`. Saved recordings live at the paths you chose.
 
+### Speed up a watch session
+
+For short edit cycles, start the watcher with `REND_WATCH_FAST=1`. The development build uses optimization level 3 without link-time optimization. Blood keeps its incremental compiler state in the private worker folder. The watcher reuses a successful native tool check until the launcher or compiler changes or a report fails. After a report it polls every 8 ms for about a second, then every 40 ms for about half a minute, then every 125 ms. A cached worker still plays every seed. The worker can take longer to play the same seeds. The development flags and optional table name get separate cache entries. Ordinary playtests, recorders and exports keep their usual builds.
+
+```sh
+REND_WATCH_FAST=1 ./rend playtest riftfall --policy rush --trials 1000 --jobs 8 --watch
+REND_WATCH_FAST=1 REND_WATCH_TABLE=KIT_HEALTH ./rend playtest riftfall --policy rush --trials 1000 --jobs 8 --watch
+```
+
+Use the second form when repeatedly balancing one array. With `priv const KIT_HEALTH: [u32; 3] = [100, 85, 135]`, try changing any of the three numbers. The first launch costs **two builds**. Rend compiles the actual source, then builds a template with the same mechanism as [`./rend tune`](#make-it-as-hard-as-you-want). A new set of numbers gets its own executable and rules ID. Rend still plays every seed. Returning to an earlier edit can reuse that executable.
+
+This shortcut works for games with a word array for their world. Choose a private, fixed-length array of 1–16 decimal `u32` literals, declared as above and read by index in the same file. Other edits to the game or its dependencies require compilation. Unsupported declarations and typed worlds use the regular development build. A failed edit keeps the previous good comparison. Use the first command for general code changes.
+
+### Measure the wait after a save
+
+First check that a quick second save wins. `./tools/checks/run iteration --saves` edits a private copy of Riftfall during a build and again when a new worker is ready. It also changes a second file, breaks an engine dependency and repairs it. It checks the order of published revisions and compares each new result with a separate ordinary build. Leave this check out of timing runs.
+
+```sh
+REND_WATCH_TIMINGS=1 ./rend playtest riftfall --watch --json --policy rush --seed 1 --trials 1000 --jobs 8
+./tools/checks/run iteration --smoke
+./tools/checks/run iteration
+REND_WATCH_FAST=1 ./tools/checks/run iteration
+REND_WATCH_FAST=1 ./tools/checks/run iteration --logic
+REND_WATCH_FAST=1 REND_WATCH_TABLE=KIT_HEALTH ./tools/checks/run iteration
+```
+
+The first command adds `timings` and `rowsHash` to successful reports. The five phases in nanoseconds cover preparation after detection, finding or building the worker, play, comparison and the final check for edits. Their sum is `totalNs`. Inside `workerNs`, `worker` lists the number of compiler builds, source staging, tool lookup, the Blood command and typed validation. Blood's own profiler measures `linkNs` **inside** `bloodNs`. A missing linker measurement is `null`. Enabling the profiler can affect build time.
+
+The `worker.attempts` list has one entry per compiler invocation. Compare `rechecked` source items with `compiled` output units and `ir_bytes` of intermediate code. A small edit can still cause a large unit to be optimized. Each entry gives the exclusive compiler times for checking, closing the dependency graph, committing the store, emitting code, running Clang and linking. Missing measurements are `null`. A cached return has no invocations.
+
+The other commands use a private checkout and worker cache. The smoke check tries one edit and one cached return. The full check tries starting health 101 through 130, returning to 100 after each. With `--logic` it inserts a conditional in the assignment to set the same starting health for kit 0 and leaves the array untouched. Do not set `REND_WATCH_TABLE` for this case. Each JSON line includes the watch report and `wallNs` from the start of the atomic save through reading the entire line, including polling. The first line measures launch separately. After timing, the check repeats the sequence with one worker. It compares each report and the digest of all seeds' outcomes, input counts and final state hashes in order, then prints the two p95s. Only the full run supplies 30 pairs.
+
+Compare the three modes separately. In `normal` and `fast`, every unseen edit must build once. In `table`, every unseen edit after launch must create one setting without invoking the compiler. `worker.settings` and `worker.settingNs` count these copies and the time to prepare them, including signing on a Mac. All cached returns must use zero builds and zero settings. For both development modes the serial check recompiles each distinct source with the ordinary flags, outside the timing window. It checks that the rules IDs differ across modes and that each comparison points to the preceding rules within its own mode.
+
+### Measure play without an edit
+
+Run the same policy for seeds 1 through 1,000. The check plays once with one worker, warms up eight workers, then measures ten batches of eight workers. Each batch must match the first run's ordered outcomes, input counts, final state hashes and metric totals. A different answer or a rebuild during measurement stops the check.
+
+```sh
+./tools/checks/run batches riftfall duelist
+./tools/checks/run batches riftfall rush
+./tools/checks/run batches riftfall rush --fast
+```
+
+Use the same game and policy on both sides of a comparison. The default uses ordinary release builds. `--fast` times the development build against the one-worker release reference. The final line gives median elapsed milliseconds and median CPU nanoseconds per input. A fast machine can spend several CPU seconds in a fraction of a second of elapsed time.
+
+Every measured watch report includes the worker's own `campaignWallNs` and `campaignCpuNs` inside `timings`. The first runs inside `playNs`, which also includes launching the worker and reading its output. The second adds CPU time across workers. Neither is an extra phase of `totalNs`. Watchers keep each seed's outcome, input count and hash. They combine metrics while playing, so a watcher only needs to receive their totals. Ordinary reports and comparisons against old builds stay readable.
+
 ## Keep the last minutes before a stop
 
 A typed game with `"recorder": {}` in its `export.json` can record itself in memory of a fixed size. When its rules stop, the last minutes become a file that stops again at the same input.

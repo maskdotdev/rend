@@ -1,0 +1,263 @@
+namespace kiln.measure
+
+priv fn phone_test_ask() -> PaceOptions {
+    PaceOptions { game: "coin", phone: "android", hardware: "physical", device: "Maker Phone", os: "Android 11", power: "battery", from: "pace.json" }
+}
+
+priv fn phone_test_project() -> std.json.Value {
+    kiln.fixtures.json(r#"{"id":"org.test.coin","title":"Coin","display":"Coin","demo":true}"#)
+}
+
+priv fn phone_test_archive(target: str, version: u64, shared: str, dir: str, bytes: str, timed: bool)
+    needs { std.sys.Fs } fails { kiln.base.Invalid } {
+    let here = "$dir/coin/v$version/$target-arm64"
+    let file = kiln.export.export_named(if timed { "Coin Pace" } else { "Coin" }, target)
+    let id = if timed { "org.test.coin.pace" } else { "org.test.coin" }
+    let extra = if timed { ",\"pace\":{\"id\":\"$PACE_TEST_ID\",\"seconds\":1200}" } else { "" }
+    proof_test_write("$here/$file", bytes)?
+    proof_test_write("$here/receipt.json", "{$shared,\"id\":\"$id\",\"target\":\"$target\",\"version\":$version,\"file\":\"$file\",\"sha256\":\"${kiln.base.sha256_hex(bytes)}\",\"content\":\"$PROOF_C\"$extra}")?
+}
+
+priv fn phone_test_package(target: str, version: u64, art: str, stopwatch: str, out: str = "/r/.rend/exports")
+    needs { std.sys.Fs } fails { kiln.base.Invalid } {
+    let shared = r#""format":"rend.export.1","player":"portable","arch":"arm64","compiled":true,"renderer":"quads",
+        "files":[{"name":"game.wasm","bytes":100,"sha256":"@RULES@"},{"name":"game.bin","bytes":200,"sha256":"@ART@"}]"#
+        .replace("@RULES@", PROOF_A).replace("@ART@", art)
+    phone_test_archive(target, version, shared, out, "release-$art", false)?
+    if stopwatch != "" {
+        phone_test_archive(target, version, shared, "/r/.rend/measure", stopwatch, true)?
+    }
+}
+
+priv fn phone_test_lab() -> PhoneLab needs { std.sys.Fs } fails { kiln.base.Invalid } {
+    phone_test_package("android", 3, PROOF_B, "app")?
+    phone_lab("/r", "coin", "coin", phone_test_ask(), phone_test_project())?
+}
+
+test "phone proof: matching game files survive different iOS shell sizes and archive hashes" {
+    // The identity fields of an ordinary iOS v9 export and its stopwatch. Neither archive is in this test.
+    let common = r#""format":"rend.export.1","target":"ios","arch":"arm64","version":9,"player":"portable","compiled":true,"renderer":"quads",
+        "content":"fbbbc867c586e79c20c459fc3d98a0d01c62d3257d373baa5e899389ac57b3aa",
+        "files":[{"name":"game.wasm","bytes":310520,"sha256":"706025a47cd7585478f9665b373b65fb069a368e3befbc03d0b7e88a763c05ef"},
+                 {"name":"game.bin","bytes":3415164,"sha256":"3ecf93395f7cc03b8201587452a7fa84d4474612c3c4bdf51d8076a43569b387"}]"#
+    let release = kiln.base.parse_settings("{$common,\"id\":\"games.rend.riftfall\",\"shellBytes\":842892,\"sha256\":\"3b96354a737520ce18ecfda9f3ecefaa571694bde382e0a7d8f8d20de49d9a10\"}")?
+    let measured = "{$common,\"id\":\"games.rend.riftfall.pace\",\"shellBytes\":845822,\"sha256\":\"d6fa5c1dc5d7c0c8d56f4196aeeb2befbea0ebf5897dd0b972ab9cf70a4d9cf0\",\"pace\":{\"seconds\":1200,\"id\":\"$PACE_TEST_ID\"}}"
+    assert phone_pair(release, kiln.base.parse_settings(measured)?, "ios", 9)
+    for (from, to) in [("\"compiled\":true", "\"compiled\":false"), ("arm64", "x64"), ("\"version\":9", "\"version\":10"),
+        ("games.rend.riftfall.pace", "games.rend.other.pace"), ("\"files\"", "\"missing\""), ("ios", "android")] {
+        assert !phone_pair(release, kiln.base.parse_settings(measured.replace(from, to))?, "ios", 9)
+    }
+}
+
+priv fn phone_test_gate(out: str, version: str) -> bool needs { std.sys.Fs } fails { kiln.base.Invalid } {
+    let candidate = proof_candidate("coin", "coin", out, .Some(version.clone()))?
+    proof_report(proof_gather("/r", candidate)?, proof_required("android:sustained3")?, [], [], "2026-12-29").1
+}
+
+test "phone proof: a matching content digest cannot transfer a series across versions or artwork in another output" {
+    provide { std.sys.MemFs } {
+        let out = "/r/.rend/exports"
+        let png = "3ecf93395f7cc03b8201587452a7fa84d4474612c3c4bdf51d8076a43569b387"
+        let webp = "19e5aef8ffba36f44ccb5b55133e032572b13fde424afec9a677d17b65024a4e"
+        phone_test_package("android", 9, png, "png timer")?
+        phone_test_package("android", 10, webp, "webp timer")?
+        phone_test_package("android", 10, png, "", "/other")?
+        let folder = "/r/.rend/pace/coin"
+        let png_trials: [(str, f64); 3] = [("10", 16.1), ("12", 16.2), ("14", 16.3)]
+        for (hour, gap) in png_trials {
+            let run = proof_phone_file(hour, gap, 16.667).replace("ios-arm64", "android").replace(PROOF_A, kiln.base.sha256_hex("png timer"))
+            proof_test_write("$folder/$hour.json", run)?
+        }
+        assert phone_test_gate(out, "9")? && !phone_test_gate(out, "10")?
+        let webp_trials: [(str, f64); 3] = [("11", 16.4), ("13", 16.5), ("15", 16.6)]
+        for (hour, gap) in webp_trials {
+            let run = proof_phone_file(hour, gap, 16.667).replace("ios-arm64", "android").replace(PROOF_A, kiln.base.sha256_hex("webp timer"))
+            proof_test_write("$folder/$hour.json", run)?
+        }
+        // The same phone alternated builds. Each has three runs, and the PNG control has none.
+        assert phone_test_gate(out, "9")? && phone_test_gate(out, "10")? && !phone_test_gate("/other", "10")?
+        let ask = PaceOptions { phone: "android", version: "9", device: "Test phone", os: "Test OS" }
+        let lab = phone_lab("/r", "coin", "coin", ask, phone_test_project())?
+        assert phone_progress("/r", lab, ask)?.good == 3
+        proof_test_write("/r/.rend/measure/coin/v10/android-arm64/Coin Pace.apk", "changed")?
+        assert !phone_test_gate(out, "10")?
+        std.sys.Fs.remove("/r/.rend/measure/coin/v9/android-arm64/receipt.json")?
+        assert !phone_test_gate(out, "9")?
+    }
+}
+
+test "phone lab: inventory is separate from importing and pins cannot silently override the hardware" {
+    assert pace_options(["coin", "--phone", "ios", "--json"])?.phone == "ios"
+    let import = pace_options(["coin", "--phone=android", "--device", "Maker Phone", "--os", "Android 11", "--hardware", "physical", "--power", "battery", "--from", "pace.json", "--version", "3"])?
+    assert import.from == "pace.json" && import.version == "3" && import.device == "Maker Phone"
+    for bad in ["coin --version 2", "coin --phone web", "coin --phone ios --device model", "coin --phone ios --os version",
+        "coin --phone ios --hardware physical", "coin --phone ios --from file", "coin --phone ios --version 0",
+        "coin --phone android --device m --os o --hardware simulator --from file --power battery",
+        "coin --phone ios --seconds 1200", "coin --phone android --on chrome"] {
+        assert (try pace_options(bad.split(" "))) is .Err(_)
+    }
+}
+
+test "phone lab: report only hardware names and distinguish a disconnected phone, a simulator and a live link" {
+    let one = r#"{"hardwareProperties":{"reality":"physical","platform":"iOS","udid":"private-id","marketingName":"iPhone 17","productType":"iPhone18,3"},"connectionProperties":{"pairingState":"paired","tunnelState":"disconnected"},"deviceProperties":{"name":"private-name","osVersionNumber":"26.5","developerModeStatus":"enabled","ddiServicesAvailable":true}}"#
+    let list = "{\"result\":{\"devices\":[$one,${one.replace("physical", "simulator")},${one.replace("disconnected", "connected")},${one.replace("iPhone18,3", "iPad7,1")}]}}"
+    let probes = phone_ios(kiln.base.parse_settings(list)?)
+    assert probes.len() == 2 && probes[0].state == "disconnected" && probes[1].state == "connected"
+    let ask = PaceOptions { phone: "ios", device: "iPhone18,3", os: "iOS 26.5" }
+    let lab = PhoneLab { game: "coin", called: "coin", version: 3 }
+    let (report, text) = phone_report(lab, ask, probes, PhoneProgress {}, "")
+    assert kiln.base.whole(report, "connectedMatches") == 1 && text.contains("iPhone18,3") && text.contains("iOS 26.5")
+    assert !text.contains("private") && !report.encode().contains("private")
+    ask.os = "iOS 26.4"
+    assert kiln.base.whole(phone_report(lab, ask, probes, PhoneProgress {}, "").0, "connectedMatches") == 0
+    let android = phone_android_device(["Maker", "Phone", "11", "", ""], false)
+    assert android.model == "Maker Phone" && android.os == "Android 11" && android.state == "connected"
+    assert phone_android_device(["Maker", "Phone", "11", "", "1"], false).state == "simulator"
+    assert phone_android_device(["Maker", "Phone", "11", "", ""], true).state == "simulator"
+    provide { EvidenceMac } {
+        let absent = phone_android("List of devices attached\nprivate-id\tunauthorized\nother-id\toffline\n")
+        assert absent.len() == 2 && absent[0].state == "unauthorized" && absent[1].state == "offline"
+        assert !phone_report(lab, ask, absent, PhoneProgress {}, "").0.encode().contains("private")
+    }
+}
+
+test "phone lab: a missing, tampered, short or wrong version package never becomes ready" {
+    provide { std.sys.MemFs } {
+        let ask = phone_test_ask()
+        let project = phone_test_project()
+        assert phone_lab("/r", "coin", "coin", ask, project)?.problem.contains("No measured")
+        let lab = phone_test_lab()?
+        assert lab.problem == "" && lab.version == 3
+        let release = proof_candidate("coin", "coin", "/r/.rend/exports", .Some("3"))?
+        assert proof_next(release, "android", "sustained3") == "./rend pace coin --phone android --version 3"
+        assert proof_next(release, "ios", "sustained").starts_with("./rend export")
+        let folder = "/r/.rend/measure/coin/v3/android-arm64"
+        let receipt = kiln.host.read_text("$folder/receipt.json")?
+        for wrong in [receipt.replace("org.test.coin.pace", "org.test.other.pace"), receipt.replace("Coin Pace.apk", "Other Pace.apk"),
+            receipt.replace("\"target\":", "\"title\":\"Other Pace\",\"target\":"), receipt.replace("\"target\":", "\"game\":\"other\",\"target\":")] {
+            proof_test_write("$folder/receipt.json", wrong)?
+            assert phone_lab("/r", "coin", "coin", ask, project)?.problem.contains("different game or title")
+        }
+        proof_test_write("$folder/receipt.json", receipt.replace("1200", "10"))?
+        assert phone_lab("/r", "coin", "coin", ask, project)?.problem.contains("less than 20")
+        proof_test_write("$folder/receipt.json", receipt)?
+        proof_test_write("$folder/Coin Pace.apk", "changed")?
+        assert phone_lab("/r", "coin", "coin", ask, project)?.problem.contains("changed")
+        ask.version = "2"
+        assert phone_lab("/r", "coin", "coin", ask, project)?.problem.contains("No measured")
+    }
+}
+
+priv fn phone_test_twenty(first: str) -> str {
+    let start = "[${first},1,2,3,40,9],"
+    pace_test_file().replace("\"ticks\":600", "\"ticks\":72000").replace("\"rows\":[", "\"rows\":[${start}${std.text.repeat("[16.667,1,2,3,40,9],", 71399)}")
+}
+
+test "phone lab: a physical import preserves the stopwatch and UTC finish once, despite a later copy" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, std.sys.Stdio.Capture, EvidenceMac } {
+        let lab = phone_test_lab()?
+        let ask = phone_test_ask()
+        let text = phone_test_twenty("16.667")
+        let at = "2026-12-29T10:00:00.321Z"
+        assert phone_keep("/r", lab, ask, text, at, .Null)? == "imported"
+        assert phone_keep("/r", lab, ask, text, "2026-12-29T11:00:00Z", .Null)? == "already imported"
+        let folder = "/r/.rend/pace/coin"
+        assert kiln.host.list(folder)?.len() == 2 && kiln.host.list("$folder/raw")?.len() == 2
+        let path = "$folder/raw/${kiln.base.sha256_hex(text)}.json"
+        assert kiln.host.read_text(path)? == text
+        let progress = phone_progress("/r", lab, ask)?
+        assert progress.good == 1 && progress.last == at && progress.rejected == 0
+        assert kiln.base.whole(phone_report(lab, ask, [], progress, "imported").0, "remainingRuns") == 2
+        ask.power = "ac"
+        assert (try phone_keep("/r", lab, ask, text, at, .Null)) is .Err(_)
+        ask.power = "battery"
+        let receipt = "$folder/phone-${kiln.base.sha256_hex(text)}.json"
+        let saved = kiln.host.read_text(receipt)?
+        proof_test_write(receipt, saved.replace("\"ticks\":72000", "\"ticks\":72001"))?
+        assert (try phone_keep("/r", lab, ask, text, at, .Null)) is .Err(_)
+        proof_test_write(receipt, saved)?
+        proof_test_write(path, "damaged")?
+        assert (try phone_keep("/r", lab, ask, text, at, .Null)) is .Err(_)
+        assert kiln.host.read_text(path)? == "damaged"
+    }
+}
+
+test "phone lab: both the checklist and the gate recheck the archive and every derived byte" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, std.sys.Stdio.Capture, EvidenceMac } {
+        proof_test_release()?
+        let lab = phone_test_lab()?
+        let ask = phone_test_ask()
+        for i in 1..4u64 {
+            let raw = phone_test_twenty("16.$i")
+            assert phone_keep("/r", lab, ask, raw, "2026-12-29T1${i}:00:00Z", .Null)? == "imported"
+        }
+        assert phone_progress("/r", lab, ask)?.good == 3 && proof_test_open("android:sustained3", [])?.1
+        let folder = "/r/.rend/pace/coin"
+        let raw = phone_test_twenty("16.3")
+        let digest = kiln.base.sha256_hex(raw)
+        let source = "$folder/raw/$digest.json"
+        let check = "$folder/raw/$digest.sha256"
+        let receipt = "$folder/phone-$digest.json"
+        let saved = kiln.host.read_text(receipt)?
+        for change in ["missing", "raw", "checksum", "rows", "power", "time", "host", "marker"] {
+            if change == "missing" { std.sys.Fs.remove(source)? }
+            else if change == "raw" { proof_test_write(source, "$raw ")? }
+            else if change == "checksum" { std.sys.Fs.remove(check)? }
+            else {
+                let altered = match change {
+                    "rows" => saved.replace("[16.3,1,2,3,40,9]", "[16.3,1,2,3,41,9]"),
+                    "power" => saved.replace("battery", "ac"),
+                    "time" => saved.replace("13:00:00Z", "14:00:00Z"),
+                    "host" => saved.replace("Maker Phone", "Other Phone"),
+                    _ => saved.replace("stopwatchSha256", "unknown"),
+                }
+                assert altered != saved
+                proof_test_write(receipt, altered)?
+            }
+            let progress = phone_progress("/r", lab, ask)?
+            assert progress.good == 2 && progress.rejected == 1
+            let (report, opened) = proof_test_open("android:sustained3", [])?
+            assert !opened && kiln.base.field(report, "rejected").len() == 1
+            proof_test_write(source, raw)?
+            proof_test_write(check, kiln.base.sha256_hex(saved))?
+            proof_test_write(receipt, saved)?
+        }
+        assert proof_test_open("android:sustained3", [])?.1
+    }
+}
+
+test "phone lab: reject foreign model, OS, simulator, source and package before making any files" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, std.sys.Stdio.Capture, EvidenceMac } {
+        let lab = phone_test_lab()?
+        let ask = phone_test_ask()
+        let at = "2026-12-29T10:00:00.321Z"
+        let raw = pace_test_file()
+        // Make the fixture long enough for the importer's duration check without generating multiple large files.
+        let slow = raw.replace("16.667", "2000.0")
+        for wrong in [raw, slow.replace("Maker Phone", "Other"), slow.replace("Android 11", "Android 12"),
+            slow.replace("\"simulated\":false", "\"simulated\":true"), slow.replace(PACE_TEST_ID, "0".repeat(32)), slow.replace(PROOF_C, PROOF_A)] {
+            assert (try phone_keep("/r", lab, ask, wrong, at, .Null)) is .Err(_)
+        }
+        assert !kiln.host.exists("/r/.rend/pace")
+    }
+}
+
+test "phone lab: never count other builds, other OS versions or simulated runs against a pin" {
+    provide { std.sys.MemFs } {
+        let lab = phone_test_lab()?
+        let ask = phone_test_ask()
+        let base = proof_phone_file("10", 16.5, 16.667).replace("ios-arm64", "android").replace("Test phone", ask.device)
+            .replace("Test OS", ask.os).replace(PROOF_A, proof_text(lab.receipt, "sha256"))
+        let folder = "/r/.rend/pace/coin"
+        proof_test_write("$folder/phone-old.json", base)?
+        proof_test_write("$folder/b.json", base.replace("10:00:00Z", "11:00:00Z").replace("16.5,", "16.4,"))?
+        proof_test_write("$folder/other.json", base.replace("Android 11", "Android 10"))?
+        proof_test_write("$folder/sim.json", base.replace("\"physical\":true", "\"physical\":false").replace("Maker Phone", "Emulator"))?
+        proof_test_write("$folder/old.json", base.replace(PROOF_C, PROOF_A))?
+        proof_test_write("$folder/broken.json", "{")?
+        let progress = phone_progress("/r", lab, ask)?
+        assert progress.good == 2 && progress.simulated == 1 && progress.other == 2 && progress.rejected == 1
+        ask.os = "Android 12"
+        assert phone_progress("/r", lab, ask)?.good == 0
+    }
+}

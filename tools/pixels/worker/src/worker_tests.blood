@@ -57,7 +57,18 @@ priv fn stopped(p: Plan) -> Stopped needs { std.tasks.Tasks, Lanes } {
 }
 
 test "totals and rows are the same for any number of workers" {
+    provide { std.tasks.PoolTasks, Endless.Lanes } {
+        // The last claim is short. Every seed, including the last u32, occurs once.
+        let many = plan(0xffffffff - 4098, 4099, 8, 0)
+        many.ticks = 1
+        many.reductions = []
+        many.compare = true
+        let batch = run(many)?
+        assert batch.totals.runs == 4099 && batch.rows.len() == 4099 * ROW
+        for i in 0..4099u64 { assert batch.rows[i * ROW + 2] == digest([many.seed + i.to_u32(), 0, 0]) }
+    }
     provide { std.tasks.PoolTasks, Clockwork.Lanes } {
+        comparison_rows()?
         // Seeds 0 to 7 avoid the invalid outcome.
         let one = run(plan(0, 8, 1, 0))?
         assert one.totals.metrics == [28, 7, 7]
@@ -81,6 +92,8 @@ test "totals and rows are the same for any number of workers" {
 test "the lowest failing seed is reported for any number of workers" {
     provide { std.tasks.PoolTasks, Clockwork.Lanes } {
         for jobs in 1..=12u32 {
+            // A later seed can refuse to start before seed 28 reaches its invalid outcome.
+            assert stopped(plan(21, 4099, jobs, 1)) == .Refused { seed: 28, tick: 29, call: .Outcome, value: 7 }
             assert stopped(plan(9, 60, jobs, 1)) == .Refused { seed: 9, tick: 0, call: .Start, value: 0 }
             assert stopped(plan(19, 60, jobs, 2)) == .Refused { seed: 19, tick: 3, call: .Step, value: 0 }
             assert stopped(plan(0, 60, jobs, 0)) == .Refused { seed: 8, tick: 9, call: .Outcome, value: 7 }
@@ -210,6 +223,32 @@ test "reductions combine partial results in any order" {
 
 priv fn sample() -> Setup {
     Setup { game: "clockwork", words: 3, version: 1, ticks: 600, policies: ["calm", "wild"], fields: [] }
+}
+
+// Watch rows match full rows and keep every metric reduction.
+priv fn comparison_rows() needs { std.tasks.Tasks, Lanes } fails { Stopped } {
+    let setup = sample()
+    setup.fields = [Field { name: "sum", reduction: .Sum }, Field { name: "high", reduction: .Max }, Field { name: "last", reduction: .Last }]
+    let full = plan(0, 8, 1, 0)
+    let .Some(short) = parse(setup, "0 8 4 0 600 --compare".split(" ")) else { assert false; return }
+    full.ticks = short.ticks
+    let all = run(full)?
+    let seen = run(short)?
+    assert short.detail && short.compare
+    assert seen.rows.len() == 8 * ROW && seen.totals.metrics == all.totals.metrics
+    for i in 0..8u64 {
+        assert seen.rows[i * ROW..i * ROW + ROW] == all.rows[i * 6..i * 6 + ROW]
+    }
+    let time = Time { wall: 10, cpu: 40 }
+    full.jobs = short.jobs
+    let whole = json(setup, full, all, time).split("\n")
+    let lines = json(setup, short, seen, time).split("\n")
+    assert lines.len() == whole.len() && lines[8] == whole[8]
+    assert whole[0].contains("\"metrics\":{\"sum\":0,\"high\":0,\"last\":0}")
+    assert lines[0] == "{\"seed\":0,\"outcome\":\"win\",\"inputs\":1,\"hash\":${digest([0, 1, 1])}}"
+    assert parse(setup, "0 8 4 0 600 --summary --compare".split(" ")) is .None
+    setup.row = ["seed", "sum"]
+    assert parse(setup, "0 8 4 0 600 --compare".split(" ")) is .None
 }
 
 test "arguments accept the whole seed range and refuse anything past it" {

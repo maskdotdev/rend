@@ -1,0 +1,115 @@
+namespace hunt
+
+test "hunt store: a second writer cannot claim an active world" {
+    provide { std.sys.Host } {
+        let temp = std.r#test.TempDir.with_prefix("hunt-lock")?
+        defer { let _ = try (move temp).close() }
+        let held = hunt_lock(temp.path())?
+        defer std.sys.Fs.close_quiet(move held)
+        let rejected = try {
+            let other = hunt_lock(temp.path())?
+            std.sys.Fs.close_quiet(move other)
+            false
+        } catch { Wrong { .. } => true, e => fail e }
+        assert rejected
+    }
+}
+
+test "hunt store: only a new order publishes and replaces an abandoned draft" {
+    provide { std.sys.Host } {
+        let temp = std.r#test.TempDir.with_prefix("hunt-retry")?
+        defer { let _ = try (move temp).close() }
+        let dir = temp.path()
+        let held = hunt_lock(dir)?
+        defer std.sys.Fs.close_quiet(move held)
+        let b = read_book(dir)?
+        let choose = Order { actor: ROWAN, number: 1, kind: TARGET, target: MOB }
+        let first = submit(dir, mut b, choose, "")?
+        let second = submit(dir, mut b, Order { actor: ROWAN, number: 2, kind: THROW, target: MOB }, "")?
+        assert first.world.rowan.bolas == 3 && second.world.rowan.bolas == 2
+        std.sys.write_text("$dir/draft", "unpublished")?
+        let again = read_book(dir)?
+        assert again == b
+        assert submit(dir, mut again, choose, "")? == first
+        let conflict = choose
+        conflict.target = 0
+        let bad = try {
+            let _ = submit(dir, mut again, conflict, "")?
+            false
+        } catch { Wrong { .. } => true, e => fail e }
+        assert bad
+        assert again == b && read_book(dir)? == b
+        assert std.sys.Fs.read_text("$dir/draft")? == "unpublished"
+        let peer = choose
+        peer.actor = BRIAR
+        let _ = submit(dir, mut again, peer, "")?
+        assert !std.sys.Fs.exists("$dir/draft")?
+        assert read_book(dir)? == again && again.receipts.len() == 3
+    }
+}
+
+test "hunt store: damage, repeated turns and invented bags cannot replay" {
+    provide { std.sys.Host } {
+        let temp = std.r#test.TempDir.with_prefix("hunt-damage")?
+        defer { let _ = try (move temp).close() }
+        let dir = temp.path()
+        let b = Book {}
+        let r = b.apply(Order { actor: ROWAN, number: 1, kind: TARGET, target: MOB })?
+        let changed = r.clone()
+        changed.world.briar.item = ITEM
+        let forged = std.json.encode(Book { receipts: [changed] })
+        let repeated = std.json.encode(Book { receipts: [r.clone(), r] })
+        for raw in ["{", std.json.encode(Book {}), forged, repeated] {
+            std.sys.write_text("$dir/book", raw)?
+            let rejected = try {
+                let _ = read_book(dir)?
+                false
+            } catch { Wrong { .. } => true, e => fail e }
+            assert rejected
+            assert std.sys.Fs.read_text("$dir/book")? == raw
+        }
+    }
+}
+
+// Fail a real publication on either side of the rename. Neither failure can
+// return a receipt, even if reopening later shows the new name on disk.
+priv layer HuntFull(after: bool): std.sys.Fs needs { std.sys.Fs } {
+    fn sync(fd: std.os.Fd, how: std.os.SyncMode) fails { std.sys.IoError } {
+        if !after { fail std.sys.io_of(std.os.ENOSPC, "draft") }
+        std.sys.Fs.sync(fd, how)?
+    }
+    fn sync_dir_os(dir: std.path.OsPath) fails { std.sys.IoError } {
+        if after { fail std.sys.io_of(std.os.ENOSPC, "directory") }
+        std.sys.Fs.sync_dir_os(dir)?
+    }
+    ..
+}
+
+test "hunt store: a failed sync never acknowledges a turn" {
+    provide { std.sys.Host } {
+        for after in [false, true] {
+            let temp = std.r#test.TempDir.with_prefix("hunt-full")?
+            defer { let _ = try (move temp).close() }
+            let dir = temp.path()
+            let o = Order { actor: ROWAN, number: 1, kind: TARGET, target: MOB }
+            {
+                let held = hunt_lock(dir)?
+                defer std.sys.Fs.close_quiet(move held)
+                let b = read_book(dir)?
+                provide { HuntFull(after) } {
+                    let failed = try {
+                        let _ = submit(dir, mut b, o, "")?
+                        false
+                    } catch { std.sys.IoError { .. } => true, e => fail e }
+                    assert failed && b.receipts.is_empty()
+                }
+            }
+            let held = hunt_lock(dir)?
+            defer std.sys.Fs.close_quiet(move held)
+            let again = read_book(dir)?
+            assert again.receipts.is_empty() == !after
+            let _ = submit(dir, mut again, o, "")?
+            assert again.receipts.len() == 1 && read_book(dir)? == again
+        }
+    }
+}

@@ -1,0 +1,61 @@
+namespace hunt
+
+// One server tape holds the complete ordered batches, including the attempt
+// that died before a reply. Client tapes keep the ordinary hunt format.
+@derive(std.Json)
+priv struct PartyHistory {
+    version: u32 = 1, mode: str, restored: u64, first: Order, retry: Order, book: PartyBook
+}
+
+priv struct PartyRecording {
+    server: PartyHistory, tapes: Vec<Tape>, raw: u64, packed: u64
+}
+
+priv fn check_party_history(h: PartyHistory) fails { Wrong } {
+    let expected = match h.mode {
+        "clean" => 0u64, "partial" | "before" => 6u64, "after" | "reply" => 7u64,
+        _ => fail Wrong { why: "Unknown party crash point" }
+    }
+    if h.version != 1 || h.restored != expected || h.book.receipts.len() != 8 ||
+        h.book.receipts[6].orders.len() != SEATS || h.first != h.book.receipts[6].orders[1] ||
+        h.retry != (if expected == 0 { Order {} } else { h.first }) {
+        fail Wrong { why: "Party recording disagrees with the trade or restart" }
+    }
+}
+
+priv fn party_record_server(dir: str, mode: str, restored: u64, book: PartyBook)
+    needs { std.sys.Fs } fails { Wrong, std.sys.IoError } {
+    if book.receipts.len() != 8 || book.receipts[6].orders.len() != SEATS {
+        fail Wrong { why: "Incomplete party book" }
+    }
+    let first = history(dir, "attempt-1", book.receipts[6].orders[1])?
+    let retry = if restored != 0 { history(dir, "attempt-2", first)? } else { Order {} }
+    let h = PartyHistory { mode: mode.clone(), restored, first, retry, book: book.clone() }
+    check_party_history(h)?
+    record("$dir/offline/server.hunt", std.json.encode(h))?
+}
+
+// Read only the seventeen tapes. The larger limit applies solely to the
+// authority's sixteen orders and bags per turn. Every seat is checked in order.
+priv fn party_recordings(dir: str) -> PartyRecording needs { std.sys.Fs } fails { Wrong, std.sys.IoError } {
+    let server = std.sys.Fs.read("$dir/server.hunt")?
+    let encoded = expand(server, 32768)?
+    let h = std.json.decode<PartyHistory>(encoded) ?? fail Wrong { why: "Bad party server tape" }
+    if encoded != std.json.encode(h) { fail Wrong { why: "Noncanonical party server tape" } }
+    check_party_history(h)?
+    let raw = encoded.len()
+    let packed = server.len()
+    let tapes: Vec<Tape> = []
+    for j in 0..SEATS {
+        let seat = j + 1
+        let data = std.sys.Fs.read("$dir/seat-$seat.hunt")?
+        let line = expand(data)?
+        let t = std.json.decode<Tape>(line) ?? fail Wrong { why: "Bad party tape for seat $seat" }
+        if line != std.json.encode(t) { fail Wrong { why: "Noncanonical party tape for seat $seat" } }
+        packed += data.len()
+        raw += line.len()
+        tapes.push(t)
+    }
+    party_audit(h.book, tapes, h.restored != 0)?
+    PartyRecording { server: h, tapes, raw, packed }
+}

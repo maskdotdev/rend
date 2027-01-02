@@ -1,0 +1,118 @@
+namespace hunt
+
+// Present the real cartridge with zero elapsed time. Compare each checkpoint
+// word with the headless run and require an actual set of draw packets.
+priv fn check_picture(p: Player) {
+    let input: [u32; 40] = [0; 40]
+    let words = p.words()
+    input[0] = 2
+    input[6] = words[1]
+    for i in 0..32 { input[8 + i] = words[i] }
+    let out = [0u32 for _ in 0..12328]
+    assert fractara.play(input, mut out) == 1
+    assert out[32] > 0 && out[32] <= 1024
+    for i in 0..32 { assert out[i] == words[i] }
+}
+
+test "player: both controls and a private drop use the Fractara cartridge" {
+    let r = player(ROWAN)?
+    let b = player(BRIAR)?
+    let book = Book {}
+    let route: [(u32, u32); 6] = [('T', 0), (0, 'T'), ('B', 0), (0, 'A'), (0, 'P'), (0, 'F')]
+    for (left, right) in route {
+        let a = r.press(left)?
+        let c = b.press(right)?
+        let order = if left != 0 { a } else { c }
+        if order.kind == PICKUP {
+            assert b.seen().bag.motes == 0 && b.words()[3] == MOTES
+            assert b.words()[8] == fractara.ASK_PICKUP && b.words()[9] == DROP
+            assert r.words()[3] == 0 && r.words()[13] == 0
+        }
+        if order.kind == CRAFT { assert b.seen().bag.motes == MOTES && b.seen().bag.item == 0 }
+        let result = book.apply(order)?
+        r.hear(result.view(ROWAN))?
+        b.hear(result.view(BRIAR))?
+        check_picture(r)
+        check_picture(b)
+        assert r.words()[1] == result.world.tick && b.words()[1] == result.world.tick
+        assert r.seen().bag.bolas == result.world.rowan.bolas && b.seen().bag.bolas == 3
+        assert r.seen().bag.motes == 0 && r.retry() == Order {} && b.retry() == Order {}
+    }
+    assert b.seen().bag == Bag { item: ITEM } && r.seen().owner == BRIAR
+    assert r.press(0)? == Order {}
+    let transfer = b.press('G')?
+    assert transfer == Order { actor: BRIAR, number: 5, kind: TRADE, target: ITEM, to: ROWAN }
+    let result = book.apply(transfer)?
+    b.disconnected()?
+    r.disconnected()?
+    assert b.words()[11] == fractara.OFFLINE && r.words()[11] == fractara.OFFLINE
+    assert b.seen().bag.item == ITEM && r.seen().bag.item == 0
+    assert (try b.press('G')) is .Err(_)
+    assert (try r.press('T')) is .Err(_)
+    assert (try b.hear(result.view(BRIAR))) is .Err(_)
+    b.rejoined()?
+    r.rejoined()?
+    assert b.retry() == transfer && r.retry() == Order {}
+    assert book.apply(b.retry())? == result
+    let answer = result.view(BRIAR)
+    assert (try b.hear(View { ack: 0, ..answer })) is .Err(_)
+    assert (try b.hear(View { owner: BRIAR, bag: Bag { item: ITEM }, ..answer })) is .Err(_)
+    assert b.retry() == transfer && b.seen().bag.item == ITEM
+    b.hear(answer)?
+    r.hear(result.view(ROWAN))?
+    check_picture(r)
+    check_picture(b)
+    assert (try b.hear(answer)) is .Err(_)
+    assert b.seen().bag == Bag {} && r.seen().bag == Bag { bolas: 2, item: ITEM }
+    assert b.seen().owner == ROWAN && r.seen().owner == ROWAN
+    assert b.press('E')? == Order {}
+    let equip = r.press('E')?
+    assert !r.seen().bag.equipped
+    let dressed = book.apply(equip)?
+    r.hear(dressed.view(ROWAN))?
+    b.hear(dressed.view(BRIAR))?
+    check_picture(r)
+    check_picture(b)
+    assert r.seen().bag.equipped && r.press('G')? == Order {}
+}
+
+test "player: wrong moves do not advance the request serial or earn a reward" {
+    let b = player(BRIAR)?
+    let before: [u32; 5] = ['A', 'P', 'F', 'G', 'E']
+    for key in before { assert b.press(key)? == Order {} }
+    let first = b.press('T')?
+    assert first == Order { actor: BRIAR, number: 1, kind: TARGET, target: MOB }
+    b.hear(View { tick: 1, ack: 1 })?
+    b.hear(View { tick: 2, phase: 1 })?
+    let after: [u32; 5] = ['B', 'P', 'F', 'G', 'E']
+    for key in after { assert b.press(key)? == Order {} }
+    assert b.seen().bag == Bag {} && b.seen().owner == 0
+    assert b.press('A')? == Order { actor: BRIAR, number: 2, kind: ATTACK, target: MOB }
+}
+
+test "player: reject unknown seats, keys, incoherent ownership and unsolicited replies" {
+    assert (try player(3)) is .Err(_)
+    let r = player(ROWAN)?
+    assert (try r.press('X')) is .Err(_)
+    assert (try r.hear(View { tick: 1, ack: 1 })) is .Err(_)
+    assert (try r.hear(View { tick: 2 })) is .Err(_)
+    assert (try r.hear(View { tick: 1, owner: BRIAR, bag: Bag { item: ITEM } })) is .Err(_)
+    assert (try r.hear(View { tick: 1, owner: ROWAN })) is .Err(_)
+    assert (try r.hear(View { tick: 1, bag: Bag { equipped: true } })) is .Err(_)
+    assert r.seen() == View {}
+}
+
+test "player: the server names the private drop and the amount to collect" {
+    let p = player(BRIAR)?
+    let _ = p.press('T')?
+    p.hear(View { tick: 1, ack: 1 })?
+    p.hear(View { tick: 2, phase: 1 })?
+    let _ = p.press('A')?
+    let answer = View { tick: 3, ack: 2, phase: 2, winner: BRIAR, loot: 901, ground: 27 }
+    assert (try p.hear(View { ground: 0, ..answer })) is .Err(_)
+    p.hear(answer)?
+    assert p.words()[3] == 27 && p.press('P')?.target == 901
+    assert (try p.hear(View { tick: 4, phase: 3, winner: BRIAR, ack: 3, bag: Bag { motes: 24 } })) is .Err(_)
+    p.hear(View { tick: 4, phase: 3, winner: BRIAR, ack: 3, bag: Bag { motes: 27 } })?
+    assert p.seen().bag.motes == 27
+}

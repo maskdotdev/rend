@@ -1,0 +1,101 @@
+namespace trade
+
+// Game rules for a single drop, two players and a single writer. A room numbers its orders from one.
+const REWARD: u8 = 1
+const TRADE: u8 = 2
+const OWNED: u8 = 3
+const DROP: u32 = 42
+
+struct Wrong { why: str }
+
+@derive(std.Json, Eq)
+struct Request { room: u64, number: u32, kind: u8, words: Vec<u32> }
+
+fn Request.order(r: Request) -> rooms.Order {
+    rooms.Order { number: r.number, kind: r.kind, words: r.words.clone() }
+}
+
+@derive(std.Json, Eq)
+struct Receipt { request: Request, owner: u32 }
+
+fn Receipt.answer(r: Receipt) -> rooms.Order {
+    rooms.Order { number: r.request.number, kind: OWNED, words: [DROP, r.owner] }
+}
+
+// Zero means no item. Both inventories and the receipts change in the same replacement.
+@derive(std.Json, Eq)
+struct Book { first: u32, second: u32, receipts: Vec<Receipt> }
+
+fn empty() -> Book { Book { first: 0, second: 0, receipts: [] } }
+
+fn Book.lookup(b: Book, room: u64, number: u32) -> Option<Receipt> {
+    for r in b.receipts { if r.request.room == room && r.request.number == number { return .Some(r.clone()) } }
+    .None
+}
+
+// A retry returns its original answer, even if the item has since changed hands.
+fn Book.apply(mut b: Book, room: u64, o: rooms.Order) -> rooms.Order fails { Wrong } {
+    if b.lookup(room, o.number) is .Some(r) {
+        if r.request.order() != o { fail Wrong { why: "Order ID reused with different terms" } }
+        return r.answer()
+    }
+    if o.number == 0 || o.words.len() != 3 || o.words[0] != DROP { fail Wrong { why: "Invalid order" } }
+    let from = o.words[1]
+    let to = o.words[2]
+    let owner = if b.first == DROP { 1u32 } else if b.second == DROP { 2u32 } else { 0u32 }
+    if from != owner || to < 1 || to > 2 || from == to || o.kind != (if owner == 0 { REWARD } else { TRADE }) {
+        fail Wrong { why: "Invalid transfer" }
+    }
+    b.first = if to == 1 { DROP } else { 0 }
+    b.second = if to == 2 { DROP } else { 0 }
+    let r = Receipt { request: Request { room, number: o.number, kind: o.kind, words: o.words.clone() }, owner: to }
+    b.receipts.push(r.clone())
+    r.answer()
+}
+
+fn read_book(dir: str) -> Book needs { std.sys.Fs } fails { Wrong, std.sys.IoError } {
+    let text = try { std.sys.Fs.read_text("$dir/book")? } catch {
+        std.sys.IoError { kind: .NotFound, .. } => return empty()
+        std.Malformed { .. } => fail Wrong { why: "Book is not UTF-8" }
+        e => fail e
+    }
+    let b = std.json.decode<Book>(text) catch { _ => fail Wrong { why: "Unreadable book" } }
+    let replay = empty()
+    for r in b.receipts { let _ = replay.apply(r.request.room, r.request.order())? }
+    if b != replay { fail Wrong { why: "Book disagrees with its orders" } }
+    b
+}
+
+fn interrupt(at: str, stop: str) needs { std.sys.Process } {
+    if at == stop {
+        let _ = try std.sys.Process.kill(std.sys.Process.pid().to_u64(), 9)
+        std.sys.Process.exit(99)
+    }
+}
+
+fn submit(dir: str, room: u64, o: rooms.Order, stop: str = "") -> rooms.Order
+    needs { std.sys.Fs, std.sys.Process } fails { Wrong, std.sys.IoError } {
+    let b = read_book(dir)?
+    let count = b.receipts.len()
+    let answer = b.apply(room, o)?
+    if b.receipts.len() == count { return answer }
+    // A killed writer may leave an unpublished draft. Only this writer uses this directory.
+    let draft = "$dir/draft"
+    if std.sys.Fs.exists(draft)? { std.sys.Fs.remove(draft)? }
+    {
+        let fd = std.sys.Fs.open(draft, .CreateNew)?
+        defer std.sys.Fs.close_quiet(move fd)
+        let bytes = std.bytes.of_str(std.json.encode(b))
+        let half = bytes.len() / 2
+        std.sys.Fs.write_all(fd, bytes[..half])?
+        interrupt("partial", stop)
+        std.sys.Fs.write_all(fd, bytes[half..])?
+        std.sys.Fs.sync(fd, .Stable)?
+    }
+    interrupt("before", stop)
+    std.sys.Fs.rename(draft, "$dir/book")?
+    interrupt("after", stop)
+    std.sys.Fs.sync_dir_os(std.path.OsPath.from_str(dir))?
+    interrupt("reply", stop)
+    answer
+}

@@ -1,0 +1,149 @@
+namespace hunt
+
+// Keep the game's real 32-word checkpoint, including the open panel, selection,
+// numbered facts and pending combat request. Crafting and trading add a private
+// item slot and an outbox that survives the loss of a connection.
+pub struct Player {
+    seat: u32, state: [u32; 32] = [0; 32], pending: Order = Order {}, serial: u32 = 0,
+    tick: u32 = 0, ack: u32 = 0, owner: u32 = 0, winner: u32 = 0,
+    item: u32 = 0, equipped: bool = false
+}
+
+// docs/preview-protocol.md, schema 3. Feed both key presses and absolute
+// server facts through the same entry as an ordinary headless replay.
+priv fn Player.call(mut p: Player, ticks: u32, op: u32, x: u32, y: u32 = 0, aux: u32 = 0) -> u32 fails { Wrong } {
+    let input: [u32; 40] = [0; 40]
+    input[0] = 2
+    input[1] = ticks
+    input[2] = op
+    input[3] = x
+    input[4] = y
+    input[5] = aux
+    input[6] = p.state[1]
+    for i in 0..32 { input[8 + i] = p.state[i] }
+    let out: [u32; 40] = [0; 40]
+    let result = fractara.simulate(input, mut out)
+    if result != 1 || out[0] != 3 { fail Wrong { why: "Fractara refused player ${p.seat}'s frame ($result)" } }
+    for i in 0..32 { p.state[i] = out[i] }
+    out[33]
+}
+
+priv fn Player.fact(mut p: Player, tag: u32, value: u32, aux: u32 = 0) fails { Wrong } {
+    let number = p.state[22] + 1
+    let _ = p.call(0, 8, number * 256 + tag, value, aux)?
+}
+
+priv fn player(seat: u32) -> Player fails { Wrong } {
+    if seat != ROWAN && seat != BRIAR { fail Wrong { why: "Unknown player $seat" } }
+    let p = Player { seat }
+    p.fact(2, if seat == ROWAN { fractara.DUO_ROWAN } else { fractara.DUO_BRIAR }, 20)?
+    p.fact(3, 100, 100)?
+    p.fact(4, 3)?
+    p.fact(5, MOB, 5)?
+    p.fact(6, 60, 60)?
+    p.fact(7, 12)?
+    p
+}
+
+pub fn Player.words(p: Player) -> [u32; 32] { p.state }
+
+pub fn Player.seen(p: Player) -> View {
+    View {
+        tick: p.tick, phase: p.state[28], winner: p.winner, owner: p.owner, ack: p.ack,
+        loot: p.state[13], ground: p.state[3],
+        bag: Bag { bolas: p.state[19], motes: p.state[2], item: p.item, equipped: p.equipped }
+    }
+}
+
+pub fn Player.retry(p: Player) -> Order { p.pending }
+
+pub fn Player.disconnected(mut p: Player) fails { Wrong } {
+    if p.state[11] != fractara.ONLINE { fail Wrong { why: "Player ${p.seat} was already offline" } }
+    p.fact(11, 3)?
+}
+
+pub fn Player.rejoined(mut p: Player) fails { Wrong } {
+    if p.state[11] != fractara.OFFLINE || p.call(0, 10, 'C')? != fractara.RECONNECT {
+        fail Wrong { why: "Player ${p.seat} could not request a reconnect" }
+    }
+    p.fact(7, 12)?
+    if p.state[11] != fractara.ONLINE || p.state[26] != fractara.TOLD_RECONNECTED {
+        fail Wrong { why: "Player ${p.seat} did not rejoin" }
+    }
+}
+
+pub fn Player.press(mut p: Player, key: u32) -> Order fails { Wrong } {
+    if p.state[11] != fractara.ONLINE { fail Wrong { why: "Player ${p.seat} is offline" } }
+    if p.pending.number != 0 { fail Wrong { why: "Player ${p.seat} is waiting for a receipt" } }
+    let control = match key {
+        'T' | 'B' | 'A' | 'P' => p.call(1, 10, key)?,
+        0 | 'F' | 'G' | 'E' => p.call(1, 0, 0)?,
+        _ => fail Wrong { why: "Unknown hunt key $key" },
+    }
+    let (kind, target) = match control {
+        fractara.FOE => (TARGET, p.state[7]),
+        fractara.BOLAS => (THROW, p.state[9]),
+        fractara.ATTACK => (ATTACK, p.state[9]),
+        fractara.PICKUP => (PICKUP, p.state[9]),
+        _ => match key {
+            'F' if p.state[2] >= MOTES && p.item == 0 => (CRAFT, ITEM),
+            'G' if p.item == ITEM && !p.equipped => (TRADE, p.item),
+            'E' if p.item == ITEM && !p.equipped => (EQUIP, p.item),
+            _ => return Order {},
+        },
+    }
+    p.serial += 1
+    let to = if kind == TRADE { ROWAN + BRIAR - p.seat } else { 0 }
+    p.pending = Order { actor: p.seat, number: p.serial, kind, target, to }
+    p.pending
+}
+
+pub fn Player.hear(mut p: Player, v: View) fails { Wrong } {
+    if p.state[11] != fractara.ONLINE { fail Wrong { why: "Player ${p.seat} is offline" } }
+    if v.tick != p.tick + 1 || v.ack != p.pending.number {
+        fail Wrong { why: "Player ${p.seat} expected tick ${p.tick + 1}, receipt ${p.pending.number}" }
+    }
+    // Do not clear a pending request just because its number came back.
+    // Its effect must also be visible in this player's private reply.
+    let answered = match p.pending.kind {
+        THROW => v.phase == fractara.FOE_STUNNED && v.bag.bolas == p.state[19] - 1,
+        ATTACK => v.phase == fractara.FOE_DEFEATED && v.winner == p.seat,
+        PICKUP => v.phase == fractara.FOE_COLLECTED && v.bag.motes == p.state[3],
+        CRAFT => v.bag.item == ITEM && v.bag.motes == p.state[2] - MOTES,
+        TRADE => v.owner == p.pending.to && v.bag.item == 0,
+        EQUIP => v.bag.equipped,
+        _ => true,
+    }
+    let visible = v.winner == p.seat && v.phase == fractara.FOE_DEFEATED
+    if !answered || (v.loot != 0) != visible || (v.ground != 0) != visible ||
+        v.phase > fractara.FOE_COLLECTED || v.phase < p.state[28] ||
+        (v.phase >= fractara.FOE_DEFEATED) != (v.winner != 0) || v.winner > BRIAR ||
+        (p.winner != 0 && p.winner != v.winner) ||
+        (v.bag.motes != 0 && (v.winner != p.seat || v.phase != fractara.FOE_COLLECTED)) ||
+        v.owner > BRIAR || v.bag.item != (if v.owner == p.seat { ITEM } else { 0 }) ||
+        (v.bag.equipped && v.bag.item == 0) {
+        fail Wrong { why: "Inconsistent view for player ${p.seat} at tick ${v.tick}" }
+    }
+    if v.bag.bolas != p.state[19] { p.fact(4, v.bag.bolas)? }
+    if v.phase != p.state[28] {
+        if v.phase == fractara.FOE_STUNNED {
+            p.fact(8, MOB, 300)?
+        } else if v.winner != p.seat {
+            // The partner hears only the outcome, never the loot handle or quantity.
+            p.fact(14, v.phase - 1)?
+        } else if v.phase == fractara.FOE_DEFEATED {
+            p.fact(9, v.loot, v.ground)?
+        }
+    }
+    if v.bag.motes != p.state[2] { p.fact(10, v.bag.motes)? }
+    p.item = v.bag.item
+    p.equipped = v.bag.equipped
+    p.owner = v.owner
+    p.winner = v.winner
+    p.tick = v.tick
+    p.ack = v.ack
+    if p.state[8] != 0 || p.seen() != v {
+        fail Wrong { why: "Player ${p.seat} did not observe the reply at tick ${v.tick}" }
+    }
+    p.pending = Order {}
+}

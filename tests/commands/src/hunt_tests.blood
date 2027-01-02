@@ -1,0 +1,74 @@
+namespace commands
+
+// ./rend blood test tests/commands -k "hunt:" --engine native
+// ./rend playtest fractara --inputs examples/fractara/hunt.json --seed 1 --save .rend/hunt.fcp
+// ./rend replay fractara .rend/hunt.fcp --at 30
+// ./rend fork fractara .rend/hunt.fcp --at 30 --keys KeyB --recorded --save .rend/twice.fcp
+//
+// These are the client's recorded replies. No server runs or awards loot.
+
+priv fn hunt_state(state: std.json.Value, phase: str, requests: str, receipts: str, motes: str) {
+    assert text(state, "metrics.phase") == phase && text(state, "metrics.requests") == requests
+    assert text(state, "metrics.receipts") == receipts && text(state, "metrics.practiceMotes") == motes
+}
+
+priv fn hunt_result(run: std.json.Value, won: bool) {
+    assert text(run, "game") == "fractara" && text(run, "replies") == "recorded"
+    assert text(run, "seed") == "1" && text(run, "inputs") == "47"
+    if won {
+        assert text(run, "outcome") == "win" && text(run, "hash") == "1086363225"
+        hunt_state(run, "3", "3", "12", "24")
+    } else {
+        assert text(run, "outcome") == "running" && text(run, "hash") == "1333690880"
+        hunt_state(run, "1", "1", "10", "0")
+    }
+}
+
+priv fn hunt_at(root: str, file: str, tick: str, won: bool) -> std.json.Value needs { std.sys.Process } fails { Broken } {
+    let replay = report(root, ["replay", "fractara", file.clone(), "--at", tick.clone()])?
+    hunt_result(replay, won)
+    assert text(replay, "verified") == "true" && text(replay, "at.tick") == tick
+    assert text(replay, "at.outcome") == "running"
+    at(replay, "at")
+}
+
+@timeout(ms: 600000)
+test "hunt: Fractara Practice needs the attack and the pickup reply before it credits motes" {
+    provide { std.sys.Host } {
+        let root = home()?
+        let dir = scratch(root, "hunt")?
+        defer remove([dir.clone()])
+        let file = "$dir/hunt.fcp"
+        let other = "$dir/twice.fcp"
+        let run = report(root, ["playtest", "fractara", "--inputs", "examples/fractara/hunt.json", "--seed", "1", "--save", file.clone()])?
+        hunt_result(run, true)
+        let original = bytes(file)?
+        let bot = report(root, ["playtest", "fractara", "--policy", "practice", "--seed", "1", "--save", "$dir/bot.fcp"])?
+        hunt_result(bot, true)
+        assert bytes("$dir/bot.fcp")? == original
+
+        // After target selection and Bolas, the foe is stunned. Attack sends a request.
+        let before = hunt_at(root, file, "30", true)?
+        hunt_state(before, "1", "1", "10", "0")
+        assert text(before, "input") == "[4,0,0]"
+        hunt_state(hunt_at(root, file, "31", true)?, "1", "2", "10", "0")
+        let drop = hunt_at(root, file, "45", true)?
+        hunt_state(drop, "2", "2", "11", "0")
+        assert text(drop, "input") == "[8,0,0]"
+        // The pickup has gone out. Credit arrives one tick later, at the end of the recording.
+        hunt_state(hunt_at(root, file, "46", true)?, "2", "3", "11", "0")
+
+        // Throw Bolas again instead of attacking. Preserve the later attempt to pick up.
+        let fork = report(root, ["fork", "fractara", file.clone(), "--at", "30", "--keys", "KeyB", "--recorded", "--save", other.clone()])?
+        hunt_result(fork, false)
+        assert text(fork, "parent") == text(run, "hash") && text(fork, "at.hash") == text(before, "hash")
+        assert text(fork, "at.input") == "[4,0,0]" && text(fork, "at.replacement") == "[2,0,0]"
+        let changed = hunt_at(root, other, "30", false)?
+        assert text(changed, "hash") == text(before, "hash") && text(changed, "input") == "[2,0,0]"
+        hunt_state(hunt_at(root, other, "31", false)?, "1", "1", "10", "0")
+        let missing = hunt_at(root, other, "45", false)?
+        assert text(missing, "input") == text(drop, "input")
+        hunt_state(missing, "1", "1", "10", "0")
+        assert bytes(file)? == original
+    }
+}

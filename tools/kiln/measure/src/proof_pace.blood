@@ -194,12 +194,12 @@ priv fn proof_software(gpu: str) -> bool {
 /// `content` is the digest of the candidate. Whatever says that a run proves nothing comes before its numbers.
 priv fn proof_pace_judge(pace: ProofPace, content: str) -> ProofRun {
     let about = pace.about
-    let shown = pace.receipts && pace.seen.len() > 0
-    let gaps = if shown { pace.seen.clone() } else { pace.gaps.clone() }
+    // Only a player without display receipts may fall back to callbacks.
+    let gaps = if pace.receipts { pace.seen.clone() } else { pace.gaps.clone() }
     let all = proof_span(gaps, PROOF_HZ)
     let window = proof_window(gaps)
     let run = ProofRun {
-        state: .Incomplete, steady30: false, estimate: !shown, why: [], all,
+        state: .Incomplete, steady30: false, estimate: !pace.receipts, why: [], all,
         first: proof_span(gaps[..window.0], PROOF_HZ), last: proof_span(gaps[window.1..], PROOF_HZ),
     }
     if (kiln.base.field(about, "schema").as_str() ?? "") != "rend.pace.1" {
@@ -221,12 +221,15 @@ priv fn proof_pace_judge(pace: ProofPace, content: str) -> ProofRun {
     if kiln.base.field(about, "headless").as_bool() == .Some(true) { run.why.push("no display was attached to the browser") }
     if proof_software(kiln.base.field(about, "gpu").as_str() ?? "") { run.why.push("no graphics card drew it") }
     if kiln.base.field(about, "hidden").as_bool() != .Some(false) { run.why.push("it was in the background for a while") }
-    if gaps.len() == 0 { run.why.push("it has no pictures") }
+    let all_dropped = pace.receipts && gaps.len() == 0 && pace.dropped > 0 && pace.dropped == pace.gaps.len()
+    if gaps.len() == 0 && !all_dropped {
+        run.why.push(if pace.receipts { "the display reported no presentation intervals" } else { "it has no pictures" })
+    }
     if pace.unknown * 1000 > pace.seen.len() { run.why.push("${pace.unknown} pictures have no presentation result") }
     // The rows cover the whole measurement. The first and last receipt can lie a few pictures inside it.
     let seconds = proof_span(pace.gaps, PROOF_HZ).ms / 1000.0
     if seconds < PROOF_SECONDS { run.why.push("it lasted ${kiln.play.report_fixed(seconds, 1)} of ${PROOF_SECONDS.to_u64()} seconds") }
-    else if shown && all.ms < seconds * 990.0 { run.why.push("presentation results cover only ${kiln.play.report_fixed(all.ms / 1000.0, 1)} seconds") }
+    else if pace.receipts && gaps.len() > 0 && all.ms < seconds * 990.0 { run.why.push("presentation results cover only ${kiln.play.report_fixed(all.ms / 1000.0, 1)} seconds") }
     if run.why.len() > 0 { return run }
     // Other work on the same machine can make a good build look bad and is no reason for a good one either.
     let cores = kiln.base.field(host, "cores").as_f64() ?? 0.0
@@ -244,6 +247,7 @@ priv fn proof_pace_judge(pace: ProofPace, content: str) -> ProofRun {
             return run
         }
     }
+    if all_dropped { run.why.push("the display dropped all ${pace.dropped} pictures") }
     let rate = (kiln.base.field(about, "ticks").as_u64() ?? 0).to_f64() / seconds
     let steady = rate > PROOF_HZ * 0.99 && rate < PROOF_HZ * 1.01
     if !steady { run.why.push("the game ran at ${kiln.play.report_fixed(rate, 2)} instead of 60 ticks a second") }
@@ -254,4 +258,130 @@ priv fn proof_pace_judge(pace: ProofPace, content: str) -> ProofRun {
     let slow = proof_span(gaps, 30.0)
     run.steady30 = steady && all.stalls == 0 && proof_share(slow) < PROOF_MISSED && all.p50 > 30.0 && all.p50 < 37.0
     run
+}
+
+// A second gate beside the one-run result. Keep the identity of the trace separate from the session date.
+// Copying a measurement or importing it again with a different file time must never fill a repetition.
+priv struct ProofTrial { row: ProofEvidence, setup: str, trace: str, duration: i64 = 1200000, starts: bool = false }
+priv struct ProofSeries { setup: str = "", good: u64 = 0, until: i64 = std.i64.MIN }
+
+// Pace writes UTC to milliseconds. Older files have whole seconds. Round trip to reject impossible dates and
+// ambiguous clocks. An undated attempt comes last, so it cannot be sorted out of the way of three good runs.
+priv fn proof_clock(at: str) -> i64 {
+    if (at.len() != 20 && at.len() != 24) || !at.ends_with("Z") { return std.i64.MAX }
+    for i in 0..at.len() { if at.byte(i) > 127 { return std.i64.MAX } }
+    let date = try { std.time.parse_date(at[..10])? } catch { std.Malformed { .. } => return std.i64.MAX }
+    let hour = std.num.parse_i64(at[11..13]) ?? return std.i64.MAX
+    let minute = std.num.parse_i64(at[14..16]) ?? return std.i64.MAX
+    let second = std.num.parse_i64(at[17..19]) ?? return std.i64.MAX
+    let fraction = if at.len() == 24 { std.num.parse_i64(at[20..23]) ?? return std.i64.MAX } else { 0i64 }
+    let minutes = (std.time.days_from_civil(date) * 24 + hour) * 60 + minute
+    let ms = minutes * 60000 + second * 1000 + fraction
+    let full = if at.len() == 20 { "${at[..19]}.000Z" } else { at.clone() }
+    if "${kiln.base.time_stamp(ms, "-", ":", "T", ".")}Z" == full { ms } else { std.i64.MAX }
+}
+
+priv fn proof_trial(pace: ProofPace, run: ProofRun, evidence: ProofEvidence) -> ProofTrial {
+    let result = ProofTrial { row: evidence.clone(), setup: "", trace: "" }
+    result.row.stage = "sustained3"
+    let about = pace.about
+    let elapsed = 0.0
+    for gap in pace.gaps { elapsed += gap }
+    // Imported stopwatches and remote pages are dated at the end. Local windows are dated at launch.
+    let on = proof_text(about, "on")
+    result.starts = kiln.base.among(["mac", "chrome", "edge", "webkit", "firefox"], on)
+    result.duration = std.f64.round_ties_even(elapsed).to_i64()
+    // An incomplete receipt still shows the slowdown. Only a run accepted by the one-run judge can add a failure
+    // here, so a stale, interrupted or contested measurement cannot condemn this build.
+    if (run.state == .Proven || run.state == .Incomplete) && elapsed >= PROOF_SECONDS * 1000.0 &&
+        run.first.p95 > 0.0 && run.last.p95 * 10.0 > run.first.p95 * 11.0 {
+        if run.state == .Proven { result.row.state = .Failed }
+        result.row.text = "last two minutes exceed 110% of the initial p95. ${evidence.text}"
+        return result
+    }
+    if run.state != .Proven { return result }
+    let size = kiln.base.field(about, "size")
+    if !proof_digest(proof_text(about, "build")) || (kiln.base.field(about, "refresh").as_f64() ?? 0.0) <= 0.0 ||
+        ((size.at(0) ?? .Null).as_u64() ?? 0) == 0 || ((size.at(1) ?? .Null).as_u64() ?? 0) == 0 ||
+        proof_text(about, "plays").trim() == "" || run.first.p95 <= 0.0 || run.last.p95 <= 0.0 {
+        result.row.state = .Incomplete
+        result.row.text = "three runs need a full build digest, refresh rate, resolution, playback and both frame windows"
+        return result
+    }
+    let facts: Vec<str> = []
+    for key in ["content", "build", "target", "on", "size", "gpu", "refresh", "power", "plays"] { facts.push(kiln.base.field(about, key).encode()) }
+    facts.push(if run.estimate { "callbacks" } else { "presentation" })
+    result.setup = kiln.build.core_list(facts).encode()
+    let raw = std.bytes.Bytes.new()
+    // Use the numeric intervals, independent of JSON formatting or a summary supplied by the player.
+    if pace.receipts { for gap in pace.seen { raw.push_u64_le(gap.to_bits()) } }
+    else { for gap in pace.gaps { raw.push_u64_le(gap.to_bits()) } }
+    result.trace = kiln.base.sha256_hex(raw.view_of())
+    result
+}
+
+// Only a new series can repair a failure. The normal device rule keeps it visible during the first two passes.
+priv fn proof_repeated(move trials: Vec<ProofTrial>) -> Vec<ProofEvidence> {
+    trials.sort_by_key(|trial| proof_clock(trial.row.at))
+    let series = Map.new<str, ProofSeries>()
+    let seen = Map.new<str, bool>()
+    let out: Vec<ProofEvidence> = []
+    for trial in trials {
+        let row = trial.row.clone()
+        let device = kiln.build.core_list([row.target.clone(), row.device.clone()]).encode()
+        let progress = series.lookup(device) ?? ProofSeries {}
+        let at = proof_clock(row.at)
+        if row.state == .Proven && at == std.i64.MAX {
+            row.state = .Incomplete
+            row.text = "three runs need valid UTC timestamps"
+        }
+        if row.state == .Failed || row.state == .Incomplete || row.state == .Contested {
+            progress.good = 0
+            if at != std.i64.MAX { progress.until = std.num.max(progress.until, if trial.starts { at + trial.duration } else { at }) }
+        }
+        if row.state == .Proven {
+            let actual = "$device/trace/${trial.trace}"
+            let start = if trial.starts { at } else { at - trial.duration }
+            let end = start + trial.duration
+            if seen.contains(actual) {
+                row.state = .Incomplete
+                row.text = "the same frame intervals do not count again"
+            } else {
+                seen.insert(actual, true)
+                if start < progress.until {
+                    progress.good = 0
+                    row.state = .Incomplete
+                    row.text = "the run overlaps an earlier measurement on this device"
+                } else {
+                    if trial.setup != progress.setup { progress = ProofSeries { setup: trial.setup.clone() } }
+                    progress.good = std.num.min(progress.good + 1, 3)
+                    row.text = "${progress.good} of 3 matching 20-minute runs. ${row.text}"
+                    if progress.good < 3 { row.state = .Incomplete }
+                }
+                progress.until = std.num.max(progress.until, end)
+            }
+        }
+        row.matching = progress.good
+        series.insert(device, progress)
+        out.push(move row)
+    }
+    out
+}
+
+// The stopwatch samples are [elapsed ms, CPU ms, bytes, energy or null, thermal state or null].
+// Discard an unusable series rather than letting absent or negative values look like a cool, idle phone.
+priv fn proof_resources(about: std.json.Value) -> Option<std.json.Value> {
+    let samples = about.get_view("samples") ?? return .None
+    if !samples.is_array() || samples.len() < 2 { return .None }
+    let at = -1.0
+    let cpu = 0.0
+    for i in 0..samples.len() {
+        let row = samples.at_view(i) ?? return .None
+        if !pace_values(row, 5, 3) || pace_cell(row, 0) <= at || pace_cell(row, 1) < cpu { return .None }
+        let state = row.at(4) ?? .Null
+        if !state.is_null() && (state.as_u64() ?? 4) > 3 { return .None }
+        at = pace_cell(row, 0)
+        cpu = pace_cell(row, 1)
+    }
+    .Some(pace_resources(samples))
 }

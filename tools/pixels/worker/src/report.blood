@@ -20,16 +20,20 @@ fn player(setup: Setup, policy: u32) -> str {
 // builder, which only accepts identifiers, so nothing here needs escaping.
 fn json(setup: Setup, plan: Plan, report: Report, time: Time) -> str {
     let out = ""
-    let stride = ROW + setup.fields.len()
+    let stride = if plan.compare { ROW } else { ROW + setup.fields.len() }
     if plan.detail {
         for i in 0..plan.count {
             let row = report.rows[i.to_u64() * stride..(i.to_u64() + 1) * stride]
-            out.push("{\"seed\":${plan.seed + i},\"outcome\":\"${outcome_name(row[0])}\",\"inputs\":${row[1]},\"metrics\":{")
-            for n in 0..setup.fields.len() {
-                if n > 0 { out.push(",") }
-                out.push("\"${setup.fields[n].name}\":${row[ROW + n]}")
+            out.push("{\"seed\":${plan.seed + i},\"outcome\":\"${outcome_name(row[0])}\",\"inputs\":${row[1]}")
+            if !plan.compare {
+                out.push(",\"metrics\":{")
+                for n in 0..setup.fields.len() {
+                    if n > 0 { out.push(",") }
+                    out.push("\"${setup.fields[n].name}\":${row[ROW + n]}")
+                }
+                out.push("}")
             }
-            out.push("},\"hash\":${row[2]}}\n")
+            out.push(",\"hash\":${row[2]}}\n")
         }
     }
     let sum = report.totals

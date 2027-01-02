@@ -75,7 +75,10 @@ pub fn player_files(job: PlayerJob) -> PlayerStage needs { std.sys.Fs } fails { 
         player_stream_files(job, mut files)?
         deps.push("image_stream")
         members.push(STREAM_HOME.clone())
-        if player_streams(job) { deps.push("kiln.codec"); members.push(code_beside(job.root, "kiln.codec", mut files)?) }
+    }
+    if player_streams(job) || player_backdrops(job) {
+        deps.push("kiln.codec")
+        members.push(code_beside(job.root, "kiln.codec", mut files)?)
     }
     if player_pieces(job.project) || library_of(job.project) {
         if kiln.base.among(names, "pieces") { fail kiln.base.Invalid { message: "The package name pieces belongs to the engine" } }

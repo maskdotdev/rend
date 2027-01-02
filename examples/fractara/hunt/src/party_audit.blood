@@ -1,0 +1,100 @@
+namespace hunt
+
+// Fixed independently of the input driver, game and replay. Fourteen players
+// share Rowan's avatar, never Rowan's order number space, bag or trade.
+priv fn party_audit(book: PartyBook, tapes: [Tape], crashed: bool) fails { Wrong } {
+    if book.receipts.len() != 8 || tapes.len() != 16 {
+        fail Wrong { why: "Expected eight party receipts and sixteen client recordings" }
+    }
+    for j in 0..16u64 {
+        let seat = j.to_u32() + 1
+        if tapes[j].seat != seat || tapes[j].frames.len() != 8 {
+            fail Wrong { why: "Missing or incomplete eight-turn recording for seat $seat" }
+        }
+    }
+    let phases: [u32; 8] = [0, 0, 1, 2, 3, 3, 3, 3]
+    let owners: [u32; 8] = [0, 0, 0, 0, 0, 2, 1, 1]
+    for i in 0..8u64 {
+        let tick = i.to_u32() + 1
+        let r = book.receipts[i]
+        let w = r.world
+        let winner: u32 = if tick >= 4 { 2 } else { 0 }
+        if w.tick != tick || w.phase != phases[i] || w.winner != winner || w.owner != owners[i] ||
+            r.orders.len() != 16 || w.bags.len() != 16 || w.targets.len() != 16 {
+            fail Wrong { why: "Wrong party state or seat count at tick $tick" }
+        }
+        for j in 0..16u64 {
+            let seat = j.to_u32() + 1
+            let (key, order) = expected_party_input(seat, tick)
+            let target: u32 = if tick <= 3 && (seat != 2 || tick >= 2) { 202 } else { 0 }
+            let bag = Bag {
+                bolas: if seat != 2 && tick >= 3 { 2 } else { 3 },
+                motes: if seat == 2 && tick == 5 { 24 } else { 0 },
+                item: if owners[i] == seat { 42 } else { 0 },
+                equipped: seat == 1 && tick == 8
+            }
+            if r.orders[j] != order || w.targets[j] != target || w.bags[j] != bag {
+                fail Wrong { why: "Wrong durable order, target or bag for seat $seat at tick $tick" }
+            }
+            let f = tapes[j].frames[i]
+            let retry = crashed && tick == 7
+            if f.key != key || f.sent != order || f.retried != retry ||
+                f.retry != (if retry { order } else { Order {} }) {
+                fail Wrong { why: "Wrong input or retry for seat $seat at tick $tick" }
+            }
+            let drop = seat == 2 && tick == 4
+            let expected = View {
+                tick, phase: phases[i], winner, owner: owners[i], ack: order.number, bag,
+                loot: if drop { 303 } else { 0 }, ground: if drop { 24 } else { 0 }
+            }
+            if f.reply != expected || f.seen != expected {
+                fail Wrong { why: "Wrong private reply or inventory for seat $seat at tick $tick" }
+            }
+            audit_party_words(f.words, seat, expected, target, crashed)?
+        }
+    }
+}
+
+priv fn expected_party_input(seat: u32, tick: u32) -> (u32, Order) {
+    match tick {
+        1 if seat != 2 => ('T', Order { actor: seat, number: 1, kind: TARGET, target: 202 }),
+        2 if seat == 2 => ('T', Order { actor: 2, number: 1, kind: TARGET, target: 202 }),
+        3 if seat != 2 => ('B', Order { actor: seat, number: 2, kind: THROW, target: 202 }),
+        4 if seat == 2 => ('A', Order { actor: 2, number: 2, kind: ATTACK, target: 202 }),
+        5 if seat == 2 => ('P', Order { actor: 2, number: 3, kind: PICKUP, target: 303 }),
+        6 if seat == 2 => ('F', Order { actor: 2, number: 4, kind: CRAFT, target: 42 }),
+        7 if seat == 2 => ('G', Order { actor: 2, number: 5, kind: TRADE, target: 42, to: 1 }),
+        8 if seat == 1 => ('E', Order { actor: 1, number: 3, kind: EQUIP, target: 42 }),
+        _ => (0, Order {}),
+    }
+}
+
+// Schema 3, docs/preview-protocol.md. Six setup facts, then combat and
+// inventory facts. Disconnect and ready add two facts and one request.
+priv fn audit_party_words(words: [u32], seat: u32, v: View, target: u32, crashed: bool) fails { Wrong } {
+    let tick = v.tick
+    let i = tick.to_u64() - 1
+    let briar = seat == 2
+    let facts: [u32; 8] = if briar { [6, 6, 7, 8, 9, 10, 10, 10] } else { [6, 6, 8, 9, 10, 10, 10, 10] }
+    let serial: [u32; 8] = if briar { [0, 0, 0, 1, 2, 2, 2, 2] } else { [0, 0, 1, 1, 1, 1, 1, 1] }
+    let rejoined = crashed && tick >= 7
+    let (feedback, age) = if rejoined { (4u32, tick - 7) }
+        else if briar && tick >= 5 { (3u32, tick - 5) }
+        else if briar && tick == 4 { (2u32, 0u32) }
+        else if !briar && tick >= 3 { (1u32, tick - 3) }
+        else { (0u32, 0u32) }
+    let panel: u32 = if target != 0 { 2 } else if briar && tick >= 5 { 4 } else { 0 }
+    let expected: [u32; 32] = [
+        3, tick, v.bag.motes, v.ground, 0, 0, panel, target, 0, 0, 0, 1,
+        202, v.loot, if tick < 4 { 60 } else { 0 }, 60, if tick == 3 { 300 } else { 0 },
+        100, 100, v.bag.bolas, 0, serial[i] + (if rejoined { 1 } else { 0 }),
+        facts[i] + (if rejoined { 2 } else { 0 }), if briar { 5 } else { 4 }, 20, 5,
+        feedback, age, v.phase, 0, 12, 0
+    ]
+    if words.len() != 32 { fail Wrong { why: "Incomplete checkpoint for seat $seat at tick $tick" } }
+    for k in 0..32 {
+        if words[k] != expected[k] {
+            fail Wrong { why: "Seat $seat tick $tick word $k was ${words[k]}, expected ${expected[k]}" }
+        }
+    }
+}

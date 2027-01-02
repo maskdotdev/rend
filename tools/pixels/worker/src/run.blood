@@ -38,6 +38,9 @@ pub struct Plan {
     pub reductions: Vec<Reduction>,
     pub detail: bool,
     pub profile: Option<u32> = .None,
+    /// Watch keeps the outcome, input count and hash for every seed. Metrics
+    /// still feed all the same reductions, but only the totals need them.
+    pub compare: bool = false,
 }
 
 /// `last` is the index of the latest campaign included, so a Last metric
@@ -113,8 +116,8 @@ pub fn run(plan: Plan) -> Report needs { std.tasks.Tasks, Lanes } fails { Stoppe
 
     let rows: Vec<u32> = []
     if plan.detail {
-        let stride = ROW + plan.reductions.len()
-        rows = [0u32 for _ in 0..plan.count.to_u64() * stride]
+        let stride = if plan.compare { ROW } else { ROW + plan.reductions.len() }
+        rows = Vec.filled(plan.count.to_u64() * stride, 0u32)
         for lane in lanes {
             for n in 0..lane.order.len() {
                 let to = lane.order[n].to_u64() * stride
@@ -138,7 +141,12 @@ pub fn work<G: Game + std.Storable>(plan: Plan, board: Board, hash: G -> u32) ->
     let part = Totals { metrics: Vec.filled(size, 0u64) }
     let fields = Vec.filled(size, 0u32)
     let hashed = plan.detail || plan.count == 1
-    let index = board.next.fetch_add(1, std.sync.Ordering.Relaxed)
+    // Short campaigns can spend more time contending for the next seed than
+    // playing it. Claim consecutive seeds together on large batches, keeping
+    // at least 128 claims per worker when grouping, and poll before each seed.
+    let grain = std.num.max(1u32, std.num.min(16u32, plan.count / (128 * plan.jobs)))
+    let index = board.next.fetch_add(grain, std.sync.Ordering.Relaxed)
+    let until = index + grain
     // A worker that never gets a seed needs no world.
     if index >= board.end.load(std.sync.Ordering.Relaxed) { return lane }
     let game = Game.open<G>(plan.words)
@@ -209,9 +217,13 @@ pub fn work<G: Game + std.Storable>(plan: Plan, board: Board, hash: G -> u32) ->
             lane.rows.push(outcome)
             lane.rows.push(frames)
             lane.rows.push(ending)
-            for field in fields { lane.rows.push(field) }
+            if !plan.compare { for field in fields { lane.rows.push(field) } }
         }
-        index = board.next.fetch_add(1, std.sync.Ordering.Relaxed)
+        index += 1
+        if index == until {
+            index = board.next.fetch_add(grain, std.sync.Ordering.Relaxed)
+            until = index + grain
+        }
     }
     lane
 }

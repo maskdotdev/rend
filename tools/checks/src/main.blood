@@ -4,6 +4,9 @@ priv const USAGE: str = "Usage: ./tools/checks/run NAME [OPTIONS]
   contract [GAME...] [--full] [--live]
                          every game with the public commands, or only these
   describe               what ./rend games says about games
+  iteration [--smoke] [--logic]  30 new edits and cached returns, or one pair. --logic edits a branch
+  iteration --saves              save during a build and play, break a dependency, repair and compare
+  batches GAME POLICY [--fast]   time ten batches of 1,000 and check the ordered results against one worker
   elsewhere              a game in a repository of its own with every command
   switch [--live]        one game with every renderer
   prepared               a game's art recipe, shared builds and damaged inputs
@@ -94,6 +97,11 @@ priv fn chosen(root: str, name: str, options: [str]) -> bool
     match name {
         "contract" => return contract(root, options)?,
         "describe" if options.is_empty() => describe(root)?,
+        "batches" if options.len() == 2 || (options.len() == 3 && options[2] == "--fast") =>
+            batches(root, options[0], options[1], options.len() == 3)?,
+        "iteration" if options.len() == 1 && options[0] == "--saves" => save_checks(root)?,
+        "iteration" if options.len() == (if has(options, "--smoke") { 1 } else { 0 }) + (if has(options, "--logic") { 1 } else { 0 }) =>
+            iteration(root, if has(options, "--smoke") { 1 } else { 30 }, has(options, "--logic"))?,
         "elsewhere" if options.is_empty() => elsewhere(root)?,
         "switch" if alone => renderers(root, live)?,
         "prepared" if options.is_empty() => prepared(root)?,

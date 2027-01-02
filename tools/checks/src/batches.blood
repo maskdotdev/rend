@@ -1,0 +1,64 @@
+namespace checks
+
+// Each watcher plays its first batch from scratch. No edit or saved result can stand in
+// for a second play. The inner clocks exclude startup, reporting and the comparison here.
+priv fn batches(root: str, game: str, policy: str, fast: bool)
+    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Random, std.sys.Stdio } fails { Wrong } {
+    let b = bench_open(root, "batches", false)?
+    defer bench_close(b)
+    b.home = root.clone()
+    b.env.push("REND_WATCH_TIMINGS=1")
+    b.env.push("REND_WATCH_TABLE=")
+    b.env.push("REND_WATCH_FAST=0")
+    let wall: Vec<u64> = []
+    let cpu: Vec<u64> = []
+    let expected = ""
+    let reference = ""
+    let rules = ""
+    let inputs = 0u64
+    for turn in 0..12u64 {
+        let jobs = if turn == 0 { 1u64 } else { 8u64 }
+        if fast && turn == 1 { b.env.push("REND_WATCH_FAST=1") }
+        let watch = b.serve(["playtest", game.clone(), "--policy", policy.clone(), "--seed", "1", "--trials", "1000",
+            "--jobs", "$jobs", "--watch", "--json"])?
+        defer serving_leave(move watch)
+        let line = watch.line()?
+        let report = parsed(line)?
+        same(text(report, "policy")?, policy, "Policy")?
+        same(count(report, "seed")?, 1u64, "First seed")?
+        same(count(report, "runs")?, 1000u64, "Number of outcomes")?
+        same(count(report, "jobs")?, jobs, "Number of workers")?
+        let revision = text(report, "rules")?
+        let hash = text(report, "rowsHash")?
+        need(hash.len() == 64 && revision != "", "Missing ordered results or rules")?
+        let answer = ordered(report, ["timings", "jobs", "ms", "rules"])?
+        if turn == 0 {
+            reference = revision.clone()
+            expected = answer.clone()
+            inputs = count(report, "inputs")?
+            need(inputs > 0, "No input to measure")?
+        } else {
+            same(answer, expected, "Ordered outcomes, input counts, hashes and totals at turn $turn")?
+            if turn == 1 {
+                rules = revision.clone()
+                same(rules != reference, fast, "Use of a separate development build")?
+            } else {
+                same(revision, rules, "The rules after warmup")?
+                same(count(report, "timings.worker.builds")?, 0u64, "Rebuilds after warmup")?
+                let elapsed = count(report, "timings.campaignWallNs")?
+                let spent = count(report, "timings.campaignCpuNs")?
+                need(elapsed > 0 && spent > 0 && elapsed <= count(report, "timings.playNs")?, "Missing or inconsistent worker times")?
+                wall.push(elapsed)
+                cpu.push(spent)
+            }
+        }
+        let kind = if turn == 0 { "reference" } else if turn == 1 { "warmup" } else { "measured" }
+        say("{\"kind\":\"$kind\",\"report\":$line}")
+    }
+    wall.sort()
+    cpu.sort()
+    let elapsed = (wall[4].to_f64() + wall[5].to_f64()) / 2000000.0
+    let cost = (cpu[4].to_f64() + cpu[5].to_f64()) / (2.0 * inputs.to_f64())
+    let mode = if fast { "fast" } else { "release" }
+    say("{\"mode\":\"$mode\",\"samples\":10,\"verifiedRuns\":10000,\"medianMs\":$elapsed,\"medianCpuNsPerInput\":$cost}")
+}

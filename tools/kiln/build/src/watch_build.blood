@@ -1,0 +1,77 @@
+namespace kiln.build
+
+// Only playtest --watch opts into these flags. They and the optional table name
+// enter the compiler stamp before looking up either a worker or a kept stage.
+priv fn watch_flags() -> Vec<str> { ["--release", "--opt", "3", "--lto", "off"] }
+
+// Play supplies pure source and byte edits. The builder owns every system call.
+// Keep the compiler stage, the unmodified build and publication under one lock.
+pub struct WatchTable { path: str, source: str, line: u64, values: Vec<i64> }
+
+pub service WorkerTables {
+    fn plan(files: Map<str, str>, folder: str, name: str) -> Option<WatchTable>
+    fn patch(mut bytes: [u8], name: str, plan: WatchTable) -> bool
+}
+
+// Recorders, ordinary campaigns and other users of build_worker never tune.
+priv layer NoWorkerTables: WorkerTables {
+    fn plan(files: Map<str, str>, folder: str, name: str) -> Option<WatchTable> { .None }
+    fn patch(mut bytes: [u8], name: str, plan: WatchTable) -> bool { false }
+}
+
+// A new shape must first compile as written, including every dependency.
+// Keep just one template inside the private compiler stage. A different shape
+// invalidates it. A failure in the optional fast path leaves raw builds usable.
+priv fn watch_binary(job: BuildJob, files: Map<str, str>, stage: str, exe: str, mut sound: bool, mut timing: WorkerTimes)
+    needs { std.sys.Fs, std.sys.Process, std.sys.Clock, WorkerTables } fails { kiln.base.Invalid } {
+    let home = kiln.base.field(job.project, "home").as_str() ?? ""
+    let folder = stage_path(job.root, job.name, home, kiln.base.path_join(home, "src"))
+    let raw = false
+    if WorkerTables.plan(files, "$folder/", job.table) is .Some(plan) {
+        let template = files.clone()
+        template.insert(plan.path.clone(), plan.source.clone())
+        let id = build_fingerprint(job.by, template)
+        let base = "$stage/table"
+        let key = "$stage/table-id"
+        if !kiln.host.exists(base) || build_kept_text(key)? != .Some(id.clone()) {
+            build_binary(job, files, stage, exe, true, mut sound, mut timing)?
+            raw = true
+            kiln.host.write_text(key, "")?
+            try {
+                build_binary(job, template, stage, base, false, mut sound, mut timing)?
+                kiln.host.write_text(key, id)?
+            } catch { kiln.base.Invalid { .. } => return }
+        }
+        let start = build_now(timing.enabled)
+        let installed = watch_install(base, "$stage/result/settings", exe, job.table, plan) ?? false
+        timing.setting_ns += build_now(timing.enabled) - start
+        if installed {
+            timing.settings += 1
+            return
+        }
+    }
+    if !raw { build_binary(job, files, stage, exe, true, mut sound, mut timing)? }
+}
+
+priv fn watch_install(base: str, dir: str, exe: str, name: str, plan: WatchTable) -> bool
+    needs { std.sys.Fs, std.sys.Process, WorkerTables } fails { kiln.base.Invalid } {
+    let bytes = std.sys.Fs.read(base) ?? return false
+    if !WorkerTables.patch(mut bytes, name, plan) { return false }
+    kiln.host.make_folder(dir)?
+    let setting = write_worker_setting("$dir/trials", dir, bytes)?
+    kiln.host.rename(setting, exe)?
+}
+
+/// Make a private copy for a tune or watch setting, signing only the copy.
+pub fn write_worker_setting(file: str, dir: str, bytes: [u8]) -> str needs { std.sys.Fs, std.sys.Process } fails { kiln.base.Invalid } {
+    try {
+        let f = std.sys.AtomicFile.create(file, 0o700)?
+        try { f.write_all(bytes)? } catch { e => { f.abort(); fail e } }
+        f.commit()?
+    } catch { std.sys.IoError { kind, .. } => fail kiln.base.path_failure(kind, "write", file) }
+    if std.os.target() is .MacOs {
+        let signed = kiln.host.run("/usr/bin/codesign", ["--force", "--sign", "-", file.clone()], dir)?
+        if signed.status != 0 { fail kiln.base.Invalid { message: "Cannot sign the search worker. ${signed.err.trim()}" } }
+    }
+    file.clone()
+}

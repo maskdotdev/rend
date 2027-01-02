@@ -14,7 +14,8 @@ struct Sheet {
     refusals: u64 = 0,
     dials: u32 = 0,
     tickets: u32 = 0,
-    whole: u32 = 0, // microseconds until the WebSocket was open, from the first call or from the moment that UDP stopped getting through
+    whole: u32 = 0, // microseconds until the WebSocket became the active open line, from the first call or the scheduled cut
+    fallback_ns: u64 = 0, // last complete UDP picture to first complete WebSocket picture in the same session
     back: u32 = 0, // microseconds from waking up to a picture of what was going on by then
     plain: bool = false, // it ended on a WebSocket
     calls: Vec<u32> = [], // microseconds until each call over QUIC was answered, or the greatest number if it never was
@@ -57,6 +58,7 @@ fn Sheet.write(s: Sheet) -> std.bytes.Bytes {
             out.push_u32_le(w.digest)
         }
     }
+    out.push_u64_le(s.fallback_ns)
     out
 }
 
@@ -93,6 +95,7 @@ fn sheet_of(bytes: [u8]) -> Option<Sheet> {
         }
         s.parts.push(p)
     }
+    if r.remaining() > 0 { s.fallback_ns = r.u64_le()? }
     .Some(s)
 }
 

@@ -13,6 +13,7 @@ const REST: u8 = 13 // a while has gone by, also when nobody looks
 pub struct Page {
     priv port: web_line.Port,
     priv line: web_line.Line,
+    priv spare: web_line.Line = web_line.Line.new(),
     priv guest: rooms.Guest<rooms.Nobody>,
     priv player: rooms.Player,
     priv door: str,
@@ -42,6 +43,11 @@ pub fn Page.event(mut p: Page, kind: u8, line: u32, stream: u32, code: u32, now:
         let gone = p.line.is_dead()
         p.line.event(kind, line, stream, code, bytes)
         if !gone { p.hears(now) }
+        if !p.spare.is_dead() {
+            p.spare.event(kind, line, stream, code, bytes)
+            // No application message can belong to this connection before our greeting.
+            if !p.spare.hear().is_empty() { p.spare.hang_up(mut p.port) }
+        }
     } else if kind == web_line.HEARD && code == 200 { p.invited(bytes) }
     p.player.idle(mut p.guest, now)
     p.speaks(now)
@@ -66,6 +72,16 @@ fn Page.invited(mut p: Page, words: [u8]) {
 fn Page.speaks(mut p: Page, now: u64) {
     if p.player.fetches(now) { p.port.order(DOOR, 0, 0, 0, std.bytes.of_str(p.door).view_of()) }
     if p.player.closes(p.guest, now) { p.line.hang_up(mut p.port); p.open = false }
+    match p.guest.spare(now, p.spare.is_open()) {
+        .Wait => {}
+        .Dial => { p.spare.dial(mut p.port, true, p.room.socket, p.room.hashes) }
+        .Close => { if !p.spare.is_dead() { p.spare.hang_up(mut p.port) } }
+        .Switch => {
+            p.line.hang_up(mut p.port)
+            p.line = std.mem.replace(mut p.spare, web_line.Line.new())
+            p.open = true
+        }
+    }
     if p.player.calls(mut p.guest, now) {
         p.guest.dialed(now)
         p.open = false

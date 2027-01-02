@@ -20,9 +20,22 @@ struct Reply { at: u64, order: Order }
 /// When `tap != NONE_U32`, the payload lives in `Match.taps[tap]` so it is never cloned.
 struct Flight { line: u64, up: bool, channel: u8, tap: u32 = NONE_U32, bytes: std.bytes.Bytes }
 
+// Each sent tap backs at most one flight. Move its bytes to that flight if
+// the judge is done with it, or adjust its slot in the remaining trace.
+fn keep_flights(mut flights: Vec<Flight>, mut taps: Vec<Tap>, end: u64) {
+    for i in 0..flights.len() {
+        if flights[i].tap == NONE_U32 { continue }
+        let at = flights[i].tap.to_u64()
+        if at < end {
+            std.mem.swap(mut flights[i].bytes, mut taps[at].bytes)
+            flights[i].tap = NONE_U32
+        } else { flights[i].tap = (at - end).to_u32() }
+    }
+}
+
 /// One connection, of which a player may have had several. Each channel is a stream with an order of its own, and over a
 /// WebSocket all of them share one.
-struct Path { guest: u64, whole: bool, open: bool = true, said: u64, last_up: [u64; 4] = [0u64; 4], last_down: [u64; 4] = [0u64; 4] }
+struct Path { guest: u64, whole: bool, open: bool = true, ready: bool = false, said: u64, last_up: [u64; 4] = [0u64; 4], last_down: [u64; 4] = [0u64; 4] }
 
 pub struct Match<R: Room, B: Bot, S: Shop> {
     pub host: Host<R>,
@@ -42,6 +55,7 @@ pub struct Match<R: Room, B: Bot, S: Shop> {
     pub windows: u64 = 0, // so many of the first players have a window, and whoever plays them drives them
     priv offsets: Vec<u64> = [],
     priv lines: Vec<Option<u64>> = [], // the newest path of each guest
+    priv spares: Vec<u64> = [], // an opening WebSocket, or zero
     priv deaf: Vec<u64> = [], // until when nothing gets through to or from them
     priv still: Vec<u64> = [], // until when their computer does something else, and what comes for them lies there
     priv unread: Vec<Flight> = [],
@@ -82,6 +96,7 @@ pub fn Match.new<R: Room, B: Bot, S: Shop>(plan: Plan, seed: u64, players: u64, 
         // No two clocks agree about what time it is, and nobody looks at the same moment.
         m.offsets.push(m.rng.below(1_000_000) * MS + m.rng.below(16) * MS)
         m.lines.push(.None)
+        m.spares.push(0)
         m.deaf.push(0)
         m.still.push(0)
         if i < 64 {
@@ -241,6 +256,7 @@ fn Match.looks<R: Room, B: Bot, S: Shop>(m: Match<R, B, S>, i: u64) -> bool { m.
 
 fn Match.pictures<R: Room, B: Bot, S: Shop>(mut m: Match<R, B, S>, i: u64) {
     let there = m.guest_now(i)
+    m.fallback(i, there)
     if m.guests[i].calls(there) { m.dials(i) }
     m.guests[i].frame(there)
     m.drains(i)
@@ -266,6 +282,7 @@ fn Match.hangs<R: Room, B: Bot, S: Shop>(mut m: Match<R, B, S>, i: u64) {
 /// One step of a player with a window. `play` is their world: it is given the message and answers with its request.
 pub fn Match.window<R: Room, B: Bot, S: Shop>(mut m: Match<R, B, S>, i: u64, mut p: Player, play: ([u32]) -> Vec<u32>) {
     let there = m.guest_now(i)
+    m.fallback(i, there)
     if p.fetches(there) { if m.host.ticket(1000 + i.to_u32(), m.now) is .Some(ticket) { p.invited(mut m.guests[i], ticket) } }
     if p.calls(mut m.guests[i], there) { m.dials(i) }
     let news: Vec<u32> = []
@@ -306,6 +323,18 @@ fn Match.sends_tap<R: Room, B: Bot, S: Shop>(mut m: Match<R, B, S>, id: u64, cha
     let i = m.paths[id - 1].guest
     m.down[i] += size + AROUND
     m.post_flight(id, false, channel, tap, std.bytes.Bytes.new(), 1)
+}
+
+fn Match.retire_taps<R: Room, B: Bot, S: Shop>(mut m: Match<R, B, S>, end: u64) {
+    if end == 0 { return }
+    // The short ring and the long-delay queue both refer into pool. A stalled
+    // guest's unread flights have already left the pool.
+    keep_flights(mut m.pool, mut m.taps, end)
+    keep_flights(mut m.unread, mut m.taps, end)
+    let kept: Vec<Tap> = Vec.with_capacity(m.taps.len() - end)
+    while m.taps.len() > end { let t = m.taps.try_pop() ?? break; kept.push(move t) }
+    kept.reverse()
+    m.taps = move kept
 }
 
 fn Match.post<R: Room, B: Bot, S: Shop>(mut m: Match<R, B, S>, id: u64, up: bool, channel: u8, move bytes: std.bytes.Bytes, ways: u64) {
@@ -370,6 +399,10 @@ fn Match.lands<R: Room, B: Bot, S: Shop>(mut m: Match<R, B, S>, move f: Flight) 
         return
     }
     if m.now < m.still[i] { m.unread.push(move f); return }
+    if m.spares[i] == f.line {
+        if f.channel == 254 { m.paths[f.line - 1].ready = true }
+        return
+    }
     // What an old line still brings is nobody's any more.
     if m.lines[i] != .Some(f.line) { return }
     if f.channel == 254 { m.guests[i].opened() }

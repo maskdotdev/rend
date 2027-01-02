@@ -1,0 +1,150 @@
+namespace kiln.play
+
+test "watch: changes in order, outcome, inputs or state change the rows digest" {
+    let a = Trial { outcome: 1, inputs: 40, hash: 51 }
+    let b = Trial { outcome: 2, inputs: 40, hash: 51 }
+    assert watch_rows([a, b]) != watch_rows([b, a])
+    assert watch_rows([a]) != watch_rows([b])
+    assert watch_rows([a]) != watch_rows([Trial { outcome: 1, inputs: 41, hash: 51 }])
+    assert watch_rows([a]) != watch_rows([Trial { outcome: 1, inputs: 40, hash: 52 }])
+}
+
+test "watch: refreshed input list ignores editor scratch files but keeps changed, added and removed sources" {
+    provide { std.sys.MemFs } {
+        kiln.fixtures.put_games()?
+        kiln.fixtures.put_file("/repo/tools/pixels/worker/src/press.blood", "bot")?
+        let game = kiln.build.Found { name: "ant", home: "examples/ant" }
+        let root = "/repo"
+        let files = watch_files(root, game, [], "/blood", true)
+        assert !files.is_empty()
+        // MemFs need not advance a directory timestamp on a new entry.
+        for i in 0..files.len() { if files[i].folder { files[i].modified -= 1 } }
+        kiln.fixtures.put_file("/repo/examples/ant/src/.save.tmp", "draft")?
+        assert watch_changed(files)
+        assert !watch_superseded(root, game, "/blood", mut files)
+        assert !watch_changed(files)
+        kiln.fixtures.put_file("/repo/examples/ant/src/second.blood", "namespace ant")?
+        let more = watch_files(root, game, [], "/blood", true)
+        assert !watch_same_inputs(files, more) && !watch_same_inputs(more, files)
+        kiln.fixtures.put_file("/repo/engine/src/lib.blood", "namespace rend\nfn added() {}")?
+        assert watch_superseded(root, game, "/blood", mut more)
+        let clean = watch_files(root, game, [], "/blood", true)
+        kiln.fixtures.put_file("/repo/engine/package.blood", "broken")?
+        assert watch_files(root, game, [], "/blood", true).is_empty()
+        assert watch_superseded(root, game, "/blood", mut clean)
+    }
+}
+
+test "watch: the first source in a nested folder wakes a watcher that ignored drafts and tests" {
+    provide { std.sys.MemFs } {
+        kiln.fixtures.put_games()?
+        let game = kiln.build.Found { name: "ant", home: "examples/ant" }
+        let src = "/repo/examples/ant/src"
+        let engine = "/repo/engine/src/empty"
+        let worker = "/repo/tools/pixels/worker/src/extra"
+        std.sys.Fs.make_dir_all(engine)?
+        kiln.fixtures.put_file("$worker/press_tests.blood", "tests")?
+        let plain = kiln.build.source_plan("/repo", game, "worker")?
+        assert kiln.base.field(plain, "nested").is_null() && !plain.encode().contains("press_tests.blood")
+        let files = watch_files("/repo", game, [], "/blood", true)
+        // Create a folder after launch, then let the watcher go idle before saving.
+        kiln.fixtures.put_file("$src/new/deep/.save.tmp", "draft")?
+        for i in 0..files.len() { if files[i].path == src { files[i].modified -= 1 } }
+        assert !watch_superseded("/repo", game, "/blood", mut files)
+        for folder in ["$src/new/deep", engine, worker] {
+            let watched = 0u64
+            for file in files { if file.folder && file.path == folder { watched += 1 } }
+            assert watched == 1
+            kiln.fixtures.put_file("$folder/first.blood", "namespace example")?
+            // MemFs does not necessarily bump the parent timestamp on insertion.
+            for i in 0..files.len() { if files[i].path == folder { files[i].modified -= 1 } }
+            assert watch_superseded("/repo", game, "/blood", mut files)
+            files = watch_files("/repo", game, [], "/blood", true)
+        }
+    }
+}
+
+test "watch: a same-size replacement or changed tool invalidates the work in flight" {
+    let first = Watched { path: "/g/a.blood", inode: 1, size: 5, modified: 7, changed: 9 }
+    let next = first.clone()
+    next.inode = 2
+    assert !watch_same_inputs([first.clone()], [next])
+    next = first.clone()
+    next.changed = 10
+    assert !watch_same_inputs([first], [next])
+    provide { std.sys.MemFs } {
+        kiln.fixtures.put_games()?
+        kiln.fixtures.put_file("/repo/tools/pixels/worker/src/press.blood", "bot")?
+        let game = kiln.build.Found { name: "ant", home: "examples/ant" }
+        for file in ["/repo/package.lock", "/repo/rend", "/blood"] {
+            let files = watch_files("/repo", game, [], "/blood", true)
+            kiln.fixtures.put_file(file, "replacement")?
+            assert watch_superseded("/repo", game, "/blood", mut files)
+        }
+    }
+}
+
+test "watch: a pause for typing is shorter than idle polling" {
+    assert watch_pause(true, 0) == 8 && watch_pause(true, 127) == 8
+    assert watch_pause(true, 128) == 40 && watch_pause(true, 852) == 40
+    assert watch_pause(true, 853) == 125 && watch_pause(false, 0) == 125
+}
+
+test "watch: the phases cover one run and link time is part of the worker" {
+    let times = WatchTimes { start: 100, ready: 102, built: 117, played: 124, compared: 127, worker: kiln.build.worker_times(true) }
+    let cached = watch_timings(times, 128)
+    assert kiln.base.field(kiln.base.field(cached, "worker"), "builds").as_u64() == .Some(0)
+    assert kiln.base.field(kiln.base.field(cached, "worker"), "linkNs").as_u64() == .Some(0)
+    times.worker.builds = 2
+    times.worker.blood = 12
+    times.worker.link = .Some(9)
+    let report = watch_timings(times, 128)
+    let total = 0u64
+    for key in ["prepareNs", "workerNs", "playNs", "compareNs", "recheckNs"] { total += kiln.base.field(report, key).as_u64() ?? 1000 }
+    assert total == 28 && kiln.base.field(report, "totalNs").as_u64() == .Some(total)
+    assert kiln.base.field(report, "workerNs").as_u64() == .Some(15)
+    assert kiln.base.field(kiln.base.field(report, "worker"), "linkNs").as_u64() == .Some(9)
+    times.worker.link = .None
+    assert kiln.base.field(kiln.base.field(watch_timings(times, 128), "worker"), "linkNs").is_null()
+}
+
+test "watch: only the selected array's literals share a template" {
+    let files = Map.new<str, str>()
+    let source = "priv const COST: [u32; 2] = [12, 42]\nfn price(i: u64) -> u32 { COST[i] }\n"
+    files.insert("g/src/store.blood", source.clone())
+    let a = watch_table(files, "g/src/", "COST").get()?
+    assert a.values == [12i64, 42i64] && a.source.contains("COST()[i]")
+    files.insert("g/src/store.blood", source.replace("12, 42", "0, 4294967295"))
+    let b = watch_table(files, "g/src/", "COST").get()?
+    assert b.values == [0i64, 4294967295i64] && b.source == a.source
+    files.insert("g/src/store.blood", source.replace("COST[i]", "COST[i] + 1"))
+    assert watch_table(files, "g/src/", "COST").get()?.source != a.source
+    files.insert("g/src/other.blood", source.clone())
+    assert watch_table(files, "g/src/", "COST") is .None
+}
+
+test "watch: missing markers leave the unmodified worker bytes intact" {
+    let files = Map.new<str, str>()
+    files.insert("g/src/store.blood", "priv const COST: [u32; 2] = [12, 42]\nfn price(i: u64) -> u32 { COST[i] }\n")
+    provide { WatchSettings } {
+        let plan = kiln.build.WorkerTables.plan(files, "g/src/", "COST").get()?
+        assert plan.values == [12i64, 42i64]
+        let bytes = Vec.filled(64, 0u8)
+        assert !kiln.build.WorkerTables.patch(mut bytes, "COST", plan)
+        assert bytes == Vec.filled(64, 0u8)
+    }
+}
+
+test "watch: ambiguous uses and unsupported or invalid literals go to the compiler" {
+    let files = Map.new<str, str>()
+    let source = "priv const COST: [u32; 2] = [12, 42]\nfn price(i: u64) -> u32 { COST[i] }\n"
+    for invalid in ["4294967296", "-1", "00", "12u32", "1 + 1", "12, 34", ""] {
+        files.insert("g/src/store.blood", source.replace("12", invalid))
+        assert watch_table(files, "g/src/", "COST") is .None
+    }
+    for other in [source.replace("COST[i]", "COST.len()"), source.replace("priv ", ""), source.replace(" = ", " == "),
+        source.replace("u32", "u64"), source.replace("COST[i]", "item.COST[i]"), "${source}${source}"] {
+        files.insert("g/src/store.blood", other.clone())
+        assert watch_table(files, "g/src/", "COST") is .None
+    }
+}

@@ -1,0 +1,23 @@
+namespace rooms
+
+test "judge: exact ranks before and after switching from sorting to byte counts" {
+    let rng = std.rand.seeded(82)
+    assert share_of([], 990) == 0
+    for size in [1u64, 4095, 4096, 4097, 65537] {
+        let samples: Vec<u32> = []
+        for i in 0..size {
+            // Wide gaps, ties, a dense band across a byte boundary and the whole u32 range.
+            samples.push(match i % 5 {
+                0 => 0u32, 1 => 0xffff_ffff, 2 => 66000, 3 => 65500 + rng.below(90).to_u32(),
+                _ => (rng.next() >> 32).to_u32()
+            })
+        }
+        let copy = samples.clone()
+        let sorted = samples.clone()
+        sorted.sort()
+        for part in [0u64, 1, 199, 200, 201, 250, 280, 300, 375, 399, 499, 500, 501, 799, 800, 990, 999, 1000] {
+            assert share_of(samples, part) == sorted[std.num.min(size - 1, size * part / 1000)]
+        }
+        assert samples == copy
+    }
+}

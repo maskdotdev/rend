@@ -1,0 +1,11 @@
+namespace hunt
+
+test "hunt: sheet distinguishes a retry from the uninterrupted route" {
+    for crashed in [false, true] {
+        let (book, a, b) = recorded_hunt(crashed)?
+        let svg = sheet(book, a, b, replay(book, a, b)?)
+        assert svg.contains("RETRY") == crashed
+        assert svg.contains("1 trade receipt") && svg.contains("FIRST CHANGE AT TICK 4")
+        assert svg.contains(">24</text>") && svg.contains("#42 worn")
+    }
+}

@@ -12,7 +12,7 @@ fn Player.plays<B: rooms.Bot + std.Storable>(mut p: Player<B>, job: Job, who: u3
         p.life = life
     }
     if p.guest.calls(now) {
-        p.line.dial(std.sys.SocketAddr.localhost(port), true, "room.test", [], now)
+        p.lines[0].dial(std.sys.SocketAddr.localhost(port), true, "room.test", [], now)
         p.guest.dialed(now)
         p.greeted = false
     }

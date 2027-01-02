@@ -64,7 +64,7 @@ priv fn pace_memory(data: std.json.Value) -> (f64, f64) fails { kiln.base.Invali
     (last, peak)
 }
 
-priv fn pace_stopwatch(bytes: [u8], folder: str, ask: PaceOptions) -> std.json.Value needs { std.sys.Fs } fails { kiln.base.Invalid } {
+priv fn pace_stopwatch(bytes: [u8], folder: str, ask: PaceOptions, selected: std.json.Value = .Null) -> std.json.Value needs { std.sys.Fs } fails { kiln.base.Invalid } {
     let data = std.json.Value.parse_bytes(bytes) ?? fail kiln.base.Invalid { message: "The measurement is cut off or no JSON" }
     let id = kiln.base.text(data, "id")
     let content = kiln.base.text(data, "content")
@@ -76,7 +76,8 @@ priv fn pace_stopwatch(bytes: [u8], folder: str, ask: PaceOptions) -> std.json.V
     let simulated = kiln.base.field(data, "simulated").as_bool() ?? fail kiln.base.Invalid { message: PACE_INCOMPLETE }
     let loads = data.get("loads") ?? kiln.base.list_value([])
     if !pace_values(loads, loads.len(), loads.len()) { fail kiln.base.Invalid { message: PACE_INCOMPLETE } }
-    let receipt = pace_measured(folder, id)?
+    let receipt = if selected.is_null() { pace_measured(folder, id)? } else { selected.clone() }
+    if kiln.base.text(kiln.base.field(receipt, "pace"), "id") != id { fail kiln.base.Invalid { message: "The stopwatch belongs to a different measured package" } }
     if kiln.base.text(receipt, "content") != content { fail kiln.base.Invalid { message: "The measurement and its package name different content" } }
     let seconds = kiln.build.core_integer(kiln.base.field(kiln.base.field(receipt, "pace"), "seconds")) ?? 0
     let target = kiln.base.text(receipt, "target")

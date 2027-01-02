@@ -106,6 +106,7 @@ fn share(all: [f64], thousandths: u64) -> f64 {
 /// Everything that could be counted.
 struct Found {
     pictures: u64 = 0, longest: f64 = 0.0, span: f64 = 0.0, // ms between two of them, and between the first and the last
+    coverage: Coverage = Coverage {},
     joined: f64 = 0.0, wait: f64 = 0.0, stale: f64 = 0.0,
     ages: Vec<f64> = [], nowhere: Vec<str> = [], corners: u64 = 0,
     own: Vec<f64> = [], steps: Vec<f64> = [], // bodies
@@ -116,6 +117,36 @@ struct Found {
 }
 
 fn ms(ns: u64) -> f64 { ns.to_f64() / 1e6 }
+
+/// Count only pictures with a real comparison of the player's position, on
+/// the same clock as the recorded match. A still-open page after the last
+/// tick must not turn a short recording into a long one.
+struct Coverage { first: u64 = 0, last: u64 = 0, compared: u64 = 0 }
+
+fn Coverage.include(mut c: Coverage, at: u64, begin: u64, end: u64) {
+    if at < begin || at > end || at == 0 { return }
+    if c.compared == 0 { c.first = at }
+    c.last = at
+    c.compared += 1
+}
+
+fn Coverage.span(c: Coverage) -> u64 { c.last.saturating_sub(c.first) }
+
+/// Older reports also include the extra server time. Rejudging with a
+/// different or omitted seconds= option never shortens the recorded request.
+fn window_seconds(report: std.json.Value, fallback: u64) -> u64 {
+    let duration = report.get("duration") ?? .Null
+    let room = (duration.get("requestedSeconds") ?? .Null).as_u64() ?? (report.get("seconds") ?? .Null).as_u64() ?? 0
+    if room > 25 { room - 25 } else { fallback }
+}
+
+fn requested_span(report: std.json.Value, e: Evening) -> u64 fails { Broken } {
+    let seconds = window_seconds(report, e.seconds)
+    if e.explicit_seconds && seconds != e.seconds {
+        fail Broken { why: "The saved window requested ${seconds} seconds, not ${e.seconds}" }
+    }
+    seconds
+}
 
 /// `shown` is when the page came back in front, or 0 if it never was behind. `slow` is an evening over TCP.
 fn found(all: [Look], t: Truths, shown: u64, slow: bool) -> Found {
@@ -129,6 +160,8 @@ fn found(all: [Look], t: Truths, shown: u64, slow: bool) -> Found {
     if since == 0 { return f }
     f.joined = ms(since - std.num.min(asked, since))
     let from = since + CAME
+    let begin = t.when(1u64 << 16)
+    let end = t.when(t.ticks << 16)
     let (newest, came) = (0u64, 0u64)
     let was: Option<(f64, f64)> = .None
     let (first, last): (Option<Look>, Option<Look>) = (.None, .None)
@@ -174,6 +207,7 @@ fn found(all: [Look], t: Truths, shown: u64, slow: bool) -> Found {
         // The own body, against where it was when the room had heard what the player did.
         let mine = ((w[1].to_u64() - std.num.min(w[1].to_u64(), 1)) << 16) + (w[3] >> 16).to_u64()
         if w[9] >> seat.to_u32() & 1 == 1 && t.stood(mine, seat) is .Some((sx, sy)) {
+            f.coverage.include(l.at, begin, end)
             let (x, y) = ((w[16 + seat] & 65535).to_f64() - sx, (w[16 + seat] >> 16).to_f64() - sy)
             f.own.push(apart(x, y, 0.0, 0.0) / BODY.to_f64())
             if was is .Some((bx, by)) { f.steps.push(apart(x, y, bx, by) / BODY.to_f64()) }
@@ -278,8 +312,12 @@ fn lossy(sent: u64, lost: u64, asked: u64) -> bool {
 fn judge_evening(e: Evening, only: u64, faults: bool) -> u64 needs { std.sys.Fs, std.sys.Stdio } fails { Broken } {
     let home = e.home()
     let t = Truths { bytes: read("${home}/truth")? }
+    if t.bytes.len() < 8 { fail Broken { why: "The room did not record its truth header" } }
     t.seats = std.bytes.load_u32_le(t.bytes.view_of(), 0).to_u64()
     t.ticks = std.bytes.load_u32_le(t.bytes.view_of(), 4).to_u64()
+    if t.seats != 16 || t.ticks == 0 || t.bytes.len() != 8 + t.ticks * (8 + 16 * 24) {
+        fail Broken { why: "The room did not record every seat of every tick" }
+    }
     let report = std.json.Value.parse(read_text("${home}/report.json")?) ?? fail Broken { why: "The match left no report" }
     let wires = read_text("${home}/wire")?.split("\n")
     let missed = 0u64
@@ -334,6 +372,22 @@ fn judge_window(e: Evening, t: Truths, report: std.json.Value, only: u64, faults
     let missed = 0u64
     let result = std.json.object()
     let held: Vec<str> = []
+    let requested = requested_span(report, e)?
+    let covered = f.coverage.span()
+    let complete = covered / 1_000_000_000 >= requested
+    result.push("requestedSeconds", std.json.Value.from_u64(requested))
+    result.push("coveredNs", std.json.Value.from_u64(covered))
+    result.push("coveredPictures", std.json.Value.from_u64(f.coverage.compared))
+    result.push("truthTicks", std.json.Value.from_u64(t.ticks))
+    result.push("wireNs", std.json.Value.from_f64(ns))
+    result.push("complete", .Bool { value: complete })
+    if !complete { missed += 1 }
+    say("  ${if complete { "ok    " } else { "MISSED" }} Compared play after warm-up: ${cut(ms(covered))} ms across ${f.coverage.compared} pictures, requested ${requested} seconds")
+    if e.muted || e.hides {
+        // Still report these observations when this route has no such limit.
+        result.push("age", std.json.Value.from_f64(share(f.ages, 990)))
+        result.push("wait", std.json.Value.from_f64(f.stale))
+    }
     for l in limits(e, f, down, up) {
         if l.holds() { held.push(l.id.clone()) }
         say("  ${if l.holds() { "ok    " } else { "MISSED" }} ${l.what}: ${cut(l.value)}${if l.unit == "" { "" } else { " ${l.unit}" }}, at most ${cut(l.most)}")

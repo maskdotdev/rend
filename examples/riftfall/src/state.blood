@@ -167,10 +167,10 @@ const UNIQUE: u64 = 14 // pattern counter
 fn foe(n: u32) -> u64 { 1024 + n.to_u64() * 15 }
 
 @inline(always)
-fn clamp_x(x: i32) -> u32 { std.num.clamp(x, 76, 884).to_u32() }
+fn clamp_x(x: i32) -> u32 { std.num.min(std.num.max(x, 76), 884).to_u32() }
 
 @inline(always)
-fn clamp_y(y: i32) -> u32 { std.num.clamp(y, 24, 462).to_u32() }
+fn clamp_y(y: i32) -> u32 { std.num.min(std.num.max(y, 24), 462).to_u32() }
 
 @inline(always)
 fn floor_y(y: u32) -> i32 { 153 + (y * 5 / 8).to_i32() }

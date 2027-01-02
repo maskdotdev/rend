@@ -1,0 +1,68 @@
+namespace hunt
+
+priv fn test_party_sample() -> PartySample {
+    let traffic = Traffic { packets: 1000, dropped: 50, bytes: 150000 }
+    PartySample {
+        mode: "reply", seed: 5, live_ns: 2_000_000_000,
+        trade_to_equip_ns: 500_000_000, replay_and_fork_ns: 123456,
+        raw_bytes: 100000, tape_bytes: 9000, orders: 36,
+        up: traffic, down: traffic, busiest_up_bps: 8000, busiest_down_bps: 16000,
+        max_gap_ns: 300_000_000, work_ns: [1_000_000u64 for _ in 0..100],
+        saves_ns: [2_000_000u64 for _ in 0..8], first_turn_ns: [150_000_000u64 for _ in 0..16]
+    }
+}
+
+test "party measurements: reject missing turns, wrong seeds and unshaped seats" {
+    let original = test_party_sample()
+    assert party_sample_valid(original, "reply", 5)
+    assert !party_sample_valid(original, "reply", 4)
+    assert !party_sample_valid(original, "clean", 5)
+    let control = original.clone()
+    control.seed = 0
+    control.trade_to_equip_ns = 200_000_000
+    control.first_turn_ns[0] = 50_000_000
+    assert !party_sample_valid(control, "reply", 0)
+    control.up.dropped = 0
+    control.down.dropped = 0
+    assert party_sample_valid(control, "reply", 0)
+    assert !party_sample_valid(control, "reply", 5)
+    for damage in 0..14 {
+        let s = original.clone()
+        match damage {
+            0 => { s.orders += 1 },
+            1 => { let _ = s.saves_ns.remove(7)? },
+            2 => { let _ = s.first_turn_ns.remove(15)? },
+            3 => { s.first_turn_ns[15] -= 1 },
+            4 => { s.trade_to_equip_ns = s.live_ns + 1 },
+            5 => { s.work_ns.clear() },
+            6 => { s.down.dropped = s.down.packets },
+            7 => { s.up.bytes = 0 },
+            8 => { s.busiest_up_bps = 0 },
+            9 => { s.up.dropped = 0 },
+            10 => { s.max_gap_ns = 1 },
+            11 => { s.trade_to_equip_ns = 299_999_999 },
+            12 => { s.saves_ns[0] = 0 },
+            _ => { s.work_ns[0] = 0 },
+        }
+        assert !party_sample_valid(s, "reply", 5)
+    }
+}
+
+test "party measurements: pool every slow sample and count exact threshold ties as within budget" {
+    let a = PartyStats {}
+    for i in 1..21u64 {
+        let s = test_party_sample()
+        s.live_ns = 7_000_000_000
+        s.trade_to_equip_ns = if i <= 19 { 5_000_000_000 } else { 6_000_000_000 }
+        s.work_ns[0] = 5_000_001
+        s.work_ns[1] = 5_000_000
+        s.busiest_down_bps += i
+        add_party_sample(mut a, s)
+    }
+    let row = party_row("crashes", mut a)
+    assert a.orders == 720 && a.first.len() == 320 && a.saves.len() == 160
+    assert a.up.dropped == 1000 && a.down.bytes == 3_000_000 && a.max_down == 16020
+    assert party_rank(a.work, 99) == 5_000_000 && party_rank(a.trade, 95) == 5_000_000_000
+    assert party_over(a.work, 5_000_000) == 20 && party_over(a.trade, 5_000_000_000) == 1
+    assert row.starts_with("crashes\t20\t720\t5000000000\t5000000000\t6000000000\t1\t")
+}

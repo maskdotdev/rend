@@ -1,0 +1,27 @@
+namespace net_lab
+
+test "window: an open page after the last recorded tick cannot complete the requested minutes" {
+    let c = Coverage {}
+    let second = 1_000_000_000u64
+    let begin = 3 * second
+    let end = begin + 1800 * second
+    c.include(begin - 1, begin, end)
+    c.include(begin, begin, end)
+    c.include(end - 1, begin, end)
+    c.include(end + second, begin, end)
+    assert c.span() / second == 1799
+    assert c.compared == 2
+    c.include(end, begin, end)
+    assert c.span() == 1800 * second
+    assert c.compared == 3
+}
+
+test "window: rejudging reads the original request without the server margin" {
+    assert window_seconds(std.json.Value.parse(r#"{"duration":{"requestedSeconds":1825},"seconds":35}"#) ?? .Null, 60) == 1800
+    assert window_seconds(std.json.Value.parse(r#"{"seconds":85}"#) ?? .Null, 30) == 60
+    assert window_seconds(.Null, 15) == 15
+    let saved = std.json.Value.parse(r#"{"seconds":85}"#) ?? .Null
+    let bad = try { let _ = requested_span(saved, read_evening(["seconds=1800"])?)?; "" } catch { Broken { why } => why }
+    assert bad.contains("requested 60 seconds")
+    assert requested_span(saved, read_evening([])?)? == 60
+}

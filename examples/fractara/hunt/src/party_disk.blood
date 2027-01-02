@@ -1,0 +1,28 @@
+namespace hunt
+
+// Rebuild every seat from its orders. A valid last snapshot alone cannot
+// tell us whether an earlier turn minted an item or spent a Bola twice.
+priv fn read_party(dir: str) -> PartyBook needs { std.sys.Fs } fails { Wrong, std.sys.IoError } {
+    let raw = hunt_history(dir)? ?? return PartyBook {}
+    let saved = std.json.decode<PartyBook>(raw) ?? fail Wrong { why: "Unreadable party store" }
+    let replay = PartyBook {}
+    for r in saved.receipts {
+        if replay.apply(r.orders)? != r { fail Wrong { why: "Party store disagrees with tick ${r.world.tick}" } }
+    }
+    if replay.receipts.is_empty() || std.json.encode(replay) != raw {
+        fail Wrong { why: "Noncanonical or repeated party receipt" }
+    }
+    replay
+}
+
+// A simultaneous tick is one publication. Retries return the original
+// answer without touching a draft or writing another receipt.
+priv fn party_submit(dir: str, mut b: PartyBook, orders: [Order], stop: str) -> PartyReceipt
+    needs { std.sys.Fs, std.sys.Process, std.sys.Clock } fails { Wrong, std.sys.IoError } {
+    let next = b.clone()
+    let answer = next.apply(orders)?
+    if next.receipts.len() == b.receipts.len() { return answer }
+    publish_hunt(dir, std.json.encode(next), stop)?
+    b = move next
+    answer
+}
