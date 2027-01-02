@@ -76,11 +76,25 @@ fn put(path: str, text: str) needs { std.sys.Fs } fails { Stuck } {
     std.sys.Fs.write(path, std.bytes.of_str(text)) catch { e => fail Stuck { why: "${path}: ${e}" } }
 }
 
+/// The room starts before the window and stops 25 seconds after the requested length.
+/// Keep the staged game's end beyond that deadline. A normal half-hour match
+/// would otherwise end before the window had played for a full half hour.
+fn orchard_length(source: str, seconds: u64) -> str fails { Stuck } {
+    if seconds > 0xffff_ffffu64 / 60 - 26 { fail Stuck { why: "The room would run out of ticks" } }
+    let ticks = (seconds + 26) * 60
+    if ticks <= 108000 { return source.clone() }
+    replaced(source, "const LONG: u32 = 108000", "const LONG: u32 = ${ticks}")?
+}
+
 /// The copy of Orchard. `back` is how far the room looks back for a throw, in milliseconds, or 0 for what the game says.
-fn orchard(back: u64) needs { std.sys.Fs, std.sys.Process } fails { Stuck } {
+fn orchard(back: u64, seconds: u64) needs { std.sys.Fs, std.sys.Process } fails { Stuck } {
     let _ = ask("rm", ["-rf", "${EVENING}/orchard"])?
     let _ = ask("mkdir", ["-p", EVENING.clone()])?
     let _ = ask("cp", ["-R", "tests/games/orchard", "${EVENING}/orchard"])?
+    let rules = "${EVENING}/orchard/room/src/orchard.blood"
+    let source = text_of(rules)?
+    let lengthened = orchard_length(source, seconds)?
+    if lengthened != source { put(rules, lengthened)? }
     let path = "${EVENING}/orchard/src/orchard_window.blood"
     let text = text_of(path)?
     text = replaced(text, "confirmed: u32 = 0, pub unconfirmed: u32 = 0\n}", "confirmed: u32 = 0, pub unconfirmed: u32 = 0,\n    pub notes: [u32; 4] = [0u32; 4], pub news: [u32; 4] = [0u32; 4], pub watch: [u32; 32] = [0u32; 32]\n}")?
@@ -155,7 +169,7 @@ fn evening(what: str, words: Vec<str>, here: str, browsers: str) -> u8 needs { s
     let seat = ""
     if plays {
         std.sys.Stdio.eprintln("Building the room, the page${if app { " and the app" } else { "" }} of Orchard")
-        orchard(back)?
+        orchard(back, number(words, "seconds", 60)?)?
         let game = "${folder}/orchard"
         // Docker may go on seeing what stood in a folder before, so what this evening plays gets one that was never there.
         let fresh = "${folder}/played-${std.sys.Clock.now()}"

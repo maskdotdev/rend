@@ -9,6 +9,37 @@ const ORCHARD: str = "tests/games/orchard"
 /// A piece is a minute.
 const PIECE: u64 = 3600
 
+@timeout(ms: 600000)
+test "room: the same short game never gets a better rate when asked to run longer" {
+    provide { std.sys.Host } {
+        let root = home()?
+        let dir = scratch(root, "duration")?
+        defer remove([dir.clone()])
+        let mine = "$dir/orchard"
+        if run("/bin/cp", ["-R", "$root/$ORCHARD", mine.clone()])?.code != 0 { fail broken("cannot copy the game") }
+        // Change only the end of the game, to half a second past a whole minute.
+        edit("$mine/room/src/orchard.blood", "LONG: u32 = 108000", "LONG: u32 = 3630")?
+        let saved = "$dir/short.rpc"
+        let base = ["room", mine.clone(), "--players", "4", "--json", "--seconds"]
+        let first = report(root, joined(base, ["60"]))?
+        assert text(first, "duration.stopReason") == "timeLimit" && text(first, "duration.fullyRecorded") == "true"
+        let a = rend(root, joined(base, ["65", "--save", saved.clone()]))?
+        let b = rend(root, joined(base, ["120"]))?
+        assert a.code == 1 && b.code == 1
+        let short = std.json.Value.parse(a.out) ?? fail broken("missing short report: ${a.err}")
+        let long = std.json.Value.parse(b.out) ?? fail broken("missing long report: ${b.err}")
+        assert text(short, "duration.requestedSeconds") == "65" && text(long, "duration.requestedSeconds") == "120"
+        assert text(short, "duration.activeTicks") == "3630" && text(short, "duration.tickRate") == "60"
+        assert text(short, "duration.recordedSeconds") == "60.5" && text(short, "duration.fullyRecorded") == "false"
+        assert text(short, "duration.early") == "true" && text(short, "duration.stopReason") == "gameOver"
+        let wire = whole(text(short, "duration.wireNs"))?
+        assert wire > 60_400_000_000 && wire <= 60_500_000_000 && text(long, "duration.wireNs") == "$wire"
+        assert text(short, "limits") == text(long, "limits") && text(short, "holds") == "false"
+        let again = report(root, ["replay", mine, saved])?
+        assert text(again, "verified") == "true" && text(again, "to") == text(short, "duration.recordedTicks")
+    }
+}
+
 /// A match of more than two pieces, in which somebody drives through a tunnel.
 fn orchard(root: str, dir: str) -> str needs { std.sys.Process } fails { Broken } {
     let file = "$dir/match.rpc"
@@ -124,6 +155,10 @@ test "room: a server that is killed starts again, and what belongs to Linux is r
         let said = report(root, ["room", ORCHARD, "--sockets", "--players", "4", "--seconds", "14", "--kill", "7", "--seed", "3", "--save", file.clone(), "--json"])?
         assert text(said, "holds") == "true" && text(said, "seen.different") == "0" && count(said, "seen.leaked") == 0
         assert count(said, "lives") == 2 && text(said, "lives.0.died") == "true" && text(said, "lives.1.died") == "false"
+        assert text(said, "duration.stopReason") == "timeLimit" && text(said, "duration.fullyRecorded") == "false"
+        assert whole(text(said, "duration.recordedTicks"))? == whole(text(said, "lives.0.recordedTicks"))? + whole(text(said, "lives.1.recordedTicks"))?
+        assert whole(text(said, "duration.activeTicks"))? == whole(text(said, "lives.0.ticks"))? + whole(text(said, "lives.1.ticks"))?
+        assert whole(text(said, "duration.wireNs"))? >= 14_000_000_000
         assert text(said, "way.quic") == "false" && text(said, "way.lab") == "false"
         assert text(report(root, ["replay", ORCHARD, file.clone()])?, "verified") == "true"
         for (options, reason) in [

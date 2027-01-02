@@ -65,6 +65,8 @@ priv fn player_adaptive(project: std.json.Value) -> bool { player_asks(kiln.base
 /// Whether this build decodes pictures itself. A page has a worker for that.
 priv fn player_streams(job: PlayerJob) -> bool { !player_module(job.target) && player_asks(job.project, "pictures") }
 
+priv fn player_backdrops(job: PlayerJob) -> bool { job.target == "android-arm64" && player_asks(job.project, "portableWebp") }
+
 priv fn player_module(target: str) -> bool { target == "web" || target == "portable" }
 
 /// Adds the package image_stream. The game's own package depends on it.
@@ -107,6 +109,21 @@ pub fn player_base(path: str) -> str {
 /// The exports that a host calls for pictures.
 priv fn player_stream_tail(job: PlayerJob) -> str {
     let out = ""
+    if player_backdrops(job) {
+        let bank = kiln.base.field(job.project, "portableWebp")
+        out.push(r#"
+@export("rend_backdrop_rgba")
+pub fn rend_backdrop_rgba(data: [u8], mut pixels: [u32]) -> u32 {
+    kiln.codec.vp_backdrop(data, mut pixels)
+}
+
+@export("rend_backdrop_checked")
+pub fn rend_backdrop_checked(data: [u8], limit: u32) -> u32 {
+    if @SIDE@ == 0 || limit < @SIDE@ { return 0 }
+    if std.text.to_hex(std.crypto.sha256(data).to_vec()) == @HASH@ { 1 } else { 0 }
+}
+"#.replace("@SIDE@", "${kiln.base.whole(bank, "side")}u32").replace("@HASH@", kiln.base.string_value(kiln.base.text(bank, "sha256")).encode()))
+    }
     if player_streams(job) {
         out.push(STREAM_BRIDGE)
         if player_asks(kiln.base.field(job.project, "pictures"), "blocks") { out.push(STREAM_BLOCKS) }

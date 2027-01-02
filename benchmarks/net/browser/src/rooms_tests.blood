@@ -1,0 +1,13 @@
+namespace net_browser
+
+test "room: only the disposable game outlasts a long evening" {
+    let rules = "const LONG: u32 = 108000\nfn over() -> bool { tick >= LONG }"
+    assert orchard_length(rules, 60)? == rules
+    assert orchard_length(rules, 1774)? == rules
+    assert orchard_length(rules, 1800)? == "const LONG: u32 = 109560\nfn over() -> bool { tick >= LONG }"
+    assert orchard_length(rules, 3600)? == "const LONG: u32 = 217560\nfn over() -> bool { tick >= LONG }"
+    let missing = orchard_length("unrelated", 1800) catch { Stuck { why } => why }
+    assert missing.contains("no longer has this exactly once")
+    let overflow = orchard_length(rules, 0xffff_ffff) catch { Stuck { why } => why }
+    assert overflow == "The room would run out of ticks"
+}

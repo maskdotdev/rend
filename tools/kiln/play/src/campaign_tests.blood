@@ -1,0 +1,21 @@
+namespace kiln.play
+
+test "watch: compact rows keep the ordered comparison and require complete totals" {
+    let options = PlayOptions {
+        project: std.json.Value.parse(r#"{"metrics":{"apples":"sum"}}"#)?,
+        seed: 10, ticks: 99, count: 2, jobs: 2, policy: 0, inputs: "", save: "", against: "", watch: true, json: true,
+    }
+    let one = r#"{"seed":10,"outcome":"win","inputs":5,"hash":1}"#
+    let two = r#"{"seed":11,"outcome":"loss","inputs":8,"hash":2}"#
+    let totals = r#"{"seed":10,"ticks":99,"jobs":2,"policy":"pick","wins":1,"losses":1,"unfinished":0,"inputs":13,"metrics":{"apples":4}}"#
+    let seen = campaign_read("$one\n$two\n$totals\n", 10, 2)?
+    assert campaign_watch_complete(seen, options, "pick")
+    assert seen.rows == [Trial { outcome: 1, inputs: 5, hash: 1 }, Trial { outcome: 2, inputs: 8, hash: 2 }]
+    for wrong in [totals.replace("apples", "pears"), totals.replace("13", "12"), totals.replace("10", "11"), totals.replace("pick", "other")] {
+        assert !campaign_watch_complete(campaign_read("$one\n$two\n$wrong\n", 10, 2)?, options, "pick")
+    }
+    for wrong in ["$two\n$one\n$totals", "$one\n$totals", "$one\n$two", "$one\n$two\n$totals\n{}", "${one.replace("hash", "missing")}\n$two\n$totals"] {
+        let invalid: Option<Batch> = try { campaign_read(wrong, 10, 2)? }
+        assert invalid.is_none()
+    }
+}

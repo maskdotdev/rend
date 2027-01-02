@@ -10,7 +10,7 @@ namespace checks
 /// `mac` only a Mac needs it, so nothing could notice elsewhere.
 priv struct Guard { name: str, file: str, from: str, to: str, finds: str, mac: bool = false }
 
-priv const ROOM_GUARDS: [Guard; 171] = [
+priv const ROOM_GUARDS: [Guard; 240] = [
     // Rules and bots alone.
     Guard { name: "a new seed starts at tick zero", file: "rooms/sprint", from: "    m.tick = 0\n", to: "", finds: "a sprint starts over" },
     Guard { name: "the picture belongs to this seat", file: "rooms/sprint", from: "R.view(m.room, i,", to: "R.view(m.room, 0,", finds: "a sprint shows a seat" },
@@ -25,6 +25,75 @@ priv const ROOM_GUARDS: [Guard; 171] = [
     Guard { name: "a bot of the next match does too", file: "rooms/sprint", from: "seated<B>(seed * 1000 + i, m.skill)", to: "seated<B>(seed * 1000 + i, .None)", finds: "a sprint seats bots" },
     Guard { name: "a sprint records its final piece", file: "rooms/sprint", from: "        m.tape.end(words(m.room))\n", to: "", finds: "a sprint recording replays" },
 
+    Guard { name: "every arrival after the last picture counts", file: "rooms/judge", from: "if at == wholes.len() { j.unseen += t.came.to_u32(); continue }", to: "if at == wholes.len() { j.unseen += t.came.to_u32(); break }", finds: "missed arrivals: the full judge" },
+    Guard { name: "a stalled stream keeps counting after its first miss", file: "rooms/stream", from: "w.uncovered += a.came.to_u32()", to: "if w.uncovered == 0 { w.uncovered += a.came.to_u32() }", finds: "missed arrivals: a stalled stream" },
+    Guard { name: "a late picture covers earlier arrivals only once", file: "rooms/stream", from: "                    if tick <= w.counted { w.uncovered -= a.came.to_u32() }\n", to: "", finds: "missed arrivals: a stalled stream" },
+    Guard { name: "an earlier kind can follow a later one in a view", file: "rooms/view", from: "if last.kind < kind { t.push(kind, far, words); return false }", to: "if last.kind != kind { t.push(kind, far, words); return false }", finds: "interleaved rows retain" },
+    Guard { name: "sorted rows keep their own offsets", file: "rooms/view", from: "t.rows.insert_copy(lo, Row { kind, far, at })", to: "t.rows.insert_copy(lo, Row { kind, far, at: 0 })", finds: "interleaved rows retain" },
+    Guard { name: "every seat starts with an empty view", file: "rooms/view", from: "    v.clear()\n", to: "", finds: "interleaved rows retain" },
+    Guard { name: "a field takes only the bits it needs", file: "rooms/record", from: "32 - span.leading_zeros()", to: "33 - span.leading_zeros()", finds: "picture fields use the exact width" },
+    Guard { name: "one field does not borrow bits from its neighbour", file: "rooms/record", from: "(raw >> bit_off) & ((1u64 << width) - 1)", to: "raw >> bit_off", finds: "picture fields match one bit" },
+    Guard { name: "decoded rows preserve their distance", file: "rooms/seen", from: "out.push(kind, false, buf[..fields])", to: "out.push(kind, true, buf[..fields])", finds: "picture rows keep every field" },
+    Guard { name: "a gap starts after the last tick the world saw", file: "rooms/player", from: "p.tick - due > previous", to: "p.tick - due > g.holds.last", finds: "an idle release does not erase" },
+    Guard { name: "a beat without steering keeps the release", file: "rooms/player", from: "if p.anew || due > 0 { p.released = 0 }", to: "p.released = 0", finds: "an idle release does not erase" },
+    Guard { name: "only the first idle release ends the hold", file: "rooms/player", from: "p.released == 0 && g.holds.last > p.tick", to: "g.holds.last > p.tick", finds: "an idle release does not erase" },
+    Guard { name: "an immediate release differs from an old recording", file: "rooms/player", from: "if p.released == previous + 1 { RELEASED }", to: "if p.released == previous + 1 { 0 }", finds: "an idle release does not erase" },
+    Guard { name: "an early release shortens the hold", file: "rooms/player", from: "std.num.min(expiry, p.released - previous - 1)", to: "expiry", finds: "an idle release does not erase" },
+    Guard { name: "a release carries no pressed key into the gap", file: "rooms/window", from: "if keeps == RELEASED { keeps = 0 }", to: "if keeps == RELEASED { keeps = 1 }", finds: "an idle release does not erase" },
+    Guard { name: "past truth leaves the simulator after its lookback", file: "rooms/stream", from: "    s.judge.trim(r.plan.within(3000))\n", to: "", finds: "stream: a long interruption" },
+    Guard { name: "a delayed packet owns its bytes when its trace leaves", file: "rooms/match", from: "std.mem.swap(mut flights[i].bytes, mut taps[at].bytes)", to: "let _ = taps[at].tick", finds: "stream: retiring taps" },
+    Guard { name: "queued packets point into the shortened trace", file: "rooms/match", from: "(at - end).to_u32()", to: "at.to_u32()", finds: "stream: retiring taps" },
+    Guard { name: "unread packets survive retirement too", file: "rooms/match", from: "    keep_flights(mut m.unread, mut m.taps, end)\n", to: "", finds: "stream: retiring taps" },
+    Guard { name: "a trimmed continuation keeps its original clock", file: "rooms/stream", from: "j.first += (start / j.seats).to_u32()", to: "j.first = j.ticks - keep + 1", finds: "stream: a continued room" },
+    Guard { name: "returning players can see past the number of new ticks", file: "rooms/stream", from: "if image.tick > r.tick {", to: "if image.tick > s.judge.ticks {", finds: "stream: a continued room" },
+    Guard { name: "a recording can begin after the first tick", file: "rooms/stream", from: "let first = r.pieces[0].first", to: "let first = 1u32", finds: "stream: a continued room" },
+    Guard { name: "an old complete picture still has its original digest", file: "rooms/stream", from: "            if image.digest != ", to: "            if image.tick >= s.judge.first && image.digest != ", finds: "stream: a wrong digest" },
+    Guard { name: "the first arrival after a stall counts each newcomer", file: "rooms/stream", from: "j.arrivals.note(delay, count.to_u64())", to: "j.arrivals.note(delay, 0)", finds: "stream: a long interruption" },
+    Guard { name: "a perfect prediction counts too", file: "rooms/frequencies", from: "if value == 0 { f.zero += count; return }", to: "if value == 0 { f.total -= count; return }", finds: "stream: a long interruption" },
+    Guard { name: "the first view of an old piece still knows who was there before", file: "rooms/stream", from: "if tick > old.first || old.first == 1 { if old.at(tick, seat) is .Some(found) { return found } }", to: "if old.at(tick, seat) is .Some(found) { return found }", finds: "stream: consecutive old" },
+    Guard { name: "a window waits only once for late pictures", file: "rooms/player", from: "std.num.max(tick, p.late)", to: "tick + std.num.min(tick, 20_000_000) + p.late", finds: "on a line with jitter" },
+    Guard { name: "even a quiet line leaves room for interpolation", file: "rooms/player", from: "std.num.max(tick, p.late)", to: "p.late", finds: "a window keeps a tick" },
+    Guard { name: "the window covers jitter longer than one tick", file: "rooms/player", from: "std.num.max(tick, p.late)", to: "tick", finds: "a window keeps a tick" },
+    Guard { name: "a partial picture includes the rows that stayed", file: "rooms/guest", from: "flags & PARTIAL == 0 && fits", to: "fits", finds: "a window gets just the rows" },
+    Guard { name: "a large picture keeps the window's size limit", file: "rooms/guest", from: "flags & PARTIAL == 0 && fits", to: "flags & PARTIAL == 0", finds: "a window gets just the rows" },
+    Guard { name: "only the rows reach the window as a picture", file: "rooms/guest", from: "bytes[27..27 + used].to_vec()", to: "bytes[27..].to_vec()", finds: "a window gets just the rows" },
+    Guard { name: "a complete picture preserves the changes before it", file: "rooms/guest", from: "if flags & PARTIAL == 0 && fits {", to: "if flags & PARTIAL == 0 && fits {\n            g.handed.clear()", finds: "a window hears a change" },
+    Guard { name: "the picture remembers its rows from earlier ticks", file: "rooms/guest", from: "if at < g.seen.tick { carried = true; break }", to: "if at > g.seen.tick { carried = true; break }", finds: "a window interpolates only" },
+    Guard { name: "a gap cannot cut across a turn", file: "rooms/player", from: "after.tick == before.tick + 1 && !before.carried && !after.carried", to: "!before.carried && !after.carried", finds: "a window interpolates only" },
+    Guard { name: "a row left behind in the first picture", file: "rooms/player", from: " && !before.carried && !after.carried", to: " && !after.carried", finds: "a window interpolates only" },
+    Guard { name: "a row left behind in the second picture", file: "rooms/player", from: " && !before.carried && !after.carried", to: " && !before.carried", finds: "a window interpolates only" },
+    Guard { name: "a fresh world forgets earlier pictures", file: "rooms/player", from: "p.times = [PictureTime {}; 12]; p.place = 0", to: "p.place = 0", finds: "a window interpolates only" },
+    Guard { name: "the nearer picture can be the next one", file: "rooms/player", from: "out[2] = tick; out[3] &= 0xffff0000", to: "out[3] &= 0xffff0000", finds: "a window interpolates only" },
+    Guard { name: "an endpoint has no fraction", file: "rooms/player", from: "out[2] = tick; out[3] &= 0xffff0000", to: "out[2] = tick", finds: "a window interpolates only" },
+    Guard { name: "one packet can carry only its last eight holds", file: "rooms/player", from: "to - from + 1, REPEATED.to_u32()", to: "to - from + 1, STEERED", finds: "after a gap the prediction" },
+    Guard { name: "a gap records the room's expiry time", file: "rooms/player", from: " | (keeps << 24)", to: "", finds: "after a gap the prediction" },
+    Guard { name: "unacknowledged holds survive the pause", file: "rooms/window", from: "if until > i.tick && keeps > 0 {", to: "if until > i.tick && keeps > 0 {\n            i.holds = [0u32; 64]", finds: "after a gap the prediction" },
+    Guard { name: "the previous hold ends on the same tick as in the room", file: "rooms/window", from: "if t - i.tick <= keeps", to: "if t - i.tick < keeps", finds: "after a gap the prediction" },
+    Guard { name: "old recordings still clear holds at a gap", file: "rooms/window", from: "else if until != i.tick {", to: "else if until < i.tick {", finds: "after a gap the prediction" },
+    Guard { name: "a pause cannot steer ticks already settled", file: "rooms/player", from: "due = std.num.min(due, p.tick.saturating_sub(first) + 1)", to: "due = due", finds: "a catch-up predicts the previous hold" },
+    Guard { name: "two ticks that can still arrive count together", file: "rooms/player", from: "due = std.num.min(due, p.tick.saturating_sub(first) + 1)", to: "due = 1", finds: "a catch-up predicts the previous hold" },
+    Guard { name: "the window still sends the whole hold history", file: "rooms/player", from: "for t in std.num.max(from, to.saturating_sub(STEERED - 1))..to + 1", to: "for t in to..to + 1", finds: "a catch-up predicts the previous hold" },
+    Guard { name: "waiting in a busy window is not extra time on the line", file: "rooms/player", from: "h.tick.to_u64() * tick + local", to: "h.tick.to_u64() * tick", finds: "a busy window keeps up" },
+    Guard { name: "a late hold reaches the first tick still open", file: "rooms/guest", from: "last_in_step && want > tick + SPARE", to: "last_in_step && want > tick + SPARE + 500", finds: "a busy window keeps up" },
+    Guard { name: "a window catches up only once per step", file: "rooms/guest", from: "last_in_step && want > tick + SPARE", to: "want > tick + SPARE", finds: "a busy window keeps up" },
+    Guard { name: "a wish needs no new tick to steer", file: "rooms/player", from: "let asks = words.len() > 3 && p.state(g, now) == PLAYING", to: "let asks = words.len() > 3 && p.state(g, now) == PLAYING && p.due is .Some(_)", finds: "a busy window keeps up" },
+    Guard { name: "a wish between ticks goes out at once", file: "rooms/player", from: "(p.beats || asks) && g.playing()", to: "p.beats && g.playing()", finds: "a wish between steering ticks" },
+    Guard { name: "a wish waits for the normal tick to repeat", file: "rooms/player", from: "g.says(now, p.beats)", to: "g.says(now)", finds: "a wish between ticks sends no extra movement" },
+    Guard { name: "a copy across a piece boundary is checked again", file: "rooms/stream", from: "    if !parts.is_empty() && parts[0].tick <= r.tick { s.judge.copies(r, sent, parts, words, load)? }\n", to: "", finds: "stream: a late copy" },
+    Guard { name: "a prediction across a joint waits for its tick", file: "rooms/stream", from: "if g.steers > r.tick { w.later.push(move g); return }", to: "if g.steers > r.tick { return }", finds: "stream: one second pieces" },
+    Guard { name: "ages are counted for every position in a picture", file: "rooms/stream", from: "j.counted[ms] += count", to: "j.counted[ms] += 1", finds: "stream: one second pieces" },
+    Guard { name: "a spare starts before the old line times out", file: "rooms/guest", from: "PREPARE_NS: u64 = 800_000_000", to: "PREPARE_NS: u64 = 1_950_000_000", finds: "fallback: losing UDP in play" },
+    Guard { name: "a short interruption keeps the better line", file: "rooms/guest", from: "SWITCH_NS: u64 = 1_600_000_000", to: "SWITCH_NS: u64 = 1_000_000_000", finds: "a page keeps its seat while a spare" },
+    Guard { name: "a page tries only one spare for the same silence", file: "rooms/guest", from: "if g.tried != g.since {", to: "if g.tried != g.since || !ready {", finds: "a broken or talkative spare" },
+    Guard { name: "the overlapping lines of a page have distinct numbers", file: "web_line/line", from: "    l.number = port.last\n", to: "    l.number += 1\n", finds: "a page keeps its seat while a spare" },
+    Guard { name: "a spare has no room traffic until the greeting", file: "room_page/page", from: "            if !p.spare.hear().is_empty() { p.spare.hang_up(mut p.port) }\n", to: "", finds: "a broken or talkative spare" },
+    // Minutes requested are neither minutes recorded nor minutes on the wire.
+    Guard { name: "recording rate counts only replayed ticks", file: "report/report", from: "let recorded = verified.to_f64() / f.rate.to_f64()", to: "let recorded = f.seconds.to_f64()", finds: "room rates use replayed ticks" },
+    Guard { name: "bandwidth counts time on the wire", file: "report/report", from: "let wire = f.wire_ns.to_f64() / 1_000_000_000.0", to: "let wire = f.seconds.to_f64()", finds: "room rates use replayed ticks" },
+    Guard { name: "a game that ends early misses the duration", file: "report/report", from: "if early { wrong.push", to: "if false { wrong.push", finds: "a room that finishes early" },
+    Guard { name: "an interrupted line misses the duration", file: "report/report", from: "if interrupted && f.wire_ns > 0 { wrong.push", to: "if false { wrong.push", finds: "a room that finishes early" },
+    Guard { name: "a match needs a network interval", file: "report/report", from: "if f.wire_ns == 0 { wrong.push", to: "if false { wrong.push", finds: "a room that finishes early" },
+    Guard { name: "a match needs a verified recording", file: "report/report", from: "if verified == 0 { wrong.push", to: "if false { wrong.push", finds: "a room that finishes early" },
     // Who gets in, and who still has a say.
     Guard { name: "a ticket is used once", file: "rooms/host", from: "    h.door.spend(hello.secret)\n", to: "", finds: "a ticket opens one seat" },
     Guard { name: "a ticket lasts half a minute", file: "rooms/host", from: "until: now + TICKET_NS }", to: "until: now + TICKET_NS * 100 }", finds: "a ticket opens one seat" },
@@ -87,7 +156,8 @@ priv const ROOM_GUARDS: [Guard; 171] = [
     Guard { name: "whoever is too far behind begins anew", file: "rooms/host", from: "            h.places[seat].fresh = true\n        }\n", to: "        }\n", finds: "whoever is too far behind" },
     Guard { name: "a room that began anew has another clock", file: "rooms/guest", from: "    g.base = .None\n", to: "", finds: "a room that began anew" },
     Guard { name: "nothing is asked twice in a room that began anew", file: "rooms/guest", from: "    g.lost += g.session.lanes[0].waiting()\n    g.session = net.Session.new(LANES)\n", to: "    g.lost += g.session.lanes[0].waiting()\n    g.session.lanes[0].restart()\n", finds: "a room that began anew" },
-    Guard { name: "without UDP there is another way", file: "rooms/guest", from: "    if g.failed % 2 == 0 { g.plain = !g.plain }\n", to: "", finds: "UDP that does not get through" },
+    Guard { name: "without UDP there is another way", file: "rooms/guest", from: "    if g.failed % 2 == 0 { g.plain = !g.plain }\n", to: "", finds: "without UDP a WebSocket is there" },
+    Guard { name: "the spare becomes the WebSocket of the same session", file: "rooms/guest", from: "    g.plain = true\n    g.dialed(now)", to: "    g.dialed(now)", finds: "UDP that does not get through" },
     Guard { name: "a first call over QUIC waits for a packet that is repeated", file: "rooms/guest", from: "FIRST_NS: u64 = 2_200_000_000", to: "FIRST_NS: u64 = 1_900_000_000", finds: "joins: whose UDP loses" },
     Guard { name: "a second call over QUIC has the time for a long way", file: "rooms/guest", from: "AGAIN_NS: u64 = 800_000_000", to: "AGAIN_NS: u64 = 500_000_000", finds: "joins: whose UDP loses" },
     Guard { name: "UDP is given up in time for a WebSocket that loses something", file: "rooms/guest", from: "AGAIN_NS: u64 = 800_000_000", to: "AGAIN_NS: u64 = 1_300_000_000", finds: "joins: without UDP nobody" },
@@ -229,7 +299,7 @@ priv const ROOM_GRANTS: str = "grants: [Grant { source: .Blood, via: [\"http\", 
 priv const ROOM_QUIC_GRANTS: str = "grants: [Grant { source: .Blood, via: [\"http\", \"schedule\"], caps: [.Clock] }, Grant { source: .Blood, via: [\"http\", \"tls.io\"], caps: [.Fs, .Net] }]"
 
 /// The folders of both workspaces, by the first word of a guard's file.
-priv const ROOM_PLACES: [(str, str); 7] = [("room_app", "packages/app"), ("rooms", "packages/rooms"), ("net", "packages/net"), ("room_page", "packages/page"), ("web_line", "packages/line"), ("orchard", "room"), ("sockets", "sockets")]
+priv const ROOM_PLACES: [(str, str); 8] = [("room_app", "packages/app"), ("rooms", "packages/rooms"), ("net", "packages/net"), ("room_page", "packages/page"), ("web_line", "packages/line"), ("orchard", "room"), ("sockets", "sockets"), ("report", "tools/room")]
 
 priv fn room_place(name: str) -> str { for (first, folder) in ROOM_PLACES { if first == name { return folder.clone() } }; name.clone() }
 
@@ -241,13 +311,13 @@ priv fn room_guards(root: str) needs { std.sys.Fs, std.sys.Env, std.sys.Process,
     rooms_staged(root, sound)?
     // Where each test stands. A guard whose test has another name now would prove nothing.
     let tests: Vec<(str, str)> = []
-    for folder in ["packages/rooms", "packages/net", "packages/page", "packages/app", "room", "sockets"] {
+    for folder in ["packages/rooms", "packages/net", "packages/page", "packages/app", "tools/room", "room", "sockets"] {
         let at = if folder == "sockets" { "$sound/lines/$folder/src" } else { "$sound/room/$folder/src" }
         for (_, bytes) in everything(at)? {
             for line in (std.text.from_utf8(bytes) ?? continue).split("\n") { if line.starts_with("test \"") { tests.push((folder.clone(), line.clone())) } }
         }
     }
-    let parts: Vec<(str, str)> = [("room", "packages/net"), ("room", "packages/rooms"), ("room", "packages/page"), ("room", "packages/app"), ("room", "room"), ("lines", "sockets")]
+    let parts: Vec<(str, str)> = [("room", "packages/net"), ("room", "packages/rooms"), ("room", "packages/page"), ("room", "packages/app"), ("room", "tools/room"), ("room", "room"), ("lines", "sockets")]
     let passed = std.tasks.par_map_dynamic(parts, 1, { part => try { ran(blood, ["test", part.1.clone(), "--format=compact"], "$sound/${part.0}", ["BLOOD_NO_VERDICT_CACHE=1", "BLOOD_JOBS=2"])? } })
     for i in 0..passed.len() {
         match passed[i] {
@@ -287,6 +357,7 @@ priv fn rooms_staged(root: str, place: str) needs { std.sys.Fs, std.sys.Process 
     need(staged.code == 0, "Orchard's own tests fail:\n${staged.out}${staged.err}")?
     try { std.sys.Fs.make_dir_all("$place/lines/sockets/src")? } catch { e => fail file_trouble(e) }
     copied("$root/.rend/pixels/rooms/orchard/tests", "$place/room")?
+    copied_over("$root/tools/room/src/report_tests.blood", "$place/room/tools/room/src/report_tests.blood")?
     for name in ["rooms", "net"] {
         for (file, bytes) in everything("$root/packages/$name/src")? {
             if file.ends_with("_tests.blood") { write("$place/room/packages/$name/src/${std.path.file_name(file) ?? file}", std.text.from_utf8(bytes) ?? "")? }

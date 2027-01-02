@@ -26,7 +26,7 @@ pub const FAILED: u8 = 10 // an error in words
 
 const LONGEST: u64 = 65_000 // of one order, below what the page has room for
 
-pub struct Port { priv orders: Vec<std.bytes.Bytes> = [], priv at: u64 = 0 }
+pub struct Port { priv orders: Vec<std.bytes.Bytes> = [], priv at: u64 = 0, priv last: u32 = 0 }
 
 pub fn Port.new() -> Port { Port {} }
 

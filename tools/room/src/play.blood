@@ -22,22 +22,29 @@ fn plays<R: rooms.Room + std.Storable, B: rooms.Bot + std.Storable, S: rooms.Sho
     m.listens = true
     for i in 0..w.players { m.guests[i].logs = true }
     let rng = std.rand.seeded(w.seed ^ 0xc07)
+    let start = m.now
+    // Whoever has just come in has seen nothing yet. After three seconds everybody plays.
+    let stream: rooms.Stream<R> = rooms.Stream.summary(3_000_000_000)
     for second in 0..w.seconds {
         // Somebody drives through a tunnel.
         if w.cuts > 0 && second > 5 && second % w.cuts == 0 { m.cut(rng.below(w.players), 1000 + rng.below(3000)) }
-        m.run(1000, words_of)
+        // A turn can end the game partway through a second. Stop counting bytes at that same moment.
+        for _ in 0..1000 { m.run(1, words_of); if m.host.over { break } }
+        stream.read(mut m, words_of, load)?
+        if m.host.over { break }
     }
     let tape = m.tape(words_of)
     if w.save != "" { std.sys.Fs.write(w.save, tape.view_of().to_vec())? }
     let (all, broken) = rooms.pieces(tape.view_of())
     if broken is .Some(why) { fail Refused { message: why } }
-    let f = Findings { seconds: w.seconds, players: w.players, up: m.up.clone(), down: m.down.clone(), tape: tape.len(), pieces: all.len(), body: w.body, cuts: w.cuts > 0 }
-    let first = all[0].first
-    let replay = rooms.Replay.new(plan.clone(), move all, first, load)?
-    let j = rooms.Judge.of<R, B>(mut replay, m.taps, words_of)?
+    let f = Findings {
+        seconds: w.seconds, rate: plan.ticks, active: m.host.tick.to_u64(), wire_ns: m.now - start, over: m.host.over,
+        players: w.players, up: m.up.clone(), down: m.down.clone(), tape: tape.len(), pieces: all.len(), body: w.body, cuts: w.cuts > 0
+    }
+    let j = stream.finish(mut m, words_of, load)?
+    if j.ticks.to_u64() != f.active { f.wrong.push("The recording did not replay every tick of the match.") }
     let wrong = 0u64
-    // Whoever has just come in has seen nothing yet. After three seconds everybody plays.
-    for i in 0..w.players { let n = m.notes(i); wrong += m.guests[i].wrong; j.compare(n, m.ticks, 3_000_000_000) }
+    for g in m.guests { wrong += g.wrong }
     if wrong > 0 { f.wrong.push(garbled(wrong)) }
     let out = std.json.object()
     report(j, f, mut out)

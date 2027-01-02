@@ -1,0 +1,108 @@
+namespace rooms
+
+// One purchase. No other request can hide a second delivery or make the baker turn this one away.
+@derive(Copy)
+priv struct Buyer { hungry: bool = false }
+
+impl Bot for Buyer {
+    fn sit(seed: u64) -> Self { Buyer {} }
+    fn play(mut b: Self, seen: Seen, mut asks: Asks) -> Hold {
+        if b.hungry { asks.ask(Hungry { slices: 7 }); b.hungry = false }
+        Hold {}
+    }
+    fn stand(seen: Seen) -> Option<(i32, i32)> { Diver.stand(seen) }
+}
+
+/// Milliseconds between the last complete picture over UDP and the first over the WebSocket. A welcome alone
+/// does not mean that play can go on. One player loses UDP, the other keeps it.
+priv fn switch_gap(seed: u64, sent: bool) -> u64 {
+    let m: Match<Pond, Buyer, Baker> = Match.new(pond_plan(4), seed, 2, Road { delay_ms: 75, loss: 500 })
+    m.host.tape = Tape.new(m.host.plan, seed, 5, 5)
+    m.listens = true
+    m.guests[0].logs = true
+    m.guests[1].logs = true
+    m.run(3000, pond_words)
+    assert m.guests[0].playing() && !m.guests[0].plain && !m.guests[0].wholes.is_empty()
+    let seat = m.guests[0].seen.seat
+    let other = m.line(1)
+
+    // Cut either while the request is in flight (the baker gets it, the receipt is lost), or just before it goes out.
+    m.guests[0].bot.hungry = true
+    if sent { m.run(40, pond_words) }
+    m.muted = 1
+    m.run(700, pond_words)
+    assert m.guests[0].session.lanes[0].waiting() == 1
+    assert m.served.len() == if sent { 1 } else { 0 }
+
+    // Leave time for delayed packets on the old path to arrive, too.
+    m.run(9000, pond_words)
+    assert m.guests[0].plain && m.guests[0].playing() && m.host.count.back == 1
+    assert m.host.seat(m.line(0)) == .Some(seat) && m.host.places[seat].whole
+    assert m.host.places[seat].life == 1 && m.guests[0].begun == 1 && m.guests[0].lost == 0
+    assert m.line(1) == other && m.guests[1].playing() && !m.guests[1].plain
+    assert m.guests[0].wrong == 0 && m.guests[1].wrong == 0
+    assert m.guests[0].session.lanes[0].waiting() == 0 && m.host.places[seat].session.lanes[0].heard() == 1
+    assert m.served.len() == 1 && m.shop.slices == 7 && m.host.room.ducks[seat].bread == 7
+    assert m.guests[0].seen.all<Owns>() == [Owns { bread: 7 }]
+
+    // Replay across the switch, including the answers of the shop. Compare both players with the recorded world.
+    let tape = m.tape(pond_words)
+    let (all, broken) = pieces(tape.view_of())
+    assert broken is .None
+    let judge = pond_judge(m.host.plan, move all, 1, m.taps)
+    for i in 0..2u64 { judge.compare(m.notes(i), m.ticks, 0) }
+    assert judge.compared == m.guests[0].wholes.len() + m.guests[1].wholes.len()
+    assert judge.different.is_empty() && judge.leaked.is_empty()
+
+    // Both timestamps are on the player's clock. A packet already in flight at the cut can still bring a picture.
+    let last = 0u64
+    for w in m.guests[0].wholes {
+        if w.at >= m.guests[0].welcomed {
+            assert last > 0
+            return (w.at - last) / MS
+        }
+        last = w.at
+    }
+    assert false
+    0
+}
+
+test "fallback: losing UDP in play keeps the seat and settles an unconfirmed order once" {
+    let gaps: Vec<u64> = []
+    for seed in 1..101u64 { gaps.push(switch_gap(seed, seed % 2 == 0)) }
+    gaps.sort()
+    // At 150 ms round trip and 5% loss, 95 of 100 must see another complete picture within two seconds.
+    assert gaps[49] <= 1800
+    assert gaps[94] <= 2000
+    assert gaps[99] <= 2200
+}
+
+// Each outage is a separate case so a guarded build can run all 100 seeds
+// within the same case timeout. A cut stops both paths. Muting stops only UDP.
+priv fn interruption(ms: u64, udp: bool) {
+    for seed in 1..101u64 {
+        let m: Match<Pond, Buyer, Baker> = Match.new(pond_plan(4), seed, 2, Road { delay_ms: 75, loss: 500 })
+        m.run(3000, pond_words)
+        let line = m.line(0)
+        let seat = m.guests[0].seen.seat
+        let tick = m.guests[0].seen.tick
+        assert m.guests[0].playing() && !m.guests[0].plain
+        if udp { m.muted = 1 } else { m.cut(0, ms) }
+        m.run(ms, pond_words)
+        m.muted = 0
+        m.run(8000 - ms, pond_words)
+        assert m.guests[0].playing() && !m.guests[0].plain && m.guests[0].seen.tick > tick
+        assert m.guests[0].lost == 0 && m.guests[0].begun == 1 && m.guests[0].wrong == 0
+        assert m.line(0) == line && m.host.seat(line) == .Some(seat) && m.host.count.back == 0
+        assert m.spares[0] == 0 && m.paths.len() == if ms < 800 { 2 } else { 3 }
+        if ms >= 800 { assert m.paths[2].whole && !m.paths[2].open }
+    }
+}
+
+test "fallback: an uninterrupted line stays on UDP" { interruption(0, false) }
+test "fallback: a 500 ms cut stays on UDP" { interruption(500, false) }
+test "fallback: a 500 ms UDP interruption keeps the same line" { interruption(500, true) }
+test "fallback: a 1000 ms cut stays on UDP even when a spare is ready" { interruption(1000, false) }
+test "fallback: a 1000 ms UDP interruption keeps the same line" { interruption(1000, true) }
+test "fallback: a 1500 ms cut stays on UDP even when a spare is ready" { interruption(1500, false) }
+test "fallback: a 1500 ms UDP interruption keeps the same line" { interruption(1500, true) }

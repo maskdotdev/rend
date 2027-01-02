@@ -1,0 +1,72 @@
+namespace trade
+
+// ./rend blood run trade.main
+// Each child reopens the book. A failed launch or an ordinary child error must never count as a crash.
+fn writer(dir: str, r: Request, stop: str) needs { std.sys.Process } fails { Wrong, std.sys.IoError } {
+    let command = std.sys.command(std.sys.Process.self_path()?)
+    for arg in ["write", dir.clone(), std.json.encode(r), stop.clone()] { std.sys.arg(mut command, arg) }
+    let done = std.sys.Process.run_status(command)?
+    if done.status is .Signal { number } && number == 9 { return }
+    fail Wrong { why: "Writer did not die at $stop on order ${r.number}. ${done.stderr}" }
+}
+
+fn check(dir: str, count: u64, stop: str) needs { std.sys.Fs } fails { Wrong, std.sys.IoError } {
+    let b = read_book(dir)?
+    let first = if count == 1 { 42u32 } else { 0u32 }
+    let second = if count == 2 { 42u32 } else { 0u32 }
+    if b.first != first || b.second != second || b.receipts.len() != count {
+        fail Wrong { why: "Wrong inventory or receipt count at $stop. Expected $count orders, saw ${std.json.encode(b)}" }
+    }
+    for n in 1u32..3 {
+        let found = b.lookup(71, n)
+        if n.to_u64() <= count {
+            let r = found ?? fail Wrong { why: "Missing receipt $n at $stop" }
+            if r.owner != n { fail Wrong { why: "Wrong owner on receipt $n at $stop" } }
+        } else if found is .Some(_) { fail Wrong { why: "Early receipt $n at $stop" } }
+    }
+}
+
+fn trial(orders: [Request], index: u64, stop: str)
+    needs { std.sys.Fs, std.sys.Process, std.sys.Env } fails { Wrong, std.sys.IoError } {
+    let temp = std.r#test.TempDir.with_prefix("rend-trade")?
+    defer { let _ = try (move temp).close() }
+    let dir = temp.path()
+    for r in orders[..index] { let _ = submit(dir, r.room, r.order())? }
+    let request = orders[index]
+    writer(dir, request, stop)?
+    check(dir, if stop == "partial" || stop == "before" { index } else { index + 1 }, stop)?
+    // The caller saw no acknowledgment. Retry the same recorded order twice.
+    for _ in 0..2 {
+        let answer = submit(dir, request.room, request.order())?
+        if answer != (rooms.Order { number: request.number, kind: OWNED, words: [42, request.number] }) {
+            fail Wrong { why: "Wrong answer on retry at $stop" }
+        }
+        check(dir, index + 1, stop)?
+    }
+}
+
+fn run(args: [str]) needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Stdio } fails { Wrong, std.sys.IoError } {
+    if args.len() == 4 && args[0] == "write" {
+        let r = std.json.decode<Request>(args[2]) catch { _ => fail Wrong { why: "Bad order" } }
+        let _ = submit(args[1], r.room, r.order(), args[3])?
+        return
+    }
+    if !args.is_empty() { fail Wrong { why: "Usage: ./rend blood run trade.main" } }
+    let raw = std.sys.Fs.read_text("tests/fixtures/trade/orders.json") ?? fail Wrong { why: "Cannot open the orders" }
+    let orders = std.json.decode<Vec<Request>>(raw) catch { _ => fail Wrong { why: "Cannot read the orders" } }
+    if orders.len() != 2 { fail Wrong { why: "Expected one reward and one trade" } }
+    for index in 0..orders.len() {
+        for stop in ["partial", "before", "after", "reply"] { trial(orders, index, stop)? }
+    }
+    std.sys.Stdio.write_out("Reward and trade recovered after 8 killed writers and 16 retries. One item, one owner, one receipt per order.\n")?
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host } {
+        try { run(std.os.args())? } catch {
+            Wrong { why } => { std.sys.Stdio.eprintln(why); return 1 }
+            std.sys.IoError { kind, .. } => { std.sys.Stdio.eprintln("Trade test failed: $kind"); return 1 }
+        }
+    }
+    0
+}

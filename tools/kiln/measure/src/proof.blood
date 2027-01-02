@@ -4,15 +4,15 @@ namespace kiln.measure
 // its evidence names the exact package or content and the hardware. What a simulator, a package check or a waiver says
 // is reported beside that and never as it.
 
-priv const PROOF_STAGES: [str; 8] = ["built", "replayed", "launched", "played", "sustained", "sustained30", "recovered", "updated"]
+priv const PROOF_STAGES: [str; 9] = ["built", "replayed", "launched", "played", "sustained", "sustained3", "sustained30", "recovered", "updated"]
 priv const PROOF_TARGETS: [str; 6] = ["macos", "windows", "linux", "ios", "android", "web"]
 priv const PROOF_ITEMS: [str; 11] = ["launched", "controls", "audio", "round", "focus", "interruption", "resume", "reopen", "save", "update", "rollback"]
 
 /// One package of the candidate. `target` is a name from PROOF_TARGETS, or that of a simulator.
-priv struct ProofPackage { key: str, target: str, sha256: str, intact: bool, content: str }
+priv struct ProofPackage { key: str, target: str, sha256: str, intact: bool, content: str, mobile: std.json.Value = .Null }
 
 /// `file` names where it came from. `text` says what it shows, for a person.
-priv struct ProofEvidence { target: str, stage: str, state: ProofState, device: str, at: str, file: str, text: str }
+priv struct ProofEvidence { target: str, stage: str, state: ProofState, device: str, at: str, file: str, text: str, matching: u64 = 0 }
 
 priv struct ProofCandidate { game: str, called: str, version: u64, content: str, quads: bool, packages: Vec<ProofPackage> }
 
@@ -237,8 +237,7 @@ priv fn proof_checked(report: std.json.Value, candidate: ProofCandidate, file: s
 // ---- Pacing ----
 
 /// Both results of one measurement. A steady 30 leaves the failure at 60 where it is.
-priv fn proof_paced(pace: ProofPace, candidate: ProofCandidate, file: str) -> Vec<ProofEvidence> {
-    let run = proof_pace_judge(pace, candidate.content)
+priv fn proof_paced(pace: ProofPace, run: ProofRun, file: str) -> Vec<ProofEvidence> {
     let about = pace.about
     let host = kiln.base.field(about, "host")
     let numbers = proof_numbers(run)
@@ -281,8 +280,14 @@ priv fn proof_cell(evidence: [ProofEvidence], target: str, stage: str) -> ProofC
         let weight = one.state == .Proven || one.state == .Failed
         if last.lookup(one.device) is .Some(before) {
             let had = before.state == .Proven || before.state == .Failed
-            if had && !weight { continue }
-            if had == weight && one.at < before.at { continue }
+            if stage == "sustained3" {
+                // These rows already follow the validated UTC clock. A new attempt interrupts a series,
+                // but only a full series can clear an actual failure. Other candidates never interrupt it.
+                if one.state == .Stale || (before.state == .Failed && !weight) { continue }
+            } else {
+                if had && !weight { continue }
+                if had == weight && one.at < before.at { continue }
+            }
         }
         else { order.push(one.device.clone()) }
         last.insert(one.device.clone(), one.clone())

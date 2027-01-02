@@ -57,3 +57,75 @@ test "pruning distant warnings preserves every destination score and predicted i
         compare_warning(tape.draw<u32>())
     }
 }
+
+test "scout destinations agree with individual steps at walls and corners" {
+    let s: [u32; 16384] = [0; 16384]
+    let xs: [u32; 9] = [0; 9]
+    let ys: [u32; 9] = [0; 9]
+    for x in [SCOUT_WEST, SCOUT_WEST + 17, SCOUT_MIDDLE_X, SCOUT_EAST - 23, SCOUT_EAST] {
+        for y in [SCOUT_NORTH, SCOUT_NORTH + 19, SCOUT_MIDDLE_Y, SCOUT_SOUTH - 83, SCOUT_SOUTH] {
+            s[HX] = x
+            s[HY] = y
+            for stride in [0u32, 3, SCOUT_STRIDE, SCOUT_STRETCH, SCOUT_LEAP] {
+                scout_spots(s, stride, mut xs, mut ys)
+                for dir in 0..SCOUT_MOVES {
+                    let (a, b) = scout_spot(s, dir, stride)
+                    assert xs[dir] == a && ys[dir] == b
+                    assert scout_square(a.to_i32() - x.to_i32(), b.to_i32() - y.to_i32()) == metric(a, b, x, y)
+                }
+            }
+        }
+    }
+}
+
+test "scout duelist keeps the first equal mark and walks clear of an earlier impact" {
+    let s: [u32; 16384] = [0; 16384]
+    assert reset(1, 0, mut s) == 1
+    s[LIMIT] = 7
+    s[HX] = 400
+    s[HY] = 240
+    s[DASH_CD] = 6
+    s[IFRAME] = 3
+    s[FOCUS] = 100
+    let winds: [u32; 7] = [7, 6, 6, 5, 2, 6, 6]
+    for i in 0..s[LIMIT] {
+        let u = foe(i)
+        s[u + LIFE] = 1
+        s[u + KIND] = 0
+        s[u + WIND] = winds[i.to_u64()]
+        s[u + EX] = 400 + i + 1
+        s[u + EY] = 240
+        s[u + AX] = 400
+        s[u + AY] = 240
+    }
+    s[foe(1) + LIFE] = 0
+    s[foe(2) + AX] = 800
+    let xs: [u32; 9] = [0; 9]
+    let ys: [u32; 9] = [0; 9]
+    scout_spots(s, SCOUT_STRIDE, mut xs, mut ys)
+    let cost: [i32; 9] = [0; 9]
+    let hit: [u32; 9] = [0; 9]
+    let style = scout_stance(s)
+    let view = scout_look(s, style, true, xs, ys, mut cost, mut hit)
+    assert view.mark == foe(5) && view.x == 401 && view.near == 6 && view.pack == 6
+    let expected: [i32; 9] = [0; 9]
+    let early: [u32; 9] = [0; 9]
+    scout_threat(s, foe(3), style.slack, xs, ys, mut expected, mut early)
+    assert cost == expected && hit == early && hit[SCOUT_STAY] == 5
+}
+
+test "scout scores prefer staying on a tie and then the first equally cheap direction" {
+    let s: [u32; 16384] = [0; 16384]
+    assert reset(31, 0, mut s) == 1
+    s[LIMIT] = 0
+    let xs: [u32; 9] = [SCOUT_MIDDLE_X; 9]
+    let ys: [u32; 9] = [SCOUT_MIDDLE_Y; 9]
+    let cost: [i32; 9] = [0; 9]
+    let hit: [u32; 9] = [0; 9]
+    let style = scout_style(s, SCOUT_MELEE)
+    let view = scout_look(s, style, false, xs, ys, mut cost, mut hit)
+    assert !view.found && scout_weigh(s, style, view, xs, ys, cost) == SCOUT_STAY
+    cost[SCOUT_STAY] = 1
+    cost[0] = 2
+    assert scout_weigh(s, style, view, xs, ys, cost) == 1
+}

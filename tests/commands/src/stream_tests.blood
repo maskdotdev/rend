@@ -1,0 +1,39 @@
+namespace commands
+
+// Repeat an impaired match with a single piece, two different partial
+// endings and a cut every second. The counts below come from the original
+// full recording judge. Pieces affect storage, never what the players saw.
+@timeout(ms: 600000)
+test "room: cutting a recording never drops a picture, record or arrival" {
+    provide { std.sys.Host } {
+        let root = home()?
+        let dir = scratch(root, "stream")?
+        defer remove([dir.clone()])
+        let original = ""
+        for (seconds, pieces) in [("180", "1"), ("60", "3"), ("7", "19"), ("1", "127")] {
+            let file = "$dir/$seconds.rpc"
+            let run = rend(root, ["room", ORCHARD, "--players", "6", "--seconds", "127", "--delay", "150",
+                "--loss", "5", "--uneven", "22", "--seed", "23", "--piece", seconds.clone(), "--save", file.clone(), "--json"])?
+            let match_report = std.json.Value.parse(run.out) ?? fail broken("Missing match report: ${run.err}")
+            assert text(match_report, "duration.fullyRecorded") == "true" && text(match_report, "recording.pieces") == pieces
+            assert text(match_report, "seen.compared") == "41922" && text(match_report, "seen.records") == "466300"
+            assert text(match_report, "seen.newcomers") == "519" && text(match_report, "seen.different") == "0"
+            assert text(match_report, "seen.leaked") == "[]" && text(match_report, "wrong") == "[]"
+            if seconds == "180" { original = text(match_report, "seen") }
+            assert text(match_report, "seen") == original
+            // A snapshot every second breaks the recording budget. It must
+            // still be possible to verify and inspect the entire recording.
+            let over = seconds == "1"
+            assert run.code == if over { 1 } else { 0 }
+            assert text(match_report, "holds") == if over { "false" } else { "true" }
+            let failed: Vec<str> = []
+            for i in 0..count(match_report, "limits") {
+                if text(match_report, "limits.$i.holds") == "false" { failed.push(text(match_report, "limits.$i.name")) }
+            }
+            if over { assert failed == ["recording"] } else { assert failed.is_empty() }
+            let replay = report(root, ["replay", ORCHARD, file])?
+            assert text(replay, "verified") == "true" && text(replay, "hash") == "e0c92f77"
+            assert text(replay, "to") == "7620" && text(replay, "pieces") == pieces && text(replay, "orders") == "57"
+        }
+    }
+}

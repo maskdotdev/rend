@@ -1,0 +1,127 @@
+// ./tools/checks/run iteration --saves
+// These timings only locate a save during a build or play. Never use them as a speed measurement.
+namespace checks
+
+priv fn save_edit(file: str, source: str) needs { std.sys.Fs } fails { Wrong } {
+    try { std.sys.Fs.write_atomic(file, source)? } catch { e => fail file_trouble(e) }
+}
+
+priv fn save_player(b: Bench, jobs: str) -> Serving needs { std.sys.Fs, std.sys.Process } fails { Wrong } {
+    b.serve(["playtest", "riftfall", "--seed", "1", "--policy", "rush", "--trials", "300", "--jobs", jobs.clone(), "--watch", "--json"])?
+}
+
+// A second fast watcher checks which revision won the race. A separate
+// ordinary build checks its results without sharing the fast executable.
+priv fn save_validate(b: Bench, current: std.json.Value)
+    needs { std.sys.Fs, std.sys.Process, std.sys.Clock } fails { Wrong } {
+    for flag in ["1", "0"] {
+        let other = b.clone()
+        other.env.push("REND_WATCH_FAST=$flag")
+        let serial = save_player(other, "1")?
+        defer serving_leave(move serial)
+        let ref = parsed(serial.line()?)?
+        let same_mode = text(ref, "rules")? == text(current, "rules")?
+        same(same_mode, flag == "1", "The revision of the saved source in each mode")?
+        for key in ["runs", "seed", "ticks"] {
+            same(count(ref, key)?, count(current, key)?, "Serial totals for $key")?
+        }
+        for key in ["wins", "losses", "unfinished"] {
+            same(count(ref, key)?, count(current, "${key}.1")?, "Serial results for $key")?
+        }
+        same(text(ref, "rowsHash")?, text(current, "rowsHash")?, "All 300 results in seed order")?
+    }
+}
+
+// Wait for a specific stage in this checkout, independent of compiler and host speed.
+// Refuse a trial that never saw the stage it was supposed to interrupt.
+priv fn save_during(b: Bench, file: str, first: str, compiling: bool)
+    needs { std.sys.Fs, std.sys.Clock } fails { Wrong } {
+    let folder = "${b.root}/.rend/workers/riftfall"
+    let known: Vec<str> = []
+    for entry in std.sys.Fs.list(folder) ?? [] {
+        if there("$folder/${entry.name}/trials") { known.push(entry.name.clone()) }
+    }
+    save_edit(file, first)?
+    let start = std.sys.Clock.now()
+    while std.sys.Clock.now() - start < 40 * SECOND {
+        for entry in std.sys.Fs.list(folder) ?? [] {
+            let dir = "$folder/${entry.name}"
+            if compiling {
+                if entry.name.starts_with(".build-") && (read("$dir/source/examples/riftfall/src/run.blood") ?? "") == first { return }
+            } else if !has(known, entry.name) && there("$dir/trials") { return }
+        }
+        std.sys.Clock.sleep(std.time.millis(2))
+    }
+    fail Wrong { message: "Did not observe the intermediate build in $folder" }
+}
+
+priv fn save_checks(root: str)
+    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Random, std.sys.Stdio } fails { Wrong } {
+    let whole = bench_open(root, "saves", false)?
+    defer bench_close(whole)
+    whole.home = root.clone()
+    let b = whole.checkout("checkout", ["rend", "package.lock", "engine", "tools/kiln", "tools/pixels", "examples/riftfall"],
+        r#""engine", "examples/riftfall""#)?
+    b.env.push("REND_WATCH_TIMINGS=1")
+    b.env.push("REND_WATCH_TABLE=")
+    b.env.push("REND_WATCH_FAST=1")
+    let file = "${b.root}/examples/riftfall/src/run.blood"
+    let source = read(file)?
+    need(source.split(ITERATION_ASSIGN).len() == 2, "Riftfall's health assignment changed")?
+    let watch = save_player(b, "4")?
+    defer serving_leave(move watch)
+    let base = parsed(watch.line()?)?
+    let rules = text(base, "rules")?
+    let rows = text(base, "rowsHash")?
+    let prior = rules.clone()
+    for hp in [215u64, 217u64] {
+        let first = source.replace(ITERATION_ASSIGN, "s[MAX_HP] = if s[KIT] == 0 { ${hp}u32 } else { KIT_HEALTH[s[KIT].to_u64()] }")
+        let last = first.replace("{ ${hp}u32 }", "{ ${hp + 1}u32 }")
+        save_during(b, file, first, hp == 215)?
+        save_edit(file, last)?
+        let current = parsed(watch.line()?)?
+        same(text(current, "against")?, prior, "The preceding published revision")?
+        need(text(current, "rules")? != prior && text(current, "rowsHash")? != rows, "The new branch did not run")?
+        save_validate(b, current)?
+        prior = text(current, "rules")?
+        say("Only the last save reached the report, with ${hp + 1} health and all 300 results verified")
+    }
+    save_edit(file, source)?
+    let back = parsed(watch.line()?)?
+    same(text(back, "against")?, prior, "The previous branch")?
+    same(text(back, "rules")?, rules, "The original rules")?
+    same(text(back, "rowsHash")?, rows, "Restored outcomes")?
+    same(count(back, "timings.worker.builds")?, 0u64, "No rebuild after restoration")?
+
+    let foe = "${b.root}/examples/riftfall/src/foes.blood"
+    let original = read(foe)?
+    let power = "[10, 12, 16, 0, 8]"
+    need(original.split(power).len() == 2, "Riftfall's enemy powers changed")?
+    save_edit(foe, original.replace(power, "[58, 53, 61, 0, 19]"))?
+    let stronger = parsed(watch.line()?)?
+    let new_rows = text(stronger, "rowsHash")?
+    let new_rules = text(stronger, "rules")?
+    need(new_rows != rows && new_rules != rules, "Changing enemy powers must change the rules and outcomes")?
+    same(text(stronger, "against")?, rules, "A change in a different file")?
+    same(count(stronger, "timings.worker.builds")?, 1u64, "Fresh dependency")?
+    save_validate(b, stronger)?
+
+    let shared = "${b.root}/engine/src/pixels.blood"
+    let good = read(shared)?
+    save_edit(shared, "${good}\npub fn broken_save() -> u32 { missing_build_data }\n")?
+    let broken = parsed(watch.line()?)?
+    need(!lacks(broken, "error") && lacks(broken, "rowsHash") && lacks(broken, "runs"), "A bad dependency must return a diagnostic without outcomes")?
+    save_edit(foe, original.replace(power, "[75, 60, 67, 0, 19]"))?
+    save_edit(shared, good)?
+    let fixed = parsed(watch.line()?)?
+    let changed = text(fixed, "rowsHash")?
+    need(changed != new_rows && changed != rows, "Repair returned a previous outcome")?
+    same(text(fixed, "against")?, new_rules, "A repair must compare with the last successful build")?
+    save_validate(b, fixed)?
+    save_edit(foe, original)?
+    let again = parsed(watch.line()?)?
+    same(text(again, "against")?, text(fixed, "rules")?, "The final comparison baseline")?
+    same(text(again, "rules")?, rules, "The starting rules")?
+    same(text(again, "rowsHash")?, rows, "The starting results")?
+    say("A second source rebuilt, a broken engine dependency returned no rows, and repair and restoration matched")
+}

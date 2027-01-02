@@ -109,3 +109,155 @@ test "each next command is one that works for this game" {
         assert proof_next(pixels, "macos", "sustained") == "./rend export coin --target macos --pace --version 3"
     }
 }
+
+// A synthetic timer fixture. Each trace differs in one ordinary interval even when its rounded p95 is identical.
+priv fn proof_phone_file(hour: str, first: f64, tail: f64) -> str {
+    let gaps = proof_test_beats(72100, 16.667)
+    gaps[20] = first
+    for i in 64500..72100u64 { gaps[i] = tail }
+    let ticks = (72100.0 + (tail - 16.667) * 7600.0 * 0.06).to_u64()
+    proof_test_pace(gaps, ticks, r#","plays":"bot","on":"ios-arm64""#).replace("10:00:00Z", "${hour}:00:00Z").replace("\"c1\"", "\"$PROOF_C\"")
+        .replace("macos", "ios-arm64").replace("Mac17,9", "Test phone").replace("macOS 26.7.2", "Test OS")
+        .replace("\"local\":true", "\"local\":false").replace("Apple M5 Pro", "Test GPU").replace("\"b1\"", "\"$PROOF_A\"")
+}
+
+test "phone proof: one good run keeps its verdict but three copies cannot prove three runs" {
+    provide { std.sys.MemFs } {
+        phone_test_package("ios", 3, PROOF_B, "app")?
+        let build = kiln.base.sha256_hex("app")
+        let first = proof_phone_file("10", 16.5, 16.667).replace(PROOF_A, build)
+        proof_test_write("/r/.rend/pace/coin/a.json", first)?
+        let (one, opens) = proof_test_open("ios:sustained3", [])?
+        assert !opens && proof_print(one).contains("1 of 3 matching")
+        assert proof_test_open("ios:sustained", [])?.1
+        for time in ["11", "12"] { proof_test_write("/r/.rend/pace/coin/$time.json", first.replace("10:00:00Z", "${time}:00:00Z"))? }
+        let (copies, allowed) = proof_test_open("ios:sustained3", [])?
+        assert !allowed && proof_print(copies).contains("same frame intervals")
+        proof_test_write("/r/.rend/pace/coin/c.json", proof_phone_file("13", 16.3, 16.667).replace(PROOF_A, build))?
+        let (two, still) = proof_test_open("ios:sustained3", [])?
+        assert !still && proof_print(two).contains("2 of 3 matching")
+        proof_test_write("/r/.rend/pace/coin/b.json", proof_phone_file("14", 16.2, 16.667).replace(PROOF_A, build))?
+        let (three, passed) = proof_test_open("ios:sustained3", [])?
+        assert passed && proof_print(three).contains("3 of 3 matching")
+    }
+}
+
+test "phone proof: slowing down with zero missed intervals still fails the series" {
+    provide { std.sys.MemFs } {
+        phone_test_package("ios", 3, PROOF_B, "app")?
+        let slow = proof_phone_file("10", 16.5, 19.0).replace(PROOF_A, kiln.base.sha256_hex("app"))
+        proof_test_write("/r/.rend/pace/coin/slow.json", slow)?
+        assert proof_test_open("ios:sustained", [])?.1
+        let (report, opened) = proof_test_open("ios:sustained3", [])?
+        assert !opened && proof_print(report).contains("exceed 110%")
+        let run = kiln.base.field(report, "measurements").at(0) ?? .Null
+        assert (kiln.base.field(run, "lastToFirstP95Percent").as_f64() ?? 0.0) > 113.9
+        assert kiln.base.field(kiln.base.field(run, "all"), "missed").as_u64() == .Some(0)
+    }
+}
+
+test "phone proof: only matching runs count and a failure needs three new passes" {
+    let one = ProofEvidence { target: "android", stage: "sustained3", state: .Proven, device: "Model A", at: "1", file: "1.json", text: "" }
+    let trials: Vec<ProofTrial> = []
+    for i in 1..10u64 {
+        let row = one.clone()
+        row.at = "2026-12-29T0${i}:00:00Z"
+        if i == 3 { row.device = "Model B" }
+        if i == 4 { row.state = .Contested }
+        if i == 6 { row.state = .Failed }
+        trials.push(ProofTrial { row, setup: if i == 1 { "battery" } else { "ac" }, trace: "trace$i" })
+    }
+    trials.reverse()
+    let rows = proof_repeated(move trials)
+    assert proof_cell(rows[..5], "android", "sustained3").state == .Incomplete
+    assert proof_cell(rows[..8], "android", "sustained3").state == .Failed
+    assert proof_cell(rows, "android", "sustained3").state == .Proven
+}
+
+test "phone proof: compare unrounded final p95 at the ten percent limit" {
+    let text = proof_phone_file("10", 16.5, 16.667)
+    let pace = proof_pace_read(text)?
+    let run = proof_pace_judge(pace, PROOF_C)
+    let row = proof_paced(pace, run, "a.json")[0].clone()
+    run.first.p95 = 20.0
+    run.last.p95 = 22.0
+    assert proof_trial(pace, run, row).row.state == .Proven
+    run.last.p95 = 22.0001
+    assert proof_trial(pace, run, row).row.state == .Failed
+}
+
+priv fn proof_phone_trial(at: str, state: ProofState) -> ProofTrial {
+    let row = ProofEvidence { target: "ios", stage: "sustained3", state, device: "Model A", at: at.clone(), file: "run.json", text: "" }
+    ProofTrial { row, setup: "battery", trace: at.clone() }
+}
+
+test "phone proof: order by UTC milliseconds and reject ambiguous times or overlapping intervals" {
+    assert proof_clock("2026-12-29T10:00:00.000Z") == proof_clock("2026-12-29T10:00:00Z")
+    for bad in ["2026-02-29T10:00:00Z", "2026-12-29T24:00:00Z", "2026-12-29T10:00:00+01:00", "bad"] {
+        assert proof_clock(bad) == std.i64.MAX
+    }
+    let first = proof_phone_trial("2026-12-29T23:40:00Z", .Proven)
+    let next = proof_phone_trial("2026-12-30T00:00:00.000Z", .Proven)
+    let last = proof_phone_trial("2026-12-30T00:20:00Z", .Proven)
+    let rows = proof_repeated([last.clone(), first.clone(), next.clone()])
+    assert proof_cell(rows, "ios", "sustained3").state == .Proven
+    next.duration += 1
+    let longer = proof_repeated([last.clone(), first.clone(), next.clone()])
+    assert longer[1].text.contains("overlaps") && proof_cell(longer, "ios", "sustained3").state == .Incomplete
+    next.duration -= 1
+    let invalid = proof_repeated([proof_phone_trial("unknown", .Proven), last, first, next])
+    assert proof_cell(invalid, "ios", "sustained3").state == .Incomplete && invalid[3].text.contains("UTC")
+}
+
+test "phone proof: a contested or incomplete attempt breaks even a previously complete series" {
+    for state in [ProofState.Contested, .Incomplete, .Stale] {
+        let trials: Vec<ProofTrial> = []
+        for i in 1..8u64 {
+            trials.push(proof_phone_trial("2026-12-29T0${i}:00:00Z", if i == 4 { state } else { .Proven }))
+        }
+        let rows = proof_repeated(move trials)
+        assert proof_cell(rows[..3], "ios", "sustained3").state == .Proven
+        assert proof_cell(rows[..4], "ios", "sustained3").state == (if state == .Stale { ProofState.Proven } else { state })
+        assert proof_cell(rows[..6], "ios", "sustained3").state == (if state == .Stale { ProofState.Proven } else { ProofState.Incomplete })
+        assert proof_cell(rows, "ios", "sustained3").state == .Proven
+    }
+}
+
+test "phone proof: check real duration and do not hide a slowdown behind missing metadata" {
+    let regular = proof_phone_file("10", 16.5, 16.667)
+    let pace = proof_pace_read(regular)?
+    let run = proof_pace_judge(pace, PROOF_C)
+    let trial = proof_trial(pace, run, proof_paced(pace, run, "a.json")[0])
+    assert trial.duration > 1200000
+    let earlier = proof_phone_trial("2026-12-29T09:40:00Z", .Proven)
+    earlier.row.device = trial.row.device.clone()
+    assert proof_repeated([earlier, trial])[1].text.contains("overlaps")
+    let slow = proof_phone_file("10", 16.5, 19.0)
+    for (what, change) in [("\"refresh\":120", "\"refresh\":0"), ("[640,360]", "[0,360]"), (PROOF_A, "short"), ("\"plays\":\"bot\"", "\"plays\":\"\"")] {
+        let data = proof_pace_read(slow.replace(what, change))?
+        let judge = proof_pace_judge(data, PROOF_C)
+        let result = proof_trial(data, judge, proof_paced(data, judge, "slow.json")[0])
+        assert result.row.state == .Failed && result.row.text.contains("exceed 110%")
+        let normal = proof_pace_read(regular.replace(what, change))?
+        let verdict = proof_pace_judge(normal, PROOF_C)
+        assert proof_trial(normal, verdict, proof_paced(normal, verdict, "a.json")[0]).row.state == .Incomplete
+    }
+    let missing = proof_pace_read(slow.replace("\"refresh\":120", "\"refresh\":null"))?
+    let judged = proof_pace_judge(missing, PROOF_C)
+    let row = proof_trial(missing, judged, proof_paced(missing, judged, "unknown.json")[0]).row
+    assert row.state == .Incomplete && row.text.contains("exceed 110%") && row.text.contains("refresh rate")
+}
+
+test "phone proof: recompute sampled memory CPU and heat instead of accepting a summary" {
+    let text = r#"{"resources":{"all":{"memory":1,"thermal":"nominal"}},"samples":[[0,0,100,null,0],[120000,12000,150,null,1],[1080000,120000,300,null,3],[1200000,144000,175,null,2]]}"#
+    let actual = proof_resources(kiln.base.parse_settings(text)?).get()?
+    let all = kiln.base.field(actual, "all")
+    assert kiln.base.field(all, "memory").as_u64() == .Some(300)
+    assert proof_text(all, "thermal") == "critical" && kiln.base.field(all, "milliwatts").is_null()
+    assert kiln.base.field(kiln.base.field(actual, "first"), "processorPercent").as_f64() == .Some(10.0)
+    assert kiln.base.field(kiln.base.field(actual, "last"), "processorPercent").as_f64() == .Some(20.0)
+    assert proof_resources(kiln.base.parse_settings(text.replace("1080000", "10000"))?) is .None
+    assert proof_resources(kiln.base.parse_settings(text.replace("144000", "10"))?) is .None
+    assert proof_resources(kiln.base.parse_settings(text.replace("300,null", "null,null"))?) is .None
+    assert proof_resources(kiln.base.parse_settings(text.replace("null,3", "null,7"))?) is .None
+}

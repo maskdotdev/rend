@@ -318,6 +318,22 @@ priv fn inside_sent(name: str, arch: str, artifact: str, compiled: bool, outgoin
     try { let _ = export_inside(kiln.fixtures.json(INSIDE_GAME), one, artifact, "", compiled, false, outgoing)?; "" } catch { kiln.base.Invalid { message } => message }
 }
 
+test "inside: one byte in a finished APK can put its player over budget" {
+    provide { std.sys.MemFs } {
+        kiln.host.make_folder("/out")?
+        // With this file name the rest of the player and ZIP cost 1,226 bytes.
+        for extra in [698773u64, 698774u64] {
+            let files = inside_good("android-arm64")
+            files.push(inside_made("lib/arm64-v8a/libextra.so", Vec.filled<u8>(extra, 0)))
+            let path = "/out/$extra.apk"
+            kiln.host.publish(path, inside_zip(files))?
+            let verdict = inside_sent("android", "arm64", path, true, true)
+            if extra == 698773 { assert verdict == "" }
+            else { assert verdict.starts_with("The android player adds 700,000 bytes to the game and must stay under 700,000.") }
+        }
+    }
+}
+
 test "inside: only an Android package on its way out has to keep to the limit" {
     provide { std.sys.MemFs } {
         kiln.host.make_folder("/out")?

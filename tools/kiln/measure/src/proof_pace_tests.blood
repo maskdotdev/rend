@@ -44,6 +44,21 @@ test "one percent of missed intervals or a single stall fails, whatever the aver
     assert stalled.first.stalls == 0 && stalled.last.stalls == 1
 }
 
+test "one 101 ms wait in the middle fails even when the summary says 60 Hz and no stalls" {
+    let gaps = proof_test_beats(72100, 16.667)
+    let summary = ",\"rate\":60,\"p95\":16.667,\"over100\":0"
+    gaps[36050] = 101.0
+    let run = proof_test_run(proof_test_pace(gaps, 72106, summary))?
+    assert run.all.p95 == 16.667 && run.all.missed == 5
+    assert run.first.stalls == 0 && run.last.stalls == 0
+    assert run.all.worst == 101.0 && run.all.stalls == 1
+    assert run.state == .Failed && run.why.len() == 1 && run.why[0].contains("longer than 100 ms")
+
+    gaps[36050] = 100.0
+    let limit = proof_test_run(proof_test_pace(gaps, 72106, summary))?
+    assert limit.all.worst == 100.0 && limit.all.stalls == 0 && limit.state == .Proven
+}
+
 test "a steady 30 is a result of its own and needs an unchanged simulation" {
     let half = proof_test_run(proof_test_pace(proof_test_beats(36010, 33.333), 72020, ""))?
     assert half.state == .Failed && half.steady30
@@ -70,6 +85,25 @@ test "what the display reported counts more than when the game was asked" {
     }
     let gone = proof_test_run(proof_test_pace(sent, 72101, ",\"receipts\":[${std.text.join(lost, ",")}]"))?
     assert gone.state == .Incomplete && gone.why[0].contains("no presentation result")
+}
+
+test "display receipts with no intervals cannot borrow a passing callback rate" {
+    let sent = proof_test_beats(72100, 16.667)
+    let receipts: Vec<str> = []
+    for i in 0..72100u64 { receipts.push("[${i.to_f64() * 16.667},-1]") }
+    let more = ",\"receipts\":[${std.text.join(receipts, ",")}]"
+    let dropped = proof_test_run(proof_test_pace(sent, 72101, more))?
+    assert dropped.state == .Failed
+    assert !dropped.estimate && dropped.all.count == 0 && !dropped.steady30
+    assert dropped.why[0].contains("dropped all")
+
+    for missing in [more.replace(",-1]", ",null]"), ",\"receipts\":[]"] {
+        let pending = proof_test_run(proof_test_pace(sent, 72101, missing))?
+        assert pending.state == .Incomplete && !pending.estimate && pending.all.count == 0
+        assert pending.why[0].contains("no presentation intervals")
+    }
+    let callbacks = proof_test_run(proof_test_pace(sent, 72101, ""))?
+    assert callbacks.state == .Proven && callbacks.estimate
 }
 
 test "a run that belongs elsewhere proves nothing" {

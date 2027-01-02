@@ -1,0 +1,108 @@
+namespace kiln.codec
+
+// VP8 intra frames (RFC 6386). Each entropy partition owns its own
+// arithmetic decoder. A final byte of lookahead is allowed, never read
+// across a partition boundary.
+// Shared with the optional Android reader. Check the frame before allocating its output.
+priv fn vp_size(src: [u8]) -> u32 {
+    if src.len() < 11 || src[0]&25 != 16 || src[3] != 157 || src[4] != 1 || src[5] != 42 { return 0 }
+    let width = std.bytes.load_u16_le(src,6).to_u32()&16383
+    let height = std.bytes.load_u16_le(src,8).to_u32()&16383
+    let end = 10+((std.bytes.load_u32_le(src,0)&0xffffff)>>5)
+    if width == 0 || height == 0 || width > 4096 || height > 4096 || end.to_u64() > src.len() { return 0 }
+    width | height << 16
+}
+
+/// Returns a whole image for the artwork compiler. Only the portable backdrop reader limits the number of pixels.
+pub fn vp_frame(src: [u8], stream: bool, mut chunks: Vec<Vec<u8>>) -> (u64, u64, Vec<u32>) fails { VPDamaged } {
+    let sides = vp_size(src)
+    if sides == 0 { fail VPDamaged {} }
+    let width = (sides & 65535).to_u64()
+    let height = (sides >> 16).to_u64()
+    let pixels = Vec.filled<u32>(width * height, 0)
+    vp_write(src, sides, stream, mut chunks, mut pixels)?
+    (width, height, pixels)
+}
+
+/// A single opaque VP8 chunk. With no output, return the dimensions needed for an RGBA surface.
+pub fn vp_backdrop(page: [u8], mut out: [u32]) -> u32 {
+    if page.len() < 32 || page.len() > 16 << 20 || std.bytes.load_u32_le(page, 0) != 0x46464952 ||
+        std.bytes.load_u32_le(page, 4).to_u64() + 8 != page.len() || std.bytes.load_u32_le(page, 8) != 0x50424557 ||
+        std.bytes.load_u32_le(page, 12) != 0x20385056 { return 0 }
+    let size = std.bytes.load_u32_le(page, 16).to_u64()
+    if size + size % 2 + 20 != page.len() { return 0 }
+    let src = page[20..20 + size]
+    let sides = vp_size(src)
+    let count = (sides & 65535).to_u64() * (sides >> 16).to_u64()
+    if count == 0 || count > 524288 { return 0 }
+    if out.len() == 0 { return sides }
+    if out.len() != count { return 0 }
+    let unused: Vec<Vec<u8>> = []
+    let _ = vp_write(src, sides, false, mut unused, mut out) ?? return 0
+    sides
+}
+
+// At a row boundary each partition holds at most 39 unread bits. Store
+// these along with its range, then just the new bytes read by that row.
+// The player never seeks or holds a second full partition in memory.
+priv fn vp_checkpoint(b: VPBits, mut out: std.bytes.Bytes) {
+    out.push_byte(b.range.to_u8())
+    out.push_byte(b.extra.to_u8())
+    out.push_u64_le(b.window)
+}
+
+priv fn vp_write(src: [u8], sides: u32, stream: bool, mut chunks: Vec<Vec<u8>>, mut pixels: [u32]) fails { VPDamaged } {
+    let end = 10+((std.bytes.load_u32_le(src,0).to_u64()&0xffffff)>>5)
+    let width = (sides&65535).to_u64()
+    let height = (sides>>16).to_u64()
+    let b = VPBits { bytes:src[10..end].to_vec() }
+    let h = vp_header(mut b)?
+    if stream { chunks.push(b.bytes.view_of()[0..std.num.min(b.pos,b.bytes.len())].to_vec()) }
+    let pos = end+3*(h.parts-1)
+    if pos > src.len() { fail VPDamaged {} }
+    let streams: Vec<VPBits> = []
+    for i in 0..h.parts {
+        let stop = src.len()
+        if i+1 < h.parts {
+            let at = end+3*i
+            stop = pos+std.bytes.load_u16_le(src,at).to_u64()+65536*src[at+2].to_u64()
+            if stop > src.len() { fail VPDamaged {} }
+        }
+        streams.push(VPBits { bytes:src[pos..stop].to_vec() })
+        pos = stop
+    }
+    let blocks = (width+15)/16
+    let rows = (height+15)/16
+    let area = blocks*rows*256
+    let planes = [Vec.filled<u8>(area,0),Vec.filled<u8>(area/4,0),Vec.filled<u8>(area/4,0)]
+    let above: Vec<VPContext> = []
+    for _ in 0..blocks { above.push(VPContext {}) }
+    let filters: Vec<VPFilter> = []
+    for y in 0..rows {
+        let left = VPContext {}
+        let partition = y%h.parts
+        let m = std.num.min(b.pos,b.bytes.len())
+        let t = std.num.min(streams[partition].pos,streams[partition].bytes.len())
+        let header = std.bytes.Bytes.new()
+        if stream {
+            vp_checkpoint(b,mut header)
+            vp_checkpoint(streams[partition],mut header)
+        }
+        for x in 0..blocks {
+            filters.push(vp_block(mut b,mut streams[partition],h,mut above[x],mut left,mut planes,x,y,blocks)?)
+        }
+        if stream {
+            let modes = b.bytes.view_of()[m..std.num.min(b.pos,b.bytes.len())]
+            let tokens = streams[partition].bytes.view_of()[t..std.num.min(streams[partition].pos,streams[partition].bytes.len())]
+            header.push_u32_le(modes.len().to_u32())
+            header.push_bytes(modes)
+            header.push_bytes(tokens)
+            chunks.push(std.bytes.Bytes.into_vec(move header))
+        }
+    }
+    for i in 0..3 {
+        let size = if i == 0 { 16u64 } else { 8u64 }
+        vp_filter(mut planes[i],blocks*size,blocks,size,filters,h,0)
+    }
+    vp_colors(planes,blocks*16,width,height,0,height,mut pixels)
+}

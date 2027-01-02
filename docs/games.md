@@ -305,6 +305,7 @@ These examples assume you have [created Lantern](first-game.md#create-and-play) 
 | `launched` | Somebody saw the package open on physical hardware |
 | `played` | A person finished a round with the real controls and heard it, and the recording from the device replays here |
 | `sustained` | 20 minutes at 60 Hz with less than 1% missed intervals and no wait over 100 ms |
+| `sustained3` | Three distinct sustained runs on the same setup. Each final two-minute p95 must be at most 110% of its own first two-minute p95 |
 | `sustained30` | A steady 30 pictures a second with 60 ticks. It never repairs a failure at 60 Hz |
 | `recovered` | Focus, interruption, background, termination and save |
 | `updated` | A signed test update and its rollback |
@@ -326,11 +327,53 @@ Windows, Linux, iOS and Android play the portable package, and `--pace` puts a s
 
 ```sh
 ./rend export lantern --target android --pace --version 3   # into .rend/measure, which export check and proof never take for a release
-adb pull /sdcard/Android/data/ID.pace/files/pace.json
+adb pull -a /sdcard/Android/data/ID.pace/files/pace.json
 ./rend pace lantern --from pace.json --hardware physical --power "battery, normal"
 ```
 
 On iOS copy it from `Library/Application Support/Rend/` of the app's container with `xcrun devicectl device copy from`. Windows has it in `%APPDATA%\Rend\ID.pace` and Linux in `~/.local/share/Rend/ID.pace`. `--from` finds the package by a number that only this one has, and refuses a file that is cut off, too short or from other content. The device says its model and system itself, and also when it is an emulator, which `--hardware physical` cannot overrule. This player counts a picture when the swap returns, so its intervals are an estimate. It knows its processor time and memory, the thermal state on iOS and Android, and nothing about energy or the graphics card. Its own rows take up to 6 MB of the memory it reports.
+
+### Repeat the phone measurement
+
+Start with a read-only check. The default version is the newest under `.rend/measure/GAME`, even when only one platform was exported for that version. Pick a version explicitly when comparing devices.
+
+```sh
+./rend pace lantern --phone ios --version 3
+./rend pace lantern --phone android --version 3 --json
+```
+
+The checklist reads Xcode or adb and verifies the measured package against its local receipt. It never installs or starts a game. A connected link does not establish that the phone is unlocked or that it has this build. Check those on the phone. A missing tool, an unauthorized connection and an emulator each have their own status. The report omits serial numbers, device identifiers and personal device names.
+
+Pin the two values the stopwatch uses. On iOS use the product type and OS, such as `iPhone18,3` and `iOS 26.5`. On Android use the manufacturer followed by the model, and the OS including `Android`. Copy the values from the inventory exactly, including case and spaces. An unpinned inventory does not select a device for you. Two phones with the same values require separate test logs.
+
+```sh
+./rend pace lantern --phone ios --version 3 --device iPhone18,3 --os 'iOS 26.5'
+./rend pace lantern --phone android --version 3 --device 'Google Pixel 6a' --os 'Android 15'
+```
+
+Export one instrumented build per target. On each minimum phone, run that installed build three times for 20 minutes. Copy the new `pace.json` after every run and import it with the same power mode. Keep the same physical phone, quality tier, route, brightness and starting conditions. Record the phone label and starting thermal state in the test log. The receipt identifies the model and OS. Use a separate test log for individual handsets of the same model.
+
+```sh
+./rend pace lantern --phone android --version 3 --device 'Google Pixel 6a' --os 'Android 15' \
+  --from pace.json --hardware physical --power 'battery, normal'
+```
+
+This import works offline. The model and OS must match the file. The measured package, stopwatch and game content must agree. A simulator cannot enter the physical checklist. The import keeps the original bytes and a checksum of the derived receipt in `.rend/pace/GAME/raw/`. It stores the receipt with the original finish time in `.rend/pace/GAME/`. Keep both folders together. Both the checklist and `proof` recheck the two files before counting a run. Missing or changed files appear as rejected evidence. The checks detect accidental changes and do not authenticate the handset. Reimporting identical bytes keeps the first time. Ordinary `pace --from` is unchanged.
+
+Read `matchingRuns`, `remainingRuns`, `reason` and `next` in the JSON report. The checklist describes one instrumented build. Its exit status tells you whether the check ran. Use the release gate below to require the evidence against an exported candidate.
+
+```sh
+./rend proof lantern --version 3 --require ios:sustained3,android:sustained3
+./rend proof lantern --version 3 --require ios:sustained3,android:sustained3 --json
+```
+
+The original `sustained` result still describes one run. For `sustained3`, the build digest, target, model, OS, renderer, resolution, refresh rate, power mode, playback and timing method must match. Each run must pass on its own. The judge compares unrounded frame times. A copied trace cannot count twice, even with a new file date.
+
+On Android and iOS, keep both the release and the matching stopwatch package for the selected version. The judge compares the platform, renderer, compilation setting and game files, then reads measurements for that stopwatch build. Two packages can have the same rules and different encoded artwork. A measurement from one cannot qualify the other, even if they share a version. A standalone phone checklist can track a stopwatch before you build the release.
+
+Keep the original modification time when copying a stopwatch file. It supplies the UTC finish time. The judge checks for overlap using the measured duration of each run. An invalid timestamp, an overlap, a change of setup or a contested or incomplete attempt breaks the series. A failure needs three new passes on that device. Look for the reason in the gate and the first and last windows in `measurements`.
+
+A slowdown can have several causes. The report recalculates CPU time, the highest observed memory and thermal state from raw samples when available. An unavailable sample series cannot establish these costs. Even a complete series can miss a memory spike between samples.
 
 **Write down what you saw on a device** right after the session. Install the package only on a test device, with a save you can lose. The command checks the package and replays the recording before it keeps the note:
 
@@ -451,6 +494,20 @@ Use the [target setup](milestone-6.md) for SDKs and packaging prerequisites. `ex
 For [Foxfire](pixels.md#try-an-update-in-foxfire), `./rend ota start` creates a local installation and follows its signed offers. For any session game on Mac or web, [sign and install updates](pixels.md#test-a-signed-update-locally) with `./rend ota game create GAME`, `sign GAME --targets web,macos` and `activate GAME --target web` or `macos`. `ota pixels` remains an alias. Activation needs a receipt from the trial client. The installer checks the game ID, controls, save keys, dimensions and capabilities. Replacing a presenter can keep the same contract, and so can moving from numbered words to a typed world with the same save. A change to a protected field needs a separate installation. The standalone mobile packages do not include this installer.
 
 If an earlier build used different controls or capabilities, choose a separate `--dir` from `create` onward. The earlier installation and save can stay in place.
+
+### Try smaller Android backdrops
+
+For a compiled Android arm64 game that draws quads, try keeping the original WebP backdrops in the package. Use a fresh version for this comparison. Build the stopwatch with the same setting.
+
+```sh
+REND_ANDROID_WEBP=1 ./rend export riftfall --target android --version 8
+REND_ANDROID_WEBP=1 ./rend export riftfall --target android --version 8 --pace
+./rend export check riftfall --version 8 --runs 100
+```
+
+The exporter decodes every VP8 picture with the Blood decoder that goes into the game. When all the backdrops use this format, the native player can match the whole bank to that checked copy and check the largest picture against the device’s texture limit. It only needs to decode the opening room at launch. If the bank changes, contains PNGs too or exceeds the limit, the player checks every room at launch as usual. A player built with `--interpret` keeps the usual PNG path.
+
+The extra decoder costs space, and opening a room can take longer. Compare launch, room changes, memory and sustained play on the phone before choosing it. A successful package replay tests the rules and drawings in the module. It cannot time the Android player. Leave the variable unset for the usual build.
 
 ### Try a smaller web module
 

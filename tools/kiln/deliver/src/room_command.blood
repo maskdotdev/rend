@@ -346,7 +346,9 @@ priv fn room_number_said(value: std.json.Value) -> str {
 priv fn room_said(report: std.json.Value, g: RoomGame, o: RoomAsked) -> str {
     let lines: Vec<str> = []
     let way = "${o.numbers.lookup("delay") ?? 0} ms there and back, ${kiln.play.report_fixed((o.numbers.lookup("loss") ?? 0).to_f64() / 100.0, 1)}% lost"
-    lines.push("${g.settings.title}: ${kiln.base.text(report, "players")} players for ${kiln.base.text(report, "seconds")} s, $way")
+    let duration = kiln.base.field(report, "duration")
+    lines.push("${g.settings.title}: ${kiln.base.text(report, "players")} players, ${kiln.base.text(duration, "activeSeconds")} s played of ${kiln.base.text(report, "seconds")} s requested, $way")
+    lines.push("  ${kiln.base.text(duration, "activeTicks")} ticks at ${kiln.base.text(duration, "tickRate")} ticks/s, ${kiln.base.text(duration, "recordedSeconds")} s replayed, ${kiln.play.report_fixed((kiln.base.field(duration, "wireNs").as_f64() ?? 0.0) / 1_000_000_000.0, 3)} s on the wire")
     let limits = kiln.base.field(report, "limits")
     for i in 0..limits.len() {
         let l = limits.at(i) ?? .Null

@@ -1,0 +1,72 @@
+namespace kiln.play
+
+// Both tuning and fast watch use the same parser and executable markers.
+// The builder supplies the bytes of a private copy and publishes it.
+priv layer WatchSettings: kiln.build.WorkerTables {
+    fn plan(files: Map<str, str>, folder: str, name: str) -> Option<kiln.build.WatchTable> {
+        watch_table(files, folder, name)
+    }
+
+    fn patch(mut bytes: [u8], name: str, plan: kiln.build.WatchTable) -> bool {
+        let knobs: Vec<TuneKnob> = []
+        for i in 0..plan.values.len() {
+            knobs.push(TuneKnob { name: "${name}[$i]", file: plan.path.clone(), line: plan.line, now: plan.values[i], low: 0, high: 4294967295, step: 1 })
+        }
+        let slots = tune_slots(bytes, knobs) ?? return false
+        tune_fill(mut bytes, slots, plan.values)
+        true
+    }
+}
+
+// Require one private literal array in the game, read by indexing in its own
+// file. More complicated expressions and ambiguous names take the normal path.
+// Keep every byte outside the decimal literals in the template's identity.
+priv fn watch_table(files: Map<str, str>, folder: str, name: str) -> Option<kiln.build.WatchTable> {
+    if name == "" { return .None }
+    let path = ""
+    for key in files.keys_view() {
+        if !key.starts_with(folder) || !key.ends_with(".blood") { continue }
+        if !(files.lookup(key) ?? "").contains(name) { continue }
+        if path != "" { return .None }
+        path = key.clone()
+    }
+    if path == "" { return .None }
+    let file = knob_file(path, files.lookup(path) ?? "")
+    let all: Vec<KnobConst> = []
+    knob_constants(file, 0, mut all)
+    let same = [c.clone() for c in all if c.name == name]
+    if same.len() != 1 { return .None }
+    let c = same[0].clone()
+    let code = file.code.view_of()
+    let first = c.first
+    if first < 10 || code[first - 10].word != "priv" || code[first - 9].at != c.at ||
+        code[first].word != "[" || code[c.last].word != "]" || c.last <= first + 1 { return .None }
+    let count = (c.last - first) / 2
+    if count == 0 || count > 16 || c.kind != "[u32; $count]" || c.last != first + count * 2 { return .None }
+    if file.text[c.at..c.from] != "const $name: ${c.kind} = " { return .None }
+    let edits: Vec<KnobEdit> = []
+    let values: Vec<i64> = []
+    let tables = ""
+    for i in 0..count {
+        let token = code[first + i * 2 + 1].clone()
+        if i > 0 && code[first + i * 2].word != "," { return .None }
+        let n = knob_whole(token.word) ?? return .None
+        if n < 0 || n > 4294967295 || token.word != "$n" { return .None }
+        values.push(n)
+        let binding = "${name}_REND_WATCH_$i"
+        tables.push("\npriv const $binding: [i64; 4] = [${KNOB_MARK[0]}, ${KNOB_MARK[1]}, ${KNOB_MARK[2] + i.to_i64()}, 0]")
+        edits.push(KnobEdit { file: 0, from: token.at, to: token.end,
+            text: "std.i64.black_box(${binding}[std.u64.black_box(3)]).to_u32()" })
+    }
+    let uses = 0u64
+    for i in 0..code.len() {
+        if code[i].word != name || i == first - 8 { continue }
+        if i == 0 || code[i - 1].word == "." || i + 1 >= code.len() || code[i + 1].word != "[" { return .None }
+        uses += 1
+        edits.push(KnobEdit { file: 0, from: code[i].end, to: code[i].end, text: "()" })
+    }
+    if uses == 0 || file.text.count(name) != uses + 1 { return .None }
+    edits.push(KnobEdit { file: 0, from: c.at, to: c.from, text: "fn ${name}() -> ${c.kind} { " })
+    edits.push(KnobEdit { file: 0, from: c.to, to: c.to, text: " }${tables}" })
+    .Some(kiln.build.WatchTable { path, source: knob_edited(file.text, 0, edits), line: c.line, values })
+}

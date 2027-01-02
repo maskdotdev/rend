@@ -11,6 +11,10 @@ pub struct Judge {
     pub compared: u64 = 0, // complete pictures that were compared with what `view` shows this seat in that tick
     pub different: Vec<(u8, u32)> = [], // seats and ticks where they were not the same
     pub ages: Vec<u32> = [], // how old each position in each picture was, in microseconds
+    priv counted: Vec<u64> = [], // in a simulated match all ages are whole milliseconds
+    priv compact: bool = false,
+    priv distances: Frequencies = Frequencies {},
+    priv arrivals: Frequencies = Frequencies {},
     pub errors: Vec<u32> = [], // how far off each player drew themselves, in thousandths of a unit
     pub newcomers: Vec<u32> = [], // from the tick that first shows somebody until they are in a picture, in microseconds
     pub unseen: u32 = 0, // newcomers that never were in a picture while they were there
@@ -86,26 +90,46 @@ struct JudgedView {
     came: u8 = 0
 }
 
+// Previous views are also needed across piece boundaries for removals and arrivals.
+// Keep the seat maps and their identities together with the tables they refer to.
+struct Trail {
+    sights: Vec<Sight> = [], cache: Vec<JudgedView> = [],
+    slots: Vec<u64> = [], ids: Vec<u64> = [], next_id: u64 = 0
+}
+
 /// Plays everything that is left of the recording and notes what each seat was allowed to see. `taps` is what was sent.
 pub fn Judge.of<R: Room, B: Bot>(mut r: Replay<R>, taps: [Tap], words: (R) -> Vec<u32>) -> Judge fails { Parted } {
-    let seats = r.seats.len()
+    let j = Judge {}
+    let trail = Trail {}
     let forms = compile_forms(r.plan.shapes)
+    let parts = leaves(taps, forms, mut j.leaked)
+    j.read<R, B>(mut r, taps, parts, forms, mut trail, words)?
+    move j
+}
+
+fn Judge.read<R: Room, B: Bot>(mut j: Judge, mut r: Replay<R>, taps: [Tap], leaves: [Leaf], forms: [Form],
+    mut trail: Trail, words: (R) -> Vec<u32>) fails { Parted } {
+    let seats = r.seats.len()
     let has_decoration = false
     for f in forms { if f.way == .Newest && f.decoration { has_decoration = true; break } }
-    let j = Judge { seats, first: r.tick + 1, walked: Vec.filled(seats, 0u32) }
-    let prev_id: Vec<u64> = Vec.filled(seats, 0u64)
+    if j.first == 0 {
+        j.seats = seats
+        j.first = r.tick + 1
+        j.walked = Vec.filled(seats, 0u32)
+        for seat in 0..seats { trail.sights.push(Sight {}); trail.slots.push(seat); trail.ids.push(0) }
+    }
+    let prev_id = std.mem.replace(mut trail.ids, [])
     let curr_id: Vec<u64> = Vec.filled(seats, 0u64)
     let curr_sights: Vec<Sight> = []
-    let prev_sights: Vec<Sight> = []
+    let prev_sights = std.mem.replace(mut trail.sights, [])
     let curr_map: Vec<u64> = Vec.filled(seats, 0u64)
-    let prev_map: Vec<u64> = Vec.filled(seats, 0u64)
-    for seat in 0..seats { curr_sights.push(Sight {}); prev_sights.push(Sight {}); curr_map[seat] = seat; prev_map[seat] = seat }
+    let prev_map = std.mem.replace(mut trail.slots, [])
+    for seat in 0..seats { curr_sights.push(Sight {}); curr_map[seat] = seat }
     let cache: Vec<JudgedView> = []
-    let prev_cache: Vec<JudgedView> = []
+    let prev_cache = std.mem.replace(mut trail.cache, [])
     let scratch_view = View {}
     let seen = Seen { forms: compile_forms(r.plan.shapes) }
-    let next_id = 0u64
-    let leaves = leaves(taps, forms, mut j.leaked)
+    let next_id = trail.next_id
     let leaf = 0u64
     let checked: Vec<CheckedLeaf> = Vec.with_capacity(16)
     while r.next(words)? {
@@ -291,12 +315,16 @@ pub fn Judge.of<R: Room, B: Bot>(mut r: Replay<R>, taps: [Tap], words: (R) -> Ve
         std.mem.swap(mut prev_map, mut curr_map)
         std.mem.swap(mut prev_id, mut curr_id)
     }
-    j
+    trail.sights = move prev_sights
+    trail.cache = move prev_cache
+    trail.slots = move prev_map
+    trail.ids = move prev_id
+    trail.next_id = next_id
 }
 
 /// What the rules say about this seat in this tick, if the recording has it.
 pub fn Judge.at(j: Judge, tick: u32, seat: u8) -> Option<Truth> {
-    if tick < j.first || tick >= j.first + j.ticks || seat.to_u64() >= j.seats { return .None }
+    if tick < j.first || seat.to_u64() >= j.seats || (tick - j.first).to_u64() * j.seats >= j.expected.len() { return .None }
     .Some(j.expected[(tick - j.first).to_u64() * j.seats + seat.to_u64()])
 }
 
@@ -318,23 +346,27 @@ pub fn Judge.compare(mut j: Judge, n: Notes, played: [u64], from: u64) {
         }
     }
     j.stood.push((seat, worst))
+    j.pictures(n.wholes, n.glances, played, from)
+}
+
+fn Judge.pictures(mut j: Judge, wholes: [Whole], looks: [Glance], played: [u64], from: u64) {
     // The first complete picture of a tick after somebody came is the first that has them.
     let at = 0u64
-    for w in n.wholes {
+    for w in wholes {
         if j.at(w.tick, w.seat) is .Some(t) {
             j.compared += 1
             if w.digest != (if w.plain { t.plain } else { t.full }) { j.different.push((w.seat, w.tick)) }
         }
     }
-    if n.wholes.is_empty() { return }
-    for tick in std.num.max(n.wholes[0].tick + 1, j.first)..j.first + j.ticks {
-        let t = j.at(tick, n.wholes[0].seat) ?? continue
+    if wholes.is_empty() { return }
+    for tick in std.num.max(wholes[0].tick + 1, j.first)..j.first + j.ticks {
+        let t = j.at(tick, wholes[0].seat) ?? continue
         if t.came == 0 || played[tick.to_u64() - 1] < from { continue }
-        while at < n.wholes.len() && n.wholes[at].tick < tick { at += 1 }
-        if at == n.wholes.len() { j.unseen += t.came.to_u32(); break }
+        while at < wholes.len() && wholes[at].tick < tick { at += 1 }
+        if at == wholes.len() { j.unseen += t.came.to_u32(); continue }
         // Then the player has to look.
-        let look = n.wholes[at].at
-        let k = after(n.glances, look)
+        let look = wholes[at].at
+        let k = after(looks, look)
         if k is .Some(when) { for _ in 0..t.came { j.newcomers.push(us(when.saturating_sub(played[tick.to_u64() - 1]))) } } else { j.unseen += t.came.to_u32() }
     }
 }

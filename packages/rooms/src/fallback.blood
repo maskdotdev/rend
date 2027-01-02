@@ -1,0 +1,26 @@
+namespace rooms
+
+/// Same handshakes, packet loss and close notifications as an ordinary call. Opening a line never claims a seat.
+fn Match.fallback<R: Room, B: Bot, S: Shop>(mut m: Match<R, B, S>, i: u64, now: u64) {
+    let id = m.spares[i]
+    let open = id > 0 && m.paths[id - 1].open
+    match m.guests[i].spare(now, open && m.paths[id - 1].ready) {
+        .Wait => {}
+        .Dial => {
+            if open { m.post(id, true, 253, std.bytes.Bytes.new(), 1) }
+            m.paths.push(Path { guest: i, whole: true, said: m.now })
+            m.earliest_timeout = std.num.min(m.earliest_timeout, m.now + 10_000 * MS)
+            m.spares[i] = m.paths.len()
+            m.post(m.spares[i], true, 254, std.bytes.Bytes.new(), 5)
+        }
+        .Close => {
+            if open { m.post(id, true, 253, std.bytes.Bytes.new(), 1) }
+            m.spares[i] = 0
+        }
+        .Switch => {
+            m.hangs(i)
+            m.lines[i] = .Some(id)
+            m.spares[i] = 0
+        }
+    }
+}

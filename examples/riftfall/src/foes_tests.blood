@@ -32,3 +32,133 @@ test "compact and full enemy bins make identical decisions and movement" {
         bins_agree(tape.draw<u32>())
     }
 }
+
+test "the first living slot and every fallen foe count their effects down exactly once" {
+    let a: [u32; 16384] = [0; 16384]
+    assert reset(513, 0, mut a) == 1
+    a[LIMIT] = 5
+    for n in 0..5u32 {
+        let u = foe(n)
+        a[u + LIFE] = if n == 2 { 1 } else { 0 }
+        a[u + STUN] = 3
+        a[u + RED] = 1
+        a[u + FADE] = 0
+        a[u + EXPLODE] = 7
+        a[u + WIND] = if n == 2 { 0 } else { 5 }
+    }
+    assert monsters(mut a) == 0
+    for n in 0..5u32 {
+        let u = foe(n)
+        assert a[u + STUN] == 2 && a[u + RED] == 0 && a[u + FADE] == 0
+        assert a[u + EXPLODE] == 6 && a[u + WIND] == 0
+    }
+    a[foe(2) + LIFE] = 0
+    assert monsters(mut a) == 0
+    for n in 0..5u32 {
+        let u = foe(n)
+        assert a[u + STUN] == 1 && a[u + EXPLODE] == 5
+        assert a[u + RED] == 0 && a[u + FADE] == 0 && a[u + WIND] == 0
+    }
+}
+
+test "the mask finds every bin within reach at edges, seams and corners" {
+    let bins: [u32; 43] = [0; 43]
+    for count in [BIN_ROWS, BIN_COLS] {
+        let start = if count == BIN_COLS { COL_WORDS } else { 0u64 }
+        for i in 0..count { bins[start + i.to_u64()] = 1u32 << i.to_u32() }
+        for room in FOE_SPACING {
+            for centre in 0..count * BIN {
+                let low = std.num.clamp((centre - room) / BIN, 0, count - 1)
+                let high = std.num.clamp((centre + room) / BIN, 0, count - 1)
+                assert high - low <= 3
+                let expected: u32 = 0
+                for i in low..=high { expected |= 1u32 << i.to_u32() }
+                let first = start + bin_line(centre - room, count).to_u64()
+                let last = start + bin_line(centre + room, count).to_u64()
+                assert bin_words(bins, first, last) == expected
+            }
+        }
+    }
+}
+
+test "enemy bins and arena bounds agree with the clamped coordinates at both extremes" {
+    for value in [std.i32.MIN, -41, -1, 0, 24, 31, 32, 76, 462, 884, 924, std.i32.MAX] {
+        assert clamp_x(value) == std.num.clamp(value, 76, 884).to_u32()
+        assert clamp_y(value) == std.num.clamp(value, 24, 462).to_u32()
+        for count in [BIN_ROWS, BIN_COLS] {
+            assert bin_line(value, count) == std.num.clamp(value, 0, (count - 1) * BIN) / BIN
+        }
+    }
+}
+
+test "enemy sway keeps the same side on each side of every turn" {
+    let s: [u32; 16384] = [0; 16384]
+    for period in [48u32, 120, 150] {
+        for tick in [0u32, period - 1, period, period * 2 - 1, period * 2, std.u32.MAX] {
+            s[TIME] = tick
+            for n in [0u32, 1, 2, 31, CAP - 1] {
+                let expected = if (tick / period + n % 2) % 2 == 0 { 1i32 } else { -1i32 }
+                assert sway(s, n, period) == expected
+            }
+        }
+    }
+}
+
+test "each ordinary wave starts after the previous slots have settled" {
+    let s: [u32; 16384] = [0; 16384]
+    for room in 0..BOSS_ROOM {
+        assert reset(1, 0, mut s) == 1
+        assert tick(ENTER, 0, 0, mut s) == 1
+        s[ROOM] = room
+        enter_room(mut s)
+        assert wave_start(s) == 0
+        for turn in 1..waves(s) {
+            let last = s[LIMIT]
+            for n in wave_start(s)..last {
+                let u = foe(n)
+                let life = s[u + LIFE]
+                wound(mut s, u, life, 0)
+                s[u + EXPLODE] = IMPACT_TICKS
+            }
+            assert s[ALIVE] == 0
+            for _ in 0..=BREATHER { assert combat_tick(0, 0, 0, 0, false, mut s) == 0 }
+            assert s[WAVE] == turn && wave_start(s) == last && s[ALIVE] == s[LIMIT] - last
+            for n in 0..last {
+                let u = foe(n)
+                assert s[u + LIFE] == 0 && s[u + WIND] == 0 && s[u + STUN] == 0
+                assert s[u + RED] == 0 && s[u + FADE] == 0 && s[u + EXPLODE] == 0
+            }
+        }
+    }
+    s[DUNGEON] = 1
+    assert wave_start(s) == 0
+    s[DUNGEON] = 0
+    s[BREACH] = 1
+    assert wave_start(s) == 0
+    s[BREACH] = 0
+    s[ROOM] = BOSS_ROOM
+    assert wave_start(s) == 0
+}
+
+test "every push within reach agrees with checked arithmetic and stays within 80" {
+    let s: [u32; 16384] = [0; 16384]
+    s[foe(1) + EX] = 480
+    s[foe(1) + EY] = 243
+    for room in FOE_SPACING {
+        assert room > 0 && room <= 40
+        for dx in (0 - room)..=room {
+            for dy in (0 - room)..=room {
+                let gap = foe_span(dx, dy)
+                let force = std.num.max(room - gap, 0) * 2
+                let length = gap * 2 + 1
+                for n in [0u32, 2] {
+                    let side: i32 = if n == 0 { -1 } else { 1 }
+                    let push = nudge(s, n, 1, room, 480 + dx, 243 + dy)
+                    assert push.x == (dx * 2 + side) * force / length
+                    assert push.y == (dy * 2 + side) * force / length
+                    assert push.x.unsigned_abs() <= 80 && push.y.unsigned_abs() <= 80
+                }
+            }
+        }
+    }
+}

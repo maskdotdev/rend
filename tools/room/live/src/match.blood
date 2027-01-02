@@ -125,7 +125,7 @@ fn judged<R: rooms.Room + std.Storable, B: rooms.Bot + std.Storable, S: rooms.Sh
     }
     let books = entries(text("${dir}/books"))
     let judge: Option<rooms.Judge> = .None
-    let f = room_play.Findings { seconds: j.seconds, players: j.players - j.pages, body: j.body, cuts: j.cuts > 0 || j.kill > 0 || j.since > 0 || j.nap > 0 }
+    let f = room_play.Findings { seconds: j.seconds, rate: plan.ticks, players: j.players - j.pages, body: j.body, cuts: j.cuts > 0 || j.kill > 0 || j.since > 0 || j.nap > 0 }
     let late: Vec<u32> = []
     let lives = std.buf.new<std.json.Value>()
     let totals = std.json.Value.Null
@@ -152,6 +152,15 @@ fn judged<R: rooms.Room + std.Storable, B: rooms.Bot + std.Storable, S: rooms.Sh
         let paper = text("${dir}/server-${life}.json")
         let count = if paper == "" { std.json.Value.Null } else { std.json.Value.parse(paper) ?? .Null }
         one.push("died", .Bool { value: paper == "" })
+        // On a clean exit the tick notes and the last piece must agree with the server.
+        // A killed process leaves no summary, and a full disk can stop the tape alone.
+        if paper != "" {
+            let ticks = (count.get("ticks") ?? .Null).as_u64()
+            if ticks != .Some(turns.len()) { f.wrong.push("The turn notes of life ${life} disagree with the server.") }
+            if (count.get("recordingEnded") ?? .Null) is .Null && ticks != .Some(recorded) {
+                f.wrong.push("The recording of life ${life} disagrees with the server's tick count.")
+            }
+        }
         for i in 0..j.players { sent[i] += (((count.get("sent") ?? .Null).at(i) ?? .Null).as_u64() ?? 0) }
         // A server that dies loses the piece that was under way, and nothing before it.
         if broken is .Some(why) { if paper != "" && (count.get("recordingEnded") ?? .Null) is .Null { f.wrong.push("The recording of life ${life} is damaged: ${why}") } }
@@ -180,6 +189,11 @@ fn judged<R: rooms.Room + std.Storable, B: rooms.Bot + std.Storable, S: rooms.Sh
     }
     if j.kill > 0 && life < 2 { f.wrong.push("The server was to die after ${j.kill} s, and it did not.") }
     let all = judge ?? fail Stuck { why: "The match left no recording that can be judged.\n${notices}" }
+    // A killed server can lose the last notes as well as the unfinished piece. Count only the turns we saw.
+    // Players keep sending across a restart, so the final server measures from the start of the first life.
+    f.active = f.turns.len()
+    f.wire_ns = (totals.get("wireNs") ?? .Null).as_u64() ?? 0
+    f.over = (totals.get("gameOver") ?? .Null).as_bool() ?? false
     for i in 0..sheets.len() { let n = sent[i + j.pages]; f.up.push(sheets[i].up); f.down.push(if j.lab && n > 0 { n } else { sheets[i].down }) }
     let pictures: Vec<u32> = []
     let (bad, lost, dials, plain) = (0u64, 0u64, 0u64, 0u64)
@@ -199,6 +213,12 @@ fn judged<R: rooms.Room + std.Storable, B: rooms.Bot + std.Storable, S: rooms.Sh
     way.push("quic", .Bool { value: sockets.has_quic() })
     way.push("overWebSocket", whole(plain))
     way.push("calls", whole(dials))
+    if j.since > 0 && (j.muted > 0 || j.deaf > 0) {
+        // One entry per bot, in player order. A missing pair of pictures is never a zero-length recovery.
+        let gaps = std.buf.new<std.json.Value>()
+        for s in sheets { gaps.push(if s.fallback_ns == 0 { .Null } else { std.json.Value.from_f64(s.fallback_ns.to_f64() / 1_000_000.0) }) }
+        way.push("fallbackPictureGapsMs", .List { items: move gaps })
+    }
     if plain > 0 {
         let after = [s.whole for s in sheets if s.whole > 0]
         way.push("overWebSocketHalfMs", std.json.Value.from_f64(rooms.share_of(after, 500).to_f64() / 1000.0))

@@ -1,0 +1,38 @@
+namespace room_play
+
+/// A late request for an hour cannot stretch a ten-second recording or the twelve seconds spent on the wire.
+test "room rates use replayed ticks and elapsed wire time separately" {
+    let f = Findings { seconds: 3600, rate: 20, active: 300, wire_ns: 12_000_000_000, over: true,
+        tape: 6000, up: [135168u64], down: [405504u64] }
+    let out: Vec<Limit> = []
+    rates(mut out, f, 200)
+    let found = 0u64
+    for l in out {
+        if l.name == "recording" { assert l.measured == 2.16 && !l.holds; found += 1 }
+        if l.name == "up" { assert l.measured == 11.0 && !l.holds; found += 1 }
+        if l.name == "down" { assert l.measured == 33.0 && !l.holds; found += 1 }
+    }
+    assert found == 3
+}
+
+priv fn duration_holds(f: Findings, verified: u32) -> bool {
+    let wrong: Vec<str> = []
+    let _ = duration_of(f, verified, mut wrong)
+    wrong.is_empty()
+}
+
+test "a room that finishes early cannot prove the requested duration" {
+    let f = Findings { seconds: 20, rate: 60, active: 1200, wire_ns: 20_000_000_000, tape: 5000, over: true }
+    assert duration_holds(f, 1200)
+    f.seconds = 40
+    assert !duration_holds(f, 1200)
+    // A killed process can lose a piece before the players finish. This is still a useful recovery test.
+    f.over = false
+    assert !duration_holds(f, 1200)
+    f.wire_ns = 40_000_000_000
+    assert duration_holds(f, 1200)
+    f.wire_ns = 0
+    assert !duration_holds(f, 1200)
+    f.wire_ns = 40_000_000_000
+    assert !duration_holds(f, 0)
+}

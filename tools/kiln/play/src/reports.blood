@@ -29,6 +29,7 @@ pub fn campaign(exe: str, options: PlayOptions, rows: bool, earlier: bool) -> Ba
     if kiln.base.field(batch.totals, "format").as_u64() != .Some(1) || (kiln.base.field(batch.totals, "game").as_str() ?? "") != game ||
         (!earlier && kiln.base.field(batch.totals, "observations").as_u64() != .Some(version)) ||
         kiln.base.field(batch.totals, "runs").as_u64() != .Some(options.count) { fail incomplete }
+    if options.watch && !campaign_watch_complete(batch, options, policy) { fail incomplete }
 
     let .Object { keys, values } = batch.totals else { fail incomplete }
     let all_keys = std.buf.new<str>()
@@ -41,6 +42,29 @@ pub fn campaign(exe: str, options: PlayOptions, rows: bool, earlier: bool) -> Ba
     all_values.push(kiln.base.string_value(campaign_rules(exe)))
     batch.totals = .Object { keys: move all_keys, values: move all_values }
     batch
+}
+
+// The watch protocol keeps just one copy of each reduced metric. A short or
+// inconsistent report must never replace the last good batch.
+priv fn campaign_watch_complete(batch: Batch, options: PlayOptions, policy: str) -> bool {
+    let totals = batch.totals
+    if kiln.base.field(totals, "seed").as_u64() != .Some(options.seed) || kiln.base.field(totals, "ticks").as_u64() != .Some(options.ticks) ||
+        (kiln.base.field(totals, "policy").as_str() ?? "") != policy || kiln.base.field(totals, "jobs").as_u64() != .Some(options.jobs) { return false }
+    let metrics = kiln.base.field(totals, "metrics")
+    for name in kiln.base.keys(kiln.base.field(options.project, "metrics")) {
+        if kiln.base.field(metrics, name).as_u64().is_none() { return false }
+    }
+    let wins = 0u64
+    let losses = 0u64
+    let inputs = 0u64
+    for row in batch.rows {
+        if row.inputs.to_u64() > options.ticks { return false }
+        inputs += row.inputs.to_u64()
+        if row.outcome == 1 { wins += 1 } else if row.outcome == 2 { losses += 1 }
+    }
+    batch.rows.len() == options.count && kiln.base.field(totals, "wins").as_u64() == .Some(wins) &&
+        kiln.base.field(totals, "losses").as_u64() == .Some(losses) && kiln.base.field(totals, "unfinished").as_u64() == .Some(options.count - wins - losses) &&
+        kiln.base.field(totals, "inputs").as_u64() == .Some(inputs)
 }
 
 // A worker is kept in a folder named after its rules.
@@ -58,6 +82,9 @@ priv fn campaign_play(exe: str, options: PlayOptions, seed: u64, count: u64, row
     let jobs = if options.jobs < count { options.jobs } else { count }
     for number in [seed, count, jobs, options.policy, options.ticks] { command.args.push("$number") }
     if !rows { command.args.push("--summary") }
+    // Only watch always uses a worker built from these sources. Older workers
+    // selected with --against keep their original arguments and full rows.
+    else if options.watch { command.args.push("--compare") }
     let output = try { std.sys.Process.run_status(command)? } catch {
         std.sys.IoError { kind, .. } => fail kiln.base.Invalid { message: "Cannot run $exe: ${kind.message()}" },
     }

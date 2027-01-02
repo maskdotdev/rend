@@ -1,0 +1,258 @@
+namespace rooms
+
+// The simulator's judge. Only a piece in the finished recording can say what happened. Play it through the
+// same Replay as its predecessor so the joint, the store and every state hash are checked as usual.
+pub struct Stream<R: Room> {
+    priv replay: Option<Replay<R>> = .None,
+    priv done: u64 = 0,
+    priv judge: Judge = Judge {},
+    priv trail: Trail = Trail {},
+    priv players: Vec<Watcher> = [],
+    priv from: u64
+}
+
+pub fn Stream.new<R: Room>(from: u64) -> Stream<R> { Stream<R> { from } }
+
+/// For a report, count repeated errors and delays instead of retaining one sample per frame.
+pub fn Stream.summary<R: Room>(from: u64) -> Stream<R> { Stream<R> { from, judge: Judge { compact: true } } }
+
+struct Watcher {
+    home: u8 = 0, through: u32 = 0, // the seat and tick of the last complete picture
+    counted: u32 = 0, uncovered: u32 = 0, // arrivals after through, up to and including counted
+    waiting: Vec<(u32, u8)> = [], // arrivals awaiting a glance
+    arrivals: Vec<u32> = [], // retained only for the caller who wants the individual samples
+    looks: Vec<u64> = [],
+    later: Vec<Glance> = [], // a prediction may be for a tick in the next piece
+    worst: u32 = 0, seat: u8 = 0
+}
+
+/// Call after a second of play. Leave the packets of unfinished ticks for the next piece.
+pub fn Stream.read<R: Room + std.Storable, B: Bot, S: Shop>(mut s: Stream<R>, mut m: Match<R, B, S>, words: (R) -> Vec<u32>, load: ([u32]) -> R) fails { Parted } {
+    if s.done == m.host.tape.done.len() { return }
+    let fresh: Vec<Piece> = []
+    while s.done < m.host.tape.done.len() {
+        let (part, broken) = pieces(m.host.tape.done[s.done].view_of())
+        if broken is .Some(why) { fail Parted { tick: s.judge.ticks, why: why.clone() } }
+        for p in move part { fresh.push(move p) }
+        s.done += 1
+    }
+    let previous = std.mem.replace(mut s.replay, .None)
+    let r = match move previous {
+        .None => Replay.new(m.host.plan.clone(), move fresh, 1, load)?,
+        .Some(next) => {
+            for p in move fresh { next.pieces.push(move p) }
+            move next
+        }
+    }
+    let last = r.last()
+    let end = m.taps.len()
+    while end > 0 && m.taps[end - 1].tick > last { end -= 1 }
+    let sent = m.taps[0..end]
+    let forms = compile_forms(r.plan.shapes)
+    let parts = leaves(sent, forms, mut s.judge.leaked)
+    if !parts.is_empty() && parts[0].tick <= r.tick { s.judge.copies(r, sent, parts, words, load)? }
+    s.judge.read<R, B>(mut r, sent, parts, forms, mut s.trail, words)?
+    m.retire_taps(end)
+    s.looks(mut m, r, words, load, false)?
+    s.judge.trim(r.plan.within(3000))
+    s.replay = .Some(move r)
+}
+
+// A reliable packet may be repeated in a later piece. Read its original tick and the preceding tick again,
+// from the closest checkpoint. Never accept a copy just because an earlier packet was right.
+fn Judge.copies<R: Room + std.Storable>(mut j: Judge, r: Replay<R>, taps: [Tap], parts: [Leaf], words: (R) -> Vec<u32>, load: ([u32]) -> R) fails { Parted } {
+    let at = 0u64
+    while at < parts.len() && parts[at].tick < r.pieces[0].first { at += 1 }
+    if at == parts.len() || parts[at].tick > r.tick { return }
+    let first = parts[at].tick - 1
+    let forms = compile_forms(r.plan.shapes)
+    let start = r.at
+    while start > 0 && r.pieces[start].first > first { start -= 1 }
+    let old: Replay<R> = Replay.new(r.plan.clone(), r.pieces[start..r.at + 1].to_vec(), first, load)?
+    while at < parts.len() && parts[at].tick <= r.tick {
+        let tick = parts[at].tick
+        while old.tick + 1 < tick && old.next(words)? { old.play(words)? }
+        let before = old.sights(forms)
+        if !old.next(words)? { fail Parted { tick, why: "The copy has no tick in the recording." } }
+        old.play(words)?
+        let now = old.sights(forms)
+        while at < parts.len() && parts[at].tick == tick {
+            let l = parts[at]
+            let seat = taps[l.tap].seat
+            let payload = taps[l.tap].bytes.view_of()[l.from..l.to]
+            if l.check(payload, now[seat], before[seat], forms, r.plan.shapes, mut j.records) is .Some(what) {
+                if j.leaked.len() < 20 { j.leaked.push("Seat ${seat} was sent ${what} in tick ${l.tick}.") }
+            }
+            at += 1
+        }
+    }
+}
+
+fn Replay.sights<R: Room>(r: Replay<R>, forms: [Form]) -> Vec<Sight> {
+    let all: Vec<Sight> = Vec.with_capacity(r.seats.len())
+    let v = View {}
+    for i in 0..r.seats.len() {
+        if r.tick < r.pieces[0].first || !r.seats[i].taken { all.push(Sight {}); continue }
+        v.route(forms)
+        R.view(r.room, i, mut v)
+        let s = Sight {}
+        let _ = finish_sight(mut v, forms, true, mut s)
+        all.push(move s)
+    }
+    move all
+}
+
+// The clock and the offsets in Match advance in whole milliseconds. Count identical ages once, with their
+// multiplicity. No rounding is needed and one stale row still counts independently of every fresh one.
+fn Judge.count_age(mut j: Judge, ns: u64, count: u64) {
+    if count == 0 { return }
+    let ms = us(ns).to_u64() / 1000
+    while j.counted.len() <= ms { j.counted.push(0) }
+    j.counted[ms] += count
+}
+
+pub fn Judge.age_share(j: Judge, thousandths: u64) -> u32 {
+    if j.counted.is_empty() { return share_of(j.ages, thousandths) }
+    let n = 0u64
+    for count in j.counted { n += count }
+    let rank = std.num.min(n * thousandths / 1000, n - 1)
+    for i in 0..j.counted.len() {
+        if rank < j.counted[i] { return (i * 1000).to_u32() }
+        rank -= j.counted[i]
+    }
+    0
+}
+
+// Bound the truth table by one piece plus a short lookback. The last tick must
+// survive so the next piece can count motion across its first step.
+fn Judge.trim(mut j: Judge, keep: u32) {
+    if j.ticks <= keep { return }
+    let start = j.expected.len() - keep.to_u64() * j.seats
+    j.expected = j.expected[start..].to_vec()
+    j.first += (start / j.seats).to_u32()
+}
+
+// A stalled seat can resume after the usual lookback. Re-read the relevant
+// checkpoint, including its predecessor to tell who came on the first tick.
+// This scratch judge is discarded as soon as the next piece has been checked.
+fn Judge.remember<R: Room + std.Storable, B: Bot>(mut old: Judge, r: Replay<R>, tick: u32, seat: u8,
+    words: (R) -> Vec<u32>, load: ([u32]) -> R) -> Truth fails { Parted } {
+    // The very first view of a restored range lacks the previous tick. Only
+    // the start of the whole match legitimately begins with an empty view.
+    if tick > old.first || old.first == 1 { if old.at(tick, seat) is .Some(found) { return found } }
+    let k = r.at
+    while k > 0 && r.pieces[k].first > tick { k -= 1 }
+    let start = k.saturating_sub(1)
+    let previous: Replay<R> = Replay.new(r.plan.clone(), r.pieces[start..k + 1].to_vec(), r.pieces[start].first, load)?
+    old = Judge.of<R, B>(mut previous, [], words)?
+    old.at(tick, seat) ?? fail Parted { tick, why: "The recording has no picture here." }
+}
+
+fn Watcher.arrived(mut w: Watcher, mut j: Judge, delay: u32, count: u8) {
+    if j.compact { j.arrivals.note(delay, count.to_u64()) }
+    else { for _ in 0..count { w.arrivals.push(delay) } }
+}
+
+// A watcher retains only the time of each glance, in the server's clock.
+fn Watcher.after(w: Watcher, at: u64) -> Option<u64> {
+    let low = 0u64
+    let high = w.looks.len()
+    while low < high { let mid = (low + high) / 2; if w.looks[mid] < at { low = mid + 1 } else { high = mid } }
+    if low == w.looks.len() { .None } else { .Some(w.looks[low]) }
+}
+
+fn Stream.looks<R: Room + std.Storable, B: Bot, S: Shop>(mut s: Stream<R>, mut m: Match<R, B, S>,
+    r: Replay<R>, words: (R) -> Vec<u32>, load: ([u32]) -> R, last: bool) fails { Parted } {
+    while s.players.len() < m.guests.len() { s.players.push(Watcher {}) }
+    // A continued recording starts at the tick after restoration. Match.ticks
+    // begins with that first new tick, while every picture uses absolute ticks.
+    let first = r.pieces[0].first
+    let old = Judge {}
+    for i in 0..m.guests.len() {
+        let w = std.mem.replace(mut s.players[i], Watcher {})
+        for g in move std.mem.replace(mut w.later, []) { w.prediction<R, B>(mut s.judge, move g, mut old, r, words, load)? }
+        for g in move std.mem.replace(mut m.guests[i].glances, []) {
+            let at = g.at - m.offsets[i]
+            w.looks.push(at)
+            if at < s.from || g.held < first || (g.held - first).to_u64() >= m.ticks.len() { continue }
+            let ns = at.saturating_sub(m.ticks[(g.held - first).to_u64()])
+            s.judge.count_age(ns, g.fresh.to_u64())
+            for tick in g.old { if tick >= first { s.judge.count_age(at.saturating_sub(m.ticks[(tick - first).to_u64()]), 1) } }
+            w.worst = std.num.max(w.worst, us(ns))
+            w.seat = g.seat
+            if g.stands && g.steers >= first { w.prediction<R, B>(mut s.judge, move g, mut old, r, words, load)? }
+        }
+        if !w.looks.is_empty() {
+            let when = w.looks[0]
+            for (tick, count) in move std.mem.replace(mut w.waiting, []) {
+                w.arrived(mut s.judge, us(when.saturating_sub(m.ticks[(tick - first).to_u64()])), count)
+            }
+        }
+        let future = 0u64
+        for image in move std.mem.replace(mut m.guests[i].wholes, []) {
+            if image.tick < first { continue }
+            if image.tick > r.tick {
+                if future == 0 { future = image.at - m.offsets[i] }
+                m.guests[i].wholes.push(image)
+                continue
+            }
+            let t = s.judge.at(image.tick, image.seat) ?? old.remember<R, B>(r, image.tick, image.seat, words, load)?
+            s.judge.compared += 1
+            if image.digest != (if image.plain { t.plain } else { t.full }) { s.judge.different.push((image.seat, image.tick)) }
+            if w.through == 0 { w.home = image.seat }
+            else if image.tick > w.through {
+                // This complete picture is the first to cover every intervening arrival.
+                for tick in w.through + 1..image.tick + 1 {
+                    let began = m.ticks[(tick - first).to_u64()]
+                    if began < s.from { continue }
+                    let a = s.judge.at(tick, w.home) ?? old.remember<R, B>(r, tick, w.home, words, load)?
+                    if a.came == 0 { continue }
+                    if tick <= w.counted { w.uncovered -= a.came.to_u32() }
+                    if w.after(image.at - m.offsets[i]) is .Some(when) {
+                        w.arrived(mut s.judge, us(when.saturating_sub(began)), a.came)
+                    } else { w.waiting.push((tick, a.came)) }
+                }
+            }
+            w.through = std.num.max(w.through, image.tick)
+        }
+        // Only a picture beyond the recording's current end can still need one
+        // of these glances. They and that picture move to the next batch together.
+        if future == 0 { w.looks.clear() }
+        else { w.looks = [at for at in w.looks if at >= future] }
+        // Count each new gap while its ticks are still here. A late picture
+        // subtracts the part it covers above. A stall lasting to the end then
+        // costs one count, without replaying all the pieces that have left.
+        if w.through > 0 {
+            for tick in std.num.max(w.through, w.counted) + 1..r.tick + 1 {
+                if m.ticks[(tick - first).to_u64()] < s.from { continue }
+                let a = s.judge.at(tick, w.home) ?? old.remember<R, B>(r, tick, w.home, words, load)?
+                w.uncovered += a.came.to_u32()
+            }
+            w.counted = r.tick
+        }
+        if last {
+            for (_, count) in w.waiting { s.judge.unseen += count.to_u32() }
+            s.judge.unseen += w.uncovered
+            s.judge.stood.push((w.seat, w.worst))
+            s.judge.newcomers.append_cloned(w.arrivals)
+        }
+        s.players[i] = move w
+    }
+}
+
+fn Watcher.prediction<R: Room + std.Storable, B: Bot>(mut w: Watcher, mut j: Judge, move g: Glance,
+    mut old: Judge, r: Replay<R>, words: (R) -> Vec<u32>, load: ([u32]) -> R) fails { Parted } {
+    if g.steers > r.tick { w.later.push(move g); return }
+    let t = j.at(g.steers, g.seat) ?? old.remember<R, B>(r, g.steers, g.seat, words, load)?
+    if t.stands {
+        let error = apart(g.x - t.x, g.y - t.y)
+        if j.compact { j.distances.note(error, 1) } else { j.errors.push(error) }
+    }
+}
+
+/// Call after Match.tape. The final looks may be after the last complete piece.
+pub fn Stream.finish<R: Room + std.Storable, B: Bot, S: Shop>(move s: Stream<R>, mut m: Match<R, B, S>, words: (R) -> Vec<u32>, load: ([u32]) -> R) -> Judge fails { Parted } {
+    s.read(mut m, words, load)?
+    if std.mem.replace(mut s.replay, .None) is .Some(r) { s.looks(mut m, r, words, load, true)? }
+    std.mem.replace(mut s.judge, Judge {})
+}

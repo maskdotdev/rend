@@ -52,7 +52,7 @@ priv fn export_key(target: str, arch: str, player: str) -> str {
 }
 
 /// The name of the package itself, which is a folder for a site.
-priv fn export_named(title: str, target: str) -> str {
+pub fn export_named(title: str, target: str) -> str {
     if target == "online" { return "site" }
     if target == "web" { return "index.html" }
     "$title${if target == "android" { ".apk" } else { ".zip" }}"

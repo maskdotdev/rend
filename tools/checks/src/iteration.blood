@@ -1,0 +1,101 @@
+// ./tools/checks/run iteration [--smoke] [--logic]
+// Change only a private copy. Keep the first build separate and put each unseen
+// edit back before the next one. Only after timing everything replay with one job.
+namespace checks
+
+priv const ITERATION_HEALTH: str = "priv const KIT_HEALTH: [u32; 3] = [100, 85, 135]"
+
+priv const ITERATION_ASSIGN: str = "s[MAX_HP] = KIT_HEALTH[s[KIT].to_u64()]"
+
+priv fn iteration(root: str, pairs: u64, logic: bool)
+    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Random, std.sys.Stdio } fails { Wrong } {
+    let whole = bench_open(root, "iteration", false)?
+    defer bench_close(whole)
+    whole.home = root.clone()
+    let b = whole.checkout("checkout", ["rend", "package.lock", "engine", "tools/kiln", "tools/pixels", "examples/riftfall"],
+        r#""engine", "examples/riftfall""#)?
+    b.env.push("REND_WATCH_TIMINGS=1")
+    let fast = std.sys.Env.var("REND_WATCH_FAST") == .Some("1")
+    let table = fast && std.sys.Env.var("REND_WATCH_TABLE") == .Some("KIT_HEALTH")
+    need(!logic || !table, "Use --logic without REND_WATCH_TABLE to measure full source edits")?
+    if fast && !table {
+        need((std.sys.Env.var("REND_WATCH_TABLE") ?? "") == "", "The iteration check edits KIT_HEALTH")?
+    }
+    let file = "${b.root}/examples/riftfall/src/run.blood"
+    let original = read(file)?
+    need(original.split(ITERATION_HEALTH).len() == 2, "Riftfall's starting health changed")?
+    if logic { need(original.split(ITERATION_ASSIGN).len() == 2, "Riftfall's health assignment changed")? }
+    let fresh: Vec<u64> = []
+    let cached: Vec<u64> = []
+    let expected: Vec<str> = []
+    let revisions: Vec<str> = []
+    for jobs in [8u64, 1] {
+        // Compile the literal source independently after timing each fast mode.
+        if jobs == 1 && fast { b.env.push("REND_WATCH_FAST=0") }
+        let opened = std.sys.Clock.now()
+        let watch = b.serve(["playtest", "riftfall", "--policy", "rush", "--seed", "1", "--trials", "1000", "--jobs", "$jobs", "--watch", "--json"])?
+        defer serving_leave(move watch)
+        let base = ""
+        let previous = ""
+        let digest = ""
+        for turn in 0..(2 * pairs + 1) {
+            let changed = turn % 2 == 1
+            let health = if changed { 101 + turn / 2 } else { 100u64 }
+            // Same outcomes as the table edit, but this changes the control flow of the reset function.
+            let source = if !changed { original.clone() } else if logic {
+                original.replace(ITERATION_ASSIGN, "s[MAX_HP] = if s[KIT] == 0 { ${health}u32 } else { KIT_HEALTH[s[KIT].to_u64()] }")
+            } else { original.replace(ITERATION_HEALTH, ITERATION_HEALTH.replace("100", "$health")) }
+            let start = if turn == 0 { opened } else { std.sys.Clock.now() }
+            if turn != 0 {
+                try { std.sys.Fs.write_atomic(file, source)? } catch { e => fail file_trouble(e) }
+            }
+            let line = watch.line()?
+            let ns = std.sys.Clock.now() - start
+            let report = parsed(line)?
+            same(text(report, "policy")?, "rush", "The selected policy")?
+            same(count(report, "seed")?, 1, "The first seed")?
+            same(count(report, "runs")?, 1000, "The number of outcomes")?
+            let rules = text(report, "rules")?
+            let rows = text(report, "rowsHash")?
+            if turn == 0 {
+                same(count(report, "jobs")?, jobs, "The worker count")?
+                base = rules.clone()
+                digest = rows.clone()
+            }
+            else { same(text(report, "against")?, previous, "The previous rules at turn $turn")? }
+            if changed { need(rules != base, "Health $health left the rules unchanged")? }
+            else {
+                same(rules, base, "The original rules")?
+                same(rows, digest, "The original outcomes")?
+            }
+            previous = rules.clone()
+            if logic && changed { need(rows != digest, "The branch did not change any outcome at health $health")? }
+            let outcome = if fast { ordered(report, ["timings", "ms", "jobs", "rules", "against"])? }
+                else { ordered(report, ["timings", "ms", "jobs"])? }
+            let builds = count(report, "timings.worker.builds")?
+            let settings = count(report, "timings.worker.settings")?
+            let new = changed || turn == 0
+            same(settings, if table && jobs == 8 && new { 1u64 } else { 0u64 }, "Table settings at turn $turn")?
+            if jobs == 8 {
+                let wanted = if table { if turn == 0 { 2u64 } else { 0u64 } } else if new { 1u64 } else { 0u64 }
+                same(builds, wanted, "Worker builds at turn $turn")?
+                need(count(report, "timings.totalNs")? <= ns, "Watch took longer than the command")?
+                expected.push(outcome)
+                revisions.push(rules.clone())
+                if changed { fresh.push(ns) } else if turn != 0 { cached.push(ns) }
+                let kind = if turn == 0 { "first" } else if changed { "fresh" } else { "cached" }
+                say("{\"kind\":\"$kind\",\"health\":$health,\"wallNs\":$ns,\"report\":$line}")
+            } else {
+                same(builds, if fast && new { 1u64 } else { 0u64 }, "Builds during independent verification")?
+                if fast { need(rules != revisions[turn], "The reference reused a development worker")? }
+                same(outcome, expected[turn], "Serial outcomes at turn $turn")?
+            }
+        }
+        same(read(file)?, original, "The restored rules")?
+    }
+    fresh.sort()
+    cached.sort()
+    let rank = (95 * pairs + 99) / 100 - 1
+    let mode = if table { "table" } else if fast { if logic { "fast-logic" } else { "fast" } } else if logic { "logic" } else { "normal" }
+    say("{\"mode\":\"$mode\",\"pairs\":$pairs,\"verifiedRuns\":${1000 * expected.len()},\"freshP95Ns\":${fresh[rank]},\"cachedP95Ns\":${cached[rank]}}")
+}

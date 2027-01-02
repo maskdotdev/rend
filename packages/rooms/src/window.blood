@@ -25,6 +25,7 @@ const NEEDS: u32 = 1 << 17 // and this world knows nothing about it yet
 
 const PICTURES: u64 = 12 // that are remembered
 const STEERED: u32 = 64 // ticks that are played again after each picture, at most
+const RELEASED: u32 = 255 // the gap starts with a release. Zero still means no expiry in an old recording.
 const WIDEST: u64 = 16 // fields of a record
 const LATEST: u32 = 4_000_000_000 // no room lasts for so many ticks
 
@@ -91,7 +92,8 @@ pub fn Inside.receive(mut i: Inside, slots: [Slots], spans: [u32], mut past: [u3
     if i.known == 0 { return } // the rest makes sense only to a world that was told everything before
     i.state = words[0] & 15
     i.seat = (words[0] >> 8) & 255
-    i.due = std.num.min(words[0] >> 16, STEERED)
+    let expiry = words[0] >> 24
+    i.due = std.num.min((words[0] >> 16) & 255, STEERED) | ((if expiry == RELEASED { RELEASED } else { std.num.min(expiry, STEERED) }) << 8)
     i.steers = words[1]
     i.shown = words[2]
     i.part = words[3] & 65535
@@ -219,11 +221,23 @@ pub fn Inside.step<T: Record + Moves + std.Clone>(mut i: Inside, slots: [Slots],
     i.asked = 0
     let told = i.tick
     i.pressed |= hold.keys.to_u32()
-    if i.due > 0 && i.steers >= i.due {
-        // After a gap nothing is known about the ticks in it. The room lets go of everything then, and so does this.
-        if i.steers - i.due != i.tick { for n in 0..STEERED.to_u64() { i.holds[n] = 0 } }
+    let due = i.due & 255
+    if due > 0 && i.steers >= due {
+        let until = i.steers - due
+        let keeps = i.due >> 8
+        if until > i.tick && keeps > 0 {
+            if keeps == RELEASED { keeps = 0 }
+            // An old picture may still need holds from before the gap. Fill just the missing ticks,
+            // following Steers.settle until the last hold expires. Bound the work even after a long absence.
+            for t in std.num.max(i.tick, until.saturating_sub(STEERED)) + 1..until + 1 {
+                i.holds[(t % STEERED).to_u64()] = if t - i.tick <= keeps { i.held } else { 0 }
+            }
+        } else if until != i.tick {
+            // A new session, or a recording made before windows knew the expiry time.
+            for n in 0..STEERED.to_u64() { i.holds[n] = 0 }
+        }
         i.held = hold_word(Hold { keys: i.pressed.to_u16(), ..hold })
-        for t in i.steers - i.due + 1..i.steers + 1 { i.holds[(t % STEERED).to_u64()] = i.held }
+        for t in until + 1..i.steers + 1 { i.holds[(t % STEERED).to_u64()] = i.held }
         i.pressed = 0
         i.tick = i.steers
     }

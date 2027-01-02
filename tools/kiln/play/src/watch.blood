@@ -2,31 +2,39 @@ namespace kiln.play
 
 // Poll metadata only. Follow directory entries as well as files so atomic replacements and
 // new sources count. A changed dependency graph takes effect before the next batch starts.
-pub struct Watched { path: str, inode: u64, size: u64, modified: i64, changed: i64 }
+pub struct Watched { path: str, inode: u64, size: u64, modified: i64, changed: i64, folder: bool = false }
 
 pub fn watch_file(path: str) -> Watched needs { std.sys.Fs } {
     try {
         let st = std.sys.Fs.stat_follow_os(std.path.OsPath.from_bytes(path))?
-        Watched { path: path.clone(), inode: st.inode, size: st.len, modified: st.modified.ns, changed: st.changed.ns }
+        Watched { path: path.clone(), inode: st.inode, size: st.len, modified: st.modified.ns, changed: st.changed.ns, folder: st.kind is .Dir }
     } catch {
         std.sys.IoError { .. } => Watched { path: path.clone(), inode: 0, size: 0, modified: 0, changed: 0 }
     }
 }
 
+priv fn watch_same(a: Watched, b: Watched) -> bool {
+    a.inode == b.inode && a.folder == b.folder && a.size == b.size && a.modified == b.modified && a.changed == b.changed
+}
+
 pub fn watch_changed(files: Vec<Watched>) -> bool needs { std.sys.Fs } {
     for previous in files {
-        let now = watch_file(previous.path)
-        if now.inode != previous.inode || now.size != previous.size || now.modified != previous.modified || now.changed != previous.changed { return true }
+        if !watch_same(previous, watch_file(previous.path)) { return true }
     }
     false
 }
 
-priv fn watch_files(root: str, game: kiln.build.Found, last: Vec<Watched>) -> Vec<Watched> needs { std.sys.Fs } {
+priv fn watch_files(root: str, game: kiln.build.Found, last: Vec<Watched>, compiler: str, require_plan: bool = false) -> Vec<Watched> needs { std.sys.Fs } {
     let files: Vec<Watched> = []
     let home = kiln.base.path_resolve(root, game.home)
     for name in ["export.json", "package.blood", "session.blood", "session.json", "src"] { files.push(watch_file(kiln.base.path_join(home, name))) }
     files.push(watch_file(kiln.base.path_join(root, "workspace.blood")))
-    let plan = kiln.build.source_plan(root, game, "worker") ?? .Null
+    if compiler != "" {
+        files.push(watch_file(kiln.base.path_join(root, "package.lock")))
+        files.push(watch_file(kiln.base.path_join(root, "rend")))
+        files.push(watch_file(compiler))
+    }
+    let plan = kiln.build.source_plan(root, game, "worker", .None, true) ?? .Null
     if kiln.base.field(plan, "packages") is .List { items } {
         let folders = Set.new<str>()
         for package in items.view_of() {
@@ -36,19 +44,104 @@ priv fn watch_files(root: str, game: kiln.build.Found, last: Vec<Watched>) -> Ve
             for path in kiln.base.strings(kiln.base.field(package, "paths")) {
                 let full = kiln.base.path_resolve(root, path)
                 files.push(watch_file(full))
-                folders.insert(std.path.parent(full) ?? folder.clone())
             }
         }
+        for path in kiln.base.strings(kiln.base.field(plan, "nested")) { folders.insert(kiln.base.path_resolve(root, path)) }
         for folder in folders.items_view() { files.push(watch_file(folder)) }
         for path in kiln.base.strings(kiln.base.field(plan, "worker")) { files.push(watch_file(kiln.base.path_resolve(root, path))) }
         for file in ["src", "package.blood", "entry.blood.in", "typed.blood.in", "main.blood.in", "validate.blood.in"] {
             files.push(watch_file(kiln.base.path_join(root, kiln.base.path_join(kiln.build.STAGE_WORKER, file))))
         }
-    } else if !last.is_empty() {
+    } else if require_plan { return [] }
+    else if !last.is_empty() {
         files = []
         for item in last { files.push(watch_file(item.path)) }
     }
     files
+}
+
+// Editors create and remove temporary files beside the source. A directory
+// timestamp by itself is inconclusive. Rediscover the complete input list
+// before treating it as noise, including newly added and removed files.
+priv fn watch_same_inputs(old: Vec<Watched>, now: Vec<Watched>) -> bool {
+    // An empty folder can join the watch without starting a new campaign.
+    // The source plan lists files in order, independent of the folder set.
+    let i = 0u64
+    for a in old {
+        if a.folder { continue }
+        while i < now.len() && now[i].folder { i += 1 }
+        if i == now.len() || a.path != now[i].path || !watch_same(a, now[i]) { return false }
+        i += 1
+    }
+    while i < now.len() && now[i].folder { i += 1 }
+    i == now.len()
+}
+
+// Only a successful discovery can dismiss a directory event. Never fall
+// back to the old list here: a broken manifest or a missing package must wake
+// the watcher. Check once more for a concurrent save during discovery.
+priv fn watch_superseded(root: str, game: kiln.build.Found, compiler: str, mut files: Vec<Watched>) -> bool needs { std.sys.Fs } {
+    let folder_event = false
+    for previous in files {
+        let current = watch_file(previous.path)
+        if watch_same(previous, current) { continue }
+        // An ordinary save needs no second graph walk. Even when a rename
+        // touched the directory first, the changed file settles the question.
+        if !previous.folder || !current.folder || previous.inode != current.inode { return true }
+        folder_event = true
+    }
+    if !folder_event { return false }
+    let now = watch_files(root, game, [], compiler, true)
+    if now.is_empty() || !watch_same_inputs(files, now) || watch_changed(now) { return true }
+    files = move now
+    false
+}
+
+// Start after detection, just like ms. The caller times the actual replacement
+// through reading the completed line, including the poll and the write.
+priv struct WatchTimes { start: u64, ready: u64, built: u64, played: u64, compared: u64, worker: kiln.build.WorkerTimes }
+
+// The reader already checked every seed in order. Keep the three fields the
+// comparison uses, so an independent run can check even the unchanged rows.
+priv fn watch_rows(rows: Vec<Trial>) -> str {
+    let bytes = std.bytes.Bytes.new()
+    for row in rows {
+        bytes.push_u32_le(row.outcome)
+        bytes.push_u32_le(row.inputs)
+        bytes.push_u32_le(row.hash)
+    }
+    std.text.to_hex(std.crypto.sha256(bytes.view_of()).to_vec())
+}
+
+priv fn watch_timings(t: WatchTimes, end: u64, totals: std.json.Value = .Null) -> std.json.Value {
+    let work = std.json.object()
+    work.push("builds", std.json.Value.from_u64(t.worker.builds))
+    work.push("settings", std.json.Value.from_u64(t.worker.settings))
+    work.push("attempts", .List { items: t.worker.attempts.items.clone() })
+    work.push("settingNs", std.json.Value.from_u64(t.worker.setting_ns))
+    work.push("stageNs", std.json.Value.from_u64(t.worker.stage))
+    work.push("toolsNs", std.json.Value.from_u64(t.worker.tools))
+    work.push("bloodNs", std.json.Value.from_u64(t.worker.blood))
+    work.push("linkNs", match t.worker.link { .Some(ns) => std.json.Value.from_u64(ns), .None => .Null })
+    work.push("validateNs", std.json.Value.from_u64(t.worker.validate))
+    let out = std.json.object()
+    out.push("prepareNs", std.json.Value.from_u64(t.ready - t.start))
+    out.push("workerNs", std.json.Value.from_u64(t.built - t.ready))
+    out.push("playNs", std.json.Value.from_u64(t.played - t.built))
+    // The worker's clocks run inside playNs. CPU adds up every lane, so it can exceed wall time.
+    out.push("campaignWallNs", kiln.base.field(totals, "wallNs"))
+    out.push("campaignCpuNs", kiln.base.field(totals, "cpuNs"))
+    out.push("compareNs", std.json.Value.from_u64(t.compared - t.played))
+    out.push("recheckNs", std.json.Value.from_u64(end - t.compared))
+    out.push("totalNs", std.json.Value.from_u64(end - t.start))
+    out.push("worker", work.finish())
+    out.finish()
+}
+
+// A pause while typing should not cost a full idle interval. Keep the
+// tight loop short and fall back to the usual idle rate after half a minute.
+priv fn watch_pause(fast: bool, polls: u64) -> i64 {
+    if !fast || polls >= 853 { 125 } else if polls < 128 { 8 } else { 40 }
 }
 
 priv fn watch_games(root: str, cwd: str, args: [str], processors: u64, original: PlayOptions, compiler: str) -> str
@@ -61,26 +154,46 @@ priv fn watch_games(root: str, cwd: str, args: [str], processors: u64, original:
     let last = Batch { totals: .Null, rows: [] }
     let failed = false
     let files: Vec<Watched> = []
+    let timed = original.json && (std.os.env("REND_WATCH_TIMINGS") ?? "") == "1"
+    let fast = (std.os.env("REND_WATCH_FAST") ?? "") == "1"
+    let table = if fast { std.os.env("REND_WATCH_TABLE") ?? "" } else { "" }
+    let watched_compiler = if fast { compiler.clone() } else { "" }
+    let prepared = ""
     while true {
         let timer = std.time.Timer.start()
-        if !files.is_empty() { std.sys.Clock.sleep(std.time.millis(20)) }
-        files = watch_files(root, game, files)
+        let start = kiln.build.build_now(timed)
+        if !files.is_empty() { std.sys.Clock.sleep(std.time.millis(if fast { 5 } else { 20 })) }
+        files = watch_files(root, game, files, watched_compiler)
         let result = try {
             let options = play_options(root, cwd, args, processors)?
             if play_policy(options.project, .Some(policy.clone()))? != options.policy {
                 fail kiln.base.Invalid { message: "The selected policy changed" }
             }
-            let exe = kiln.build.build_worker(root, options.project, compiler, false)?
+            // Finish edits discovered while reading a package before paying
+            // for code generation. A save during compilation also makes the
+            // old simulation unnecessary. Retain the final check after play.
+            if fast && watch_superseded(root, game, compiler, mut files) { continue }
+            let ready = kiln.build.build_now(timed)
+            let (exe, worker) = provide { WatchSettings } {
+                kiln.build.build_worker_report(root, options.project, compiler, false, timed, fast, table, prepared)?
+            }
+            if fast && watch_superseded(root, game, compiler, mut files) { continue }
+            let built = kiln.build.build_now(timed)
             let batch = campaign(exe, options, true, false)?
+            let played = kiln.build.build_now(timed)
             let diff: std.json.Value = if last.totals.is_null() { .Null } else { compare_campaigns(last, batch, kiln.base.field(options.project, "metrics"))? }
-            (batch, diff)
+            (batch, diff, WatchTimes { start, ready, built, played, compared: kiln.build.build_now(timed), worker })
         }
-        if watch_changed(files) { continue }
+        if fast {
+            if watch_superseded(root, game, compiler, mut files) { continue }
+        } else if watch_changed(files) { continue }
+        let end = kiln.build.build_now(timed)
         let ms = timer.elapsed_ms()
         let out = play_labels(original)
         let line = ""
         match result {
             .Ok(pair) => {
+                prepared = pair.2.worker.prepared.clone()
                 let batch = pair.0
                 let diff = pair.1
                 if last.totals.is_null() { first_wins = kiln.base.field(batch.totals, "wins").as_u64() ?? 0 }
@@ -89,6 +202,10 @@ priv fn watch_games(root: str, cwd: str, args: [str], processors: u64, original:
                         if diff.is_null() { play_fields(mut out, batch.totals) }
                         else { play_fields(mut out, diff); out.push("start", std.json.Value.from_u64(first_wins)) }
                         out.push("ms", std.json.Value.from_u64(ms))
+                        if timed {
+                            out.push("timings", watch_timings(pair.2, end, batch.totals))
+                            out.push("rowsHash", kiln.base.string_value(watch_rows(batch.rows)))
+                        }
                         line = out.finish().encode()
                     } else { line = watch_description(batch.totals, diff, first_wins, ms, again) }
                 }
@@ -96,6 +213,7 @@ priv fn watch_games(root: str, cwd: str, args: [str], processors: u64, original:
                 failed = false
             },
             .Err(kiln.base.Invalid { message }) => {
+                prepared = ""
                 failed = true
                 let found = kiln.build.diagnose_live(kiln.build.diagnose(root, cwd, "playtest", kiln.base.field(original.project, "name").as_str() ?? "", message))
                 if original.json {
@@ -108,7 +226,15 @@ priv fn watch_games(root: str, cwd: str, args: [str], processors: u64, original:
         if !line.is_empty() {
             try { std.sys.Stdio.write_out("${line}\n")? } catch { std.sys.IoError { .. } => fail kiln.base.Invalid { message: "Cannot write the watch report" } }
         }
-        while !watch_changed(files) { std.sys.Clock.sleep(std.time.millis(125)) }
+        // Stay responsive during a burst of edits, then return to idle polling.
+        let polls = 0u64
+        while true {
+            if fast && !failed {
+                if watch_superseded(root, game, compiler, mut files) { break }
+            } else if watch_changed(files) { break }
+            std.sys.Clock.sleep(std.time.millis(watch_pause(fast, polls)))
+            polls += 1
+        }
     }
     ""
 }

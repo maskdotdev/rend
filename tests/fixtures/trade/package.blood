@@ -1,0 +1,1 @@
+Package { name: "trade", caps: [.Fs, .Env, .Stdio, .Process], entry: "trade.main", deps: [Dep { name: "rooms" }] }

@@ -1,0 +1,62 @@
+namespace kiln.measure
+
+// Connection checks only. Neither a device name nor its serial belongs in the report. The two strings
+// used for matching follow platform/export/pace.h, including hw.machine on iOS.
+priv struct PhoneProbe { model: str = "", os: str = "", state: str, detail: str = "" }
+
+priv fn phone_ios(list: std.json.Value) -> Vec<PhoneProbe> {
+    let out: Vec<PhoneProbe> = []
+    let devices = kiln.base.field(kiln.base.field(list, "result"), "devices")
+    if !devices.is_array() { return [PhoneProbe { state: "unknown", detail: "Xcode returned no device list" }] }
+    for i in 0..devices.len() {
+        let one = devices.at(i) ?? .Null
+        let made = kiln.base.field(one, "hardwareProperties")
+        if proof_text(made, "platform") != "iOS" || proof_text(made, "reality") != "physical" { continue }
+        let model = proof_text(made, "productType")
+        if !model.starts_with("iPhone") { continue }
+        let link = kiln.base.field(one, "connectionProperties")
+        let props = kiln.base.field(one, "deviceProperties")
+        let version = proof_text(props, "osVersionNumber")
+        let state = if proof_text(link, "pairingState") != "paired" { "unpaired" }
+            else if proof_text(link, "tunnelState") != "connected" { "disconnected" }
+            else if proof_text(props, "developerModeStatus") != "enabled" { "check developer mode" }
+            else if !kiln.base.flag(props, "ddiServicesAvailable") { "check developer services" }
+            else if version == "" { "unknown" } else { "connected" }
+        out.push(PhoneProbe { model, os: if version == "" { "" } else { "iOS $version" }, state, detail: proof_text(made, "marketingName") })
+    }
+    out
+}
+
+priv fn phone_android_device(properties: [str], virtual: bool) -> PhoneProbe {
+    let model = "${properties[0]} ${properties[1]}".trim().clone()
+    let os = if properties[2] == "" { "" } else { "Android ${properties[2]}" }
+    let state = if virtual || properties[3] == "1" || properties[4] == "1" { "simulator" }
+        else if properties[1] == "" || os == "" { "unknown" } else { "connected" }
+    PhoneProbe { model, os, state }
+}
+
+priv fn phone_android(list: str) -> Vec<PhoneProbe> needs { std.sys.Process } {
+    let out: Vec<PhoneProbe> = []
+    for line in list.split("\n") {
+        let parts = line.trim().split("\t")
+        if parts.len() != 2 { continue }
+        let serial = parts[0].clone()
+        if parts[1] != "device" {
+            out.push(PhoneProbe { state: if parts[1] == "unauthorized" { "unauthorized" } else { "offline" } })
+            continue
+        }
+        try {
+            let props = device_android_properties(serial)?
+            let board = device_do("adb", ["-s", serial.clone(), "shell", "getprop", "ro.hardware"], "/")?.trim().clone()
+            out.push(phone_android_device(props, serial.starts_with("emulator-") || board == "goldfish" || board == "ranchu"))
+        } catch { kiln.base.Invalid { .. } => out.push(PhoneProbe { state: "unknown", detail: "adb could not read the phone properties" }) }
+    }
+    out
+}
+
+priv fn phone_probe(target: str) -> Vec<PhoneProbe> needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock } {
+    try {
+        if target == "ios" { phone_ios(device_iphone_list()?) }
+        else { phone_android(device_ask_tool("adb", ["devices"], "adb unavailable")?) }
+    } catch { DeviceSkip { .. } => [PhoneProbe { state: "unavailable", detail: if target == "ios" { "Check Xcode and devicectl" } else { "Check Android platform tools and adb" } }] }
+}

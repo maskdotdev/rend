@@ -1,0 +1,43 @@
+namespace rooms
+
+// A report asks for ranks, not individual samples. Keep the exact count of each
+// value. Zero is by far the most common prediction error in an ordinary match.
+struct Frequencies {
+    total: u64 = 0,
+    zero: u64 = 0,
+    others: Map<u32, u64> = Map.new<u32, u64>()
+}
+
+fn Frequencies.note(mut f: Frequencies, value: u32, count: u64) {
+    f.total += count
+    if value == 0 { f.zero += count; return }
+    f.others.insert(value, (f.others.lookup(value) ?? 0) + count)
+}
+
+fn Frequencies.share(f: Frequencies, thousandths: u64) -> u32 {
+    if f.total == 0 { return 0 }
+    let rank = std.num.min(f.total * thousandths / 1000, f.total - 1)
+    if rank < f.zero { return 0 }
+    rank -= f.zero
+    let keys: Vec<u32> = []
+    for key in f.others.keys_view() { keys.push(key) }
+    keys.sort()
+    for key in keys {
+        let count = f.others.lookup(key) ?? 0
+        if rank < count { return key }
+        rank -= count
+    }
+    0
+}
+
+pub fn Judge.has_errors(j: Judge) -> bool { j.distances.total > 0 || !j.errors.is_empty() }
+
+pub fn Judge.error_share(j: Judge, thousandths: u64) -> u32 {
+    if j.compact { j.distances.share(thousandths) } else { share_of(j.errors, thousandths) }
+}
+
+pub fn Judge.arrival_count(j: Judge) -> u64 { if j.compact { j.arrivals.total } else { j.newcomers.len() } }
+
+pub fn Judge.arrival_share(j: Judge, thousandths: u64) -> u32 {
+    if j.compact { j.arrivals.share(thousandths) } else { share_of(j.newcomers, thousandths) }
+}

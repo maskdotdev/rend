@@ -301,6 +301,7 @@ fn play_server<R: rooms.Room + std.Storable, B: rooms.Bot + std.Storable, S: roo
         else if empty || s.lines.has_pending() || s.browsers.has_pending() { s.flush()? } // answer the WebSocket handshake before waiting for a greeting
     }
     let closed = std.sys.Clock.now()
+    let over = s.host.over
     s.host.close(closed)
     let _ = s.sends(closed, false)?
     // Long enough for the last word to arrive.
@@ -325,6 +326,8 @@ fn play_server<R: rooms.Room + std.Storable, B: rooms.Bot + std.Storable, S: roo
     let c = s.host.count
     let cost = process_cost()
     let o = std.json.object()
+    o.push("gameOver", .Bool { value: over })
+    o.push("wireNs", std.json.Value.from_u64(closed.saturating_sub(job.zero)))
     for (name, n) in [
         ("ticks", s.host.tick.to_u64()), ("joined", c.joined), ("cameBack", c.back), ("cutOff", c.cut), ("refused", c.refused), ("outsideLimits", c.wrong), ("ignored", c.ignored),
         ("squeezed", c.squeezed), ("withoutDecoration", c.plain), ("withoutDistance", c.thin), ("slowLines", c.jams), ("leftOut", c.slips), ("tickets", s.desk.served), ("alarms", s.lines.alarms() + s.browsers.alarms()), ("busiest", std.num.max(s.lines.busiest(), s.browsers.busiest())),

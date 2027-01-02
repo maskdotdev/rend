@@ -146,6 +146,14 @@ The slot is the number of the key, such as the seat. If a key has more than 64 v
 | `rooms.TAKEN` | the same player went on in another window | `join()` takes the seat back |
 | `rooms.OLD` | this page and the room are different versions | loading the page again |
 
+**How fresh is movement?** The window draws the other players one tick behind the fastest pictures it has received. When pictures regularly arrive later, it waits for that longer interval instead. At 60 ticks a second, a measured 40 ms of jitter therefore costs 40 ms of buffering in total.
+
+The window interpolates between consecutive pictures. If a tick went missing or either picture carries a position from an older tick, a straight line could cut across a corner. The window draws and aims at the nearer of the two pictures instead. That can repeat a frame. Without a later picture it holds the last position the room actually sent, so a long stall can still leave that position visibly stale. Recordings keep the choice made at the time.
+
+For your own movement, each packet carries up to eight ticks of input. After a long pause, the window keeps earlier input the room may still be processing. It sends the full history and uses the fastest measured trip to estimate which ticks can still receive the new input. Across a gap it follows the room’s rule of continuing the previous input for up to 200 ms and then letting go. If an idle window released the controls sooner, prediction stops the hold at that first release, even if no game step ran at the time. The window records the expiry in its message to the world. Older recordings keep their original behavior of clearing the input history at a gap.
+
+The [Pond window test](../packages/rooms/src/window_tests.blood) checks all 3,600 positions drawn for three other players over 20 seconds, with a 75 ms delay each way, up to 50 ms extra delay per trip and 5% packet loss. It checks the drawn coordinates against the room’s path and requires p99 age at most 150 ms. A real browser adds scheduling and rendering delays. Run `./rend blood run net_browser.main -- room` for the separate 16-seat Orchard check.
+
 **A shot is judged by what the player saw.** `ask` tells the room which picture that was, and the room looks back to it, as far as `back` allows. For somebody 150 ms away that is 230 to 300 ms: the way there and back, two ticks to spare, and the moment until the next picture. In Orchard, which has `"back": 300`, the room refused none of the 4,510 hits that the pictures showed at 2% loss. With 150 it refused 280 of 4,501. Only players who are that far away use so much of it. The price is that somebody can be hit that long after they went out of sight. Decide a hit for the picture with `own()`, `then_…` and the same function as the rules, and it is what the room will say.
 
 **What `view` hides needs two more lines in the rules**, or a player sees hits that never come true. A shot passes over whoever was hidden from the shooter in that picture, because the shooter's own picture could not know that somebody was in the way. And whoever shot hears of the hit, even if the other one is hidden by then. Orchard's `hidden` does both for the high grass. Without it 38 of 4,470 hits were never confirmed.
@@ -302,6 +310,19 @@ journalctl -u rend-room -f   # how it goes
 
 After a match the command plays the recording again, asks `view` what each seat was allowed to see in every tick and compares that with what every player held then. It also opens every byte that was sent and looks for records that this seat must not have.
 
+**How much was played?** The top-level `seconds` in JSON is still the request. Read `duration` to see what happened.
+
+| Field | What it counts |
+| --- | --- |
+| `requestedSeconds`, `tickRate` | The request and the game's ticks per second |
+| `activeTicks`, `activeSeconds` | Turns observed by the server, across all its lives. A killed server can lose its last notes |
+| `recordedTicks`, `recordedSeconds` | Turns that replay verified. The hourly projection divides all bytes saved, including any broken tail, by this time |
+| `wireNs`, `maxUpBytes`, `maxDownBytes` | Elapsed nanoseconds on the simulated line or from the live match start to server closure, including reconnects. Each bandwidth figure uses the busiest player's byte count in that direction over this interval |
+| `stopReason`, `early` | `timeLimit`, `gameOver` or `interrupted`. If the rules end the game early or the line stops short, the command returns 1 and still writes the report and any requested recording |
+| `fullyRecorded` | Replay covered at least the requested number of ticks. A restart or full-disk test can pass its recovery checks while this is false. See `lives` for the pieces left by each server |
+
+For example, Orchard ends at 108,000 ticks at 60 ticks/s. Asking for 3,600 seconds still gives only 1,800 seconds of play. Its MB per hour is a projection. To claim an hour of recorded play, require `holds`, `duration.fullyRecorded` and at least 3,600 verified seconds.
+
 **What "in time" means.** The delay is there and back. The age of a position is the time since the tick that it is from was played, counted for everybody in every picture. What the room had left out of a picture is older than the picture and counts as that old. All numbers are the worst 1% of all players together. "Everybody keeps moving" means that every body moved and nobody waited longer than a second for a newer picture.
 
 ## Try a change of rules
@@ -385,8 +406,23 @@ A match like the first one with all 16 players on the Mac itself, as programs ov
 - **Without any delay a player sends up to 10.2 KiB/s**, because QUIC then confirms almost every packet by itself. From 20 ms on it is 7.2 or less. A Mac sends about 9 at every delay and up to 9.7 at 5% loss, which is close to the limit of 10.
 - **Without UDP a player is on the WebSocket after 3.4 seconds.** Everybody first calls over UDP for 2.2 seconds and once more for 0.8. If the first packet of the WebSocket gets lost, it takes a second longer. At 5% loss one of 192 needed longer than the five seconds that are allowed, 5.8. In memory it is 1 of 40, and 1 of 15 if the WebSocket is encrypted, because that takes two more ways there and back.
 - **One of 100 to 200 players whose UDP works ends on a WebSocket** at 5% loss, because both calls lost something. They stay there for the whole match. Giving UDP up sooner sends more players there, and later lets more of the others wait for longer than five seconds. [The counts](../packages/rooms/src/joins_tests.blood) are of thousands of players in memory.
-- **If UDP stops in the middle of a match, the picture stands still for 5.6 seconds**, because the player first waits two seconds and then calls twice over UDP. Whoever goes over sooner leaves QUIC after every short gap.
+- **If UDP goes silent during play**, the page and the native bot can start a WebSocket while the original line still owns the seat. The [recovery check](#when-udp-stops-during-play) measures the time between complete pictures.
 - **A computer that slept for 15 seconds** has the room back in the picture 0.3 to 0.8 seconds after it woke. One that gets another address keeps its line and misses the age for a moment: 244 ms, with a new address every 8 seconds.
+
+### When UDP stops during play
+
+After 800 ms without movement from the room, an established player tries one spare WebSocket. The original line keeps playing. A new movement on that line cancels the spare. Only after 1,600 ms of silence can an open spare take over. Only then does it send the token and receipt numbers for the same seat. If it fails, the usual two-second timeout and reconnect rules still apply. The first call into a room is unchanged.
+
+This is in the [simulator](../packages/rooms/src/fallback.blood), the [WebTransport page](../packages/rooms/page/src/page.blood) and the [native bot](../tools/room/live/src/player.blood). The separate Mac app with a window still reconnects in sequence. A player that does switch stays on the WebSocket for the session. A longer interruption can still send a player there even when UDP will come back.
+
+In [100 seeded Pond matches](../packages/rooms/src/fallback_tests.blood), the gap from the last complete UDP picture to the first complete WebSocket picture fell from 6,083 to **1,959 ms at p95**. The goal is 2,000 ms. Two took longer, the worst 2,142 ms. With 75 ms each way and 5% loss, each player kept the seat and a purchase settled once, whether sent just before the cut or still waiting to go out. In 700 controls nobody switched after no cut or after 500, 1,000 or 1,500 ms without UDP or without any traffic. This simulator repeats a lost handshake packet faster than a real computer may.
+
+```sh
+./rend blood test packages/rooms -k 'fallback:'
+./rend room tests/games/orchard --lab --players 2 --seconds 12 --no-udp 1 --since 4 --delay 150 --loss 5 --json
+```
+
+The second command needs Docker. `way.fallbackPictureGapsMs` gives the first such gap for each bot in player order. A `null` means there was no pair of complete pictures in the same session. Expect one number and one `null` here. Count a missing return for a player that lost UDP as a failure. The room’s `holds` result does not check this gap. `overWebSocketAfterMs` measures the longest time until a player started using the WebSocket, from the scheduled cut or the first dial. A spare can open earlier and wait for UDP to recover. Use the two complete pictures to measure what a player waited. One lab match cannot establish a live p95.
 
 ## Keep a room fast
 
@@ -414,6 +450,8 @@ The rules are rarely what takes the time. A tick of Orchard's rules with 16 play
 - **The state is compared every second**, and at the joint between two pieces to the last bit.
 - **A fork** plays on with other input for one player. Everybody else goes on as they did. From the first purchase that differs, the game's own `Shop` answers, and it knows only this match. What was asked before still gets the recorded answer.
 - **A full disk ends the recording and never the match.**
+
+The simulator checks each finished piece before dropping its packets. It keeps three seconds of expected pictures after a piece, along with unresolved predictions and arrivals. When an older picture or prediction comes in, the judge replays its checkpoint and the preceding one to recover the exact view. The report counts identical position errors and arrival delays together without rounding them, just as it counts the whole milliseconds of its simulated clock. The recording, decoded pieces, tick times, orders and distinct measured values still take space. This bounds the history of pictures, not the total memory of an arbitrarily long recording.
 
 A recording is only as trustworthy as whoever gave it to you. It is read within its bounds, but a made-up one can hold a state that no match could reach.
 

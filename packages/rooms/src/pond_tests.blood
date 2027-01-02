@@ -203,6 +203,41 @@ test "a view that sorts itself shows the same, whatever the room does" (seed: u6
     }
 }
 
+test "interleaved rows retain their words, distance and event order" {
+    let forms = compile_forms(pond_shapes())
+    for (routed, decoration) in [(false, true), (false, false), (true, true), (true, false)] {
+        let v = View {}
+        if routed {
+            // A view reused for the next seat must forget all three kinds of record.
+            v.route(forms)
+            v.show(Swims { seat: 1 })
+            v.show(Owns { bread: 42 })
+            v.show(Quack { seat: 1 })
+            v.route(forms)
+        }
+        v.show(Ripple { x: -113 })
+        v.show(Owns { bread: 81 })
+        v.far(Swims { seat: 2, x: 3, y: -4 })
+        v.show(Quack { seat: 3 })
+        v.show(Swims { seat: 0, x: 500, y: -1000 })
+        v.show(Owns { bread: 99 })
+        v.show(Quack { seat: 0 })
+        v.show(Swims { seat: 2 })
+        v.show(Quack { seat: 3 })
+        let s = Sight {}
+        let _ = finish_sight(mut v, forms, decoration, mut s)
+        // The index is sorted independently of the words. Read each row through its own offset.
+        let newest: Vec<(u8, bool, Vec<u32>)> = [(1, false, [0, 1500, 0]), (1, true, [2, 1003, 996])]
+        if decoration { newest.push((4, false, [887])) }
+        let kept: Vec<(u8, bool, Vec<u32>)> = [(2, false, [81])]
+        let once: Vec<(u8, bool, Vec<u32>)> = [(3, false, [3]), (3, false, [0]), (3, false, [3])]
+        assert s.wrong == 2
+        assert listed(s.newest, forms) == newest
+        assert listed(s.kept, forms) == kept
+        assert listed(s.once, forms) == once
+    }
+}
+
 test "numbers of any width come back" (seed: u64) {
     let rng = std.rand.seeded(seed)
     let all: Vec<(u32, u64)> = []
@@ -217,6 +252,79 @@ test "numbers of any width come back" (seed: u64) {
     let at = 0u64
     for (value, width) in all { assert bits(out.out.view_of(), mut at, width) == .Some(value) }
     assert bits(out.out.view_of(), mut at, 32) is .None
+}
+
+test "picture fields use the exact width even at a power of two" {
+    for edge in 0..32u64 {
+        let n = (1u64 << edge).to_i64()
+        let f = Field { name: "x", least: -10, most: n - 11 }
+        assert f.width() == edge
+        f.most += 1
+        assert f.width() == edge + 1
+    }
+}
+
+test "picture fields match one bit at a time at every offset and cut" {
+    let bytes = [173u8, 3, 187, 241, 121, 49, 255]
+    for end in 0..bytes.len() + 1 {
+        for start in 0..end * 8 + 1 {
+            for width in 0..33u64 {
+                let at = start
+                let got = bits(bytes[..end], mut at, width)
+                if start + width > end * 8 { assert got is .None && at == start; continue }
+                let want = 0u64
+                for i in 0..width {
+                    let bit = start + i
+                    want |= ((bytes[bit / 8].to_u64() >> (bit % 8)) & 1) << i
+                }
+                assert got == .Some(want.to_u32()) && at == start + width
+            }
+        }
+    }
+}
+
+test "picture rows keep every field and stop exactly before the copies" {
+    let shapes = pond_shapes()
+    let forms = compile_forms(shapes)
+    let now = Sight {}
+    now.newest.push(1, false, [0u32, 45, 111])
+    now.newest.push(1, false, [3u32, 2000, 900])
+    now.newest.push(4, false, [1976u32])
+    let leaf = Leaf { tick: 1, moves: true, tap: 0, from: 0, to: 12 }
+    let scratch = Table {}
+    for x in [2001u32, 2000] {
+        let b = Bits {}
+        b.put(1, 6); b.put(2, 8)
+        b.put(0, 2); b.put(45, 11); b.put(111, 11)
+        b.put(3, 2); b.put(x, 11); b.put(900, 11)
+        b.put(4, 6); b.put(1, 8); b.put(1976, 11)
+        b.put(0, 6); b.end()
+        b.out.push_byte(219)
+        let bytes = b.out.view_of()
+        let used = 99u64
+        let records = 0u64
+        // The cheap scan locates the copies. Both the guest and the judge must validate every field.
+        assert skip_rows(bytes, forms, mut used) is .Some(_) && used == 12 && bytes[used] == 219
+        used = 99
+        if x > 2000 {
+            assert leaf.check(bytes[..12], now, Sight {}, forms, shapes, mut records) is .Some(_)
+            assert unpack_rows_into(bytes, forms, mut scratch, mut used) is .None && used == 99
+            assert unpack_rows(bytes, shapes, mut used) is .None && used == 99
+            continue
+        }
+        for end in 0..12u64 {
+            assert skip_rows(bytes[..end], forms, mut used) is .None && used == 99
+            assert unpack_rows_into(bytes[..end], forms, mut scratch, mut used) is .None && used == 99
+            assert unpack_rows(bytes[..end], shapes, mut used) is .None && used == 99
+        }
+        assert leaf.check(bytes[..12], now, Sight {}, forms, shapes, mut records) is .None && records == 3
+        assert unpack_rows_into(bytes, forms, mut scratch, mut used) is .Some(_) && used == 12
+        assert scratch.rows == now.newest.rows && scratch.words == now.newest.words
+        let t = unpack_rows(bytes, shapes, mut used) ?? { assert false; return }
+        assert bytes[used] == 219 && used == 12
+        assert t.rows == [Row { kind: 1, at: 0, far: false }, Row { kind: 1, at: 3, far: false }, Row { kind: 4, at: 6, far: false }]
+        assert t.words == [0, 45, 111, 3, 2000, 900, 1976]
+    }
 }
 
 test "another range, name or version is another stamp" {

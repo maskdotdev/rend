@@ -4,6 +4,8 @@ namespace rooms
 
 const SPARE: u32 = 2 // ticks that a hold arrives before its own, on an ordinary day
 const QUIET_NS: u64 = 2_000_000_000 // without a word for this long, the line is gone
+const PREPARE_NS: u64 = 800_000_000 // begin the WebSocket handshake while UDP can still come back
+const SWITCH_NS: u64 = 1_600_000_000 // keep UDP through a short interruption, even if the other line is already open
 const FIRST_NS: u64 = 2_200_000_000 // that a first call over UDP waits for its welcome
 const AGAIN_NS: u64 = 800_000_000 // that a second one in a row waits
 const WARM_NS: u64 = 300_000_000 // of measuring the way before the first step
@@ -41,6 +43,7 @@ pub struct Guest<B: Bot> {
     priv next: u64 = 0, // when the next of them is due
     priv drift: u32 = 0,
     priv since: u64 = 0, // when the room last moved something, or when this try began
+    priv tried: u64 = 0, // last silence for which a spare line was tried
     priv welcomed: u64 = 0, // when, or 0
     priv answers: u32 = 0, // that measured the way since then
     priv failed: u32 = 0,
@@ -127,6 +130,23 @@ fn Guest.fails<B: Bot>(mut g: Guest<B>) {
 }
 
 pub fn Guest.playing<B: Bot>(g: Guest<B>) -> bool { g.welcomed > 0 && g.refused is .None }
+
+/// A driver with a second line calls this after reading the first. Until Switch the spare carries no room traffic.
+pub enum Spare { Wait, Dial, Switch, Close }
+
+pub fn Guest.spare<B: Bot>(mut g: Guest<B>, now: u64, ready: bool) -> Spare {
+    if g.anew || !g.playing() || g.ticket || g.plain || g.always_plain || now < g.since + PREPARE_NS { return .Close }
+    if g.tried != g.since {
+        g.tried = g.since
+        return .Dial
+    }
+    if !ready || now < g.since + SWITCH_NS { return .Wait }
+    // The first line is retired now. Only the winner gets the token, an epoch and the current receipt numbers.
+    g.plain = true
+    g.dialed(now)
+    g.opened()
+    .Switch
+}
 
 pub fn Guest.heard<B: Bot>(mut g: Guest<B>, channel: u8, bytes: [u8], now: u64) {
     if channel == net.CONTROL {
@@ -241,7 +261,13 @@ fn Guest.moved<B: Bot>(mut g: Guest<B>, bytes: [u8], now: u64) -> bool {
         if g.logs { g.wholes.push(Whole { at: now, seat: g.seen.seat.to_u8(), plain: flags & PLAIN != 0, tick, digest: mine }) }
     }
     if g.hands {
-        g.handed.push(g.pictured(now))
+        // Complete pictures are already in the window's format. Copy only the validated rows, without the
+        // envelope or the repeated facts. Allow for the 14 bits per row that pack_rows budgets before grouping.
+        let fits = used * 8 + 14 * g.seen.newest.rows.len() <= NEWS_WORDS * 3 * 8
+        if flags & PARTIAL == 0 && fits {
+            let packed = std.bytes.Bytes.from_vec(bytes[27..27 + used].to_vec())
+            g.handed.push(Handed { what: PICTURE, at: now, tick, once: 0, bytes: move packed })
+        } else { g.handed.push(g.pictured(now)) }
         g.seen.once.clear()
         g.seen.heard.clear()
     }
@@ -254,7 +280,9 @@ fn Guest.pictured<B: Bot>(g: Guest<B>, now: u64) -> Handed {
     let chosen: Vec<bool> = []
     let bytes = std.bytes.Bytes.new()
     let _ = pack_rows_into(g.seen.newest, g.seen.forms, false, NEWS_WORDS * 3, g.seen.tick, mut squeezed, mut chosen, mut bytes)
-    Handed { what: PICTURE, at: now, tick: g.seen.tick, once: 0, bytes }
+    let carried = false
+    for at in g.seen.stirred { if at < g.seen.tick { carried = true; break } }
+    Handed { what: PICTURE, at: now, tick: g.seen.tick, once: 0, bytes, carried }
 }
 
 /// Gives the seat back. Nobody waits for this player any more.
@@ -322,7 +350,7 @@ fn Guest.beat<B: Bot>(mut g: Guest<B>, now: u64) {
 
 /// Counts one tick of the player's own and says which ticks of the room are steered in it. That is one, none before the way
 /// is measured, and several after the room turned out to be ahead.
-fn Guest.turns<B: Bot>(mut g: Guest<B>, now: u64) -> Option<(u32, u32)> {
+fn Guest.turns<B: Bot>(mut g: Guest<B>, now: u64, last_in_step: bool = false) -> Option<(u32, u32)> {
     let wants: Option<u32> = if g.welcomed > 0 { g.pace.steers(now, SPARE) } else { .None }
     if g.base is .None && g.welcomed > 0 && now > g.welcomed + if g.answers >= WARM { WARM_NS } else { COLD_NS } {
         // A player may have been waiting for longer than the room exists, so this can be below zero.
@@ -332,8 +360,15 @@ fn Guest.turns<B: Bot>(mut g: Guest<B>, now: u64) -> Option<(u32, u32)> {
     g.beats += 1
     let from = (g.base ?? return .None).wrapping_add(beat)
     let tick = from
-    // The clocks of two computers drift, and a server may stand still for a while. Follow it once that is certain.
     if wants is .Some(want) {
+        // If the whole step would arrive too late, extend its hold through the first reachable tick. Do it only
+        // after counting every tick of this step, and keep the original start for the world and the wire.
+        if last_in_step && want > tick + SPARE {
+            tick = want - SPARE
+            g.base = .Some(tick.wrapping_sub(beat))
+            g.drift = 0
+        }
+        // The clocks of two computers drift, and a server may stand still for a while. Follow it once that is certain.
         if want > tick + 1 || want + 1 < tick { g.drift += 1 } else { g.drift = 0 }
         if g.drift > g.plan.within(500) {
             g.drift = 0
@@ -365,7 +400,7 @@ fn Guest.asks<B: Bot>(mut g: Guest<B>, tick: u32, seen: u32, o: Order, now: u64)
     let _ = g.session.lanes[0].say(out.view_of())
 }
 
-fn Guest.says<B: Bot>(mut g: Guest<B>, now: u64) {
+fn Guest.says<B: Bot>(mut g: Guest<B>, now: u64, movement: bool = true) {
     for i in 0..LANES {
         while true {
             let bytes = std.bytes.Bytes.new()
@@ -373,6 +408,8 @@ fn Guest.says<B: Bot>(mut g: Guest<B>, now: u64) {
             g.out.push(Parcel { to: 0, channel: (i + 1).to_u8(), bytes })
         }
     }
+    // A wish can leave between ticks. Only a movement carries receipts and spends one of its repeats.
+    if !movement { return }
     let out = std.bytes.Bytes.with_capacity(64)
     out.push_u32_le(((now / 1000) & 0xffff_ffff).to_u32() | 1)
     out.push_u32_le(g.session.lanes[0].heard())

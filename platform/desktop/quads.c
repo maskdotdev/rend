@@ -2,6 +2,9 @@
 // the same with WebGL 2, so change both. docs/drawing.md has the rules for every pixel.
 #include "quads.h"
 #include "quad_art.h"
+#ifdef REND_WEBP_BACKDROPS
+#include "game.h"
+#endif
 #include <stdio.h>
 #include <stdlib.h>
 #if defined(REND_MOBILE) && defined(__APPLE__)
@@ -258,8 +261,26 @@ done:
 }
 #endif
 
+static SDL_Surface *read_picture(Part part) {
+#ifdef REND_WEBP_BACKDROPS
+    const uint32_t size = rend_backdrop_rgba(part.bytes, part.size, NULL, 0);
+    if (size) {
+        SDL_Surface *image = SDL_CreateSurface(size & 65535, size >> 16, SDL_PIXELFORMAT_RGBA32);
+        if (!image) return NULL;
+        if (image->pitch != image->w * 4 ||
+            rend_backdrop_rgba(part.bytes, part.size, image->pixels, image->w * image->h) != size) {
+            SDL_DestroySurface(image);
+            SDL_SetError("Invalid VP8 background");
+            return NULL;
+        }
+        return image;
+    }
+#endif
+    return SDL_LoadPNG_IO(SDL_IOFromConstMem(part.bytes, part.size), true);
+}
+
 static GLuint load_picture(GLenum unit, Part png, int levels, char *error) {
-    SDL_Surface *decoded = SDL_LoadPNG_IO(SDL_IOFromConstMem(png.bytes, png.size), true);
+    SDL_Surface *decoded = read_picture(png);
     SDL_Surface *image = decoded ? SDL_ConvertSurface(decoded, SDL_PIXELFORMAT_RGBA32) : NULL;
     SDL_DestroySurface(decoded);
     GLuint made = 0;
@@ -597,9 +618,15 @@ static bool prepare(Quads *q, const uint32_t *art, uint32_t words, const char *f
     const Part *parts = packed.parts;
     GLint limit = 0;
     glGetIntegerv(GL_MAX_TEXTURE_SIZE, &limit);
-    for (unsigned i = 1; i < packed.rooms; ++i) {
+    unsigned check = 1;
+#ifdef REND_WEBP_BACKDROPS
+    // Changed or mixed banks still take the full startup check before the first draw.
+    if (packed.rooms > 1 && limit > 0 && rend_backdrop_checked(parts[BACK].bytes, parts[BACK].size, limit) == 1)
+        check = packed.rooms;
+#endif
+    for (unsigned i = check; i < packed.rooms; ++i) {
         const Part image = packed.backgrounds[i];
-        SDL_Surface *page = SDL_LoadPNG_IO(SDL_IOFromConstMem(image.bytes, image.size), true);
+        SDL_Surface *page = read_picture(image);
         if (!page) return fail(error, "Could not decode a background page. ", SDL_GetError());
         const bool fits = page->w <= limit && page->h <= limit;
         SDL_DestroySurface(page);

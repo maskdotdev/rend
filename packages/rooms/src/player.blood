@@ -19,7 +19,11 @@ const AT_ONCE: u64 = 8 // things that happened, in one step. A world has no plac
 pub const NEWS_WORDS: u64 = 1040 // the longest message to the world
 
 /// Something for the world, in the order in which it came.
-struct Handed { what: u32, at: u64, tick: u32, once: u64, bytes: std.bytes.Bytes }
+struct Handed { what: u32, at: u64, tick: u32, once: u64, bytes: std.bytes.Bytes, carried: bool = false }
+
+/// Only pictures actually handed to the world can be endpoints of a movement.
+@derive(Copy)
+struct PictureTime { tick: u32 = 0, carried: bool = false }
 
 pub struct Player {
     priv wants: bool = false,
@@ -32,6 +36,8 @@ pub struct Player {
     priv anew: bool = false, // the world has to be told everything
     priv begun: u32 = 0,
     priv queue: Vec<Handed> = [],
+    priv times: [PictureTime; 12] = [PictureTime {}; 12], // the same PICTURES the world keeps
+    priv place: u64 = 0,
     priv last: u64 = 0, // when the last step was
     priv word: u64 = 0, // when the room said something last
     priv clock: u64 = 0, // goes on evenly with the steps, whenever those are called
@@ -42,6 +48,7 @@ pub struct Player {
     priv beats: bool = false, // a tick has gone by, so the room gets a message
     priv tick: u32 = 0,
     priv nodded: u64 = 0,
+    priv released: u32 = 0, // first tick sent with nothing held while the world had no steps
     priv rests: bool = false, // the player has not looked for so long that the line is closed
     priv parts: u64 = 0, // when the player gave the seat back, as long as the line is still there
     priv closes: bool = false
@@ -97,37 +104,78 @@ pub fn Player.before<B: Bot>(mut p: Player, mut g: Guest<B>, now: u64, mut out: 
     if !p.wants { return }
     if p.rests { p.rests = false; p.word = now; g.anew = true }
     let stood = p.last > 0 && now > p.last + AT_ONCE_NS
+    // A busy window can keep the callbacks waiting even when it catches up in the next few steps.
+    let waiting = if stood { 0u64 } else { now.saturating_sub(p.last + STEP_NS) }
     p.last = now
     p.watches(mut g, now)
-    p.hears(mut g, now, stood)
+    p.hears(mut g, now, stood, waiting)
     let tick_ns = g.plan.tick_ns()
+    let previous = p.tick
     p.clock = turned(p.clock, now)
     if g.next == 0 || p.clock > g.next + JUMP_NS { g.next = p.clock; g.base = .None }
     while g.next <= p.clock {
         g.next += tick_ns
         p.beats = true
-        let turn = g.turns(now)
+        let turn = g.turns(now, g.next > p.clock)
         if turn is .Some((from, to)) { if g.playing() && !g.anew { p.due = .Some((if p.due is .Some((first, _)) { first } else { from }, to)); p.tick = to } }
     }
-    let due = if p.due is .Some((from, to)) { std.num.min(to - from + 1, STEERED) } else { 0 }
+    // Only the last REPEATED holds can reach the room. After a pause, tell the world how long the room
+    // continues the previous hold in the gap. The next byte was zero in older recordings.
+    let due = if p.due is .Some((from, to)) { std.num.min(to - from + 1, REPEATED.to_u32()) } else { 0 }
+    // A catch-up can include ticks that have settled by the time this hold reaches the room. Predict
+    // from the earliest arrival on the measured line. Keep the whole outgoing history in p.due.
+    if due > 1 && !p.anew && g.holds.last > 0 {
+        if g.pace.steers(now, 0) is .Some(first) { due = std.num.min(due, p.tick.saturating_sub(first) + 1) }
+    }
+    // The line may have sent a release without a step of the world. The gap begins after the world's
+    // last tick, not after that release. Never extend the old hold into the release.
+    let keeps = if !p.anew && due > 0 && previous > 0 && g.holds.last > 0 && p.tick - due > previous {
+        let expiry = std.num.min(g.plan.within(HOLD_MS), STEERED)
+        if p.released == previous + 1 { RELEASED }
+        else if p.released > previous { std.num.min(expiry, p.released - previous - 1) }
+        else { expiry }
+    } else { 0 }
+    if p.anew || due > 0 { p.released = 0 }
     p.looks(g, now)
-    out.push((if p.anew { FRESH } else { 0 }) | (g.seen.seat.to_u32() << 8) | (due << 16))
+    out.push((if p.anew { FRESH } else { 0 }) | (g.seen.seat.to_u32() << 8) | (due << 16) | (keeps << 24))
     out.push(p.tick)
     out.push((p.shown / tick_ns).to_u32())
     out.push((((p.shown % tick_ns) << 16) / tick_ns).to_u32() | ((((p.clock + tick_ns - std.num.min(g.next, p.clock + tick_ns)) << 16) / tick_ns).to_u32() << 16))
-    if p.anew { p.anew = false; p.shows = false }
+    if p.anew { p.anew = false; p.shows = false; p.times = [PictureTime {}; 12]; p.place = 0 }
     let once = 0u64
     let waits: Vec<Handed> = []
     for one in move std.mem.replace(mut p.queue, []) {
         if waits.len() > 0 || out.len() + 3 + one.bytes.len() / 4 > NEWS_WORDS || (once > 0 && once + one.once > AT_ONCE) { waits.push(move one); continue }
         once += one.once
-        p.shows = p.shows || one.what == PICTURE
+        if one.what == PICTURE {
+            p.shows = true
+            p.times[p.place] = PictureTime { tick: one.tick, carried: one.carried }
+            p.place = (p.place + 1) % PICTURES
+        }
         one.write(mut out)
     }
     p.queue = move waits
+    if p.endpoint(out[2], out[3] & 65535) is .Some(tick) { out[2] = tick; out[3] &= 0xffff0000 }
     let state = p.state(g, now)
     if state == PLAYING { p.played = true }
     out[0] |= state
+}
+
+/// Interpolate between consecutive complete pictures. With a gap or a row carried over from an older picture,
+/// a straight line can cut a corner the player never crossed. Draw and aim at the nearer real endpoint instead.
+/// Keep the clock running so a gap cannot make the following pictures late too.
+fn Player.endpoint(p: Player, tick: u32, part: u32) -> Option<u32> {
+    let before = PictureTime {}
+    let after = PictureTime {}
+    for t in p.times {
+        if t.tick <= tick {
+            if t.tick > before.tick { before = t }
+        } else if after.tick == 0 || t.tick < after.tick { after = t }
+    }
+    if before.tick == 0 || after.tick == 0 { return .None }
+    if after.tick == before.tick + 1 && !before.carried && !after.carried { return .None }
+    let since = ((tick - before.tick).to_u64() << 16) + part.to_u64()
+    .Some(if since * 2 < (after.tick - before.tick).to_u64() << 16 { before.tick } else { after.tick })
 }
 
 /// Goes on by one step, and a little faster or slower where the real time is ahead or behind.
@@ -160,13 +208,15 @@ fn Player.watches<B: Bot>(mut p: Player, mut g: Guest<B>, now: u64) {
 
 /// Takes over what came in, and notes how late it usually is. What lay there while the page `stood` still says nothing about
 /// the line. If it counted, everybody would be drawn late for seconds after every such moment.
-fn Player.hears<B: Bot>(mut p: Player, mut g: Guest<B>, now: u64, stood: bool) {
+fn Player.hears<B: Bot>(mut p: Player, mut g: Guest<B>, now: u64, stood: bool, waiting: u64 = 0) {
     if g.begun != p.begun { p.begun = g.begun; p.anew = true; p.queue.clear(); p.late = 0; p.easy = 0; p.shown = 0 }
     let tick = g.plan.tick_ns()
     for h in move std.mem.replace(mut g.handed, []) {
         p.word = std.num.max(p.word, h.at)
         if h.what == PICTURE && !stood {
-            let late = (g.pace.passed(h.at) ?? 0).saturating_sub(h.tick.to_u64() * tick)
+            // Count only the part of that wait before this picture was handed over. The rest came afterwards.
+            let local = waiting.saturating_sub(now.saturating_sub(h.at))
+            let late = (g.pace.passed(h.at) ?? 0).saturating_sub(h.tick.to_u64() * tick + local)
             // Small steps up and far smaller ones down end where one picture in 33 is later. After a bad moment that would
             // take minutes, so the steps down are longer when none of many pictures was later.
             if late > p.late { p.late = std.num.min(p.late + tick / 16, tick * LATE_TICKS); p.easy = 0 }
@@ -189,12 +239,12 @@ fn Player.hears<B: Bot>(mut p: Player, mut g: Guest<B>, now: u64, stood: bool) {
     }
 }
 
-/// The moment to draw: one tick back, because everybody is drawn between two pictures, another one for a picture that got
-/// lost, and as much as pictures usually are late.
+/// One tick leaves room for interpolation. If pictures usually arrive later, that wait already covers the tick.
+/// When the next picture is missing, Inside.others holds the last real position until another one arrives.
 fn Player.looks<B: Bot>(mut p: Player, g: Guest<B>, now: u64) {
     let tick = g.plan.tick_ns()
     let passed = g.pace.passed(now) ?? return
-    p.shown = turned(p.shown, passed.saturating_sub(tick + std.num.min(tick, 20_000_000) + p.late))
+    p.shown = turned(p.shown, passed.saturating_sub(std.num.max(tick, p.late)))
 }
 
 fn Player.state<B: Bot>(p: Player, g: Guest<B>, now: u64) -> u32 {
@@ -229,16 +279,20 @@ pub fn Player.after<B: Bot>(mut p: Player, mut g: Guest<B>, words: [u32], now: u
     if p.due is .Some((from, to)) {
         let hold = word_hold(words[1])
         for t in std.num.max(from, to.saturating_sub(STEERED - 1))..to + 1 { g.holds.say(t, hold) }
+    }
+    // Between two steering ticks the world can still ask once. Send it now, with the tick it played.
+    let asks = words.len() > 3 && p.state(g, now) == PLAYING
+    if asks {
         let at = 3u64
         while at < words.len() {
             let end = at + 1 + (words[at] >> 8).to_u64()
             if end > words.len() { break }
-            g.asks(to, words[2], Order { number: 0, kind: (words[at] & 255).to_u8(), words: words[at + 1..end].to_vec() }, now)
+            g.asks(p.tick, words[2], Order { number: 0, kind: (words[at] & 255).to_u8(), words: words[at + 1..end].to_vec() }, now)
             at = end
         }
     }
     // Also before the first tick is steered, because the answers tell how long the way is.
-    if p.beats && g.playing() && !g.anew { g.says(now) }
+    if (p.beats || asks) && g.playing() && !g.anew { g.says(now, p.beats) }
 }
 
 /// For the time in which the driver has no step, because nobody looks. The player stays in the room for a minute and stands
@@ -253,4 +307,5 @@ pub fn Player.idle<B: Bot>(mut p: Player, mut g: Guest<B>, now: u64) {
     if !g.playing() || g.anew { return }
     if g.pace.steers(now, SPARE) is .Some(tick) { if tick > g.holds.last { g.holds.say(tick, Hold {}) } }
     g.says(now)
+    if p.released == 0 && g.holds.last > p.tick { p.released = g.holds.last }
 }

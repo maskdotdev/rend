@@ -20,11 +20,17 @@ priv fn device_here() -> DeviceKind needs { std.sys.Fs, std.sys.Env, std.sys.Pro
 
 /// What adb is connected to. An emulator is an Android device and no phone.
 priv fn device_android_kind() -> DeviceKind needs { std.sys.Process } fails { kiln.base.Invalid } {
+    let told = device_android_properties("")?
+    DeviceKind { agent: "${told[0]} ${told[1]}, Android ${told[2]}", physical: told[3] != "1" && told[4] != "1" }
+}
+
+priv fn device_android_properties(serial: str) -> Vec<str> needs { std.sys.Process } fails { kiln.base.Invalid } {
     let told: Vec<str> = []
     for name in ["ro.product.manufacturer", "ro.product.model", "ro.build.version.release", "ro.boot.qemu", "ro.kernel.qemu"] {
-        told.push(device_do("adb", ["shell", "getprop", name.clone()], "/")?.trim().clone())
+        let args: Vec<str> = if serial == "" { ["shell", "getprop", name.clone()] } else { ["-s", serial.clone(), "shell", "getprop", name.clone()] }
+        told.push(device_do("adb", args, "/")?.trim().clone())
     }
-    DeviceKind { agent: "${told[0]} ${told[1]}, Android ${told[2]}", physical: told[3] != "1" && told[4] != "1" }
+    told
 }
 
 priv fn device_wsl() -> bool needs { std.sys.Fs, std.sys.Env } {
@@ -69,12 +75,16 @@ priv fn device_simulator() -> str needs { std.sys.Env, std.sys.Process } fails {
 
 /// The iPhones that are connected and trusted, by their identifiers.
 priv fn device_iphones() -> Map<str, DeviceKind> needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock } fails { DeviceSkip } {
+    device_iphones_in(device_iphone_list()?)
+}
+
+priv fn device_iphone_list() -> std.json.Value needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock } fails { DeviceSkip } {
     let file = std.path.join(std.sys.temp_dir(), "rend-iphones-${std.sys.Process.pid()}-${std.sys.Clock.now()}")
     defer std.sys.Fs.remove(file) ?? ()
     let missing = "it was built, but Xcode cannot list iPhones"
     let _ = device_ask_tool("xcrun", ["devicectl", "list", "devices", "--json-output", file.clone()], missing)?
     let text = std.text.from_utf8_lossy(std.sys.Fs.read(file) ?? [])
-    device_iphones_in(std.json.Value.parse(text) ?? fail DeviceSkip { message: missing })
+    std.json.Value.parse(text) ?? fail DeviceSkip { message: missing }
 }
 
 priv fn device_iphones_in(told: std.json.Value) -> Map<str, DeviceKind> {

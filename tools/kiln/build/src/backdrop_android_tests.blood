@@ -1,0 +1,23 @@
+namespace kiln.build
+
+test "Android backdrops: the optional native bridge stays out of the Wasm and normal player" {
+    provide { std.sys.Host } {
+        let root = std.sys.Fs.resolve(".")?
+        let game = resolve_game(root, Found { name: "riftfall", home: "examples/riftfall" }, .None, false, true)?.project.clone()
+        let opted = kiln.base.with_field(game, "portableWebp", .Bool { value: true })
+        let streams = kiln.base.with_field(opted, "pictures", kiln.fixtures.json("{}"))
+        let both = player_job(root, streams, "android-arm64", "")
+        let staged = player_files(both)?
+        assert [name.clone() for name in staged.deps if name == "kiln.codec"].len() == 1
+        assert player_stream_tail(both).contains("rend_unstrip") && player_stream_tail(both).contains("rend_backdrop_rgba")
+        for (settings, target, expected) in [(game, "android-arm64", false), (opted.clone(), "android-arm64", true), (opted.clone(), "portable", false), (opted, "web", false)] {
+            let job = player_job(root, settings, target, "")
+            let stage = player_files(job)?
+            assert stage.files.contains("tools/kiln/codec/src/vp_frame.blood") == expected
+            assert kiln.base.among(stage.deps, "kiln.codec") == expected
+            let tail = player_stream_tail(job)
+            assert tail.contains("rend_backdrop_rgba") == expected
+            assert tail.contains("rend_backdrop_checked") == expected
+        }
+    }
+}

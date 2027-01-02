@@ -235,12 +235,32 @@ fn warning(s: [u32], u: u64) -> u32 {
 
 // The combat tick
 
+/// The ordinary rooms append a fixed roster each wave. The 35 active ticks
+/// between waves outlast every effect on a fallen foe, including its 15-tick
+/// fade. Keep those slots in the world for recordings without visiting them.
+/// Bosses, dungeons and the swarm can deploy differently.
+fn wave_start(s: [u32]) -> u32 {
+    let turn = s[WAVE]
+    if turn == 0 || s[DUNGEON] != 0 || s[BREACH] != 0 || s[ROOM] >= BOSS_ROOM { return 0 }
+    if turn >= ROOM_WAVES[s[ROOM].to_u64()] || s[LIMIT] > CAP { return 0 }
+    let row = (s[ROOM] * ROSTER_WAVES + turn).to_u64()
+    let count = ROSTER_SKITTERERS[row] + ROSTER_MOTHS[row] + ROSTER_SENTINELS[row]
+    s[LIMIT].saturating_sub(count)
+}
+
 fn monsters(mut s: [u32]) -> u32 {
     // Foes summoned during this tick first act in the next one.
     let last = std.num.min(s[LIMIT], CAP)
-    // Corpses of earlier waves fill the low slots. Nobody rises again, so they need no bits.
-    let first: u32 = 0
-    while first < last && s[foe(first) + LIFE] == 0 { first += 1 }
+    // Fallen foes in the current wave only need their last effects counted down.
+    // Do that as we find the first living slot, then leave them out of both passes.
+    let first = wave_start(s)
+    while first < last {
+        let u = foe(first)
+        if s[u + LIFE] != 0 { break }
+        foe_decay(mut s, u)
+        if s[u + WIND] > 0 { s[u + WIND] = 0 }
+        first += 1
+    }
     if last - first <= WORD_SLOTS { skirmish(mut s, first, last) } else { battle(mut s, first, last) }
 }
 
@@ -263,7 +283,7 @@ priv fn fight(mut s: [u32], bins: [u32], first: u32, last: u32, threats: u32, cr
     let pack = Pack {
         first: first, crowded: crowded, threats: threats, fallen_to: 0, budget: attack_budget(s), open: s[TIME] % ATTACK_BEAT == 0,
     }
-    for n in 0..last {
+    for n in first..last {
         let u = foe(n)
         foe_decay(mut s, u)
         if s[u + LIFE] == 0 {
@@ -278,7 +298,7 @@ priv fn fight(mut s: [u32], bins: [u32], first: u32, last: u32, threats: u32, cr
 /// Marks each living foe in the word of its row and the word of its column, so that a bin is where
 /// two words agree. Goes from the highest slot down, because a full bin keeps its highest slots.
 /// Returns the number of windups in progress.
-priv fn survey_words(s: [u32], first: u32, last: u32, mut bins: [u32]) -> u32 {
+priv fn survey_words(s: [u32], first: u32, last: u32, mut bins: [u32; 43]) -> u32 {
     let threats: u32 = 0
     let n = last
     while n > first {
@@ -325,13 +345,13 @@ priv fn attack_budget(s: [u32]) -> u32 {
 }
 
 /// Most foes, and every settled corpse, have nothing left to count down.
-@inline
+@inline(always)
 priv fn foe_decay(mut s: [u32], u: u64) {
     if (s[u + STUN] | s[u + RED] | s[u + FADE] | s[u + EXPLODE]) == 0 { return }
-    run_down(mut s, u + STUN)
-    run_down(mut s, u + RED)
-    run_down(mut s, u + FADE)
-    run_down(mut s, u + EXPLODE)
+    s[u + STUN] = s[u + STUN].saturating_sub(1)
+    s[u + RED] = s[u + RED].saturating_sub(1)
+    s[u + FADE] = s[u + FADE].saturating_sub(1)
+    s[u + EXPLODE] = s[u + EXPLODE].saturating_sub(1)
 }
 
 priv fn foe_act(mut s: [u32], mut pack: Pack, bins: [u32], n: u32, u: u64) {
@@ -351,11 +371,8 @@ priv fn foe_act(mut s: [u32], mut pack: Pack, bins: [u32], n: u32, u: u64) {
         return
     }
 
-    let clock = s[u + CLOCK]
-    if clock > 0 {
-        clock -= 1
-        s[u + CLOCK] = clock
-    }
+    let clock = s[u + CLOCK].saturating_sub(1)
+    s[u + CLOCK] = clock
     if n == 0 && (s[CHANT] | s[GUARD_BREAK]) != 0 { return }
     let sight = foe_sight(s, u)
     // The shared budget is closed on most ticks, so it is asked before the reach.
@@ -488,7 +505,10 @@ priv fn summon(mut s: [u32], kind: u32, count: u32) {
 
 // Movement
 
+/// Each direction is at most 39 and each distance at most 960 on either
+/// axis, so a velocity numerator stays below 75,000. Push adds at most 22.
 @inline(always)
+@overflow(wrap)
 priv fn foe_move(mut s: [u32], pack: Pack, bins: [u32], n: u32, u: u64, kind: u32, clock: u32, sight: Sight) {
     let want = foe_intent(s, n, kind, clock, sight.gap)
     let push = elbow_room(s, pack, bins, n, FOE_SPACING[kind.to_u64()], sight.x, sight.y)
@@ -502,10 +522,10 @@ priv fn foe_move(mut s: [u32], pack: Pack, bins: [u32], n: u32, u: u64, kind: u3
 
 /// Rounds a velocity down after adding the beat, which visits 0..15 once in 16 ticks. The steps of
 /// those ticks add up to exactly `v` pixels. The bias keeps the division away from negative numbers.
-@inline
+@inline(always)
 priv fn whole_pixels(v: i32, beat: i32) -> i32 { (v + 1024 + beat) / 16 - 64 }
 
-@inline
+@inline(always)
 priv fn foe_intent(s: [u32], n: u32, kind: u32, clock: u32, gap: i32) -> Intent {
     if kind == INSECT { return insect_intent(s, n, gap) }
     if kind == SKITTERER { return skitterer_intent(s, n, clock, gap) }
@@ -522,6 +542,7 @@ priv fn foe_intent(s: [u32], n: u32, kind: u32, clock: u32, gap: i32) -> Intent 
 }
 
 /// Zigzags in, waits at biting distance, and circles away after a bite.
+@inline(always)
 priv fn skitterer_intent(s: [u32], n: u32, clock: u32, gap: i32) -> Intent {
     let side = sway(s, n, 48)
     if clock > 40 && gap < 90 { return Intent { toward: -14, around: 18 * side } }
@@ -530,6 +551,7 @@ priv fn skitterer_intent(s: [u32], n: u32, clock: u32, gap: i32) -> Intent {
 }
 
 /// Keeps its distance and strafes.
+@inline(always)
 priv fn moth_intent(s: [u32], n: u32, gap: i32) -> Intent {
     let side = sway(s, n, 120)
     if gap < 170 { return Intent { toward: -20, around: 8 * side } }
@@ -546,14 +568,16 @@ priv fn insect_intent(s: [u32], n: u32, gap: i32) -> Intent {
 }
 
 /// 1 or -1, changing every `period` ticks. Neighboring slots take opposite sides.
-@inline
+@inline(always)
 priv fn sway(s: [u32], n: u32, period: u32) -> i32 {
-    if (s[TIME] / period + n % 2) % 2 == 0 { 1 } else { -1 }
+    if ((s[TIME] / period) ^ n) & 1 == 0 { 1 } else { -1 }
 }
 
 /// The push away from everyone too close to x/y.
 /// Bins hold the places at the start of the tick, but distances use where everyone stands by now.
+/// At most 1,000 foes contribute, each by at most 80 on either axis.
 @inline(always)
+@overflow(wrap)
 priv fn elbow_room(s: [u32], pack: Pack, bins: [u32], n: u32, room: i32, x: i32, y: i32) -> Drift {
     let left = bin_line(x - room, BIN_COLS)
     let right = bin_line(x + room, BIN_COLS)
@@ -577,10 +601,8 @@ priv fn elbow_room(s: [u32], pack: Pack, bins: [u32], n: u32, room: i32, x: i32,
             }
         }
     } else {
-        let in_rows: u32 = 0
-        for row in top..=bottom { in_rows = in_rows | bins[row.to_u64()] }
-        let in_cols: u32 = 0
-        for col in left..=right { in_cols = in_cols | bins[COL_WORDS + col.to_u64()] }
+        let in_rows = bin_words(bins, top.to_u64(), bottom.to_u64())
+        let in_cols = bin_words(bins, COL_WORDS + left.to_u64(), COL_WORDS + right.to_u64())
         // A full bin may have left this foe out, so its bit is set before it is taken away.
         let mine = 1u32 << (n - pack.first)
         let near = ((in_rows & in_cols) | mine) - mine
@@ -592,11 +614,25 @@ priv fn elbow_room(s: [u32], pack: Pack, bins: [u32], n: u32, room: i32, x: i32,
             py += push.y
         }
     }
-    Drift { x: std.num.clamp(px, 0 - MAX_PUSH, MAX_PUSH), y: std.num.clamp(py, 0 - MAX_PUSH, MAX_PUSH) }
+    Drift {
+        x: std.num.min(std.num.max(px, 0 - MAX_PUSH), MAX_PUSH),
+        y: std.num.min(std.num.max(py, 0 - MAX_PUSH), MAX_PUSH),
+    }
+}
+
+/// Every spacing in FOE_SPACING spans at most four bins along either axis.
+/// Reading a bin twice leaves its mask unchanged.
+@inline(always)
+priv fn bin_words(bins: [u32], low: u64, high: u64) -> u32 {
+    if low >= high { return bins[low] }
+    bins[low] | bins[high] | bins[low + 1] | bins[high - 1]
 }
 
 /// The push foe `m` gives foe `n` at x/y. It grows as they get closer.
+/// Only gaps below 40 reach the products. The distance along either
+/// axis never exceeds the gap, so each numerator is at most 79 * 80.
 @inline(always)
+@overflow(wrap)
 priv fn nudge(s: [u32], n: u32, m: u32, room: i32, x: i32, y: i32) -> Drift {
     let f = foe(m)
     let dx = x - s[f + EX].to_i32()
@@ -613,13 +649,13 @@ priv fn nudge(s: [u32], n: u32, m: u32, room: i32, x: i32, y: i32) -> Drift {
 // Small helpers
 
 /// Column or row of a coordinate, kept on the grid.
-@inline
-priv fn bin_line(v: i32, count: i32) -> i32 { std.num.clamp(v / BIN, 0, count - 1) }
+@inline(always)
+priv fn bin_line(v: i32, count: i32) -> i32 { std.num.min(std.num.max(v, 0) / BIN, count - 1) }
 
 @inline
 priv fn bin_index(col: i32, row: i32) -> u64 { (row * BIN_COLS + col).to_u64() }
 
-@inline
+@inline(always)
 priv fn foe_sight(s: [u32], u: u64) -> Sight {
     let x = s[u + EX].to_i32()
     let y = s[u + EY].to_i32()
@@ -631,13 +667,7 @@ priv fn foe_sight(s: [u32], u: u64) -> Sight {
 /// Length of a vector without a root, at most 7% too long.
 @inline
 priv fn foe_span(dx: i32, dy: i32) -> i32 {
-    let a = if dx < 0 { 0 - dx } else { dx }
-    let b = if dy < 0 { 0 - dy } else { dy }
-    std.num.max(a, b) + std.num.min(a, b) * 3 / 8
-}
-
-/// Counts a timer down and stops at 0, without touching one that already rests.
-@inline
-priv fn run_down(mut s: [u32], at: u64) {
-    if s[at] > 0 { s[at] -= 1 }
+    let a = dx.unsigned_abs().to_u64()
+    let b = dy.unsigned_abs().to_u64()
+    (std.num.max(a, b) + std.num.min(a, b) * 3 / 8).to_i32()
 }

@@ -117,6 +117,7 @@ priv fn Street.obeys(mut s: Street) {
 }
 
 priv fn Street.lands(mut s: Street, move e: Event) {
+    if !s.udp && e.line > 0 && !s.wires[e.line.to_u64() - 1].whole && e.kind != web_line.FAILED && e.kind != web_line.CLOSED { return }
     if !e.up {
         if e.kind == web_line.SENT { s.waiting -= 1 }
         s.page.event(e.kind, e.line, e.stream, e.code, s.clock(), e.bytes)
@@ -221,6 +222,50 @@ test "a page without WebTransport uses the WebSocket at once" {
     s.w.inside.join()
     s.run(2500)
     assert s.w.inside.state == rooms.PLAYING && s.wires.len() == 1 && s.wires[0].whole && s.whole > 60 && s.loose == 0
+}
+
+test "a page keeps its seat while a spare waits and retires the losing line" {
+    let s = street()
+    s.w.inside.join()
+    s.run(3000)
+    let seat = s.host.seat(1)
+    assert seat is .Some(_) && s.page.guest.playing()
+    s.udp = false
+    s.run(1450)
+    assert s.wires.len() == 2 && s.wires[1].open && s.page.spare.is_open()
+    assert s.host.seat(1) == seat && s.host.seat(2) is .None && s.whole == 0
+    s.udp = true
+    s.run(1000)
+    assert !s.wires[1].open && s.wires[0].open && s.host.count.back == 0 && s.whole == 0
+    s.udp = false
+    s.run(1900)
+    assert s.wires.len() == 3 && s.wires[2].whole && s.wires[2].open && !s.wires[0].open
+    assert s.host.seat(3) == seat && s.host.count.back == 1 && s.doors == 1 && s.page.guest.playing()
+    // Both the discarded candidate and the original connection may still report events.
+    for id in [1u32, 2] { s.page.event(web_line.CLOSED, id, 0, 0, s.clock(), []) }
+    s.run(2000)
+    assert s.wires.len() == 3 && s.w.inside.state == rooms.PLAYING && s.page.guest.begun == 1
+    assert s.page.guest.wrong == 0 && s.page.guest.lost == 0 && s.whole > 60
+}
+
+test "a broken or talkative spare neither takes the seat nor starts a dial loop" {
+    for kind in [web_line.CLOSED, web_line.HEARD] {
+        let s = street()
+        s.w.inside.join()
+        s.run(3000)
+        let seat = s.host.seat(1)
+        s.udp = false
+        s.run(1100)
+        assert s.page.spare.is_open() && s.wires.len() == 2
+        s.page.event(kind, 2, 0, 0, s.clock(), [net.CONTROL, 0])
+        s.obeys()
+        s.run(680)
+        assert s.page.spare.is_dead() && s.wires.len() == 2 && s.whole == 0
+        s.udp = true
+        s.run(1000)
+        assert s.host.seat(1) == seat && s.wires[0].open && !s.page.guest.plain
+        assert s.host.count.back == 0 && s.page.guest.playing() && s.w.inside.state == rooms.PLAYING
+    }
 }
 
 test "a page that was opened long after its room gets in as well" {

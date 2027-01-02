@@ -3,16 +3,18 @@ namespace kiln.build
 // The build host applies edits and generates a private workspace. Give it only the checked
 // paths, dependency names and the one permitted cartridge flag. Never send source text over JSON.
 /// A program of a game, such as its painter, may use what lies anywhere in the folder `own` of that game.
-pub fn source_plan(root: str, game: Found, mode: str, own: Option<str> = .None) -> std.json.Value needs { std.sys.Fs } fails { kiln.base.Invalid } {
+pub fn source_plan(root: str, game: Found, mode: str, own: Option<str> = .None, watch: bool = false) -> std.json.Value needs { std.sys.Fs } fails { kiln.base.Invalid } {
     if !path_valid_name(game.name) { fail kiln.base.Invalid { message: "'${game.name}' cannot name a Blood package" } }
     let whole = own ?? game.home
     let space = PathSpace { root: root.clone() }
     let packages = path_graph(mut space, game, whole)?
     let out = std.json.object()
     let rows = std.buf.new<std.json.Value>()
+    let nested: Vec<str> = []
     for package in packages {
         let tests = mode == "tests" && package.home == game.home
-        let paths = path_sources(root, package.home, whole, tests)?
+        let (paths, folders) = path_source_tree(root, package.home, whole, tests)?
+        if watch { for i in 1..folders.len() { nested.push(folders[i].clone()) } }
         let row = std.json.object()
         row.push("name", kiln.base.string_value(package.name))
         row.push("home", kiln.base.string_value(package.home))
@@ -32,7 +34,11 @@ pub fn source_plan(root: str, game: Found, mode: str, own: Option<str> = .None) 
     out.push("adapter", .Bool { value: whole == game.home && path_adapter(root, game)? })
     if mode == "worker" || mode == "worker-tests" {
         let library = "tools/pixels/worker"
-        out.push("worker", core_list(path_sources(root, library, library, mode == "worker-tests")?))
+        let (paths, folders) = path_source_tree(root, library, library, mode == "worker-tests")?
+        if watch { for i in 1..folders.len() { nested.push(folders[i].clone()) } }
+        out.push("worker", core_list(paths))
     }
+    // Every src root is already watched. Ordinary plans stay byte-identical.
+    if !nested.is_empty() { out.push("nested", core_list(nested)) }
     out.finish()
 }

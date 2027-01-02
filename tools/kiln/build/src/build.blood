@@ -7,14 +7,98 @@ priv const BUILD_REUSE: u64 = 200 // builds in one folder. The compiler adds abo
 priv const BUILD_OUTGROWN: i64 = 3 // the status of a worker whose world needs more room
 priv const BUILD_ROOM: u64 = 1024
 
-priv struct BuildJob { root: str, name: str, project: std.json.Value, by: Builder, single: bool, room: u64, revision: str }
+priv struct BuildJob {
+    root: str, name: str, project: std.json.Value, by: Builder, single: bool, room: u64, revision: str, fast: bool, table: str,
+    compiler_env: Option<Vec<str>>
+}
+
+// Blood 0.0.26 keys a finished executable receipt by working directory and
+// output path. Both move on each build, and Rend already keeps the executable
+// by revision. For release codegen this knob skips that receipt while keeping
+// incremental checking and object reuse. Leave any explicit setting alone.
+priv fn build_watch_env(fast: bool, single: bool, table: str) -> Option<Vec<str>> needs { std.sys.Env } {
+    if !fast || single || table != "" || std.sys.Env.var("BLOOD_DEV_FRESH").is_some() { return .None }
+    let env: Vec<str> = []
+    for (name, value) in std.sys.Env.vars() {
+        if !name.is_empty() { env.push("$name=$value") }
+    }
+    env.push("BLOOD_DEV_FRESH=1")
+    .Some(move env)
+}
+
+// Only a watch recording its costs asks Blood for a profile. A world may outgrow
+// its room, so accumulate all attempts needed for this one report.
+pub struct WorkerTimes {
+    enabled: bool, builds: u64, stage: u64, tools: u64, blood: u64, link: Option<u64>, validate: u64, settings: u64, setting_ns: u64,
+    prepared: str = "", attempts: Vec<std.json.Value> = []
+}
+
+pub fn worker_times(enabled: bool) -> WorkerTimes {
+    WorkerTimes { enabled, builds: 0, stage: 0, tools: 0, blood: 0, link: .Some(0), validate: 0, settings: 0, setting_ns: 0 }
+}
+
+pub fn build_now(enabled: bool) -> u64 needs { std.sys.Clock } {
+    if enabled { std.sys.Clock.now() } else { 0 }
+}
+
+// A compiler without a link measurement must not be reported as a zero-cost link.
+priv fn build_profile(stderr: str) -> std.json.Value {
+    for line in stderr.lines() {
+        let profile = std.json.Value.parse(line) ?? .Null
+        if kiln.base.field(profile, "profile").as_u64() != .Some(1) { continue }
+        return profile
+    }
+    .Null
+}
+
+priv fn build_phase(profile: std.json.Value, phase: str) -> Option<u64> {
+    let stages = profile.get_view("stages") ?? return .None
+    if !stages.is_array() { return .None }
+    for i in 0..stages.len() {
+        let row = stages.at_view(i) ?? return .None
+        if row.get_view("stage") is .Some(name) && (name.as_str() ?? "") == phase {
+            return kiln.base.field(row, "exclusive_ns").as_u64()
+        }
+    }
+    .None
+}
+
+// A compiler invocation may recheck only one item and still spend most of its time
+// optimizing a large unit. Keep the two counts separate and preserve unknown values.
+priv fn build_attempt(profile: std.json.Value) -> std.json.Value {
+    let out = std.json.object()
+    let emit = kiln.base.field(profile, "emit")
+    out.push("wallNs", kiln.base.field(profile, "wall_ns"))
+    out.push("rechecked", kiln.base.field(kiln.base.field(profile, "query"), "rechecked"))
+    // Report object reuse separately from reuse of an already linked
+    // campaign. Blood can relink a fresh worker without compiling a unit.
+    for key in ["scan_hits", "scan_misses", "compiled", "ir_bytes", "miss_edited", "miss_moved", "miss_new",
+        "obj_local_hits", "obj_backing_hits", "obj_host_hits", "obj_host_misses"] { out.push(key, kiln.base.field(emit, key)) }
+    // Subphases of emit, not extra time on top of emitNs.
+    for key in ["scan_ns", "plan_ns", "leaves_ns", "ir_ns", "publish_ns"] { out.push(key, kiln.base.field(emit, key)) }
+    // These are exclusive stage times inside Blood's own wall clock. The
+    // outer bloodNs also includes starting and waiting for the child.
+    for phase in ["stage", "capture_read_hash", "catalog_read_unpack", "check", "close", "product_prep", "nominal_labels",
+        "release_for_emit", "store_commit", "receipt_write", "emit", "clang", "lib_llvm", "link"] {
+        out.push("${phase}Ns", match build_phase(profile, phase) { .Some(ns) => std.json.Value.from_u64(ns), .None => .Null })
+    }
+    out.finish()
+}
 
 /// The absolute path of an executable built from the current sources.
 pub fn build_worker(root: str, project: std.json.Value, compiler: str, single: bool) -> str
     needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock } fails { kiln.base.Invalid } {
+    provide { NoWorkerTables } { build_worker_report(root, project, compiler, single, false)?.0 }
+}
+
+pub fn build_worker_report(root: str, project: std.json.Value, compiler: str, single: bool, timed: bool, fast: bool = false, table: str = "", prepared: str = "") -> (str, WorkerTimes)
+    needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock, WorkerTables } fails { kiln.base.Invalid } {
+    let timing = worker_times(timed)
+    timing.prepared = prepared.clone()
     let name = kiln.base.field(project, "name").as_str() ?? ""
     if !path_valid_name(name) { fail kiln.base.Invalid { message: "'${name}' cannot name a worker" } }
     let by = build_with(compiler)?
+    if fast { by.stamp.push("\0watch-v1\0${std.text.join(watch_flags(), " ")}\0$table") }
     let parent = "${root}/.rend/${if single { "recorders" } else { "workers" }}/${name}"
     loop {
         let room = if single { 0u64 } else { build_room(root, name)? }
@@ -29,20 +113,25 @@ pub fn build_worker(root: str, project: std.json.Value, compiler: str, single: b
             let validation = typed_entry(template, project)
             kiln.base.short_hex(std.crypto.sha256("v1\0${validation}"))
         } else { "" }
-        if build_ready(to, check) { return "${to}/trials" }
-        let job = BuildJob { root: root.clone(), name: name.clone(), project: project.clone(), by: by.clone(), single, room, revision }
+        if build_ready(to, check) { return ("${to}/trials", timing) }
+        let job = BuildJob {
+            root: root.clone(), name: name.clone(), project: project.clone(), by: by.clone(), single, room, revision, fast,
+            table: table.clone(), compiler_env: build_watch_env(fast, single, table)
+        }
         kiln.host.make_folder(parent)?
         // Only cold readers contend. A second launch of the same build reuses the winner.
-        let fits = try {
+        let (fits, measured) = try {
             std.sys.Fs.with_lock("${parent}/.native.lock", .Exclusive, || {
-                if build_ready(to, check) { true }
-                else { build_revision(job, files, parent, to, check)? }
+                let work = timing.clone()
+                let ready = build_ready(to, check) || build_revision(job, files, parent, to, check, mut work)?
+                (ready, work)
             })?
         } catch {
             std.sys.IoError { kind, path } => fail kiln.base.path_failure(kind, "lock", path),
             kiln.base.Invalid { message } => fail kiln.base.Invalid { message },
         }
-        if fits { return "${to}/trials" }
+        if fits { return ("${to}/trials", measured) }
+        timing = measured
     }
 }
 
@@ -100,8 +189,8 @@ priv fn build_grown(words: u64) -> u64 {
 /// Builds in the folder that the last build left, by renaming it. If two start together, the second finds
 /// nothing to take and begins with an empty folder. Neither waits or sees the other's files.
 /// Returns false if the world has outgrown its room.
-priv fn build_revision(job: BuildJob, files: Map<str, str>, parent: str, to: str, check: str) -> bool
-    needs { std.sys.Fs, std.sys.Process, std.sys.Clock } fails { kiln.base.Invalid } {
+priv fn build_revision(job: BuildJob, files: Map<str, str>, parent: str, to: str, check: str, mut timing: WorkerTimes) -> bool
+    needs { std.sys.Fs, std.sys.Process, std.sys.Clock, WorkerTables } fails { kiln.base.Invalid } {
     kiln.host.make_folder(parent)?
     let none = Map.new<str, str>()
     let kept = "${parent}/.kept-${build_fingerprint(job.by, none)[..8]}"
@@ -115,7 +204,7 @@ priv fn build_revision(job: BuildJob, files: Map<str, str>, parent: str, to: str
         kiln.host.remove("${stage}/result")?
         kiln.host.make_folder("${stage}/result")?
         let cached = kiln.host.exists("${to}/trials")
-        let fits = cached || build_compile(job, files, stage, mut sound)?
+        let fits = cached || build_compile(job, files, stage, mut sound, mut timing)?
         if fits {
             if check != "" {
                 // A recorder and a campaign exercise the same typed world. Validate it once,
@@ -132,8 +221,12 @@ priv fn build_revision(job: BuildJob, files: Map<str, str>, parent: str, to: str
                 if !kiln.host.exists(proof) {
                     // A new recorder has already run the check as part of its build.
                     if !job.single {
+                        let started = build_now(timing.enabled)
                         if cached { build_sync(source, files)? }
+                        let staged = build_now(timing.enabled)
+                        timing.stage += staged - started
                         validate_typed(job.root, job.project, job.by.compiler, source, job.room)?
+                        timing.validate += build_now(timing.enabled) - staged
                     }
                     kiln.host.make_folder(proofs)?
                     kiln.host.write_text(proof, "")?
@@ -177,31 +270,64 @@ priv fn build_keep(stage: str, kept: str, builds: u64, sound: bool) -> bool need
     } catch { kiln.base.Invalid { .. } => false }
 }
 
-/// Compiles to result/trials in `stage`. Returns false if the world has outgrown its room, which is larger the next time.
-priv fn build_compile(job: BuildJob, files: Map<str, str>, stage: str, mut sound: bool) -> bool
-    needs { std.sys.Fs, std.sys.Process } fails { kiln.base.Invalid } {
+priv fn build_binary(job: BuildJob, files: Map<str, str>, stage: str, exe: str, fast: bool, mut sound: bool, mut timing: WorkerTimes)
+    needs { std.sys.Fs, std.sys.Process, std.sys.Clock } fails { kiln.base.Invalid } {
     let source = "${stage}/source"
-    let exe = "${stage}/result/trials"
+    let started = build_now(timing.enabled)
     build_sync(source, files)?
-    let tools = kiln.host.run("${job.root}/rend", ["tools", "native"], job.root)?
-    if tools.killed || tools.status != 0 {
-        let reason = tools.err.trim()
-        fail kiln.base.Invalid { message: if reason == "" { "./rend tools native failed" } else { reason.replace("rend: ", "") } }
+    let staged = build_now(timing.enabled)
+    timing.stage += staged - started
+    // A watch process keeps the same environment. Recheck the native tools
+    // when either the compiler or the launcher changes, and after a failure.
+    let identity = if job.fast { "${job.by.stamp}\0${kiln.host.compiler_stamp("${job.root}/rend")?}" } else { "" }
+    if !job.fast || identity != timing.prepared {
+        let tools = kiln.host.run("${job.root}/rend", ["tools", "native"], job.root)?
+        if tools.killed || tools.status != 0 {
+            let reason = tools.err.trim()
+            fail kiln.base.Invalid { message: if reason == "" { "./rend tools native failed" } else { reason.replace("rend: ", "") } }
+        }
+        timing.prepared = identity
     }
+    timing.tools += build_now(timing.enabled) - staged
     let recorder = job.single && (kiln.base.field(job.project, "typed").as_bool() ?? false)
     if recorder {
         validate_typed(job.root, job.project, job.by.compiler, source, job.room, exe)?
     } else {
         let args: Vec<str> = ["build", "worker_entry.main"]
-        for flag in build_flags(job.by.os) { args.push(flag.clone()) }
+        if timing.enabled { args.push("--self-profile-json") }
+        let flags = if fast { watch_flags() } else { build_flags(job.by.os) }
+        for flag in flags { args.push(flag.clone()) }
         args.push("-o")
         args.push(exe.clone())
-        let built = kiln.host.run_blood(job.by.compiler, args, source)?
+        let began = build_now(timing.enabled)
+        let built = kiln.host.run_blood(job.by.compiler, args, source, job.compiler_env)?
+        if timing.enabled {
+            timing.blood += build_now(true) - began
+            timing.builds += 1
+            let profile = build_profile(built.err)
+            timing.attempts.push(build_attempt(profile))
+            if timing.link is .Some(previous) {
+                timing.link = match build_phase(profile, "link") { .Some(ns) => .Some(previous + ns), .None => .None }
+            }
+        }
         if built.killed { sound = false }
         if built.killed || built.status != 0 {
             let reason = if built.err != "" { built.err.clone() } else if built.killed { "The compiler was stopped" } else { "It ended with status ${built.status}" }
             fail kiln.base.Invalid { message: "Blood build failed\n${built.out}${reason}" }
         }
+    }
+}
+
+/// Compiles to result/trials in `stage`. Returns false if the world has outgrown its room, which is larger the next time.
+priv fn build_compile(job: BuildJob, files: Map<str, str>, stage: str, mut sound: bool, mut timing: WorkerTimes) -> bool
+    needs { std.sys.Fs, std.sys.Process, std.sys.Clock, WorkerTables } fails { kiln.base.Invalid } {
+    let exe = "${stage}/result/trials"
+    let typed = kiln.base.field(job.project, "typed").as_bool() ?? false
+    let recorder = job.single && typed
+    if job.fast && job.table != "" && !typed && !job.single {
+        watch_binary(job, files, stage, exe, mut sound, mut timing)?
+    } else {
+        build_binary(job, files, stage, exe, job.fast, mut sound, mut timing)?
     }
     // Another build may have raised the room meanwhile, which is not an edit.
     if build_fingerprint(job.by, build_files(job.root, job.project, job.room, job.single)?, recorder) != job.revision {

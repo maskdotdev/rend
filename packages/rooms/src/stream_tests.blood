@@ -1,0 +1,232 @@
+namespace rooms
+
+// A second match keeps the old logs and plays the recording all at once. Compare even the samples which
+// were taken across a piece boundary, including a stalled window and a player who could not hear the room.
+test "stream: one second pieces judge every outgoing record and every age like the whole recording" {
+    let road = Road { delay_ms: 75, sway_ms: 20, loss: 500 }
+    let m = pond_match(37, 4, road)
+    let reference = pond_match(37, 4, road)
+    m.host.tape = Tape.new(m.host.plan, 77, 5, 1)
+    reference.host.tape = Tape.new(reference.host.plan, 77, 5, 1)
+    let from = 3_000_000_000u64
+    let s = Stream<Pond> { from }
+    for second in 0..12 {
+        if second == 4 { m.stall(0, 1250); reference.stall(0, 1250) }
+        if second == 6 { m.cut(1, 2300); reference.cut(1, 2300) }
+        m.run(1000, pond_words)
+        reference.run(1000, pond_words)
+        s.read(mut m, pond_words, pond_from) catch { e => { assert e.why == "" } }
+    }
+    assert s.done >= 10 && m.taps.len() < reference.taps.len() / 4
+    m.run(139, pond_words)
+    reference.run(139, pond_words)
+    let a = m.tape(pond_words)
+    let b = reference.tape(pond_words)
+    assert a.view_of() == b.view_of()
+    let j = s.finish(mut m, pond_words, pond_from) catch { e => { assert e.why == ""; return } }
+    let (all, broken) = pieces(b.view_of())
+    assert broken is .None
+    let old = pond_judge(reference.host.plan, move all, 1, reference.taps)
+    for i in 0..4u64 { old.compare(reference.notes(i), reference.ticks, from) }
+    assert old.different == [] && old.leaked == []
+    assert j.ticks == old.ticks && j.walked == old.walked && j.compared == old.compared
+    assert j.records == old.records && j.different == old.different && j.leaked == old.leaked
+    assert j.unseen == old.unseen && j.newcomers == old.newcomers && j.stood == old.stood
+    j.errors.sort()
+    old.errors.sort()
+    assert j.errors == old.errors
+    old.ages.sort()
+    let n = 0u64
+    for ms in 0..j.counted.len() {
+        for _ in 0..j.counted[ms] { assert old.ages[n].to_u64() == ms * 1000; n += 1 }
+    }
+    assert n == old.ages.len() && n > 1000
+    for share in [0u64, 500, 990, 1000] { assert j.age_share(share) == share_of(old.ages, share) }
+}
+
+test "stream: a late copy is checked at its original tick even after the next piece" {
+    let m = pond_match(43, 3, Road {})
+    m.host.tape = Tape.new(m.host.plan, 77, 5, 1)
+    m.run(1200, pond_words)
+    let copied = 0u64
+    while copied < m.taps.len() && (m.taps[copied].channel != net.LOOSE || m.taps[copied].tick < 40) { copied += 1 }
+    assert copied < m.taps.len() && m.taps[copied].tick < 60
+    let t = m.taps[copied].clone()
+    let s = Stream<Pond> { from: 0 }
+    s.read(mut m, pond_words, pond_from) catch { e => { assert e.why == "" } }
+    m.run(1500, pond_words)
+    s.read(mut m, pond_words, pond_from) catch { e => { assert e.why == "" } }
+    assert s.judge.ticks >= 120 && s.judge.leaked == []
+    // Send a picture of a private view to the wrong seat.
+    m.taps.push(Tap { tick: m.host.tick, seat: 3, channel: t.channel, bytes: t.bytes.clone() })
+    m.run(600, pond_words)
+    let _ = m.tape(pond_words)
+    let j = s.finish(mut m, pond_words, pond_from) catch { e => { assert e.why == ""; return } }
+    assert !j.leaked.is_empty()
+}
+
+test "stream: a long interruption outlives the retained truth and still gives every rank" {
+    let road = Road { delay_ms: 75, sway_ms: 20, loss: 500 }
+    let m = pond_match(37, 4, road)
+    let reference = pond_match(37, 4, road)
+    m.host.tape = Tape.new(m.host.plan, 77, 5, 1)
+    reference.host.tape = Tape.new(reference.host.plan, 77, 5, 1)
+    let from = 3_000_000_000u64
+    let s: Stream<Pond> = Stream.summary(from)
+    m.stall(3, 6200)
+    reference.stall(3, 6200)
+    for second in 0..20 {
+        if second == 4 { m.stall(0, 5750); reference.stall(0, 5750) }
+        if second == 7 { m.cut(1, 6500); reference.cut(1, 6500) }
+        m.run(1000, pond_words)
+        reference.run(1000, pond_words)
+        s.read(mut m, pond_words, pond_from) catch { e => { assert e.why == "" } }
+        assert s.judge.expected.len() <= 4 * m.host.plan.within(3000).to_u64()
+        assert s.judge.errors.is_empty() && s.judge.newcomers.is_empty()
+        for i in 0..s.players.len() {
+            assert s.players[i].looks.len() < 130
+            assert m.guests[i].wholes.len() < 130
+        }
+    }
+    let a = m.tape(pond_words)
+    let b = reference.tape(pond_words)
+    assert a.view_of() == b.view_of()
+    let j = s.finish(mut m, pond_words, pond_from) catch { e => { assert e.why == ""; return } }
+    let (all, broken) = pieces(b.view_of())
+    assert broken is .None
+    let old = pond_judge(reference.host.plan, move all, 1, reference.taps)
+    for i in 0..4u64 { old.compare(reference.notes(i), reference.ticks, from) }
+    assert j.walked == old.walked && j.different == old.different && j.compared == old.compared
+    assert j.records == old.records && j.leaked == old.leaked && j.stood == old.stood
+    assert j.unseen == old.unseen && j.arrival_count() == old.newcomers.len()
+    assert !old.newcomers.is_empty()
+    assert j.distances.total == old.errors.len() && j.has_errors()
+    old.errors.sort()
+    old.newcomers.sort()
+    for n in 0..1001u64 {
+        assert j.error_share(n) == old.errors[std.num.min(old.errors.len() * n / 1000, old.errors.len() - 1)]
+        assert j.arrival_share(n) == old.newcomers[std.num.min(old.newcomers.len() * n / 1000, old.newcomers.len() - 1)]
+    }
+}
+
+test "stream: a wrong digest after its tick was evicted is still compared" {
+    let m = pond_match(43, 3, Road {})
+    m.host.tape = Tape.new(m.host.plan, 77, 5, 1)
+    let s: Stream<Pond> = Stream.summary(0)
+    m.run(1500, pond_words)
+    let was = m.guests[0].wholes[0]
+    for _ in 0..8 {
+        m.run(1000, pond_words)
+        s.read(mut m, pond_words, pond_from) catch { e => { assert e.why == "" } }
+    }
+    assert was.tick < s.judge.first && s.judge.at(was.tick, was.seat) is .None
+    m.guests[0].wholes.push(Whole { digest: was.digest ^ 1, ..was })
+    let _ = m.tape(pond_words)
+    let j = s.finish(mut m, pond_words, pond_from) catch { e => { assert e.why == ""; return } }
+    assert j.different == [(was.seat, was.tick)]
+}
+
+test "stream: consecutive old queries can straddle the front of a restored checkpoint" {
+    let m = pond_match(43, 3, Road {})
+    m.host.tape = Tape.new(m.host.plan, 77, 5, 1)
+    let s: Stream<Pond> = Stream.summary(0)
+    for _ in 0..10 {
+        m.run(1000, pond_words)
+        s.read(mut m, pond_words, pond_from) catch { e => { assert e.why == "" } }
+    }
+    assert s.judge.first > 121
+    if s.replay is .Some(r) {
+        let old = Judge {}
+        // The first query loads pieces 2 and 3. The first tick in piece 2
+        // needs piece 1 to tell an existing duck from one who just arrived.
+        let a = old.remember<Pond, Diver>(r, 121, 0, pond_words, pond_from) catch { e => { assert e.why == ""; return } }
+        let b = old.remember<Pond, Diver>(r, 61, 1, pond_words, pond_from) catch { e => { assert e.why == ""; return } }
+        assert a.stands && b.stands && a.came == 0 && b.came == 0
+    } else { assert false }
+}
+
+test "missed arrivals: the full judge includes every tick after the last picture" {
+    let j = Judge { first: 1, seats: 1, ticks: 7, expected: [
+        Truth { came: 9 }, Truth { came: 8 }, Truth { came: 1 }, Truth { came: 2 },
+        Truth { came: 1 }, Truth {}, Truth { came: 3 }
+    ] }
+    let played = [10u64, 20, 30, 40, 50, 60, 70]
+    let first = Whole { seat: 0, tick: 1, at: 10, plain: false, digest: 0 }
+    j.pictures([], [], played, 30)
+    assert j.unseen == 0 && j.compared == 0
+    let look = Glance { at: 35, seat: 0, held: 3, steers: 0 }
+    j.pictures([first, Whole { tick: 3, at: 31, ..first }, Whole { tick: 4, at: 41, ..first }], [look], played, 30)
+    // Tick 2 was before measurement. Tick 3 was seen. Two lacked a glance,
+    // then one and three more lacked a picture on distinct later ticks.
+    assert j.compared == 3 && j.newcomers.len() == 1
+    assert j.unseen == 6
+}
+
+test "missed arrivals: a stalled stream includes later ticks even after eviction" {
+    for resumed in [false, true] {
+        let m = pond_match(43, 4, Road {})
+        m.host.tape = Tape.new(m.host.plan, 77, 5, 1)
+        // Only the first player takes notes. Three others arrive separately.
+        for i in 1..4u64 { m.guests[i].logs = false; m.stall(i, i * 2000) }
+        let s: Stream<Pond> = Stream.summary(0)
+        let held: Option<Whole> = .None
+        for second in 0..10 {
+            m.run(1000, pond_words)
+            if second == 3 { held = .Some(m.guests[0].wholes[0]) }
+            if second > 0 { m.guests[0].wholes.clear() }
+            // A late picture covers only the first of the three arrivals.
+            if resumed && second == 8 {
+                let image = held ?? { assert false; return }
+                m.guests[0].wholes.push(Whole { at: m.guests[0].glances[0].at, ..image })
+            }
+            s.read(mut m, pond_words, pond_from) catch { e => { assert e.why == "" } }
+        }
+        assert m.host.count.joined == 4 && s.players[0].through > 0 && s.players[0].through < s.judge.first
+        let _ = m.tape(pond_words)
+        let j = s.finish(mut m, pond_words, pond_from) catch { e => { assert e.why == ""; return } }
+        assert j.different == [] && j.leaked == []
+        if resumed { assert j.unseen == 2 && j.arrival_count() == 1 }
+        else { assert j.unseen == 3 && j.arrival_count() == 0 }
+    }
+}
+
+test "stream: retiring taps preserves both delayed and unread payloads" {
+    let m = pond_match(4, 2, Road {})
+    for byte in [11u8, 22, 33, 44] {
+        m.taps.push(Tap { tick: 1, seat: 0, channel: net.LOOSE, bytes: std.bytes.Bytes.from_vec([byte]) })
+    }
+    // One old and one new packet in each queue. The first two leave the
+    // trace even though neither of them has reached the guest.
+    for tap in [0u32, 3] { m.pool.push(Flight { line: 1, up: false, channel: net.LOOSE, tap, bytes: std.bytes.Bytes.new() }) }
+    for tap in [1u32, 2] { m.unread.push(Flight { line: 2, up: false, channel: net.LOOSE, tap, bytes: std.bytes.Bytes.new() }) }
+    m.retire_taps(2)
+    assert m.taps.len() == 2 && m.pool[1].tap == 1 && m.unread[1].tap == 0
+    assert m.pool[0].tap == NONE_U32 && m.pool[0].bytes.view_of().to_vec() == [11u8]
+    assert m.unread[0].tap == NONE_U32 && m.unread[0].bytes.view_of().to_vec() == [22u8]
+    m.retire_taps(2)
+    assert m.taps.is_empty() && m.pool[1].tap == NONE_U32 && m.unread[1].tap == NONE_U32
+    assert m.pool[1].bytes.view_of().to_vec() == [44u8] && m.unread[1].bytes.view_of().to_vec() == [33u8]
+}
+
+test "stream: a continued room uses the original tick numbers and a fresh clock" {
+    let original = pond_match(4, 3, Road {})
+    original.run(4000, pond_words)
+    let tape = original.tape(pond_words)
+    let (h, shop) = continued(tape.view_of(), 200) catch { e => { assert e.why == ""; return } }
+    let m = pond_match(7, 3, Road {})
+    m.host = move h
+    m.shop = move shop
+    m.fill()
+    for i in 0..3u64 { m.admit(i) }
+    let s: Stream<Pond> = Stream.summary(0)
+    m.run(6200, pond_words)
+    let expected = 0u64
+    for guest in m.guests { expected += guest.wholes.len() }
+    s.read(mut m, pond_words, pond_from) catch { e => { assert e.why == ""; return } }
+    assert s.judge.ticks == 300 && s.judge.first == 321
+    let _ = m.tape(pond_words)
+    let j = s.finish(mut m, pond_words, pond_from) catch { e => { assert e.why == ""; return } }
+    assert j.ticks == m.host.tick - 200 && j.ticks.to_u64() == m.ticks.len()
+    assert j.at(m.host.tick, 0) is .Some(_) && j.at(m.host.tick + 1, 0) is .None
+    assert expected > 0 && j.compared == expected && j.different.is_empty() && j.leaked.is_empty() && j.has_errors()
+}

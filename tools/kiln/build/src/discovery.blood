@@ -532,6 +532,13 @@ priv fn PathSpace.open(mut s: PathSpace, name: str, home: str, own: str) -> Path
 /// The Blood files that a build reads from a package's src folder. exports.blood is for private tools.
 /// Their text stays unread.
 pub fn path_sources(root: str, home: str, own: str, include_tests: bool) -> Vec<str> needs { std.sys.Fs } fails { kiln.base.Invalid } {
+    path_source_tree(root, home, own, include_tests)?.0
+}
+
+// Keep the directories from the same walk as the sources. A nested folder
+// with no participating files yet can receive its first one on the next save.
+priv fn path_source_tree(root: str, home: str, own: str, include_tests: bool) -> (Vec<str>, Vec<str>)
+    needs { std.sys.Fs } fails { kiln.base.Invalid } {
     let src = kiln.base.path_join(home, "src")
     path_inside(root, src, own)?
     let paths: Vec<str> = []
@@ -559,7 +566,7 @@ pub fn path_sources(root: str, home: str, own: str, include_tests: bool) -> Vec<
         path_inside(root, path, own)?
         if kiln.host.is_folder(kiln.base.path_join(root, path)) { fail kiln.base.path_failure(.IsDir, "read", path) }
     }
-    paths
+    (paths, folders)
 }
 
 // What shows that a folder without export.json is a game after all
