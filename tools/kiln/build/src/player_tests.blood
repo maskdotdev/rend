@@ -34,6 +34,69 @@ priv fn player_changed(root: str, name: str, target: str, developer: str, change
     player_job(root, settings.finish(), target, developer)
 }
 
+/// Enough of the launcher and linker to name a build without starting a compiler.
+priv layer PlayerKeyTools: std.sys.Process {
+    fn run_status(cmd: std.sys.Command) -> std.sys.Output fails { std.sys.IoError } {
+        let said = match cmd.program {
+            "/repo/rend" => "/ld",
+            "/ld" => "1",
+            "xcrun" => "1",
+            _ => fail std.sys.io(.NotFound, cmd.program),
+        }
+        std.sys.Output { status: .Code { code: 0 }, stdout: said, stderr: "" }
+    }
+    fn self_path() -> str fails { std.sys.IoError } { "/tool/projects" }
+    fn pid() -> u32 { 1 }
+    fn kill(pid: u64, sig: i32) fails { std.os.Errno } { }
+    fn ignore_sigpipe() { }
+    fn exit(code: u8) { }
+}
+
+priv fn player_test_key(project: std.json.Value, target: str = "web", developer: str = "") -> str
+    needs { std.sys.Fs, std.sys.Process } fails { kiln.base.Invalid } {
+    let job = player_job("/repo", project, target, developer)
+    player_key(job, player_files(job)?, PlayerTools { compiler: "/tool/blood", env: [] })?
+}
+
+test "player cache: two copies of a game can share a module only with the same inputs" {
+    provide { std.sys.MemFs, PlayerKeyTools } {
+        kiln.fixtures.put_games()?
+        kiln.fixtures.put_file("/tool/blood", "compiler")?
+        kiln.fixtures.put_file("/tool/packages", "kiln.build aa\nkiln.cli bb kiln.build\n")?
+        kiln.fixtures.put_file("/repo/$PLAYER_TEMPLATE", "session")?
+        let kit = r#"Package { name: "kit", version: "1", caps: [] }"#
+        for folder in ["/first", "/next"] {
+            kiln.fixtures.put_file("$folder/package.blood", r#"Package { name: "counter", caps: [], deps: [Dep { name: "rend" }, Dep { name: "kit", source: .Path { path: "kit" } }] }"#)?
+            kiln.fixtures.put_file("$folder/src/counter.blood", "namespace counter\n")?
+            kiln.fixtures.put_file("$folder/kit/package.blood", kit)?
+            kiln.fixtures.put_file("$folder/kit/src/kit.blood", "namespace kit\npub const GOAL: u32 = 3\n")?
+        }
+        kiln.fixtures.put_file("/next/notes.txt", "second copy")?
+        let a = kiln.fixtures.json(r#"{"name":"counter","home":"../first","width":64}"#)
+        let b = kiln.fixtures.json(r#"{"name":"counter","home":"../next","width":64}"#)
+        let key = player_test_key(a)?
+        assert player_test_key(b)? == key
+        assert player_test_key(a, "portable")? == player_test_key(b, "portable")? && player_test_key(b, "portable")? != key
+        assert player_test_key(a, "native")? != player_test_key(b, "native")?
+        assert player_test_key(b, "web", "yes")? != key
+        assert player_test_key(kiln.base.with_field(b, "width", std.json.Value.from_u64(65)))? != key
+        let east = kiln.base.with_field(a, "sounds", kiln.fixtures.json(r#"{"table":"../first/table"}"#))
+        let west = kiln.base.with_field(b, "sounds", kiln.fixtures.json(r#"{"table":"../next/table"}"#))
+        assert player_test_key(east)? != player_test_key(west)?
+        // A version disappears from the staged manifest. It still distinguishes the packages.
+        kiln.fixtures.put_file("/next/kit/package.blood", kit.replace("\"1\"", "\"2\""))?
+        assert player_test_key(b)? != key
+        kiln.fixtures.put_file("/next/kit/package.blood", kit)?
+        let edits = kiln.fixtures.json(r#"{"games/counter/kit/src/kit.blood":"namespace kit\npub const GOAL: u32 = 4\n"}"#)
+        let changed = player_test_key(kiln.base.with_field(a, "edits", edits))?
+        assert changed != key
+        kiln.fixtures.put_file("/next/kit/src/kit.blood", "namespace kit\npub const GOAL: u32 = 4\n")?
+        assert player_test_key(b)? == changed
+        kiln.fixtures.put_file("/repo/$PLAYER_TEMPLATE", "new session")?
+        assert player_test_key(b)? != changed
+    }
+}
+
 test "compact web: the launcher uses the selected compiler on a cold build" {
     let by = PlayerTools { compiler: "/a b/blood", env: ["REND_BLOOD=/a b/blood", "BLOOD_CC=clang"] }
     let want = ["REND_BLOOD=/a b/blood", "BLOOD_CC=clang", "BLOOD=/a b/blood"]
