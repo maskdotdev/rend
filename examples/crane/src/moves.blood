@@ -3,15 +3,15 @@ namespace crane
 // What moves by itself, in the words of a pose. The world has none of it, so the rules cannot ask for it and no recording knows it.
 // What happened in a tick shows in the worlds before and after it.
 
-const VIEW: motion.Chain = motion.Chain { at: 0, how: motion.pull(60, 260) } // how far the crane has gone up with the tower
-const TILT: motion.Chain = motion.Chain { at: VIEW.end(), how: motion.pull(44, 90) } // of the crate on the hook, as a turn
-const FREE: motion.Chain = motion.Chain { at: TILT.at, how: motion.pull(40, 320) } // the same crate in the air, where it soon is level
-const ROPE: motion.Chain = motion.Chain { at: TILT.end(), parts: 3, how: motion.pull(26, 230) } // how far its thirds trail the trolley
-const LONGER: motion.Chain = motion.Chain { at: ROPE.end(), how: motion.pull(10, 300) } // the crate that falls
-const GIVE: motion.Chain = motion.Chain { at: LONGER.end(), parts: 4, how: motion.pull(14, 260) } // the crates of the tower from the top
-const LEAN: motion.Chain = motion.Chain { at: GIVE.end(), parts: 4, how: motion.pull(24, 260) } // and how far each is pushed aside
-const GULL_X: motion.Chain = motion.Chain { at: LEAN.end(), how: motion.pull(46, 270) }
-const GULL_Y: motion.Chain = motion.Chain { at: GULL_X.end(), how: motion.pull(38, 270) }
+const VIEW: motion.Chain = motion.Chain { at: 0, how: motion.coil(60, 260) } // how far the crane has gone up with the tower
+const TILT: motion.Chain = motion.Chain { at: VIEW.end(), how: motion.coil(44, 90) } // of the crate on the hook, as a turn
+const FREE: motion.Chain = motion.Chain { at: TILT.at, how: motion.coil(40, 320) } // the same crate in the air, where it soon is level
+const ROPE: motion.Chain = motion.Chain { at: TILT.end(), parts: 3, how: motion.coil(26, 230) } // how far its thirds trail the trolley
+const LONGER: motion.Chain = motion.Chain { at: ROPE.end(), how: motion.coil(10, 300) } // the crate that falls
+const GIVE: motion.Chain = motion.Chain { at: LONGER.end(), parts: 4, how: motion.coil(14, 260) } // the crates of the tower from the top
+const LEAN: motion.Chain = motion.Chain { at: GIVE.end(), parts: 4, how: motion.coil(24, 260) } // and how far each is pushed aside
+const GULL_X: motion.Chain = motion.Chain { at: LEAN.end(), how: motion.coil(46, 270) }
+const GULL_Y: motion.Chain = motion.Chain { at: GULL_X.end(), how: motion.coil(38, 270) }
 const GULL: motion.Clips = motion.Clips { at: GULL_Y.end() }
 const COUNT: motion.Clips = motion.Clips { at: GULL.end() } // how long the number has been there. Its end is `poses` in export.json
 
