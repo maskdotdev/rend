@@ -332,7 +332,7 @@ test "a coil goes on exactly when its target jumps in the middle of a swing" {
     for _ in 0..jump { s.follow(coil(swing, brake), 0) }
     for tick in 1..100u32 {
         s.follow(coil(swing, brake), 150000)
-        assert std.f64.abs(s.at.to_f64() - 150000.0 - solved(way - 150000.0, speed, a, w, tick.to_f64())) < 350.0
+        assert std.f64.abs(s.at.to_f64() - 150000.0 - solved(way - 150000.0, speed, a, w, tick.to_f64())) < 150.0
     }
 }
 
