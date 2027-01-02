@@ -74,7 +74,7 @@ let jungle = map.Field { shares: how_much, cells: 32 } // 34 x 34 of them
 painter.paint_fields(ground, bytes, piece, sea, rules, pictures, [jungle], mut pixels)
 ```
 
-Paint the ground that has the most land without a field, and then all of the next one with `field: 1`, its earth, woods, parks and pictures. Rules with the same field after each other are painted as one layer, which is laid over the rest once. So a piece with three grounds takes about as long as three pieces, and nothing of the lower ground shines through. Roads that are to look alike everywhere come last and need no field.
+Paint the ground that has the most land without a field, and then all of the next one with `field: 1`, its earth, woods, parks and pictures. Rules with the same field after each other are painted as one layer, which is laid over the rest once. In each band the painter finds the rows and columns the field can reach. It paints only those rows and leaves out shapes too far to either side. A small patch can thus cost much less than another whole piece. Roads that are to look alike everywhere come last and need no field.
 
 Work out the shares from places in the world and not from the piece, or the borders do not meet. A soft border of a few kilometers looks like a blur up close. Add slow noise to the shares and let the largest win, and it breaks up into groves and clearings.
 
@@ -228,6 +228,17 @@ The package does not draw names. Letters stay sharp only if the game draws them 
 ```
 
 The numbers are the side of the picture, `deeper`, `x`, `y`, `tile_x`, `tile_y` and how often to paint. The dash stands for a file with [pictures](../benchmarks/map/src/bench.blood). It prints the median times for reading and painting in microseconds, the fastest and the slowest picture and a hash of the pixels. Use the fastest on a busy computer. A change that is only about speed keeps the hash. `./tools/build-wasm map_bench.paint FILE.wasm` builds the same as a module, which has to give the same hash.
+
+To measure fields without any files, paint a [made-up town](../benchmarks/map/src/fields.blood) of 1,076 shapes. Give the side, the number of palettes from 1 to 4, how often to paint and either `patches` or `dense`. The first palette paints without a field. Each further one paints the same gardens, houses and roads in a patch of its own or, with `dense`, all over the piece. A dashed line goes over them all.
+
+```sh
+.rend/map-bench fields 512 1 25 patches
+.rend/map-bench fields 512 2 25 patches
+.rend/map-bench fields 512 4 25 patches .rend/patches.rgba
+.rend/map-bench fields 512 4 25 dense
+```
+
+`bytes` counts heap bytes allocated to make the painter and paint once, excluding the tile and output. `allocs` counts allocations during the timed paints that follow. The optional last file gets the RGBA bytes. The same module exports `map_fields(side, palettes, dense, out, pixels)`, where `dense` is 0 for patches or 1 for the whole piece, and `pixels` is the square of the side.
 
 `.rend/map-bench coast 1024 1 0 0 100 200 25 beside` paints a made up coast, with the tiles beside it or without the last word on its own. As a module it is `map_coast`. With a reach of 256 pixels, in the upper left corner of tiles with 64 islands each (fastest of 60 runs, 9 in V8, on an i7-13700K, December 30, 2026):
 
