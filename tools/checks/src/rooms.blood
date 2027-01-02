@@ -491,6 +491,15 @@ priv fn room_lab(root: str) needs { std.sys.Fs, std.sys.Env, std.sys.Process, st
     let builds = std.sys.Fs.list("${b.root}/.rend/pixels/rooms/orchard/lab") ?? []
     need(builds.len() == 1, "The second match in the lab compiled the same game again: ${builds.len()} builds")?
     say("The next match in the lab plays the program of the one before.")
+    let restart = ["room", "tests/games/orchard", "--lab", "--players", "4", "--seconds", "16", "--delay", "50", "--kill", "10", "--json"]
+    let recovered = b.report(restart)?
+    need(yes(recovered, "holds")? && yes(recovered, "lives.0.died")? && !yes(recovered, "lives.1.died")?, "The lab match did not survive a restart:\n${recovered.encode()}")?
+    let server = "${b.root}/tools/room/live/src/server.blood"
+    edited(server, "if job.lab && life == 1 {", "if job.lab {")?
+    let reset = ran("${b.root}/rend", restart, b.home, b.env)?
+    need(reset.code != 0 && reset.out.contains("counted fewer bytes"), "Nobody notices when a restart loses the first server's bytes:\n${reset.out}${reset.err}")?
+    say("Without the first server's traffic the judge notices fewer bytes than the players received.")
+    copied_over("$root/tools/room/live/src/server.blood", server)?
     edited("${b.root}/tools/room/live/src/server.blood", "    s.host.tape.stop()\n", "    die()\n")?
     let ended = ran("${b.root}/rend", args, b.home, b.env)?
     need(ended.code != 0, "Nobody notices when a full disk ends the match:\n${ended.out}${ended.err}")?

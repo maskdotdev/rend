@@ -130,7 +130,6 @@ fn judged<R: rooms.Room + std.Storable, B: rooms.Bot + std.Storable, S: rooms.Sh
     let lives = std.buf.new<std.json.Value>()
     let totals = std.json.Value.Null
     let (checked, orders, life) = (0u64, 0u64, 0u32)
-    let sent: Vec<u64> = Vec.filled(j.players, 0u64)
     while is_there("${dir}/room-${life + 1}") {
         life += 1
         let one = std.json.object()
@@ -161,7 +160,6 @@ fn judged<R: rooms.Room + std.Storable, B: rooms.Bot + std.Storable, S: rooms.Sh
                 f.wrong.push("The recording of life ${life} disagrees with the server's tick count.")
             }
         }
-        for i in 0..j.players { sent[i] += (((count.get("sent") ?? .Null).at(i) ?? .Null).as_u64() ?? 0) }
         // A server that dies loses the piece that was under way, and nothing before it.
         if broken is .Some(why) { if paper != "" && (count.get("recordingEnded") ?? .Null) is .Null { f.wrong.push("The recording of life ${life} is damaged: ${why}") } }
         if j.save != "" && !raw.is_empty() { save(if life == 1 { j.save.clone() } else { "${j.save}-${life}" }, raw)? }
@@ -194,7 +192,16 @@ fn judged<R: rooms.Room + std.Storable, B: rooms.Bot + std.Storable, S: rooms.Sh
     f.active = f.turns.len()
     f.wire_ns = (totals.get("wireNs") ?? .Null).as_u64() ?? 0
     f.over = (totals.get("gameOver") ?? .Null).as_bool() ?? false
-    for i in 0..sheets.len() { let n = sent[i + j.pages]; f.up.push(sheets[i].up); f.down.push(if j.lab && n > 0 { n } else { sheets[i].down }) }
+    let sent = totals.get("sent") ?? .Null
+    for i in 0..sheets.len() {
+        f.up.push(sheets[i].up)
+        if !j.lab { f.down.push(sheets[i].down); continue }
+        let seat = i + j.pages
+        let n = (sent.at(seat) ?? .Null).as_u64() ?? fail Stuck { why: "Missing downlink count for player ${seat}" }
+        // A bot counts what arrived on every connection, even before the server died. Headers and losses only add bytes.
+        if i >= j.mac && n < sheets[i].down { f.wrong.push("The server counted fewer bytes than player ${seat} received.") }
+        f.down.push(n)
+    }
     let pictures: Vec<u32> = []
     let (bad, lost, dials, plain) = (0u64, 0u64, 0u64, 0u64)
     for s in sheets { pictures.append_cloned(s.late); bad += s.wrong; lost += s.lost; dials += s.dials.to_u64(); if s.plain { plain += 1 } }
