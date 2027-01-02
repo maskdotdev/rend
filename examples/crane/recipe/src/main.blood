@@ -1,0 +1,203 @@
+namespace crane_recipe
+
+// Paints everything that Crane shows, at twice the size of its stage. Only the letters come from a font.
+
+priv const INK: u32 = 0x2a1f3d // around everything that stands in front
+priv const TAU: f64 = 6.283185307179586
+
+/// A shape with a dark edge.
+priv fn cut(mut t: kiln.art.Texture, points: [(f64, f64)], paint: brush.Paint, edge: f64 = 3.0) {
+    brush.polygon(mut t, points, paint)
+    brush.stroke(mut t, points, edge, true, brush.solid(brush.rgb(INK)))
+}
+
+priv fn block(mut t: kiln.art.Texture, x: f64, y: f64, w: f64, h: f64, top: u32, low: u32, edge: f64 = 3.0) {
+    let paint = brush.linear(x, y, x, y + h, [(0.0f64, brush.rgb(top)), (1.0, brush.rgb(low))])
+    cut(mut t, [(x, y), (x + w, y), (x + w, y + h), (x, y + h)], paint, edge)
+}
+
+priv fn round(mut t: kiln.art.Texture, x: f64, y: f64, rx: f64, ry: f64, turn: f64, color: u32) { brush.ellipse(mut t, x, y, rx, ry, turn, brush.solid(brush.rgb(color))) }
+
+/// 88 x 72. Planks in a frame with two struts, and a label in the color of its owner.
+priv fn crate(mut t: kiln.art.Texture, x: f64, light: u32, dark: u32, label: u32, mark: u64) {
+    block(mut t, x + 2.0, 2.0, 84.0, 68.0, light, dark)
+    for i in 1..4 {
+        let y = 2.0 + 17.0 * i.to_f64()
+        brush.stroke(mut t, [(x + 12.0, y), (x + 76.0, y)], 2.0, false, brush.solid(brush.rgba(INK, 110)))
+        brush.stroke(mut t, [(x + 12.0, y + 2.0), (x + 76.0, y + 2.0)], 1.5, false, brush.solid(brush.rgba(0xffffff, 60)))
+    }
+    for left in [x + 2.0, x + 74.0] { block(mut t, left, 2.0, 12.0, 68.0, light, dark, 2.0) }
+    block(mut t, x + 2.0, 2.0, 84.0, 10.0, light, light, 2.0)
+    block(mut t, x + 2.0, 60.0, 84.0, 10.0, dark, dark, 2.0)
+    for (a, b) in [(x + 8.0, 7.0f64), (x + 80.0, 7.0), (x + 8.0, 65.0), (x + 80.0, 65.0)] { round(mut t, a, b, 2.0, 2.0, 0.0, INK) }
+    let (cx, cy) = (x + 44.0, 36.0f64)
+    brush.ellipse(mut t, cx, cy, 15.0, 15.0, 0.0, brush.solid(brush.rgb(INK)))
+    brush.ellipse(mut t, cx, cy, 12.5, 12.5, 0.0, brush.solid(brush.rgb(label)))
+    // A fish, an anchor or a star on the label.
+    let white = brush.solid(brush.rgb(0xfff6e4))
+    if mark == 0 {
+        brush.ellipse(mut t, cx - 2.0, cy, 6.5, 4.0, 0.0, white)
+        brush.polygon(mut t, [(cx + 3.0, cy), (cx + 9.0, cy - 4.5), (cx + 9.0, cy + 4.5)], white)
+    } else if mark == 1 {
+        brush.stroke(mut t, [(cx, cy - 7.0), (cx, cy + 7.0)], 2.6, false, white)
+        brush.stroke(mut t, [(cx - 4.0, cy - 4.0), (cx + 4.0, cy - 4.0)], 2.4, false, white)
+        brush.stroke(mut t, brush.arc(cx, cy, 7.5, 7.5, 0.35, TAU / 2.0 - 0.35), 2.6, false, white)
+    } else { star(mut t, cx, cy, 9.0, white) }
+}
+
+priv fn star(mut t: kiln.art.Texture, x: f64, y: f64, r: f64, paint: brush.Paint) {
+    let points: Vec<(f64, f64)> = []
+    for i in 0..10 {
+        let a = TAU * (i.to_f64() / 10.0 - 0.25)
+        let far = if i % 2 == 0 { r } else { r * 0.45 }
+        points.push((x + far * std.f64.cos(a), y + far * std.f64.sin(a)))
+    }
+    brush.polygon(mut t, points, paint)
+}
+
+/// 32 x 44, hanging from its upper edge.
+priv fn hook(mut t: kiln.art.Texture, x: f64) {
+    block(mut t, x + 9.0, 2.0, 14.0, 13.0, 0xffcf4a, 0xe08a2c)
+    for (wide, color) in [(8.0f64, INK), (4.0, 0xc9ccd8)] {
+        let path = brush.arc(x + 16.0, 29.0, 8.5, 8.5, -TAU / 4.0, TAU / 2.0 - 0.3)
+        brush.stroke(mut t, path, wide, false, brush.solid(brush.rgb(color)))
+    }
+}
+
+priv fn wheel(mut t: kiln.art.Texture, x: f64) {
+    for (r, color) in [(11.5f64, INK), (8.5, 0x8a8fa6), (4.0, INK)] { round(mut t, x + 12.0, 12.0, r, r, 0.0, color) }
+    brush.stroke(mut t, [(x + 12.0, 4.5), (x + 12.0, 19.5)], 2.0, false, brush.solid(brush.rgb(INK)))
+}
+
+/// 112 x 44. The wheels stand on the rail above it and are sprites of their own.
+priv fn trolley(mut t: kiln.art.Texture, x: f64) {
+    let paint = brush.linear(0.0, 2.0, 0.0, 42.0, [(0.0f64, brush.rgb(0xffd65c)), (1.0, brush.rgb(0xe8862f))])
+    cut(mut t, [(x + 4.0, 2.0), (x + 108.0, 2.0), (x + 96.0, 30.0), (x + 74.0, 30.0), (x + 68.0, 42.0), (x + 44.0, 42.0), (x + 38.0, 30.0), (x + 16.0, 30.0)], paint)
+    block(mut t, x + 24.0, 8.0, 26.0, 14.0, 0xbdeaf2, 0x6fb4cf, 2.5)
+    for i in 0..3 {
+        let a = x + 62.0 + 11.0 * i.to_f64()
+        brush.polygon(mut t, [(a, 23.0), (a + 6.0, 8.0), (a + 11.0, 8.0), (a + 5.0, 23.0)], brush.solid(brush.rgb(INK)))
+    }
+}
+
+/// How the gull holds itself in one picture of 64 x 48. It looks to the left.
+priv struct Gull { lift: f64 = 0.0, open: bool = true, turned: bool = false, wing: [f64; 4] = [0.0; 4] } // the tip of the wing and its bend
+
+priv const GULLS: [Gull; 6] = [
+    Gull {}, Gull { open: false }, Gull { turned: true },
+    Gull { lift: 3.0, wing: [56.0, 3.0, 36.0, 6.0] }, Gull { lift: 1.0, wing: [62.0, 15.0, 44.0, 10.0] }, Gull { lift: -2.0, wing: [50.0, 45.0, 48.0, 32.0] },
+]
+
+priv fn gull(mut t: kiln.art.Texture, x: f64, y: f64, g: Gull) {
+    let low = y + g.lift
+    let flies = g.wing[0] != 0.0
+    if !flies {
+        for a in [28.0f64, 34.0] { brush.stroke(mut t, [(x + a, low + 36.0), (x + a - 1.0, y + 45.0), (x + a - 5.0, y + 45.5)], 2.4, false, brush.solid(brush.rgb(0xe8862f))) }
+    }
+    // The tail, the body and the head, first all of their edge and then their color.
+    for (more, white) in [(2.4f64, INK), (0.0, 0xfffaf0)] {
+        let fill = brush.solid(brush.rgb(white))
+        brush.polygon(mut t, [(x + 42.0, low + 25.0 - more), (x + 59.0 + more, low + 23.0 - more), (x + 58.0 + more, low + 29.0 + more), (x + 42.0, low + 34.0 + more)], fill)
+        brush.ellipse(mut t, x + 32.0, low + 29.0, 15.0 + more, 9.0 + more, -0.08, fill)
+        brush.ellipse(mut t, x + 19.0, low + 17.0, 8.0 + more, 7.5 + more, 0.0, fill)
+        brush.polygon(mut t, [(x + 12.0 - more, low + 19.0), (x + 26.0 + more, low + 17.0), (x + 32.0 + more, low + 27.0), (x + 19.0 - more, low + 30.0)], fill)
+    }
+    let side = if g.turned { 1.0f64 } else { -1.0 }
+    let beak = [(x + 19.0 + side * 6.0, low + 15.0), (x + 19.0 + side * 17.0, low + 19.0), (x + 19.0 + side * 6.0, low + 21.0)]
+    cut(mut t, beak, brush.solid(brush.rgb(0xf7a531)), 2.0)
+    let eye = x + 19.0 + side * 2.5
+    if g.open { round(mut t, eye, low + 15.0, 1.9, 2.3, 0.0, INK) }
+    else { brush.stroke(mut t, [(eye - 2.5, low + 15.0), (eye + 2.5, low + 15.5)], 1.8, false, brush.solid(brush.rgb(INK))) }
+    let gray = brush.linear(0.0, low + 18.0, 0.0, low + 36.0, [(0.0f64, brush.rgb(0xaab4cc)), (1.0, brush.rgb(0x7c86a6))])
+    if !flies { return cut(mut t, [(x + 24.0, low + 25.0), (x + 36.0, low + 22.5), (x + 55.0, low + 27.0), (x + 38.0, low + 34.0), (x + 27.0, low + 32.0)], gray, 2.4) }
+    let (tip_x, tip_y) = (x + g.wing[0], y + g.wing[1])
+    let (mid_x, mid_y) = (x + g.wing[2], y + g.wing[3])
+    cut(mut t, [(x + 23.0, low + 25.0), (mid_x - 6.0, mid_y), (tip_x, tip_y), (mid_x + 7.0, mid_y + 8.0), (x + 42.0, low + 28.0)], gray, 2.4)
+    round(mut t, tip_x - 1.0, tip_y + 0.5, 2.6, 2.2, 0.0, INK)
+}
+
+/// 224 x 64. A deck on piles. The crates stand on its upper edge.
+priv fn pier(mut t: kiln.art.Texture, y: f64) {
+    for x in [30.0f64, 96.0, 162.0] { block(mut t, x, y + 14.0, 26.0, 48.0, 0x6d4a52, 0x3c2b45) }
+    block(mut t, 22.0, y + 34.0, 174.0, 9.0, 0x5d4050, 0x4b3550)
+    block(mut t, 2.0, y + 2.0, 220.0, 18.0, 0xb98058, 0x7f5150)
+    for i in 1..8 {
+        let x = 2.0 + 27.5 * i.to_f64()
+        brush.stroke(mut t, [(x, y + 4.0), (x, y + 19.0)], 2.0, false, brush.solid(brush.rgba(INK, 130)))
+    }
+    brush.stroke(mut t, [(5.0, y + 5.0), (219.0, y + 5.0)], 2.5, false, brush.solid(brush.rgba(0xffe2b0, 130)))
+}
+
+priv fn cloud(mut t: kiln.art.Texture, x: f64, y: f64, w: f64, h: f64) {
+    for (down, color) in [(0.0f64, 0xfff1dcu32), (h * 0.12, 0xffdcc4)] {
+        for (a, b, r) in [(0.22f64, 0.66f64, 0.26f64), (0.42, 0.42, 0.36), (0.63, 0.52, 0.32), (0.8, 0.7, 0.22)] {
+            let size = r * h
+            brush.ellipse(mut t, x + a * w, y + b * h + down, size * 1.35, size * (if down == 0.0 { 1.0f64 } else { 0.86 }), 0.0, brush.solid(brush.rgb(color)))
+        }
+    }
+}
+
+/// 512 x 112. The far side of the harbor: hills, houses and two ships, all in the color of the haze.
+priv fn harbor(mut t: kiln.art.Texture, y: f64) {
+    let low = y + 112.0
+    for (tall, wave, shift, color) in [(74.0f64, 2.0f64, 0.4f64, 0xd98f86u32), (48.0, 3.0, 2.0, 0xb4707f)] {
+        let hill: Vec<(f64, f64)> = [(0.0, low)]
+        for i in 0..65 {
+            let a = TAU * i.to_f64() / 64.0
+            hill.push((8.0 * i.to_f64(), low - tall * (0.62 + 0.24 * std.f64.sin(wave * a + shift) + 0.14 * std.f64.sin((wave + 3.0) * a + 2.0 * shift))))
+        }
+        hill.push((512.0, low))
+        brush.polygon(mut t, hill, brush.solid(brush.rgb(color)))
+    }
+    let wall = brush.solid(brush.rgb(0x93597a))
+    for i in 0..23 {
+        let a = i.to_f64()
+        let x = 4.0 + 22.0 * a
+        let tall = 15.0 + 9.0 * std.f64.abs(std.f64.sin(a * 2.3)) + 6.0 * std.f64.abs(std.f64.sin(a * 5.1))
+        brush.polygon(mut t, [(x, low), (x, low - tall), (x + 9.0, low - tall - 7.0), (x + 18.0, low - tall), (x + 18.0, low)], wall)
+        if i % 3 != 1 { brush.rect(mut t, x.to_i64() + 5, (low - tall).to_i64() + 5, 3, 4, brush.rgb(0xffd98a)) }
+        if i % 2 == 0 { brush.rect(mut t, x.to_i64() + 11, (low - tall).to_i64() + 9, 3, 4, brush.rgb(0xffc879)) }
+    }
+    let dark = brush.solid(brush.rgb(0x6f4470))
+    for x in [70.0f64, 372.0] {
+        brush.polygon(mut t, [(x, low - 11.0), (x + 74.0, low - 13.0), (x + 64.0, low), (x + 9.0, low)], dark)
+        brush.polygon(mut t, [(x + 46.0, low - 12.0), (x + 46.0, low - 24.0), (x + 62.0, low - 24.0), (x + 62.0, low - 12.0)], dark)
+        brush.stroke(mut t, [(x + 22.0, low - 10.0), (x + 22.0, low - 42.0)], 2.0, false, dark)
+        brush.stroke(mut t, [(x + 22.0, low - 40.0), (x + 46.0, low - 20.0)], 1.0, false, dark)
+    }
+}
+
+priv fn prepare(root: str, out: str) needs { std.sys.Fs } fails { kiln.base.Invalid, std.sys.IoError } {
+    let t = brush.sheet(512, 560)
+    crate(mut t, 0.0, 0xe9b36c, 0xb97345, 0x3e9c9a, 0)
+    crate(mut t, 96.0, 0x6cc3b4, 0x348a8c, 0xe4603f, 1)
+    crate(mut t, 192.0, 0xf0876a, 0xbf4b52, 0xf2b13c, 2)
+    hook(mut t, 288.0)
+    wheel(mut t, 328.0)
+    trolley(mut t, 360.0)
+    for i in 0..GULLS.len() { gull(mut t, 64.0 * i.to_f64(), 80.0, GULLS[i]) }
+    star(mut t, 408.0, 97.0, 15.0, brush.solid(brush.rgb(INK)))
+    star(mut t, 408.0, 97.0, 11.0, brush.solid(brush.rgb(0xffd65c)))
+    pier(mut t, 136.0)
+    cloud(mut t, 232.0, 136.0, 160.0, 56.0)
+    cloud(mut t, 400.0, 140.0, 104.0, 40.0)
+    harbor(mut t, 208.0)
+    // The evening, from the top of the picture to the water.
+    let sky = [(0.0f64, brush.rgb(0x4a4f93)), (0.35, brush.rgb(0x9a6aa3)), (0.65, brush.rgb(0xf0947f)), (1.0, brush.rgb(0xffd08a))]
+    brush.fill(mut t, 0, 488, 8, 64, brush.linear(0.0, 490.0, 0.0, 550.0, sky))
+    let font = "$root/tools/art/strikes/fira-sans-latin-800-normal.woff2"
+    let letters = fonts.stamp_letters(mut t, font, 0, 328, 28, 38, 18)?
+    std.sys.Fs.write("$out/harbor.png", kiln.art.png_file(t)?)?
+    std.sys.Fs.write("$out/letters.blood", std.bytes.of_str("$letters\n"))?
+    std.sys.Fs.write("$out/inputs.json", std.bytes.of_str(std.json.encode<Vec<str>>([font])))?
+}
+
+priv fn run(args: [str]) -> u8 needs { std.sys.Fs, std.sys.Stdio } {
+    if args.len() != 4 { std.sys.Stdio.eprintln("Expected ROOT OUTPUT RENDERER FROM"); return 1 }
+    try { prepare(args[0], args[1])?; 0 } catch {
+        kiln.base.Invalid { message } => { std.sys.Stdio.eprintln(message); 1 },
+        std.sys.IoError { kind, path } => { std.sys.Stdio.eprintln("$path: ${kind.message()}"); 2 },
+    }
+}
+
+pub fn main() -> u8 { provide { std.sys.Host } { run(std.os.args()) } }

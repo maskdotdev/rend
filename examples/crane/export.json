@@ -1,0 +1,9 @@
+{
+  "id": "games.rend.crane", "title": "Crane", "display": "Crane",
+  "description": "Stack ten crates on the pier. Space lets one go. The harbor takes three, and then it is over.",
+  "renderer": "quads", "width": 480, "height": 270,
+  "keys": 1, "bindings": { "Space": 1, "ArrowDown": 1 }, "controls": { "primary": 1 }, "buttons": { "primary": "Drop" },
+  "policies": ["foreman", "rookie"], "metrics": { "crates": "sum", "clean": "sum", "lost": "sum", "ticks": "max" },
+  "tape": { "magic": ["CRN1"], "extension": "crane" },
+  "presentation": { "atlas": { "from": "crane", "art": "harbor.png" } }
+}

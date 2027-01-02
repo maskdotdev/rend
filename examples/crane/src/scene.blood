@@ -1,0 +1,99 @@
+namespace crane
+
+// How the harbor looks. Nothing here changes the world. Places are in its units, and y counts from the deck of the pier.
+
+const CRATE: [rend.Rect; 3] = [rend.Rect { x: 0, y: 0, w: 88, h: 72 }, rend.Rect { x: 96, y: 0, w: 88, h: 72 }, rend.Rect { x: 192, y: 0, w: 88, h: 72 }]
+const HOOK: rend.Rect = rend.Rect { x: 288, y: 0, w: 32, h: 44 }
+const WHEEL: rend.Rect = rend.Rect { x: 328, y: 0, w: 24, h: 24 }
+const TROLLEY: rend.Rect = rend.Rect { x: 360, y: 0, w: 112, h: 44 }
+const PIER: rend.Rect = rend.Rect { x: 0, y: 136, w: 224, h: 64 }
+const CLOUDS: [rend.Rect; 2] = [rend.Rect { x: 232, y: 136, w: 160, h: 56 }, rend.Rect { x: 400, y: 136, w: 104, h: 48 }]
+const HARBOR: rend.Rect = rend.Rect { x: 0, y: 208, w: 512, h: 112 }
+const SKY: rend.Rect = rend.Rect { x: 1, y: 489, w: 6, h: 62 }
+// Painted capitals. `./rend art crane` prints them beside the sheet.
+const FACE: rend.Letters = rend.Letters { x: 0, y: 328, w: 28, h: 38, columns: 18, widths: [
+        8, 9, 15, 19, 18, 25, 25, 9, 11, 11, 15, 18, 9, 14, 9, 17, 19, 16, 17, 17,
+        19, 18, 19, 16, 19, 19, 9, 9, 17, 17, 17, 16, 25, 19, 20, 19, 21, 17, 16, 21,
+        21, 10, 11, 21, 17, 25, 21, 22, 20, 22, 20, 19, 18, 21, 19, 25, 19, 20, 18,
+    ] }
+
+const HALF: u32 = 128 // the sheet has two texels for each pixel
+const TOP: i32 = 184 * PX // where the tower ends in the picture
+const ROOF: i32 = 161 * PX // from there up to the middle of the trolley
+const INK: u32 = 0x2a1f3dff
+
+fn scene(w: World, before: World, blend: u32, mut c: rend.Canvas) {
+    // On the way to a tick everything still stands as before it.
+    let s = if blend >= 256 { w } else { before }
+    let time = rend.moment(before.tick, w.tick, blend)
+    let tall = s.count.to_i32() * TALL
+    evening(tall, time, mut c)
+
+    c.look(rend.Camera { x: 0, y: 135 * PX - TOP - tall, unit: 256 })
+    c.put(PIER, rend.Put { x: 0, y: 15 * PX, scale: HALF })
+    for i in 0..s.count { c.put(CRATE[(i % 3).to_u64()], rend.Put { x: s.crates[i.to_u64()], y: 0 - i.to_i32() * TALL - TALL / 2, scale: HALF }) }
+
+    let x = rend.between(before.x, w.x, blend)
+    let y = 0 - tall - ROOF
+    crane(x, y, mut c)
+    let hang = 0 - tall - DROP - TALL / 2
+    let low = hang - TALL / 2 - 6 * PX
+    c.line(x, y, x, low, 2 * 256, INK)
+    c.put(HOOK, rend.Put { x, y: low, scale: HALF })
+    let next = CRATE[(s.count % 3).to_u64()]
+    if s.state == HANGS { c.put(next, rend.Put { x, y: hang, scale: HALF }) }
+    else if s.state == FALLS || s.state == SINKS { c.put(next, rend.Put { x: s.from, y: hang + fallen(time - s.since.to_i64() * 256), scale: HALF }) }
+
+    c.stage()
+    board(s, mut c)
+}
+
+/// How far a crate has come at an age in 256ths of a tick.
+fn fallen(age: i64) -> i32 { ((DROP / (FALL * FALL).to_i32()).to_i64() * age * age >> 16).to_i32() }
+
+/// The sky, the far side of the harbor and the water, which sink more slowly than the pier while the tower grows.
+fn evening(tall: i32, time: i64, mut c: rend.Canvas) {
+    let up = tall / PX
+    c.stage()
+    c.sprite(rend.area(0, up / 2 - 200, 480, 470), SKY, 0xffffffff)
+    for i in 0..5i32 {
+        let drift = (time / (900 + 200 * i.to_i64())).to_i32()
+        let x = (i * 137 + drift) % 640 - 80
+        let cloud = CLOUDS[(i % 2).to_u64()]
+        c.put(cloud, rend.Put { x, y: 92 - i * 74 + up * 3 / 5, scale: 150 + (i % 3).to_u32() * 50, color: 0xffffffd0 })
+    }
+    let sea = 192 + up * 2 / 5
+    c.sprite(rend.area(-16, sea - 112, 512, 112), HARBOR, 0xffffffff)
+    for i in 0..6i32 { c.solid(rend.area(0, sea + i * i * 3, 480, 90), [0xe79a86ffu32, 0xcf8088ff, 0xab6a8bff, 0x86588aff, 0x684b83ff, 0x50407aff][i.to_u64()]) }
+}
+
+/// The rail across the picture and the trolley below it.
+fn crane(x: i32, y: i32, mut c: rend.Canvas) {
+    for i in -9..9i32 {
+        let left = i * 28 * PX
+        c.line(left, y - 27 * PX, left + 14 * PX, y - 16 * PX, 2 * 256, 0x6a4a72ff)
+        c.line(left + 14 * PX, y - 16 * PX, left + 28 * PX, y - 27 * PX, 2 * 256, 0x6a4a72ff)
+    }
+    c.solid(rend.area(-250 * PX, y - 30 * PX, 500 * PX, 4 * PX), INK)
+    c.solid(rend.area(-250 * PX, y - 18 * PX, 500 * PX, 4 * PX), INK)
+    for side in [-1i32, 1] { c.put(WHEEL, rend.Put { x: x + side * 17 * PX, y: y - 11 * PX, scale: HALF, turn: rolled(x) }) }
+    c.put(TROLLEY, rend.Put { x, y, scale: HALF })
+}
+
+/// The wheels roll along the rail without slipping.
+fn rolled(x: i32) -> u32 { (x.to_i64() * 65536 / (37 * PX).to_i64() & 0xffff).to_u32() }
+
+/// What the player has to know, and the last word.
+fn board(s: World, mut c: rend.Canvas) {
+    let pen = c.number(FACE, s.count, 12, 36, 34, 0xffffffff)
+    let _ = c.text(FACE, "/10", pen + 2, 50, 17, 0xffe2b0ff)
+    for i in 0..LOST {
+        let at = rend.Put { x: 462 - i.to_i32() * 26, y: 52, scale: 64, color: if i < LOST - s.lost { 0xffffffff } else { 0x2a1f3d90 } }
+        c.put(CRATE[i.to_u64()], at)
+    }
+    if s.tick == 0 { c.centered(FACE, "SPACE LETS IT GO", 240, 124, 20, 0xffffffff) }
+    if s.over() {
+        c.centered(FACE, if s.count >= CRATES { "TEN HIGH" } else if s.lost >= LOST { "THREE IN THE WATER" } else { "THE TIDE IS IN" }, 240, 96, 34, 0xffd65cff)
+        c.centered(FACE, "SPACE BEGINS AGAIN", 240, 138, 16, 0xffffffff)
+    }
+}
