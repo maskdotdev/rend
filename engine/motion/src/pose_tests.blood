@@ -25,25 +25,261 @@ test "the parts of a pose lie one behind the other" {
     assert pose[13] == 3 && pose[14] == 256
 }
 
-test "the first of a chain is a spring and the others come after it" {
+test "a picture between two ticks has every part between its places" {
     let pose = fresh()
-    let alone = Spring { at: 500 }
-    let reached: [u32; 3] = [0; 3]
-    for tick in 1..400u32 {
+    for _ in 1..60u32 {
         let past = pose
         TAIL.follow(mut pose, 40000)
-        alone.follow(TAIL.how, 40000)
-        assert Spring.load(pose, TAIL.at) == alone
         for i in 0..3 {
-            let now = TAIL.show(pose, past, 256, i)
             assert TAIL.show(pose, past, 0, i) == TAIL.show(past, past, 256, i)
             let half = TAIL.show(pose, past, 128, i).to_i64() * 2
-            assert apart(half, TAIL.show(pose, past, 0, i).to_i64() + now.to_i64()) <= 2
-            if now > 20000 && reached[i] == 0 { reached[i] = tick }
+            assert apart(half, TAIL.show(pose, past, 0, i).to_i64() + TAIL.show(pose, past, 256, i).to_i64()) <= 2
         }
     }
-    assert reached[0] > 0 && reached[0] < reached[1] && reached[1] < reached[2]
-    for i in 0..3 { assert Spring.load(pose, TAIL.at + 3 * i) == Spring { at: 40000 } }
+}
+
+test "one part alone is a spring" {
+    let pose = fresh()
+    let alone = Spring {}
+    BODY.kick(mut pose, -700)
+    alone.kick(-700)
+    for tick in 0..200u32 {
+        BODY.follow(mut pose, if tick < 30 { 9000 } else { -9000 })
+        alone.follow(BODY.how, if tick < 30 { 9000 } else { -9000 })
+        assert Spring.load(pose, BODY.at) == alone
+    }
+    assert alone == Spring { at: -9000 }
+}
+
+// Equal masses in a row, each on a spring to the one before it and the first on a wall, with friction. The books solve this by its
+// own swings: in swing j of n all of them move as a sine along the row, and it is a damped spring for itself with a force that is
+// (2 sin((2 j - 1) pi / (4 n + 2)))^2 times as strong. Nothing here steps.
+priv fn in_a_row(parts: u64, part: u64, ways: [f64], speeds: [f64], a: f64, force: f64, t: f64) -> f64 {
+    let sum = 0.0
+    for j in 0..parts {
+        let turn = (2 * j + 1).to_f64() * 3.141592653589793 / (2 * parts + 1).to_f64()
+        let way = 0.0
+        let speed = 0.0
+        for i in 0..parts {
+            way += ways[i] * std.f64.sin(turn * (i + 1).to_f64())
+            speed += speeds[i] * std.f64.sin(turn * (i + 1).to_f64())
+        }
+        let half = 2.0 * std.f64.sin(turn / 2.0)
+        let square = force * half * half - a * a
+        let w = std.f64.sqrt(std.f64.abs(square))
+        // A slow swing with much friction creeps back instead.
+        let now = if square > 0.0 { solved(way, speed, a, w, t) } else {
+            let (up, down) = (std.f64.exp((w - a) * t), std.f64.exp((0.0 - w - a) * t))
+            (way * (up + down) + (speed + a * way) / w * (up - down)) / 2.0
+        }
+        sum += now * std.f64.sin(turn * (part + 1).to_f64()) * 4.0 / (2 * parts + 1).to_f64()
+    }
+    sum
+}
+
+/// a and a^2 + w^2 of a coil.
+priv fn law(swing: u32, brake: u32) -> (f64, f64) {
+    let w = 6.283185307179586 / swing.to_f64()
+    let a = 0.0 - std.f64.ln(1.0 - brake.to_f64() / 1000.0) / 2.0
+    (a, a * a + w * w)
+}
+
+test "a chain is the row of masses and springs in the books, from rest and after a push" {
+    for parts in [2u64, 3, 4, 6, 8] {
+        for (swing, brake) in [(4u32, 300u32), (5, 999), (8, 60), (14, 260), (24, 1), (26, 700), (60, 150), (500, 20)] {
+            let c = Chain { at: 0, parts, how: coil(swing, brake) }
+            let (a, force) = law(swing, brake)
+            let free: [u32; 24] = [0; 24]
+            let hit: [u32; 24] = [0; 24]
+            c.settle(mut free, 200000)
+            c.kick(mut hit, 20000)
+            c.kick(mut hit, -9000, parts - 1)
+            let ways: [f64; 8] = [200000.0; 8]
+            let none: [f64; 8] = [0.0; 8]
+            let speeds: [f64; 8] = [0.0; 8]
+            speeds[0] += 20000.0
+            speeds[parts - 1] -= 9000.0
+            for tick in 1..121u32 {
+                c.follow(mut free, 0)
+                c.follow(mut hit, 0)
+                for i in 0..parts {
+                    // A thousandth of the way, or of how far the push can throw them.
+                    assert std.f64.abs(c.show(free, free, 256, i).to_f64() - in_a_row(parts, i, ways, none, a, force, tick.to_f64())) < 30.0
+                    assert std.f64.abs(c.show(hit, hit, 256, i).to_f64() - in_a_row(parts, i, none, speeds, a, force, tick.to_f64())) < 5.0 + 3.0 / std.f64.sqrt(force)
+                }
+            }
+        }
+    }
+}
+
+test "the hardest chains find their numbers from the farthest places" {
+    for (swing, brake) in [(4u32, 999u32), (4, 1), (4, 900), (7, 999)] {
+        let c = Chain { at: 0, parts: 8, how: coil(swing, brake) }
+        let (a, force) = law(swing, brake)
+        let pose: [u32; 24] = [0; 24]
+        c.settle(mut pose, 33554432)
+        // Only the first tick, since the speed then is at its limit of 2048 pixels.
+        c.follow(mut pose, 0)
+        for i in 0..8 { assert std.f64.abs(c.show(pose, pose, 256, i).to_f64() - in_a_row(8, i, [33554432.0; 8], [0.0; 8], a, force, 1.0)) < 50.0 }
+    }
+}
+
+/// The same row with parts of other weights, in very many small steps of Runge and Kutta.
+priv fn stepped(mut ways: [f64], mut speeds: [f64], parts: u64, weight: f64, a: f64, force: f64) {
+    let h = 1.0 / 64.0
+    for _ in 0..64 {
+        let way_sum: [f64; 8] = [0.0; 8]
+        let speed_sum: [f64; 8] = [0.0; 8]
+        let way_slope: [f64; 8] = [0.0; 8]
+        let speed_slope: [f64; 8] = [0.0; 8]
+        for (far, share) in [(0.0f64, 1.0f64), (0.5, 2.0), (0.5, 2.0), (1.0, 1.0)] {
+            let way: [f64; 8] = [0.0; 8]
+            let speed: [f64; 8] = [0.0; 8]
+            for i in 0..parts {
+                way[i] = ways[i] + far * h * way_slope[i]
+                speed[i] = speeds[i] + far * h * speed_slope[i]
+            }
+            for i in 0..parts {
+                let before = if i == 0 { 0.0 } else { way[i - 1] }
+                let back = if i + 1 == parts { 0.0 } else { weight * (way[i] - way[i + 1]) }
+                way_slope[i] = speed[i]
+                speed_slope[i] = force * (before - way[i] - back) - 2.0 * a * speed[i]
+                way_sum[i] += share * way_slope[i]
+                speed_sum[i] += share * speed_slope[i]
+            }
+        }
+        for i in 0..parts {
+            ways[i] += h / 6.0 * way_sum[i]
+            speeds[i] += h / 6.0 * speed_sum[i]
+        }
+    }
+}
+
+test "a chain of any weight goes on exactly when it is pushed and its target jumps" {
+    for weight in [0u32, 120, 500, 850, 1000] {
+        for (parts, swing, brake) in [(2u64, 5u32, 500u32), (3, 18, 220), (4, 14, 260), (5, 40, 90), (8, 24, 250)] {
+            let c = Chain { at: 0, parts, how: coil(swing, brake), weight }
+            let (a, force) = law(swing, brake)
+            let pose: [u32; 24] = [0; 24]
+            let ways: [f64; 8] = [-120000.0; 8]
+            let speeds: [f64; 8] = [0.0; 8]
+            let to = 120000i32
+            for tick in 1..121u32 {
+                if tick == 9 {
+                    c.kick(mut pose, 30000, 1)
+                    speeds[1] += 30000.0
+                }
+                if tick == 20 {
+                    to = -40000
+                    for i in 0..parts { ways[i] += 160000.0 }
+                }
+                c.follow(mut pose, to)
+                stepped(mut ways, mut speeds, parts, weight.to_f64() / 1000.0, a, force)
+                for i in 0..parts { assert std.f64.abs(c.show(pose, pose, 256, i).to_f64() - to.to_f64() - ways[i]) < 12.0 }
+            }
+        }
+    }
+}
+
+test "what hangs on a part pulls it back" {
+    let how = coil(18, 120)
+    let most: [i64; 3] = [0; 3]
+    for (n, weight) in [(0u64, 0u32), (1u64, 300u32), (2u64, 1000u32)] {
+        let c = Chain { at: 0, parts: 4, how, weight }
+        let pose: [u32; 12] = [0; 12]
+        let alone = Spring {}
+        for _ in 0..40 {
+            c.follow(mut pose, 50000)
+            alone.follow(how, 50000)
+            most[n] = std.num.max(most[n], apart(c.show(pose, pose, 256).to_i64(), alone.at.to_i64()))
+        }
+    }
+    // Parts without weight leave the first one alone, and the more they weigh the more they hold it.
+    assert most[0] <= 20 && most[1] > 6000 && most[2] > 15000
+    // A push on the last one arrives at the first one too.
+    let c = Chain { at: 0, parts: 4, how }
+    let pose: [u32; 12] = [0; 12]
+    c.kick(mut pose, 4000, 3)
+    let felt: i32 = 0
+    for _ in 0..40 {
+        c.follow(mut pose, 0)
+        felt = std.num.max(felt, c.show(pose, pose, 256))
+    }
+    assert felt > 2000
+}
+
+test "every chain arrives exactly, rests and never runs away" {
+    for parts in [2u64, 4, 7] {
+        for weight in [0u32, 400, 1000] {
+            for swing in [4u32, 9, 24, 60, 240] {
+                for brake in [20u32, 150, 500, 999, 1000] {
+                    let c = Chain { at: 0, parts, how: coil(swing, brake), weight }
+                    for from in [-1i32, 3, 1000, -256000] {
+                        let pose: [u32; 21] = [0; 21]
+                        c.settle(mut pose, from)
+                        let rests = false
+                        for _ in 0..40000u32 {
+                            c.follow(mut pose, 0)
+                            rests = true
+                            for i in 0..parts { if Spring.load(pose, 3 * i) != (Spring {}) { rests = false } }
+                            if rests { break }
+                            // Equal parts keep together what they have. Light ones are whipped farther.
+                            if weight == 1000 { for i in 0..parts { assert apart(c.show(pose, pose, 256, i).to_i64(), 0) <= 2 * apart(from.to_i64(), 0) + 2 } }
+                        }
+                        assert rests
+                        let past = pose
+                        c.follow(mut pose, 0)
+                        assert pose == past
+                    }
+                }
+            }
+        }
+    }
+    // Settings out of bounds count as the closest ones.
+    let wild = Chain { at: 0, parts: 3, how: coil(), weight: 0xffffffff }
+    let equal = Chain { at: 0, parts: 3, how: coil() }
+    let one: [u32; 9] = [0; 9]
+    let other: [u32; 9] = [0; 9]
+    for _ in 0..50 {
+        wild.follow(mut one, 9000)
+        equal.follow(mut other, 9000)
+        assert one == other
+    }
+}
+
+test "a chain survives the farthest targets and the hardest kicks" {
+    for how in [coil(4, 1), coil(), coil(500, 1), coil(4, 999), coil(500, 999)] {
+        for weight in [0u32, 1000] {
+            let c = Chain { at: 0, parts: 32, how, weight }
+            let pose: [u32; 96] = [0; 96]
+            for tick in 0..1500u32 {
+                let to = if tick / 7 % 2 == 0 { -0x7fffffffi32 - 1 } else { 0x7fffffff }
+                if tick % 5 == 0 { c.kick(mut pose, to, tick.to_u64() % 32) }
+                if tick % 3 == 0 { c.aim(mut pose, rend.roll(1, tick)) } else { c.follow(mut pose, to) }
+                for i in 0..32 { assert Spring.load(pose, 3 * i).rest >= 0 && Spring.load(pose, 3 * i).rest < 4096 }
+            }
+            let calm = Chain { at: 0, parts: 32, how: coil(12, 300), weight }
+            for _ in 0..60000 { calm.follow(mut pose, 500) }
+            for i in 0..32 { assert Spring.load(pose, 3 * i) == Spring { at: 500 } }
+        }
+    }
+}
+
+test "turns move as places do where nothing goes around" {
+    let c = Chain { at: 0, parts: 4, how: coil(16, 200), weight: 700 }
+    let turns: [u32; 12] = [0; 12]
+    let places: [u32; 12] = [0; 12]
+    c.settle(mut turns, 30000)
+    c.settle(mut places, 30000)
+    for tick in 0..300u32 {
+        let to = if tick < 20 { 36000 } else { 31000 }
+        if tick == 7 { c.kick(mut turns, 800, 2) }
+        if tick == 7 { c.kick(mut places, 800, 2) }
+        c.aim(mut turns, to)
+        c.follow(mut places, to.to_i32())
+        assert turns == places
+    }
+    for i in 0..4 { assert Spring.load(turns, 3 * i) == Spring { at: 31000 } }
 }
 
 test "a chain of turns goes the shorter way around" {

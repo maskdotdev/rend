@@ -10,12 +10,20 @@ namespace motion
 // can be an array in a world, which then is a part of every recording.
 
 const SPRING: u64 = 3 // words
+const FINE: i64 = 11 // more bits behind the point while a chain works on a tick. With more, the farthest ways would not fit.
 
-/// Springs that hang one behind the other, in `parts` times three words from `at`. The first one follows the target and each of the
-/// others the one before it, so a pull runs through them. None pulls back, which is right for a tail, a scarf or hair on something
-/// much heavier. One alone is a body that squashes, a needle or an arm that goes on after a blow. Make `how` with `coil`.
+/// Masses on a row of springs, in `parts` times three words from `at`, up to 32 of them. The first one hangs on the target and each
+/// of the others on the one before it, and everything that hangs on a part pulls back at it. So a pull runs down the row, comes
+/// back from its end and takes the first ones along, like in a rope, a tail, a stack or a scarf.
+///
+/// `how` is a `coil`, with the swing and the friction that each part would have if the one before it stood still. `weight` is how
+/// much a part weighs in thousandths of the one before it, from 0 to 1000. With 0 it only follows and no part feels the next. Equal
+/// parts swing together more slowly than one alone: two take 1.6 times as long, three 2.2, four 2.9 and every other one 0.64 more.
+/// Much friction makes them slower still.
+///
+/// One part alone is a body that squashes, a needle or an arm that goes on after a blow.
 @derive(Copy, Eq)
-pub struct Chain { at: u64, parts: u64 = 1, how: Pull }
+pub struct Chain { at: u64, parts: u64 = 1, how: Pull, weight: u32 = 1000 }
 
 /// The first word behind it, where the next part of a pose can begin.
 pub fn Chain.end(c: Chain) -> u64 { c.at + c.parts * SPRING }
@@ -24,32 +32,115 @@ pub fn Chain.end(c: Chain) -> u64 { c.at + c.parts * SPRING }
 pub fn Chain.settle(c: Chain, mut pose: [u32], to: i32) { for i in 0..c.parts { Spring { at: to }.save(mut pose, c.at + i * SPRING) } }
 
 /// One tick towards a place.
+@overflow(wrap)
 pub fn Chain.follow(c: Chain, mut pose: [u32], to: i32) {
-    let to = to
-    for i in 0..c.parts {
-        let s = Spring.load(pose, c.at + i * SPRING)
+    if c.parts == 1 {
+        let s = Spring.load(pose, c.at)
         s.follow(c.how, to)
-        s.save(mut pose, c.at + i * SPRING)
-        to = s.at
+        return s.save(mut pose, c.at)
     }
+    let ways: [i64; 32] = [0; 32]
+    for i in 0..c.parts { ways[i] = signed(pose[c.at + i * SPRING]).to_i64() - to.to_i64() }
+    c.step(mut pose, mut ways)
+    for i in 0..c.parts { pose[c.at + i * SPRING] = bits(narrow(to.to_i64() + ways[i])) }
 }
 
-/// One tick towards a turn, by the shorter way around.
+/// One tick towards a turn. It and every part after it go the shorter way around.
+@overflow(wrap)
 pub fn Chain.aim(c: Chain, mut pose: [u32], turn: u32) {
-    let turn = turn
+    if c.parts == 1 {
+        let s = Spring.load(pose, c.at)
+        s.aim(c.how, turn)
+        return s.save(mut pose, c.at)
+    }
+    let ways: [i64; 32] = [0; 32]
+    let before = turn.to_i64()
+    let way: i64 = 0
+    for i in 0..c.parts {
+        let at = signed(pose[c.at + i * SPRING]).to_i64()
+        way += ((at - before + 0x8000) & 0xffff) - 0x8000
+        ways[i] = way
+        before = at
+    }
+    let old = ways
+    c.step(mut pose, mut ways)
+    for i in 0..c.parts { pose[c.at + i * SPRING] = bits(wrapped(signed(pose[c.at + i * SPRING]).to_i64() + ways[i] - old[i])) }
+}
+
+/// One tick for all parts at once. `ways` has the units from the target to each of them, before the tick and after it.
+///
+/// With b = 2 a and k = a^2 + w^2 of the coil and the weight m, each part obeys
+///     way'' = -b way' + k ((way before it - way) - m (way - way after it)).
+/// Its way through the tick is a power series in the time, and that law gives every term from the two before it:
+///     (n + 1) n next = -b n now + k ((old before it - old) - m (old - old after it)).
+/// They are added up until nothing is left, so this is the solution itself and not a step along a slope. That takes about 12 terms, and
+/// 35 for the hardest spring.
+@overflow(wrap)
+priv fn Chain.step(c: Chain, mut pose: [u32], mut ways: [i64]) {
+    let place: [i64; 32] = [0; 32]
+    let speed: [i64; 32] = [0; 32]
+    let moves: i64 = 0
     for i in 0..c.parts {
         let s = Spring.load(pose, c.at + i * SPRING)
-        s.aim(c.how, turn)
-        s.save(mut pose, c.at + i * SPRING)
-        turn = turned(s.at)
+        place[i] = (std.num.clamp(ways[i], 0 - FARTHEST, FARTHEST) * PARTS + s.rest.to_i64()) << FINE
+        speed[i] = s.speed.to_i64() << FINE
+        moves |= ways[i] | place[i] | speed[i]
+    }
+    if moves == 0 { return }
+    // With all of its speed gone in every tick, a coil is at its target at once.
+    if c.how.kept == 0 {
+        place = [0; 32]
+        speed = [0; 32]
+    }
+    let weight = std.num.min(c.weight, 1000).to_i64()
+    let back = c.how.force * weight / 1000
+    let old = place
+    let now = speed
+    for i in 0..c.parts { place[i] += now[i] }
+    for n in 1..60i64 {
+        let left: i64 = 0
+        let before: i64 = 0
+        for i in 0..c.parts {
+            let here = old[i]
+            let after = if i + 1 < c.parts { old[i + 1] } else { here }
+            let next = (times(before - here, c.how.force) - times(here - after, back) - times(now[i] * n, c.how.drag)) / (n * (n + 1))
+            place[i] += next
+            speed[i] += next * (n + 1)
+            before = here
+            old[i] = now[i]
+            now[i] = next
+            left |= old[i] | next
+        }
+        if left == 0 { break }
+    }
+    // Rounded towards the target and towards rest, which never adds to a swing. The closest number could keep the first part trembling
+    // by less than anybody sees, and light parts behind it would make much of that.
+    // What is left of a swing would stay within one unit. Together they swing at most `parts` times as slowly as one alone.
+    let still = true
+    for i in 0..c.parts {
+        place[i] = place[i] / (1i64 << FINE)
+        speed[i] = narrow(speed[i] / (1i64 << FINE)).to_i64()
+        let fast = speed[i] * c.how.swing * c.parts.to_i64()
+        still = still && place[i] < PARTS && place[i] > 0 - PARTS && fast < 6 * PARTS && fast > -6 * PARTS
+    }
+    for i in 0..c.parts {
+        let at = c.at + i * SPRING
+        let full = ways[i] - std.num.clamp(ways[i], 0 - FARTHEST, FARTHEST)
+        ways[i] = if still { 0 } else { full + (place[i] >> 12) }
+        pose[at + 1] = if still { 0 } else { (place[i] & (PARTS - 1)).to_u32() }
+        pose[at + 2] = if still { 0 } else { bits(speed[i].to_i32()) }
     }
 }
 
-/// A push for the first one, in units per tick. The others feel it through their pull.
-pub fn Chain.kick(c: Chain, mut pose: [u32], by: i32) {
-    let s = Spring.load(pose, c.at)
+/// A number times 2^24ths, also where the product alone would not fit.
+@inline @overflow(wrap)
+priv fn times(n: i64, by: i64) -> i64 { (n >> 24) * by + (((n & 0xffffff) * by) >> 24) }
+
+/// A push for one of them, in units per tick. The others feel it through the springs.
+pub fn Chain.kick(c: Chain, mut pose: [u32], by: i32, part: u64 = 0) {
+    let s = Spring.load(pose, c.at + part * SPRING)
     s.kick(by)
-    s.save(mut pose, c.at)
+    s.save(mut pose, c.at + part * SPRING)
 }
 
 /// Where one of them is in a picture between two ticks. For a turn, give it to `turned`.

@@ -1059,7 +1059,7 @@ Three functions of the contract then work with a pose. None of them can change t
 
 ```blood
 const BODY: motion.Chain = motion.Chain { at: 0, how: motion.coil(13, 210) } // one spring, which is 3 words
-const TAIL: motion.Chain = motion.Chain { at: BODY.end(), parts: 3, how: motion.coil(20, 180) } // each part follows the one before
+const TAIL: motion.Chain = motion.Chain { at: BODY.end(), parts: 3, how: motion.coil(9, 240) } // each part hangs on the one before
 const LOOK: motion.Clips = motion.Clips { at: TAIL.end() } // 2 words, which makes 14
 
 fn World.stands(w: World) -> bool { w.y >= FLOOR }
@@ -1088,9 +1088,11 @@ fn draw_posed(w: Self, before: Self, blend: u32, pose: [u32], past: [u32], mut c
 
 | Part of a pose | What it does |
 | --- | --- |
-| `Chain { at, parts, how }` | Springs one behind the other, three words each from `at`. The first follows a target and each other one the spring before it, so a movement runs through them and the end comes to rest last. None of them pulls back at the one before, as if each were much lighter. That is the follow-through of a tail, a scarf or hair, and not a heavy rope. With one part it is a body that squashes, a needle or a camera. `settle`, `follow`, `aim`, `kick` and `show` do what they do for a `Spring` |
+| `Chain { at, parts, how, weight }` | Up to 32 springs in a row, three words each from `at`. The first hangs on a target and each other one on the part before it, so a movement runs through them and the end comes to rest last. That is the follow-through of a tail, a scarf or a rope. With one part it is a body that squashes, a needle or a camera. `settle`, `follow`, `aim` and `show` do what they do for a `Spring`, and `kick` can push any part |
 | `Clips { at }` | Which drawn movement a figure is in and for how long, in two words. `play` goes on with a movement or begins another, and `begin` starts the same one again. Its `pace` is 256 for the ticks of the table. A walk that gets it from the distance keeps its feet on the ground |
 | `end()` | The first word behind it, where the next part begins |
+
+**A chain pulls both ways.** Each part also pulls back at the one before it, as masses on springs do, and a tick goes along the solution for all of them at once. `weight` is how heavy a part is, in thousandths of the one before it, from 0 to 1,000. With 1,000 all weigh the same, which is a rope. Less is a tail that gets thinner, and with 0 nothing pulls back. `swing` and `brake` are those of one part alone. A row of equal parts swings slower: two of them take 1.6 times as long, three 2.2 times, four 2.9 times, and each further one adds about 0.64. Much friction makes it slower still. With little friction and a small `weight` the end flies far past the target, like the tip of a whip. A chain of turns has parts that twist each other. It knows no gravity.
 
 **What belongs in the world stays there.** If a rule, a bot or a hit ever asks for it, it is no animation. Where the figure stands and the tick in which it jumped are rules. How far its scarf hangs behind is a pose.
 

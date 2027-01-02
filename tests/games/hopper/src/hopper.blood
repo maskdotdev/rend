@@ -20,7 +20,7 @@ const SWIMS: u32 = 2
 // ---- The pose ----
 
 const BODY: motion.Chain = motion.Chain { at: 0, how: motion.coil(13, 210) } // taller, in 65536ths
-const SCARF: motion.Chain = motion.Chain { at: BODY.end(), parts: 4, how: motion.coil(17, 260) } // turns
+const SCARF: motion.Chain = motion.Chain { at: BODY.end(), parts: 4, how: motion.coil(8, 240), weight: 700 } // turns
 const DIP: motion.Chain = motion.Chain { at: SCARF.end(), how: motion.coil(38, 90) } // of the pad below the water
 const EYE: motion.Chain = motion.Chain { at: DIP.end(), how: motion.coil(70, 190) } // what the view looks at
 const LOOK: motion.Clips = motion.Clips { at: EYE.end() }

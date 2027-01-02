@@ -36,9 +36,9 @@ pub struct Cel { from: rend.Rect, ticks: u32 }
 
 /// How something follows a target, made by `coil` or `pull`. `stiff` is the speed that it takes from the way in each tick, in 2^24ths,
 /// and `kept` what stays of the speed, for a pull in thousandths. A coil also has in 2^24ths how far the way and the speed
-/// move it.
+/// move it, and for a `Chain` the `force` and the `drag` in its law.
 @derive(Copy, Eq)
-pub struct Pull { swing: i64, kept: i64, stiff: i64, reach: i64 = 0, carry: i64 = 0, exact: bool = false }
+pub struct Pull { swing: i64, kept: i64, stiff: i64, reach: i64 = 0, carry: i64 = 0, force: i64 = 0, drag: i64 = 0, exact: bool = false }
 
 /// Something that hangs behind a target, for a world to keep and step. `at` is its place in units of the world, or a
 /// turn for `aim`. The rest is what is left below one unit and the speed, both in 4096ths.
@@ -220,7 +220,7 @@ pub fn coil(swing: u32 = 24, brake: u32 = 300) -> Pull {
     let carry = (left * sine) >> 30
     let stiff = (((((carry * a) >> 30) * a) >> 30) + ((((carry * w) >> 30) * w) >> 30))
     Pull { swing: ticks, kept: rounded((left * (cosine - drag)) >> 30), stiff: rounded(stiff), reach: rounded(UNIT - ((left * (cosine + drag)) >> 30)),
-        carry: rounded(carry), exact: true }
+        carry: rounded(carry), force: rounded((((a >> 2) * (a >> 2)) >> 26) + square), drag: rounded(2 * a), exact: true }
 }
 
 /// Half the logarithm of 1000 / kept, in 2^30ths.
@@ -257,7 +257,9 @@ pub fn pull(swing: u32 = 24, brake: u32 = 300) -> Pull {
     let q = rend.root(((kept << 48) / 1000).to_u64()).to_i64()
     let lost = 0x1000000 - q
     let half = rend.sin(((32768 + ticks / 2) / ticks).to_u32()).to_i64()
-    Pull { swing: ticks, kept, stiff: ((lost * lost) >> 24) + ((q * half * half) >> 30) }
+    let w = (TURN + ticks / 2) / ticks
+    let a = if kept == 0 { 0 } else { friction(kept) }
+    Pull { swing: ticks, kept, stiff: ((lost * lost) >> 24) + ((q * half * half) >> 30), force: rounded((((a >> 2) * (a >> 2)) >> 26) + ((w * w) >> 30)), drag: rounded(2 * a) }
 }
 
 /// One tick towards a target. It arrives exactly, and then it rests.
