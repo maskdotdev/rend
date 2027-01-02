@@ -1,6 +1,6 @@
 # Two players, two outcomes
 
-[Quickstart](../README.md) · [Solo encounter and setup](milestone-3.md) · [Client replay](preview-protocol.md#record-a-fractara-encounter) · [Checks](verification.md)
+[Quickstart](../README.md) · [Solo encounter and setup](milestone-3.md) · [Client replay](preview-protocol.md#record-a-fractara-encounter) · [Checks](verification.md) · [Persistent Blood hunt](../examples/fractara/hunt/README.md)
 
 Give Rowan and Briar the same enemy. Let Briar land the killing blow, then go back and give Rowan that turn. Both results come from real Fractara servers. You can inspect both inventories before you discard the alternate outcome.
 

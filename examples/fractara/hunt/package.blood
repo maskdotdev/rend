@@ -1,0 +1,5 @@
+Package {
+    name: "hunt", entry: "hunt.main",
+    caps: [.Fs, .Stdio, .Env, .Clock, .Process, .Scheduler, .Net],
+    deps: [Dep { name: "fractara" }]
+}

@@ -1,0 +1,124 @@
+namespace hunt
+
+priv fn party_authority(dir: str, mode: str)
+    needs { std.sys.Process, std.sys.Fs } fails { Wrong, std.sys.IoError } {
+    let expected = restored_at(mode)?
+    finish(child(dir, "party-start", mode)?, "authority", expected != 0)?
+    if expected == 0 { return }
+    let before = read_party(dir)?
+    let first = text("$dir/attempt-1")?
+    if before.receipts.len() != expected || before.world().owner != (if expected == 7 { ROWAN } else { BRIAR }) ||
+        std.sys.Fs.exists("$dir/draft")? != (expected == 6) ||
+        (expected == 7 && first != std.json.encode(before.receipts[6].orders[1])) {
+        fail Wrong { why: "Wrong side of trade publication for $mode" }
+    }
+    save("$dir/interrupted", std.json.encode(before))?
+    finish(child(dir, "party-restart", mode)?, "replacement", false)?
+    let final_book = read_party(dir)?
+    if first != text("$dir/attempt-2")? || final_book.receipts.len() != 8 ||
+        first != std.json.encode(final_book.receipts[6].orders[1]) ||
+        final_book.receipts[..expected] != before.receipts.view_of() {
+        fail Wrong { why: "The trade or its history changed after restart" }
+    }
+}
+
+priv fn party_together(dir: str, mode: str)
+    needs { std.sys.Process, std.sys.Fs } fails { Wrong, std.sys.IoError } {
+    let children = Vec.new_linear<std.sys.IoChild>()
+    defer { children.drain_with { move c => std.sys.IoChild.abort(move c) } }
+    for i in 0..SEATS { children.push_linear(child(dir, "party-seat", "${i+1}")?) }
+    party_authority(dir, mode)?
+    while !children.is_empty() {
+        let c = children.swap_remove(0) ?? fail Wrong { why: "Missing process" }
+        finish(move c, "hunter", false)?
+    }
+}
+
+priv fn add_traffic(mut sum: Traffic, part: Traffic, seed: u64, lane: u64) fails { Wrong } {
+    if part.packets == 0 || part.packets > 1000 || part.bytes < 36 * part.packets || part.bytes > 1052 * part.packets {
+        fail Wrong { why: "Bad traffic counters" }
+    }
+    let count = 0u64
+    for n in 0..part.packets { if lost(seed, lane, n + 1) { count += 1 } }
+    if part.dropped != count { fail Wrong { why: "Wrong loss for lane $lane" } }
+    sum.packets += part.packets
+    sum.dropped += part.dropped
+    sum.bytes += part.bytes
+}
+
+priv fn party_stats(dir: str, mode: str, seed: u64, live_ns: u64, replay_and_fork_ns: u64,
+    raw_bytes: u64, tape_bytes: u64, book: PartyBook) -> PartySample
+    needs { std.sys.Fs } fails { Wrong } {
+    let up = Traffic {}
+    let down = Traffic {}
+    let work_ns: Vec<u64> = []
+    let saves_ns: Vec<u64> = []
+    let first_turn_ns: Vec<u64> = []
+    let sent: [u64; 16] = [0; 16]
+    let orders = 0u64
+    for r in book.receipts { for o in r.orders { if o.kind != 0 { orders += 1 } } }
+    if orders != 36 || text("$dir/seed")? != "$seed" { fail Wrong { why: "Wrong workload" } }
+    for j in 0..(if mode == "clean" { 1u64 } else { 2u64 }) {
+        let epoch = j + 1
+        let m = std.json.decode<ServerMeter>(text("$dir/down-$epoch")?) ?? fail Wrong { why: "Server meter" }
+        if m.down.len() != SEATS || m.work.is_empty() { fail Wrong { why: "Missing server ticks" } }
+        for i in 0..SEATS {
+            if m.down[i].packets != m.work.len() { fail Wrong { why: "Missing server packet" } }
+            add_traffic(mut down, m.down[i], seed, epoch * SEATS + i + 1)?
+            sent[i] += m.down[i].bytes
+        }
+        for n in m.work { work_ns.push(n) }
+        for n in m.saves { saves_ns.push(n) }
+    }
+    let start = std.u64.MAX
+    let last = 0u64
+    let max_gap_ns = 0u64
+    let busiest_up_bps = 0u64
+    let busiest_down_bps = 0u64
+    for i in 0..SEATS {
+        let seat = i + 1
+        let m = std.json.decode<SeatMeter>(text("$dir/up-$seat")?) ?? fail Wrong { why: "Seat meter" }
+        let (begin, end) = interval(dir, seat.to_u32())?
+        if begin <= m.start || m.first > begin - m.start || end - m.start > live_ns ||
+            (seed != 0 && m.first < 2 * HALF_RTT) { fail Wrong { why: "Invalid turn timing" } }
+        add_traffic(mut up, m.up, seed, seat)?
+        start = std.num.min(start, begin)
+        last = std.num.max(last, end)
+        first_turn_ns.push(m.first)
+        max_gap_ns = std.num.max(max_gap_ns, m.gap)
+        // Charge all attempted traffic including terminal ACKs and dropped
+        // packets against just the interval through the client's equip view.
+        busiest_up_bps = std.num.max(busiest_up_bps, m.up.bytes * SECOND_NS / (end - m.start))
+        busiest_down_bps = std.num.max(busiest_down_bps, sent[i] * SECOND_NS / (end - m.start))
+    }
+    if saves_ns.len() != 8 || (seed != 0 && (up.dropped == 0 || down.dropped == 0)) {
+        fail Wrong { why: "Missing measured saves or impairment" }
+    }
+    PartySample { mode: mode.clone(), seed, live_ns, trade_to_equip_ns: last - start, replay_and_fork_ns,
+        raw_bytes, tape_bytes, orders, up, down, busiest_up_bps, busiest_down_bps, max_gap_ns,
+        work_ns, saves_ns, first_turn_ns }
+}
+
+priv fn party_run(dir: str, mode: str, seed: u64) -> PartySample
+    needs { std.sys.Fs, std.sys.Clock, std.sys.Process } fails { Wrong, std.sys.IoError } {
+    let _ = restored_at(mode)?
+    std.sys.Fs.create_dir_mode(dir, 448)?
+    std.sys.Fs.create_dir_mode("$dir/offline", 448)?
+    save("$dir/seed", "$seed")?
+    save("$dir/world", "${std.sys.Clock.now().wrapping_mul(65537) ^ std.sys.Process.pid().to_u64()}")?
+    let start = std.sys.Clock.now()
+    party_together(dir, mode)?
+    let live = std.sys.Clock.now() - start
+    let t = party_recordings("$dir/offline")?
+    let b = t.server.book
+    let durable = text("$dir/book")?
+    if t.server.mode != mode || durable != std.json.encode(b) { fail Wrong { why: "Wrong server tape" } }
+    let at = std.sys.Clock.now()
+    let forked = party_replay(b, t.tapes, t.server.restored)?
+    let took = std.sys.Clock.now() - at
+    if text("$dir/book")? != durable || read_party(dir)? != b { fail Wrong { why: "The fork modified the store" } }
+    save("$dir/fork.json", std.json.encode(forked))?
+    let s = party_stats(dir, mode, seed, live, took, t.raw, t.packed, b)?
+    save("$dir/sample.json", std.json.encode(s))?
+    s
+}

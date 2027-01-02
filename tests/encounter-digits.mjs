@@ -24,7 +24,6 @@ const MIN_LEAD = 0.03 // Over the second best count.
 const round = units => Math.floor((units + ATLAS.line / 2) / ATLAS.line)
 
 const pixels = async path => decodePng(await readFile(path), path)
-}
 
 // The centers, in logical pixels, of the screenshot pixels inside an area, with their blue values.
 function sample(shot, stage, area) {

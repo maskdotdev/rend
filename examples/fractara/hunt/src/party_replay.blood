@@ -1,0 +1,121 @@
+namespace hunt
+
+@derive(std.Json)
+priv struct PartyFork {
+    first: u32, inputs_per_seat: u32, original_order: Order, branch_order: Order,
+    pickup_motes: u32, original: PartyWorld, branch: PartyWorld
+}
+
+priv fn fresh_party() -> Vec<Player> fails { Wrong } {
+    let players: Vec<Player> = Vec.with_capacity(SEATS)
+    for j in 0..SEATS { players.push(party_player(j.to_u32() + 1)?) }
+    players
+}
+
+// Rebuild the authority and clients from reset. No file, clock or connection
+// is available here. A lost reply means everyone must rejoin, even idle seats.
+priv fn played_party(book: PartyBook, tapes: [Tape], restored: u64) -> PartyBook fails { Wrong } {
+    if (restored != 0 && restored != 6 && restored != 7) ||
+        book.receipts.len() != 8 || tapes.len() != SEATS {
+        fail Wrong { why: "Need the recovery point, eight turns and all $SEATS tapes" }
+    }
+    for j in 0..SEATS {
+        if tapes[j].seat.to_u64() != j + 1 || tapes[j].frames.len() != 8 {
+            fail Wrong { why: "Missing or incomplete tape for seat ${j + 1}" }
+        }
+    }
+    let players = fresh_party()?
+    let played = PartyBook {}
+    let orders = [Order {} for _ in 0..SEATS]
+    for i in 0..book.receipts.len() {
+        let tick = i.to_u32() + 1
+        let reconnect = restored != 0 && tick == 7
+        for j in 0..SEATS {
+            let seat = players[j].seat
+            let f = tapes[j].frames[i]
+            let order = players[j].press(f.key)?
+            if f.key != party_key(seat, tick) || order != f.sent || f.retried != reconnect ||
+                (!reconnect && f.retry != (Order {})) {
+                fail Wrong { why: "Seat $seat changed its input or retry at tick $tick" }
+            }
+            orders[j] = order
+        }
+        // Before publication the first attempt is abandoned. After publication
+        // the retry must return its receipt without advancing the authority.
+        let r = if reconnect && restored == 6 {
+            let abandoned = played.clone()
+            abandoned.apply(orders)?
+        } else { played.apply(orders)? }
+        if r != book.receipts[i] || r.world.tick != tick {
+            fail Wrong { why: "Authority orders or results changed at tick $tick" }
+        }
+        if reconnect {
+            for j in 0..SEATS {
+                resend(mut players[j], tapes[j].frames[i])?
+                orders[j] = players[j].retry()
+            }
+            if played.apply(orders)? != r || played.receipts.len() != i + 1 {
+                fail Wrong { why: "Party retry changed or repeated the trade" }
+            }
+        }
+        for j in 0..SEATS { check_frame(mut players[j], tapes[j].frames[i], r.view(tapes[j].seat))? }
+    }
+    played
+}
+
+// Replace only Briar's attack. Every client still plays all eight keys, but
+// blocked keys have no authority turn and a trade that never happens cannot crash.
+priv fn party_replay(book: PartyBook, tapes: [Tape], restored: u64) -> PartyFork fails { Wrong } {
+    let played = played_party(book, tapes, restored)?
+    let attack = played.receipts[3].orders[1]
+    if tapes[1].frames[3].key != 'A' || attack.actor != BRIAR || attack.kind != ATTACK {
+        fail Wrong { why: "No Briar attack to replace at tick 4" }
+    }
+    let players = fresh_party()?
+    let branch = PartyBook {}
+    let first = 0u32
+    let changed = Order {}
+    let orders = [Order {} for _ in 0..SEATS]
+    for i in 0..book.receipts.len() {
+        let acted = false
+        for j in 0..SEATS {
+            let f = tapes[j].frames[i]
+            let key = if i == 3 && players[j].seat == BRIAR { 'B' } else { f.key }
+            let order = players[j].press(key)?
+            if first == 0 && order != f.sent {
+                first = i.to_u32() + 1
+                changed = order
+            }
+            if order != (Order {}) { acted = true }
+            orders[j] = order
+        }
+        if !acted { continue }
+        let r = branch.apply(orders)?
+        if first == 0 && r != played.receipts[i] { fail Wrong { why: "Authority changed before the fork" } }
+        for j in 0..SEATS {
+            if first == 0 {
+                check_frame(mut players[j], tapes[j].frames[i], r.view(tapes[j].seat))?
+            } else {
+                players[j].hear(r.view(tapes[j].seat))?
+            }
+        }
+    }
+    let end = branch.world()
+    if first != 4 || changed != (Order {}) || end != played.receipts[2].world ||
+        end.phase != 1 || end.winner != 0 || end.owner != 0 || played != book {
+        fail Wrong { why: "Second Bolas changed the common prefix or the original hunt" }
+    }
+    let inputs_per_seat = players[0].words()[1]
+    for j in 0..SEATS {
+        let seen = players[j].seen()
+        if inputs_per_seat != 8 || players[j].words()[1] != inputs_per_seat ||
+            players[j].retry() != (Order {}) || seen != branch.receipts[2].view(players[j].seat) ||
+            seen.bag.motes != 0 || seen.bag.item != 0 || seen.bag.equipped {
+            fail Wrong { why: "Incomplete branch inputs or unexpected loot for seat ${j + 1}" }
+        }
+    }
+    PartyFork {
+        first, inputs_per_seat, original_order: attack, branch_order: changed,
+        pickup_motes: played.receipts[4].world.bags[1].motes, original: played.world(), branch: end
+    }
+}

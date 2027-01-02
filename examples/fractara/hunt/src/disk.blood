@@ -1,0 +1,80 @@
+namespace hunt
+
+// The authority holds this descriptor from before read_book until shutdown.
+// Only this disposable fixture uses the directory. The OS releases the lock
+// even on SIGKILL. Finish a rename left between publication and directory sync.
+priv fn hunt_lock(dir: str) -> std.os.Fd needs { std.sys.Fs } fails { Wrong, std.sys.IoError } {
+    let lock = std.sys.Fs.open_mode_os(std.path.OsPath.from_str("$dir/lock"), .ReadWriteCreateNoFollow, 384)?
+    errdefer std.sys.Fs.close_quiet(move lock)
+    std.sys.Fs.lock(lock, .ExclusiveNonBlocking) ?? fail Wrong { why: "Another authority holds the hunt store" }
+    std.sys.Fs.sync_dir_os(std.path.OsPath.from_str(dir))?
+    move lock
+}
+
+// An abandoned draft is invisible. Only the absence of a published book
+// permits a fresh world, even when the file is empty or damaged.
+priv fn hunt_history(dir: str) -> Option<str> needs { std.sys.Fs } fails { Wrong, std.sys.IoError } {
+    try { .Some(std.sys.Fs.read_text("$dir/book")?) } catch {
+        std.sys.IoError { kind: .NotFound, .. } => .None
+        std.Malformed { .. } => fail Wrong { why: "Hunt store is not UTF-8" }
+        e => fail e
+    }
+}
+
+// Every accepted tick, including the two private bags, is one receipt.
+// Rebuild from the initial state. A duplicate in the file must fail even
+// when applying it returns exactly the recorded answer.
+priv fn read_book(dir: str) -> Book needs { std.sys.Fs } fails { Wrong, std.sys.IoError } {
+    let raw = hunt_history(dir)? ?? return Book {}
+    let saved = std.json.decode<Book>(raw) ?? fail Wrong { why: "Unreadable hunt store" }
+    let replay = Book {}
+    for r in saved.receipts {
+        if replay.apply(r.order)? != r { fail Wrong { why: "Hunt store disagrees with tick ${r.world.tick}" } }
+    }
+    if replay.receipts.is_empty() || std.json.encode(replay) != raw {
+        fail Wrong { why: "Noncanonical or repeated hunt receipt" }
+    }
+    replay
+}
+
+priv fn interrupt(at: str, stop: str) needs { std.sys.Process, std.sys.Clock } {
+    if at == stop {
+        std.sys.Process.kill(std.sys.Process.pid().to_u64(), 9) ?? std.sys.Process.exit(99)
+        // On a worker thread exit(99) can race delivery of the fatal signal.
+        while true { std.sys.Clock.sleep(std.time.millis(100)) }
+    }
+}
+
+priv fn submit(dir: str, mut b: Book, o: Order, stop: str) -> Receipt
+    needs { std.sys.Fs, std.sys.Process, std.sys.Clock } fails { Wrong, std.sys.IoError } {
+    let next = b.clone()
+    let answer = next.apply(o)?
+    if next.receipts.len() == b.receipts.len() { return answer }
+    publish_hunt(dir, std.json.encode(next), stop)?
+    b = move next
+    answer
+}
+
+// Both hunt sizes replace the complete small history in one rename.
+// Return only after syncing the folder. On an I/O error the caller must
+// end this authority and reopen under the lock.
+priv fn publish_hunt(dir: str, raw: str, stop: str)
+    needs { std.sys.Fs, std.sys.Process, std.sys.Clock } fails { std.sys.IoError } {
+    let draft = "$dir/draft"
+    if std.sys.Fs.exists(draft)? { std.sys.Fs.remove(draft)? }
+    {
+        let fd = std.sys.Fs.open_mode_os(std.path.OsPath.from_str(draft), .CreateNew, 384)?
+        defer std.sys.Fs.close_quiet(move fd)
+        let data = std.bytes.of_str(raw)
+        let half = data.len() / 2
+        std.sys.Fs.write_all(fd, data[..half])?
+        interrupt("partial", stop)
+        std.sys.Fs.write_all(fd, data[half..])?
+        std.sys.Fs.sync(fd, .Stable)?
+    }
+    interrupt("before", stop)
+    std.sys.Fs.rename(draft, "$dir/book")?
+    interrupt("after", stop)
+    std.sys.Fs.sync_dir_os(std.path.OsPath.from_str(dir))?
+    interrupt("reply", stop)
+}

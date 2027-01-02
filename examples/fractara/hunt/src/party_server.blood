@@ -1,0 +1,152 @@
+namespace hunt
+
+@derive(std.Json)
+priv struct ServerMeter { down: Vec<Traffic> = [], work: Vec<u64> = [], saves: Vec<u64> = [] }
+
+priv fn restored_at(mode: str) -> u64 fails { Wrong } {
+    match mode {
+        "clean" => 0, "partial" | "before" => 6, "after" | "reply" => 7,
+        _ => fail Wrong { why: "Invalid crash point" }
+    }
+}
+
+// Only the socket that registered this seat can advance it. The last
+// delivered turn is distinct from the last persisted turn after a crash.
+priv fn accept_input(line: str, seat: u32, epoch: u32, delivered: u32, mut ready: bool, mut order: Order)
+    fails { Wrong } {
+    let m = std.json.decode<Input>(line) ?? fail Wrong { why: "Malformed party input" }
+    if m.epoch < epoch || m.after < delivered { return }
+    if m.epoch != epoch || m.after != delivered || (m.order != Order {} && m.order.actor != seat) ||
+        (ready && order != m.order) || (delivered == 8 && m.order != Order {}) ||
+        std.json.encode(m) != line {
+        fail Wrong { why: "Conflicting input from seat $seat after turn $delivered" }
+    }
+    ready = true
+    order = m.order
+}
+
+priv struct Batch { orders: Vec<Order>, stop: str }
+priv enum Outcome { Saved { receipt: PartyReceipt, ns: u64 }, Failed { why: str } }
+
+// One writer inside the authority process. SIGKILL stops both tasks. It
+// alone owns the mutable book and releases results only after publication.
+priv fn party_writer(dir: str, book: PartyBook, jobs: std.sync.Channel<Batch>, done: std.sync.Channel<Outcome>)
+    needs { std.sys.Fs, std.sys.Clock, std.sys.Process } {
+    let b = book.clone()
+    loop {
+        let job = jobs.recv() ?? return
+        let at = std.sys.Clock.now()
+        let result: Outcome = try {
+            let receipt = party_submit(dir, mut b, job.orders, job.stop)?
+            .Saved { receipt, ns: std.sys.Clock.now() - at }
+        } catch {
+            Wrong { why } => .Failed { why }
+            std.sys.IoError { kind, path } => .Failed { why: "Party store: $kind $path" }
+        }
+        let _ = done.send(result)
+    }
+}
+
+priv fn party_server(dir: str, mode: str, seed: u64, restart: bool)
+    needs { std.sys.Fs, std.sys.Net, std.sys.Clock, std.sys.Process, std.tasks.Tasks } fails { Wrong, std.sys.IoError } {
+    let held = hunt_lock(dir)?
+    defer std.sys.Fs.close_quiet(move held)
+    let book = read_party(dir)?
+    let count = if restart { restored_at(mode)? } else { 0u64 }
+    if book.receipts.len() != count { fail Wrong { why: "Wrong restored prefix" } }
+    let jobs = std.sync.Channel.new<Batch>(1)
+    let done = std.sync.Channel.new<Outcome>(1)
+    defer std.sync.Channel.release(move jobs)
+    defer std.sync.Channel.release(move done)
+    scope {
+        let writer = fork { party_writer(dir, book, jobs, done) }
+        defer std.tasks.Task.join_ok(move writer)
+        defer std.sync.Channel.close(jobs)
+        party_loop(dir, mode, seed, restart, jobs, done)?
+    }
+    party_record_server(dir, mode, count, read_party(dir)?)?
+}
+
+priv fn party_loop(dir: str, mode: str, seed: u64, restart: bool,
+    jobs: std.sync.Channel<Batch>, done: std.sync.Channel<Outcome>)
+    needs { std.sys.Fs, std.sys.Net, std.sys.Clock } fails { Wrong, std.sys.IoError } {
+    let pending = false
+    let latest: Option<PartyReceipt> = .None
+    let ports: Vec<u16> = []
+    let meter = ServerMeter {}
+    for i in 0..SEATS {
+        let port = rendezvous("$dir/client-${i+1}")?
+        if ports.contains(port) { fail Wrong { why: "Two seats share a port" } }
+        ports.push(port)
+        meter.down.push(Traffic {})
+    }
+    let world = party_id(dir)?
+    let fd = std.sys.bind_udp(std.sys.SocketAddr.localhost(0))?
+    defer std.sys.Net.close_quiet(move fd)
+    std.sys.Net.set_nonblocking(fd, true)?
+    let address = if restart { "replacement" } else { "server" }
+    save("$dir/$address", "${std.sys.Net.local_port(fd)?}")?
+    let epoch = if restart { 2u32 } else { 1u32 }
+    let delivered = if restart { 6u32 } else { 0u32 }
+    let ready: [bool; 16] = [false; 16]
+    let orders: [Order; 16] = [Order {}; 16]
+    let queue: Vec<Letter> = []
+    let start = std.sys.Clock.now()
+    while true {
+        beat(start, meter.work.len())?
+        let at = std.sys.Clock.now()
+        for packet in incoming(fd, world, seed, mut queue)? {
+            let i = 0u64
+            while i < SEATS && ports[i] != packet.port { i += 1 }
+            if i == SEATS { fail Wrong { why: "Unknown client" } }
+            accept_input(packet.line, i.to_u32() + 1, epoch, delivered, mut ready[i], mut orders[i])?
+        }
+        let all = true
+        for seen in ready { if !seen { all = false } }
+        if all && !pending {
+            if delivered == 8 { break }
+            let tick = delivered + 1
+            let stop = if tick == 7 && !restart { mode } else { "" }
+            if tick == 7 {
+                if orders[1].kind != TRADE { fail Wrong { why: "No transfer to interrupt" } }
+                save("$dir/attempt-$epoch", std.json.encode(orders[1]))?
+                if !restart && mode != "clean" { save("$dir/down-1", std.json.encode(meter))? }
+            }
+            if jobs.try_send(Batch { orders: orders[..].to_vec(), stop: stop.clone() }) is .Err(_) {
+                fail Wrong { why: "Writer unavailable" }
+            }
+            pending = true
+            // Freeze the meter at the last complete tick before the injected
+            // crash. No trade response can escape even if injection fails.
+            if stop != "" && stop != "clean" {
+                let _ = done.recv() ?? fail Wrong { why: "Writer lost" }
+                fail Wrong { why: "Missed the requested kill point" }
+            }
+        }
+        if pending && done.try_recv() is .Ok(answer) {
+            match answer {
+                .Failed { why } => fail Wrong { why },
+                .Saved { receipt, ns } => {
+                    if receipt.world.tick != delivered + 1 || receipt.orders.view_of() != orders[..] {
+                        fail Wrong { why: "Writer returned a different turn" }
+                    }
+                    meter.saves.push(ns)
+                    delivered += 1
+                    latest = .Some(receipt)
+                    ready = [false; 16]
+                    pending = false
+                }
+            }
+        }
+        for i in 0..SEATS {
+            let seat = i.to_u32() + 1
+            // A replacement first asks for the outstanding inputs. No client
+            // sees tick 7 until the entire party has retried on this epoch.
+            let view = if latest is .Some(r) { r.view(seat) } else { View {} }
+            let snap = Snapshot { epoch, view }
+            transmit(fd, ports[i], world, seed, epoch.to_u64() * SEATS + i + 1, mut meter.down[i], std.json.encode(snap))?
+        }
+        meter.work.push(std.sys.Clock.now() - at)
+    }
+    save("$dir/down-$epoch", std.json.encode(meter))?
+}

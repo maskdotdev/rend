@@ -1,0 +1,76 @@
+namespace hunt
+
+priv fn saved_frame(mut p: Player, key: u32, sent: Order, r: Receipt, retried: bool) -> Frame fails { Wrong } {
+    let retry = Order {}
+    if retried {
+        p.disconnected()?
+        p.rejoined()?
+        retry = p.retry()
+    }
+    let reply = r.view(p.seat)
+    p.hear(reply)?
+    let words = p.words()
+    Frame { key, sent, retried, retry, reply, seen: p.seen(), words: words[..].to_vec() }
+}
+
+// Play the game to generate complete starting evidence for the damage tests.
+priv fn recorded_hunt(crashed: bool) -> (Book, Tape, Tape) fails { Wrong } {
+    let keys: [(u32, u32); 8] = [
+        ('T', 0), (0, 'T'), ('B', 0), (0, 'A'), (0, 'P'), (0, 'F'), (0, 'G'), ('E', 0)
+    ]
+    let book = Book {}
+    let a = player(ROWAN)?
+    let b = player(BRIAR)?
+    let left = Tape { seat: ROWAN }
+    let right = Tape { seat: BRIAR }
+    for (x, y) in keys {
+        let one = a.press(x)?
+        let two = b.press(y)?
+        let r = book.apply(if x == 0 { two } else { one })?
+        let retried = crashed && y == 'G'
+        left.frames.push(saved_frame(mut a, x, one, r, retried)?)
+        right.frames.push(saved_frame(mut b, y, two, r, retried)?)
+    }
+    (book, left, right)
+}
+
+test "hunt replay: a fork changes the attack, keeps every later key and leaves the original intact" {
+    for crashed in [false, true] {
+        let (book, left, right) = recorded_hunt(crashed)?
+        let original = book.clone()
+        let changed = replay(book, left, right)?
+        assert changed.first == 4 && changed.inputs_per_seat == 8
+        assert changed.original_order.kind == ATTACK && changed.branch_order == Order {}
+        assert changed.pickup_motes == MOTES && changed.original.owner == ROWAN && changed.original.rowan.equipped
+        assert changed.branch == original.receipts[2].world
+        assert changed.branch.briar.motes == 0 && changed.branch.owner == 0
+        assert book == original && played_hunt(book, left, right)? == original
+    }
+}
+
+test "hunt replay: a lost tick, changed result or corrupt client cannot pass" {
+    let (book, left, right) = recorded_hunt(true)?
+    for fault in 0..14 {
+        let b = book.clone()
+        let l = left.clone()
+        let r = right.clone()
+        match fault {
+            0 => { let _ = b.receipts.remove(6)? },
+            1 => { let _ = l.frames.remove(6)? },
+            2 => { let _ = r.frames.remove(7)? },
+            3 => { b.receipts[4].world.briar.motes += 1 },
+            4 => { b.receipts[6].order.to = BRIAR },
+            5 => { l.frames[3].reply.bag.motes = 1 },
+            6 => { r.frames[5].seen.owner = ROWAN },
+            7 => { r.frames[3].key = 'B' },
+            8 => { l.frames[2].sent.target = DROP },
+            9 => { r.frames[6].retry.number += 1 },
+            10 => { l.frames[6].retried = false },
+            11 => { l.frames[7].words[31] += 1 },
+            12 => { let _ = r.frames[0].words.remove(0)? },
+            _ => { r.seat = ROWAN },
+        }
+        let result = try replay(b, l, r)
+        assert result is .Err(_)
+    }
+}

@@ -1,0 +1,178 @@
+namespace hunt
+
+// The two players outlive the first authority. Only the supervisor may
+// choose a fault, inspect the dead writer's directory and launch its successor.
+priv fn child(dir: str, role: str, mode: str) -> std.sys.IoChild
+    needs { std.sys.Process } fails { std.sys.IoError } {
+    let c = std.sys.command(std.sys.Process.self_path()?)
+    for arg in [role.clone(), dir.clone(), mode.clone()] { std.sys.arg(mut c, arg) }
+    std.sys.spawn_io(c, std.sys.SpawnOptions {
+        stdin: .Null, stdout: .Null, stderr: .Inherit, own_group: true, reset_sigpipe: true
+    })?
+}
+
+priv fn finish(move c: std.sys.IoChild, role: str, killed: bool)
+    needs { std.sys.Process } fails { Wrong, std.sys.IoError } {
+    if (std.sys.IoChild.wait_within(mut c, 15_000_000_000) ?? .None).is_none() {
+        std.sys.IoChild.abort(move c)
+        fail Wrong { why: "$role timed out" }
+    }
+    let result = std.sys.IoChild.close(move c)?
+    if killed {
+        if result.status is .Signal { number } && number == 9 { return }
+        fail Wrong { why: "$role did not exit by SIGKILL (${result.status})" }
+    }
+    if result.status is .Code { code } && code == 0 { return }
+    fail Wrong { why: "$role did not finish successfully" }
+}
+
+priv fn authority(dir: str, mode: str)
+    needs { std.sys.Process, std.sys.Fs } fails { Wrong, std.sys.IoError } {
+    finish(child(dir, "start", mode)?, "authority", mode != "clean")?
+    if mode == "clean" { return }
+    let b = read_book(dir)?
+    let published = mode == "after" || mode == "reply"
+    if b.receipts.len() != (if published { 7 } else { 6 }) ||
+        b.world().owner != (if published { ROWAN } else { BRIAR }) ||
+        std.sys.Fs.exists("$dir/draft")? == published {
+        fail Wrong { why: "Wrong side of the commit at $mode" }
+    }
+    let before = text("$dir/attempt-1")?
+    if published && before != std.json.encode(b.receipts[6].order) {
+        fail Wrong { why: "The persisted trade was not the attempted order" }
+    }
+    save("$dir/interrupted", std.json.encode(b))?
+    finish(child(dir, "restart", mode)?, "replacement", false)?
+    if before != text("$dir/attempt-2")? { fail Wrong { why: "The authority received a different order" } }
+    let final_book = read_book(dir)?
+    if final_book.receipts.len() != 8 || before != std.json.encode(final_book.receipts[6].order) {
+        fail Wrong { why: "No matching trade after restart" }
+    }
+    for i in 0..b.receipts.len() {
+        if b.receipts[i] != final_book.receipts[i] { fail Wrong { why: "Rewrote history on restart" } }
+    }
+}
+
+priv fn together(dir: str, mode: str)
+    needs { std.sys.Process, std.sys.Fs } fails { Wrong, std.sys.IoError } {
+    let a = child(dir, "seat", "1")?
+    let z = child(dir, "seat", "2") catch { e => { std.sys.IoChild.abort(move a); fail e } }
+    try { authority(dir, mode)? } catch {
+        e => { std.sys.IoChild.abort(move z); std.sys.IoChild.abort(move a); fail e }
+    }
+    try { finish(move z, "Briar", false)? } catch { e => { std.sys.IoChild.abort(move a); fail e } }
+    finish(move a, "Rowan", false)?
+}
+
+
+priv fn interval(dir: str, seat: u32) -> (u64, u64) needs { std.sys.Fs } fails { Wrong } {
+    let times = text("$dir/time-$seat")?.split(" ")
+    let bad = Wrong { why: "Missing timing for seat $seat" }
+    if times.len() != 2 { fail bad }
+    let begin = std.num.parse_u64(times[0]) ?? fail bad
+    let end = std.num.parse_u64(times[1]) ?? fail bad
+    if begin >= end { fail bad }
+    (begin, end)
+}
+
+@derive(std.Json)
+priv struct Sample {
+    mode: str, transactions: u64, trade_to_equip_ns: u64, live_ns: u64, replay_and_fork_ns: u64,
+    raw_bytes: u64, tape_bytes: u64, book_bytes: u64
+}
+
+priv fn run(dir: str, mode: str) -> Sample
+    needs { std.sys.Fs, std.sys.Clock, std.sys.Process } fails { Wrong, std.sys.IoError } {
+    if mode != "clean" && mode != "partial" && mode != "before" && mode != "after" && mode != "reply" { fail Wrong { why: "Unknown crash point" } }
+    std.sys.Fs.create_dir_mode(dir, 448)?
+    std.sys.Fs.create_dir_mode("$dir/offline", 448)?
+    let start = std.sys.Clock.now()
+    together(dir, mode)?
+    let live_ns = std.sys.Clock.now() - start
+    let (one, end_one) = interval(dir, ROWAN)?
+    let (two, end_two) = interval(dir, BRIAR)?
+    let trade_to_equip_ns = std.num.max(end_one, end_two) - std.num.min(one, two)
+    let durable = text("$dir/book")?
+    let tapes = recordings("$dir/offline")?
+    let book = tapes.server.book
+    if tapes.server.mode != mode { fail Wrong { why: "Wrong failure recorded" } }
+    if durable != std.json.encode(book) { fail Wrong { why: "Server tape differs from disk" } }
+    let then = std.sys.Clock.now()
+    let forked = replay(book, tapes.a, tapes.b, tapes.server.restored)?
+    let replay_and_fork_ns = std.sys.Clock.now() - then
+    if text("$dir/book")? != durable || read_book(dir)? != book { fail Wrong { why: "The fork changed the store" } }
+    save("$dir/fork.json", std.json.encode(forked))?
+    let result = Sample { mode: mode.clone(), transactions: book.receipts.len(), trade_to_equip_ns,
+        live_ns, replay_and_fork_ns, raw_bytes: tapes.raw, tape_bytes: tapes.packed, book_bytes: durable.len() }
+    save("$dir/sample.json", std.json.encode(result))?
+    result
+}
+
+priv fn command(args: [str]) needs { std.sys.Fs, std.sys.Clock, std.sys.Net, std.sys.Process, std.sys.Stdio, std.tasks.Tasks }
+    fails { Wrong, std.sys.IoError } {
+    if args.len() == 4 && args[0] == "party-measure" {
+        return party_measure(args[1], std.num.parse_u64(args[2]) ?? 0, std.num.parse_u64(args[3]) ?? 0)?
+    }
+    if args.len() == 4 && args[0] == "party" {
+        let seed = std.num.parse_u64(args[3]) ?? fail Wrong { why: "Expected loss seed" }
+        let s = party_run(args[1], args[2], seed)?
+        std.sys.Stdio.write_out("${std.json.encode(s)}\n")?
+        return
+    }
+    if (args.len() == 2 && args[0] == "party-replay") || (args.len() == 3 && args[0] == "party-sheet") {
+        let dir = args[1]
+        let t = party_recordings(if args[0] == "party-sheet" { "$dir/offline" } else { dir })?
+        let result = party_replay(t.server.book, t.tapes, t.server.restored)?
+        if args[0] == "party-sheet" {
+            let sample = std.json.decode<PartySample>(text("$dir/sample.json")?) ?? fail Wrong { why: "Invalid measurements" }
+            let stats = checked_party_sample(dir, t.server.mode, sample.seed)?
+            let art = std.sys.Fs.read(".rend/fractara/assets/atlas.png") ?? []
+            save(args[2], party_sheet(t.server.book, t.tapes, result, stats, art))?
+        }
+        std.sys.Stdio.write_out("${std.json.encode(result)}\n")?
+        return
+    }
+    if args.len() == 3 {
+        if args[0] == "party-start" || args[0] == "party-restart" || args[0] == "party-seat" {
+            let seed = std.num.parse_u64(text("${args[1]}/seed")?) ?? fail Wrong { why: "Invalid seed" }
+            if args[0] == "party-seat" {
+                let seat = std.num.parse_u64(args[2]) ?? 0
+                if seat > SEATS { fail Wrong { why: "Invalid seat" } }
+                return party_seat(args[1], seat.to_u32(), seed)?
+            }
+            return party_server(args[1], args[2], seed, args[0] == "party-restart")?
+        }
+        if args[0] == "party-lane" { return party_lane(args[1], std.num.parse_u64(args[2]) ?? 10000)? }
+        if args[0] == "party-measure" { return party_measure(args[1], std.num.parse_u64(args[2]) ?? 0)? }
+        if args[0] == "party-summary" { return party_summary(args[1], std.num.parse_u64(args[2]) ?? 0)? }
+        if args[0] == "start" || args[0] == "restart" { return serve(args[1], args[2], args[0] == "restart")? }
+        if args[0] == "seat" { return play(args[1], if args[2] == "1" { ROWAN } else { BRIAR })? }
+        if args[0] == "measure" { return measure(args[1], std.num.parse_u64(args[2]) ?? 0)? }
+        if args[0] == "run" {
+            let info = run(args[1], args[2])?
+            std.sys.Stdio.write_out("${std.json.encode(info)}\n")?
+            return
+        }
+    }
+    if (args.len() == 2 && args[0] == "replay") || (args.len() == 3 && args[0] == "sheet") {
+        let t = recordings(args[1])?
+        let result = replay(t.server.book, t.a, t.b, t.server.restored)?
+        if args[0] == "sheet" {
+            let art = std.sys.Fs.read(".rend/fractara/assets/atlas.png") ?? []
+            save(args[2], sheet(t.server.book, t.a, t.b, result, art))?
+        }
+        std.sys.Stdio.write_out("${std.json.encode(result)}\n")?
+        return
+    }
+    fail Wrong { why: "Usage: hunt run NEW_DIR MODE, measure NEW_DIR SERIES, replay DIR/offline, sheet DIR/offline OUT.svg, party NEW_DIR MODE SEED, party-measure NEW_DIR SERIES [WORKERS], party-summary DIR SERIES, party-replay DIR/offline or party-sheet DIR OUT.svg" }
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        try { command(std.os.args())? } catch {
+            Wrong { why } => { std.sys.Stdio.eprintln(why); return 1 }
+            std.sys.IoError { kind, path } => { std.sys.Stdio.eprintln("Hunt failed: $kind $path"); return 1 }
+        }
+    }
+    0
+}

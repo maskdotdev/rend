@@ -1,0 +1,79 @@
+namespace hunt
+
+test "party recording: no restarts invented or lost on either side of publication" {
+    for mode in ["clean", "partial", "before", "after", "reply"] {
+        let crashed = mode != "clean"
+        let restored = if !crashed { 0u64 } else if mode == "partial" || mode == "before" { 6u64 } else { 7u64 }
+        let (book, tapes) = recorded_party(crashed)?
+        let first = book.receipts[6].orders[1]
+        let h = PartyHistory { mode: mode.clone(), restored, first, retry: if crashed { first } else { Order {} }, book }
+        check_party_history(h)?
+        party_audit(h.book, tapes, crashed)?
+        for fault in 0..7 {
+            let bad = h.clone()
+            match fault {
+                0 => { bad.version += 1 },
+                1 => { bad.mode = "unknown" },
+                2 => { bad.restored = 13 - restored },
+                3 => { bad.first.to = 16 },
+                4 => { bad.retry.number += 1 },
+                5 => { bad.book.receipts.clear() },
+                _ => { bad.book.receipts[6].orders.clear() },
+            }
+            assert (try check_party_history(bad)) is .Err(_)
+        }
+    }
+}
+
+test "party recording: isolated server and sixteen clients or no proof" {
+    provide { std.sys.Host } {
+        let temp = std.r#test.TempDir.with_prefix("party-record")?
+        defer { let _ = try (move temp).close() }
+        let dir = temp.path()
+        let path = "$dir/offline"
+        std.sys.Fs.create_dir_mode(path, 448)?
+        let (book, tapes) = recorded_party(true)?
+        let order = book.receipts[6].orders[1]
+        save("$dir/attempt-1", std.json.encode(order))?
+        save("$dir/attempt-2", std.json.encode(Order {}))?
+        let conflict = try {
+            party_record_server(dir, "reply", 7, book)?
+            false
+        } catch { Wrong { .. } => true, e => fail e }
+        assert conflict && !std.sys.Fs.exists("$path/server.hunt")?
+        save("$dir/attempt-2", std.json.encode(order))?
+        party_record_server(dir, "reply", 7, book)?
+        for j in 0..SEATS {
+            let seat = j + 1
+            let missing = try {
+                let _ = party_recordings(path)?
+                false
+            } catch { std.sys.IoError { kind: .NotFound, .. } => true, e => fail e }
+            assert missing
+            record("$path/seat-$seat.hunt", std.json.encode(tapes[j]))?
+        }
+        let t = party_recordings(path)?
+        assert t.server.book == book && t.tapes == tapes && t.packed < t.raw
+        assert party_replay(t.server.book, t.tapes, t.server.restored)?.original == book.world()
+        for name in ["server", "seat-1", "seat-2", "seat-16"] {
+            let file = "$path/$name.hunt"
+            let data = std.sys.Fs.read(file)?
+            let raw = expand(data, 32768)?
+            data.push(0)
+            std.sys.Fs.write_atomic(file, data)?
+            assert rejects_party_tapes(path)?
+            record(file, "$raw ")?
+            assert rejects_party_tapes(path)?
+            record(file, raw)?
+        }
+        record("$path/seat-16.hunt", std.json.encode(tapes[14]))?
+        assert rejects_party_tapes(path)?
+    }
+}
+
+priv fn rejects_party_tapes(path: str) -> bool needs { std.sys.Fs } fails { std.sys.IoError } {
+    try {
+        let _ = party_recordings(path)?
+        false
+    } catch { Wrong { .. } => true, e => fail e }
+}

@@ -1,0 +1,70 @@
+namespace hunt
+
+test "party audit: all sixteen recordings and eight durable turns are required" {
+    let (book, tapes) = recorded_party(true)?
+    party_audit(book, tapes, true)?
+    assert (try party_audit(book, tapes[..15], true)) is .Err(_)
+    for j in 0..16u64 {
+        let t = tapes[j].clone()
+        tapes[j].seat = 0
+        assert (try party_audit(book, tapes, true)) is .Err(_)
+        tapes[j].seat = t.seat
+        let _ = tapes[j].frames.remove(j % 8)?
+        assert (try party_audit(book, tapes, true)) is .Err(_)
+        tapes[j] = t
+    }
+    for i in 0..8u64 {
+        let short = book.clone()
+        let _ = short.receipts.remove(i)?
+        assert (try party_audit(short, tapes, true)) is .Err(_)
+    }
+    let twice = book.clone()
+    twice.receipts.push(book.receipts[6].clone())
+    assert (try party_audit(twice, tapes, true)) is .Err(_)
+}
+
+test "party audit: reject a forged reconnect, changed order or private drop leak" {
+    let (book, tapes) = recorded_party(true)?
+    let (clean, control) = recorded_party(false)?
+    party_audit(clean, control, false)?
+    assert (try party_audit(book, tapes, false)) is .Err(_)
+    assert (try party_audit(clean, control, true)) is .Err(_)
+    for fault in 0..16 {
+        let b = book.clone()
+        let t = tapes.clone()
+        match fault {
+            0 => { t[1].frames[6].retry.to = 16 },
+            1 => { t[15].frames[6].retried = false },
+            2 => { t[14].frames[6].retry = t[1].frames[6].retry },
+            3 => { t[13].frames[6].words = control[13].frames[6].words.clone() },
+            4 => { t[12].frames[3].words[13] = 303 },
+            5 => { t[11].frames[3].reply.ground = 24 },
+            6 => { t[10].frames[2].seen.bag.bolas = 3 },
+            7 => { t[9].frames[2].sent.actor = 1 },
+            8 => { t[8].frames[2].key = 0 },
+            9 => { b.receipts[0].orders[7].actor = 1 },
+            10 => { b.receipts[2].world.targets[6] = 0 },
+            11 => { b.receipts[6].orders[1].number = 6 },
+            12 => { let _ = b.receipts[7].world.bags.remove(5)? },
+            13 => { b.receipts[5].world.targets.push(0) },
+            14 => { b.receipts[0].orders.clear() },
+            _ => { t[4].frames[7].words.clear() },
+        }
+        assert (try party_audit(b, t, true)) is .Err(_)
+    }
+}
+
+test "party audit: detect a second owner even when every recorder agrees" {
+    let (book, tapes) = recorded_party(true)?
+    for j in 1..16u64 {
+        let b = book.clone()
+        let t = tapes[j].clone()
+        for i in 6..8u64 {
+            b.receipts[i].world.bags[j].item = 42
+            tapes[j].frames[i].reply.bag.item = 42
+            tapes[j].frames[i].seen.bag.item = 42
+        }
+        assert (try party_audit(b, tapes, true)) is .Err(_)
+        tapes[j] = t
+    }
+}

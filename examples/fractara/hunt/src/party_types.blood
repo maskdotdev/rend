@@ -1,0 +1,42 @@
+namespace hunt
+
+priv const SEATS: u64 = 16
+
+@derive(Eq, std.Json)
+pub struct PartyWorld {
+    tick: u32 = 0, phase: u32 = 0, winner: u32 = 0, owner: u32 = 0,
+    bags: Vec<Bag>, targets: Vec<u32>
+}
+
+@derive(Eq, std.Json)
+pub struct PartyReceipt { orders: Vec<Order>, world: PartyWorld }
+
+@derive(Eq, std.Json)
+pub struct PartyBook { receipts: Vec<PartyReceipt> = [] }
+
+// Assistants use the same encounter avatar as Rowan, with their own seat,
+// input sequence, checkpoint and bag.
+priv fn party_player(seat: u32) -> Player fails { Wrong } {
+    if seat < 1 || seat > 16 { fail Wrong { why: "Unknown party seat $seat" } }
+    let p = player(if seat == BRIAR { BRIAR } else { ROWAN })?
+    p.seat = seat
+    p
+}
+
+priv fn party_key(seat: u32, tick: u32) -> u32 {
+    if seat == BRIAR {
+        return match tick { 2 => 'T', 4 => 'A', 5 => 'P', 6 => 'F', 7 => 'G', _ => 0 }
+    }
+    match tick { 1 => 'T', 3 => 'B', 8 if seat == ROWAN => 'E', _ => 0 }
+}
+
+@derive(std.Json, Copy)
+priv struct Traffic { packets: u64 = 0, dropped: u64 = 0, bytes: u64 = 0 }
+
+@derive(std.Json)
+priv struct PartySample {
+    mode: str, seed: u64, live_ns: u64, trade_to_equip_ns: u64, replay_and_fork_ns: u64,
+    raw_bytes: u64, tape_bytes: u64, orders: u64, up: Traffic, down: Traffic,
+    busiest_up_bps: u64, busiest_down_bps: u64, max_gap_ns: u64,
+    work_ns: Vec<u64>, saves_ns: Vec<u64>, first_turn_ns: Vec<u64>
+}

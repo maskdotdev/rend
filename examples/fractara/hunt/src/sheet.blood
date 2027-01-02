@@ -1,0 +1,83 @@
+namespace hunt
+
+// A private score sheet for the audited route. Bolas and Motes come from each
+// schema-3 checkpoint. The new item slot lives beside it in the client's view.
+priv fn sheet_bag(f: Frame, x: u64, y: u64) -> str {
+    let bag = f.seen.bag
+    let item = if bag.item == 0 { "–" } else if bag.equipped { "#${bag.item} worn" } else { "#${bag.item}" }
+    let ink = if bag.item == 0 { "#99aaa9" } else { "#fdd488" }
+    let motes = if f.words[2] == 0 { "#aabbbb" } else { "#78e1ea" }
+    let group = "<g transform='translate($x $y)' text-anchor='middle' font-size='18'>"
+    group.push("<text>${f.words[19]}</text><text x='92' fill='$motes'>${f.words[2]}</text>")
+    group.push("<text x='197' fill='$ink' font-weight='600'>$item</text></g>")
+    group
+}
+
+priv fn sheet_name(seat: u32) -> str { if seat == ROWAN { "Rowan" } else { "Briar" } }
+
+priv fn sheet_move(o: Order) -> str {
+    let name = sheet_name(o.actor)
+    match o.kind {
+        TARGET => "$name targets the Skitterer",
+        THROW => "$name throws Bolas",
+        ATTACK => "$name lands the killing blow",
+        PICKUP => "$name collects the drop",
+        CRAFT => "$name crafts item #${o.target}",
+        TRADE => "$name trades with ${sheet_name(o.to)}",
+        EQUIP => "$name equips item #${o.target}",
+        _ => "Unknown order"
+    }
+}
+
+// Atlas positions follow examples/fractara/recipe/src/sprites.blood. The
+// score sheet works without a local art checkout or an external image URL.
+priv fn sheet_sprite(x: u64, y: u64, size: u64, crop: str) -> str {
+    "<svg x='$x' y='$y' width='$size' height='$size' viewBox='$crop' overflow='hidden'><use href='#atlas'/></svg>"
+}
+
+priv fn sheet(book: Book, left: Tape, right: Tape, forked: ForkResult, atlas: [u8] = []) -> str {
+    let trade = book.receipts[6].order
+    let retries = right.frames[6].retried
+    let count = 0u64
+    for r in book.receipts { if r.order.kind == TRADE { count += 1 } }
+    let sale = if retries { "Both players rejoined. Briar retried order #${trade.number}." }
+        else { "Briar sent order #${trade.number} once." }
+    let out = "<svg xmlns='http://www.w3.org/2000/svg' width='1080' height='742' viewBox='0 0 1080 742' "
+    out.push("font-family='Helvetica Neue, Arial, sans-serif' fill='#e8efed'><title>Fractara hunt replay</title>")
+    out.push("<rect width='1080' height='742' fill='#102023'/>")
+    if atlas.len() > 0 {
+        out.push("<defs><image id='atlas' width='1024' height='512' href='data:image/png;base64,")
+        std.enc.push_base64(mut out, atlas, atlas.len(), .Standard)
+        out.push("'/></defs>")
+        out.push(sheet_sprite(875, 0, 158, "160 0 160 160"))
+    }
+    out.push("<text x='44' y='40' font-size='14' fill='#c6dbd4' letter-spacing='3'>FRACTARA  /  PHASE SKITTERER</text>")
+    let title = if retries { "The trade survived a server crash" } else { "One trade changed the owner" }
+    out.push("<text x='42' y='90' font-family='Georgia, serif' font-size='43' fill='#ffdfa0'>$title</text>")
+    out.push("<text x='44' y='125' font-size='19'>$sale  $count trade receipt.  ${sheet_name(forked.original.owner)} owns item #${trade.target}.</text>")
+    out.push("<path d='M44 153H1036M44 232H1036M44 596H1036' stroke='#506666'/>")
+    out.push("<g font-size='14' letter-spacing='1' fill='#b5c8c6'><text x='46' y='216'>TICK</text><text x='122' y='216'>SERVER ACTION</text></g>")
+    for (seat, x) in [(ROWAN, 480u64), (BRIAR, 776u64)] {
+        if atlas.len() > 0 { out.push(sheet_sprite(x + 29, 159, 36, if seat == ROWAN { "816 0 96 96" } else { "200 166 80 80" })) }
+        out.push("<g transform='translate($x 0)' text-anchor='middle'><text x='111' y='186' font-size='21' font-weight='600'>${sheet_name(seat)}</text>")
+        out.push("<g font-size='15' fill='#b5c8c6'><text y='216'>Bolas</text><text x='92' y='216'>Motes</text><text x='197' y='216'>Item</text></g></g>")
+    }
+    for i in 0..book.receipts.len() {
+        let r = book.receipts[i]
+        let y = 261u64 + i * 45
+        if i == 6 || i % 2 == 1 {
+            let color = if i == 6 { "#3b3528" } else { "#182b2e" }
+            out.push("<rect x='38' y='${y - 29}' width='1004' height='45' fill='$color'/>")
+        }
+        out.push("<text x='64' y='$y' text-anchor='middle' font-size='17' fill='#aac0bd'>${r.world.tick}</text>")
+        out.push("<text x='122' y='$y' font-size='18'>${sheet_move(r.order)}</text>")
+        if i == 6 && retries { out.push("<text x='408' y='$y' text-anchor='end' fill='#ffcf80' font-size='13' font-weight='700'>RETRY</text>") }
+        out.push(sheet_bag(left.frames[i], 480, y))
+        out.push(sheet_bag(right.frames[i], 776, y))
+    }
+    let b = forked.branch
+    out.push("<text x='44' y='637' fill='#83dcd2' letter-spacing='2' font-size='14'>OFFLINE FORK  /  FIRST CHANGE AT TICK ${forked.first}</text>")
+    out.push("<text x='44' y='676' font-family='Georgia, serif' font-size='27'>Briar tried Bolas instead of Attack. The Skitterer lived.</text>")
+    out.push("<text x='44' y='712' font-size='18' fill='#bdd1ce'>No drop. Rowan kept ${b.rowan.bolas} Bolas and Briar kept ${b.briar.bolas}. Together they had ${b.rowan.motes + b.briar.motes} Motes and no crafted item.</text></svg>")
+    out
+}

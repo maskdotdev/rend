@@ -1,0 +1,178 @@
+namespace hunt
+
+// Rotate the control and all four faults. Save the plan before play so
+// neither a failed seed nor an unfinished final round may quietly disappear.
+priv fn party_measure(dir: str, count: u64, workers: u64 = 1)
+    needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { Wrong, std.sys.IoError } {
+    if count == 0 || count > 10000 { fail Wrong { why: "Choose 1 to 10000 party series" } }
+    if workers == 0 || workers > 16 || workers > count { fail Wrong { why: "Choose 1 to 16 workers, at most one per series" } }
+    std.sys.Fs.create_dir_mode(dir, 448)?
+    save("$dir/series", "$count")?
+    save("$dir/workers", "$workers")?
+    if workers == 1 {
+        party_lane(dir, 0)?
+    } else {
+        let lanes = Vec.new_linear<std.sys.IoChild>()
+        defer { lanes.drain_with { move c => std.sys.IoChild.abort(move c) } }
+        for k in 0..workers { lanes.push_linear(child(dir, "party-lane", "$k")?) }
+        while !lanes.is_empty() {
+            let c = lanes.swap_remove(0) ?? fail Wrong { why: "Missing series worker" }
+            let result = std.sys.IoChild.close(move c)?
+            if result.status is .Code { code } && code == 0 { continue }
+            fail Wrong { why: "Incomplete party series (${result.status})" }
+        }
+    }
+    party_summary(dir, count)?
+}
+
+priv fn party_lane(dir: str, k: u64)
+    needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { Wrong, std.sys.IoError } {
+    let count = std.num.parse_u64(text("$dir/series")?) ?? 0
+    let workers = std.num.parse_u64(text("$dir/workers")?) ?? 0
+    if count == 0 || count > 10000 || k >= workers || workers > count { fail Wrong { why: "Bad series plan" } }
+    let i = k
+    while i < count {
+        for j in 0..5u64 {
+            let mode = MODES[(i + j) % 5]
+            let sample = party_run("$dir/$mode-$i", mode, 1 + 5 * i + j)?
+            if workers == 1 { std.sys.Stdio.write_out("${std.json.encode(sample)}\n")? }
+        }
+        i += workers
+    }
+}
+
+priv fn party_sample_valid(s: PartySample, mode: str, seed: u64) -> bool {
+    let rtt = if seed == 0 { 0u64 } else { 150_000_000u64 }
+    if s.mode != mode || s.seed != seed || s.orders != 36 ||
+        s.first_turn_ns.len() != SEATS || s.saves_ns.len() != 8 || s.work_ns.len() < 8 ||
+        s.trade_to_equip_ns == 0 || s.trade_to_equip_ns < 2 * rtt || s.trade_to_equip_ns > s.live_ns || s.max_gap_ns > s.live_ns ||
+        s.busiest_up_bps == 0 || s.busiest_down_bps == 0 || s.replay_and_fork_ns == 0 { return false }
+    for t in [s.up, s.down] {
+        if (t.dropped == 0) != (seed == 0) || t.packets <= t.dropped || t.packets - t.dropped < SEATS * 8 || t.bytes == 0 { return false }
+    }
+    for ns in s.first_turn_ns {
+        if ns == 0 || ns < rtt || ns > s.max_gap_ns { return false }
+    }
+    for ns in s.saves_ns { if ns == 0 || ns > s.live_ns { return false } }
+    for ns in s.work_ns { if ns == 0 || ns > s.live_ns { return false } }
+    true
+}
+
+priv fn checked_party_sample(path: str, mode: str, seed: u64) -> PartySample
+    needs { std.sys.Fs } fails { Wrong, std.sys.IoError } {
+    let bad = Wrong { why: "Inconsistent measurements or party replay at $path" }
+    let raw = text("$path/sample.json")?
+    let s = std.json.decode<PartySample>(raw) ?? fail bad
+    if !party_sample_valid(s, mode, seed) { fail bad }
+    let (begin, end) = interval(path, 1)?
+    for seat in 2u32..17u32 {
+        let (a, b) = interval(path, seat)?
+        begin = std.num.min(begin, a)
+        end = std.num.max(end, b)
+    }
+    let t = party_recordings("$path/offline")?
+    if text("$path/attempt-1")? != std.json.encode(t.server.first) { fail bad }
+    if mode != "clean" {
+        let prefix = PartyBook { receipts: t.server.book.receipts[..t.server.restored].to_vec() }
+        if text("$path/interrupted")? != std.json.encode(prefix) ||
+            text("$path/attempt-2")? != std.json.encode(t.server.retry) { fail bad }
+    }
+    let rebuilt = party_stats(path, mode, seed, s.live_ns, s.replay_and_fork_ns, t.raw, t.packed, t.server.book)?
+    let orders = 0u64
+    for r in t.server.book.receipts {
+        for o in r.orders { if o.number != 0 { orders += 1 } }
+    }
+    if s.trade_to_equip_ns != end - begin || t.server.mode != mode || orders != s.orders ||
+        raw != std.json.encode(rebuilt) ||
+        text("$path/book")? != std.json.encode(t.server.book) ||
+        text("$path/fork.json")? != std.json.encode(party_replay(t.server.book, t.tapes, t.server.restored)?) {
+        fail bad
+    }
+    s
+}
+
+priv struct PartyStats {
+    orders: u64 = 0, raw: u64 = 0, packed: u64 = 0, up: Traffic = Traffic {}, down: Traffic = Traffic {},
+    max_up: u64 = 0, max_down: u64 = 0, max_gap: u64 = 0,
+    trade: Vec<u64> = [], live: Vec<u64> = [], replayed: Vec<u64> = [],
+    first: Vec<u64> = [], work: Vec<u64> = [], saves: Vec<u64> = []
+}
+
+priv fn count_traffic(mut total: Traffic, t: Traffic) {
+    total.packets += t.packets
+    total.dropped += t.dropped
+    total.bytes += t.bytes
+}
+
+priv fn add_party_sample(mut a: PartyStats, s: PartySample) {
+    a.orders += s.orders
+    a.raw += s.raw_bytes
+    a.packed += s.tape_bytes
+    count_traffic(mut a.up, s.up)
+    count_traffic(mut a.down, s.down)
+    a.max_up = std.num.max(a.max_up, s.busiest_up_bps)
+    a.max_down = std.num.max(a.max_down, s.busiest_down_bps)
+    a.max_gap = std.num.max(a.max_gap, s.max_gap_ns)
+    a.trade.push(s.trade_to_equip_ns)
+    a.live.push(s.live_ns)
+    a.replayed.push(s.replay_and_fork_ns)
+    for ns in s.first_turn_ns { a.first.push(ns) }
+    for ns in s.work_ns { a.work.push(ns) }
+    for ns in s.saves_ns { a.saves.push(ns) }
+}
+
+// Nearest rank over individual observations. Pool the four interrupted
+// populations before sorting, never average percentiles or trim slow tails.
+priv fn party_rank(sorted: [u64], percent: u64) -> u64 {
+    sorted[(sorted.len() * percent + 99) / 100 - 1]
+}
+
+priv fn party_over(values: [u64], limit: u64) -> u64 {
+    let n = 0u64
+    for ns in values { if ns > limit { n += 1 } }
+    n
+}
+
+priv fn party_row(mode: str, mut a: PartyStats) -> str {
+    a.trade.sort()
+    a.live.sort()
+    a.replayed.sort()
+    a.first.sort()
+    a.work.sort()
+    a.saves.sort()
+    let n = a.trade.len()
+    let row = "$mode\t$n\t${a.orders}\t${party_rank(a.trade, 50)}\t${party_rank(a.trade, 95)}\t${a.trade[n-1]}\t"
+    row.push("${party_over(a.trade, 5_000_000_000)}\t${party_rank(a.live, 95)}\t${party_rank(a.replayed, 95)}\t")
+    row.push("${a.first.len()}\t${a.first[0]}\t${party_rank(a.first, 95)}\t${a.max_gap}\t")
+    row.push("${a.work.len()}\t${party_rank(a.work, 99)}\t${party_over(a.work, 5_000_000)}\t")
+    row.push("${a.saves.len()}\t${party_rank(a.saves, 99)}\t${party_over(a.saves, 5_000_000)}\t")
+    row.push("${a.max_up}\t${a.max_down}\t")
+    for t in [a.up, a.down] { row.push("${t.packets}\t${t.dropped}\t${t.bytes}\t") }
+    row.push("${a.raw}\t${a.packed}\n")
+    row
+}
+
+priv fn party_summary(dir: str, count: u64) needs { std.sys.Fs, std.sys.Stdio } fails { Wrong, std.sys.IoError } {
+    if count == 0 || count > 10000 || text("$dir/series")? != "$count" {
+        fail Wrong { why: "Need every planned party series" }
+    }
+    let table = "mode\truns\torders\ttrade_p50_ns\ttrade_p95_ns\ttrade_max_ns\ttrade_over_5s\tlive_p95_ns\treplay_fork_p95_ns\t"
+    table.push("seats\tfirst_min_ns\tfirst_p95_ns\tmax_gap_ns\twork_count\twork_p99_ns\twork_over_5ms\t")
+    table.push("submit_count\tsubmit_p99_ns\tsubmit_over_5ms\tmax_up_bytes_s\tmax_down_bytes_s\t")
+    table.push("up_packets\tup_dropped\tup_bytes\tdown_packets\tdown_dropped\tdown_bytes\traw_bytes\ttape_bytes\n")
+    let crashes = PartyStats {}
+    for m in 0..5u64 {
+        let mode = MODES[m]
+        let group = PartyStats {}
+        for i in 0..count {
+            let j = (m + 5 - i % 5) % 5
+            let s = checked_party_sample("$dir/$mode-$i", mode, 1 + 5 * i + j)?
+            add_party_sample(mut group, s)
+            if mode != "clean" { add_party_sample(mut crashes, s) }
+        }
+        table.push(party_row(mode, mut group))
+    }
+    table.push(party_row("crashes", mut crashes))
+    save("$dir/results.tsv", table)?
+    std.sys.Stdio.write_out(table)?
+}

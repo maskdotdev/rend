@@ -1,0 +1,96 @@
+namespace hunt
+
+pub fn PartyBook.world(b: PartyBook) -> PartyWorld {
+    let n = b.receipts.len()
+    if n != 0 { return b.receipts[n - 1].world.clone() }
+    let w = PartyWorld { bags: [], targets: [] }
+    for _ in 0..SEATS {
+        w.bags.push(Bag {})
+        w.targets.push(0)
+    }
+    w
+}
+
+pub fn PartyReceipt.view(r: PartyReceipt, seat: u32) -> View {
+    if seat == 0 || seat.to_u64() > SEATS || r.orders.len() != SEATS || r.world.bags.len() != SEATS {
+        return View { bag: Bag { bolas: 0 } }
+    }
+    let i = seat.to_u64() - 1
+    let visible = r.world.phase == 2 && r.world.winner == seat
+    View {
+        tick: r.world.tick, phase: r.world.phase, winner: r.world.winner, owner: r.world.owner,
+        loot: if visible { DROP } else { 0 }, ground: if visible { MOTES } else { 0 },
+        bag: r.world.bags[i], ack: r.orders[i].number
+    }
+}
+
+// A receipt covers the whole turn, including idle seats. An old actor ID
+// authorizes only the original batch, never a subset or a new companion order.
+pub fn PartyBook.apply(mut b: PartyBook, orders: [Order]) -> PartyReceipt fails { Wrong } {
+    if orders.len() != SEATS { fail Wrong { why: "Expected one input per seat" } }
+    let kind = 0u32
+    for i in 0..SEATS {
+        let o = orders[i]
+        if o == (Order {}) { continue }
+        if o.actor.to_u64() != i + 1 || o.number == 0 || o.kind == 0 {
+            fail Wrong { why: "Invalid seat or order in hunt turn" }
+        }
+        if kind != 0 && (kind != o.kind || (kind != TARGET && kind != THROW)) {
+            fail Wrong { why: "Only selections and Bolas volleys may share a turn" }
+        }
+        kind = o.kind
+        let j = b.receipts.len()
+        let next = 1u64
+        while j > 0 {
+            j -= 1
+            let previous = b.receipts[j].orders[i].number
+            if previous == 0 || previous > o.number { continue }
+            if previous == o.number {
+                if b.receipts[j].orders.view_of() != orders {
+                    fail Wrong { why: "Order ID reused in a different turn" }
+                }
+                return b.receipts[j].clone()
+            }
+            next = previous.to_u64() + 1
+            break
+        }
+        if o.number.to_u64() != next { fail Wrong { why: "Out of sequence hunt order" } }
+    }
+    if kind == 0 || b.receipts.len() >= 0xffffffffu64 { fail Wrong { why: "No playable hunt turn" } }
+
+    let w = b.world()
+    let phase = w.phase
+    for o in orders {
+        if o.kind == 0 { continue }
+        w.act(o, phase)?
+    }
+    w.tick += 1
+    let r = PartyReceipt { orders: orders.to_vec(), world: move w }
+    b.receipts.push(r.clone())
+    r
+}
+
+// Reuse the two-slot encounter rules with the actor and optional trade peer.
+// Every throw sees the same pre-volley phase and spends its own hunter's Bolas.
+priv fn PartyWorld.act(mut w: PartyWorld, o: Order, phase: u32) fails { Wrong } {
+    let i = o.actor.to_u64() - 1
+    let turn = World {
+        phase, winner: w.winner, owner: w.owner, rowan: w.bags[i], rowan_target: w.targets[i]
+    }
+    if o.kind == TRADE {
+        if o.to == 0 || o.to == o.actor || o.to.to_u64() > SEATS {
+            fail Wrong { why: "Invalid trade recipient" }
+        }
+        turn.briar = w.bags[o.to.to_u64() - 1]
+    }
+    turn.play(o, o.actor, o.to)?
+    w.bags[i] = turn.rowan
+    w.targets[i] = turn.rowan_target
+    w.phase = turn.phase
+    w.winner = turn.winner
+    w.owner = turn.owner
+    if o.kind == TRADE { w.bags[o.to.to_u64() - 1] = turn.briar }
+    if o.kind == ATTACK {
+        for j in 0..SEATS { w.targets[j] = 0 }
+    }
+}

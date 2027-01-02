@@ -1,0 +1,63 @@
+namespace hunt
+
+// Interleave uninterrupted controls with each crash point. Each sample has
+// a fresh directory, real processes and all three recordings. Never resample
+// a failed hunt, or report percentiles for a shortened series.
+priv const MODES: [str; 5] = ["clean", "partial", "before", "after", "reply"]
+
+priv fn measure(dir: str, count: u64)
+    needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { Wrong, std.sys.IoError } {
+    if count == 0 || count > 10000 { fail Wrong { why: "Choose 1 to 10000 series" } }
+    std.sys.Fs.create_dir_mode(dir, 448)?
+    for i in 0..count {
+        for j in 0..5u64 {
+            let mode = MODES[(i + j) % 5]
+            let sample = run("$dir/$mode-$i", mode)?
+            std.sys.Stdio.write_out("${std.json.encode(sample)}\n")?
+        }
+    }
+    summarize(dir, count)?
+}
+
+priv fn summarize(dir: str, count: u64) needs { std.sys.Fs, std.sys.Stdio } fails { Wrong, std.sys.IoError } {
+    let table = "mode\truns\torders\tp50_ns\tp95_ns\tmax_ns\tlive_p95_ns\treplay_fork_p95_ns\traw_bytes\ttape_bytes\twithin_5s\n"
+    if count == 0 || count > 10000 { fail Wrong { why: "Bad sample count" } }
+    for mode in MODES {
+        let elapsed: Vec<u64> = []
+        let total: Vec<u64> = []
+        let replayed: Vec<u64> = []
+        let raw = 0u64
+        let packed = 0u64
+        let orders = 0u64
+        let within = 0u64
+        for i in 0..count {
+            let path = "$dir/$mode-$i"
+            let s = std.json.decode<Sample>(text("$path/sample.json")?) ?? fail Wrong { why: "Bad sample at $path" }
+            let (a, x) = interval(path, ROWAN)?
+            let (b, y) = interval(path, BRIAR)?
+            let duration = std.num.max(x,y) - std.num.min(a,b)
+            let t = recordings("$path/offline")?
+            if s.mode != mode || t.server.mode != mode || s.transactions != 8 || duration != s.trade_to_equip_ns ||
+                duration > s.live_ns || t.raw != s.raw_bytes || t.packed != s.tape_bytes ||
+                text("$path/book")? != std.json.encode(t.server.book) ||
+                text("$path/fork.json")? != std.json.encode(replay(t.server.book, t.a, t.b, t.server.restored)?) {
+                fail Wrong { why: "Inconsistent measurements or replay at $path" }
+            }
+            elapsed.push(duration)
+            if duration <= 5_000_000_000 { within += 1 }
+            total.push(s.live_ns)
+            replayed.push(s.replay_and_fork_ns)
+            raw += s.raw_bytes
+            packed += s.tape_bytes
+            orders += s.transactions
+        }
+        elapsed.sort()
+        total.sort()
+        replayed.sort()
+        let p95 = (count * 95 + 99) / 100 - 1
+        table.push("$mode\t$count\t$orders\t${elapsed[(count-1)/2]}\t${elapsed[p95]}\t${elapsed[count-1]}\t")
+        table.push("${total[p95]}\t${replayed[p95]}\t$raw\t$packed\t$within\n")
+    }
+    std.sys.Stdio.write_out(table)?
+    save("$dir/results.tsv", table)?
+}

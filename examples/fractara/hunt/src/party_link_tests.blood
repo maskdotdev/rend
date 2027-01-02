@@ -1,0 +1,106 @@
+namespace hunt
+
+test "party UDP: no stale attempt can satisfy the new authority" {
+    let order = Order { actor: 2, number: 5, kind: TRADE, target: ITEM, to: ROWAN }
+    let waiting = false
+    let seen = Order {}
+    let m = Input { epoch: 1, after: 6, order }
+    accept_input(std.json.encode(m), BRIAR, 2, 6, mut waiting, mut seen)?
+    assert !waiting && seen == (Order {})
+    m.epoch = 2
+    m.after = 5
+    accept_input(std.json.encode(m), BRIAR, 2, 6, mut waiting, mut seen)?
+    assert !waiting && seen == (Order {})
+    m.after = 6
+    let line = std.json.encode(m)
+    for _ in 0..4 { accept_input(line, BRIAR, 2, 6, mut waiting, mut seen)? }
+    assert waiting && seen == order
+    for fault in 0..6 {
+        let bad = m
+        match fault {
+            0 => { bad.epoch = 3 },
+            1 => { bad.after = 7 },
+            2 => { bad.order.to = 16 },
+            3 => { bad.order = Order {} },
+            4 => { bad.order.actor = ROWAN },
+            _ => {}
+        }
+        let encoded = if fault == 5 { "$line " } else { std.json.encode(bad) }
+        assert (try accept_input(encoded, BRIAR, 2, 6, mut waiting, mut seen)) is .Err(_)
+        assert waiting && seen == order
+    }
+    waiting = false
+    assert (try accept_input(line, 16, 2, 6, mut waiting, mut seen)) is .Err(_)
+    m.after = 8
+    assert (try accept_input(std.json.encode(m), BRIAR, 2, 8, mut waiting, mut seen)) is .Err(_)
+    assert !waiting
+}
+
+test "party UDP: seeded loss affects every direction and generation, including seat 16" {
+    assert HALF_RTT * 2 == 150_000_000
+    let total = 0u64
+    for lane in 1u64..49u64 {
+        let count = 0u64
+        let different = false
+        for n in 1u64..1001u64 {
+            assert !lost(0, lane, n)
+            if lost(35, lane, n) { count += 1 }
+            if lost(35, lane, n) != lost(35, lane + 1, n) { different = true }
+        }
+        assert different && count >= 20 && count <= 85
+        total += count
+    }
+    assert total > 2200 && total < 2600
+    let s = Traffic {}
+    let missing = Traffic { packets: 1000, dropped: 0, bytes: 120000 }
+    assert (try add_traffic(mut s, missing, 35, 16)) is .Err(_)
+    assert s.packets == 0
+}
+
+test "party UDP: the link actually suppresses lost packets and holds survivors" {
+    provide { std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Test } {
+        let receiver = std.sys.bind_udp(std.sys.SocketAddr.localhost(0))?
+        defer std.sys.Net.close_quiet(move receiver)
+        std.sys.Net.set_nonblocking(receiver, true)?
+        let poll = std.sys.Poll.open()?
+        defer { std.sys.Poll.close(mut poll) ?? () }
+        std.sys.Poll.register_fd(mut poll, receiver.borrow(), std.sys.Token { raw: 0 }, std.sys.Interest.of(.Readable))?
+        let events: Vec<std.sys.PollEvent> = []
+        let sender = std.sys.bind_udp(std.sys.SocketAddr.localhost(0))?
+        defer std.sys.Net.close_quiet(move sender)
+        let port = std.sys.Net.local_port(receiver)?
+        let t = Traffic {}
+        let expected: Vec<str> = []
+        let queue: Vec<Letter> = []
+        let start = std.sys.Clock.now()
+        let other = Traffic {}
+        transmit(sender, port, 122, 0, 16, mut other, "stale input from another hunt")?
+        assert std.sys.Poll.wait(mut poll, mut events, .Some(1_000_000_000))? != 0
+        assert incoming(receiver, 123, 35, mut queue)?.is_empty() && queue.is_empty()
+        for n in 1u64..65u64 {
+            if !lost(35, 16, n) { expected.push("$n") }
+            transmit(sender, port, 123, 35, 16, mut t, "$n")?
+            if !lost(35, 16, n) {
+                assert std.sys.Poll.wait(mut poll, mut events, .Some(1_000_000_000))? != 0
+            }
+            // Drain the OS socket as we go. The delayed queue alone should
+            // hold all survivors, even with a small UDP receive buffer.
+            assert incoming(receiver, 123, 35, mut queue)?.is_empty()
+        }
+        assert expected.len() < 64 && expected.len() + t.dropped == 64
+        let received: Vec<str> = []
+        std.sys.Clock.Test.advance(std.time.nanos(74_999_999))
+        assert incoming(receiver, 123, 35, mut queue)?.is_empty()
+        assert queue.len() == expected.len()
+        std.sys.Clock.Test.advance(std.time.nanos(1))
+        for packet in incoming(receiver, 123, 35, mut queue)? {
+            assert packet.due == start + 75_000_000
+            assert packet.port == std.sys.Net.local_port(sender)?
+            received.push(packet.line.clone())
+        }
+        assert queue.is_empty()
+        received.sort()
+        expected.sort()
+        assert received == expected
+    }
+}

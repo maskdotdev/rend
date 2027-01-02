@@ -1,0 +1,105 @@
+namespace hunt
+
+priv fn move_for(actor: u32, number: u32, kind: u32, target: u32, to: u32 = 0) -> Order {
+    Order { actor, number, kind, target, to }
+}
+
+priv fn refused_order(mut b: Book, order: Order) -> bool {
+    let before = b.clone()
+    let result = try b.apply(order)
+    result is .Err(_) && b == before
+}
+
+test "hunt rules: only the selected stunned foe can die and only once" {
+    let b = Book {}
+    for o in [
+        move_for(0, 1, TARGET, MOB), move_for(3, 1, TARGET, MOB),
+        move_for(ROWAN, 0, TARGET, MOB), move_for(ROWAN, 2, TARGET, MOB),
+        move_for(ROWAN, 1, TARGET, DROP), move_for(ROWAN, 1, TARGET, MOB, BRIAR),
+        move_for(ROWAN, 1, 99, MOB), move_for(ROWAN, 1, THROW, MOB),
+        move_for(ROWAN, 1, ATTACK, MOB), move_for(ROWAN, 1, PICKUP, DROP),
+        move_for(ROWAN, 1, CRAFT, ITEM), move_for(ROWAN, 1, TRADE, ITEM, BRIAR),
+        move_for(ROWAN, 1, EQUIP, ITEM)
+    ] { assert refused_order(mut b, o) }
+    assert b.world() == World {}
+    let _ = b.apply(move_for(ROWAN, 1, TARGET, MOB))?
+    assert refused_order(mut b, move_for(ROWAN, 2, ATTACK, MOB))
+    assert refused_order(mut b, move_for(ROWAN, 2, THROW, DROP))
+    let stunned = b.apply(move_for(ROWAN, 2, THROW, MOB))?
+    assert stunned.view(ROWAN).bag.bolas == 2 && stunned.view(BRIAR).bag.bolas == 3
+    assert stunned.view(BRIAR).ack == 0 && stunned.view(ROWAN).ack == 2
+    assert stunned.view(3) == View { bag: Bag { bolas: 0 } }
+    assert refused_order(mut b, move_for(ROWAN, 3, THROW, MOB))
+    assert refused_order(mut b, move_for(BRIAR, 1, ATTACK, MOB))
+    let _ = b.apply(move_for(BRIAR, 1, TARGET, MOB))?
+    assert refused_order(mut b, move_for(BRIAR, 2, ATTACK, DROP))
+    let killed = b.apply(move_for(BRIAR, 2, ATTACK, MOB))?
+    assert killed.world.winner == BRIAR && killed.world.phase == 2
+    assert killed.world.rowan_target == 0 && killed.world.briar_target == 0
+    assert refused_order(mut b, move_for(ROWAN, 3, ATTACK, MOB))
+    assert refused_order(mut b, move_for(ROWAN, 3, TARGET, MOB))
+    assert refused_order(mut b, move_for(ROWAN, 3, PICKUP, DROP))
+    assert refused_order(mut b, move_for(BRIAR, 3, PICKUP, MOB))
+    let taken = b.apply(move_for(BRIAR, 3, PICKUP, DROP))?
+    assert taken.view(BRIAR).bag.motes == 24 && taken.view(ROWAN).bag.motes == 0
+    assert refused_order(mut b, move_for(BRIAR, 4, PICKUP, DROP))
+}
+
+test "hunt rules: either hunter can win, spend the drop once and give the item away" {
+    for winner in [ROWAN, BRIAR] {
+        let other = ROWAN + BRIAR - winner
+        let b = Book {}
+        let _ = b.apply(move_for(other, 1, TARGET, MOB))?
+        let _ = b.apply(move_for(winner, 1, TARGET, MOB))?
+        let _ = b.apply(move_for(other, 2, THROW, MOB))?
+        let _ = b.apply(move_for(winner, 2, ATTACK, MOB))?
+        let taken = b.apply(move_for(winner, 3, PICKUP, DROP))?
+        assert refused_order(mut b, move_for(other, 3, CRAFT, ITEM))
+        assert refused_order(mut b, move_for(winner, 4, CRAFT, DROP))
+        let made = b.apply(move_for(winner, 4, CRAFT, ITEM))?
+        assert made.view(winner).bag == Bag { item: ITEM }
+        assert made.view(other).bag == Bag { bolas: 2 }
+        assert refused_order(mut b, move_for(winner, 5, CRAFT, ITEM))
+        assert refused_order(mut b, move_for(winner, 5, TRADE, ITEM, winner))
+        assert refused_order(mut b, move_for(winner, 5, TRADE, ITEM, 3))
+        assert refused_order(mut b, move_for(winner, 5, TRADE, DROP, other))
+        assert refused_order(mut b, move_for(other, 3, TRADE, ITEM, winner))
+        let sold = b.apply(move_for(winner, 5, TRADE, ITEM, other))?
+        assert sold.view(winner).bag == Bag {} && sold.view(other).bag == Bag { bolas: 2, item: ITEM }
+        assert sold.world.owner == other
+        assert refused_order(mut b, move_for(winner, 6, TRADE, ITEM, other))
+        assert refused_order(mut b, move_for(winner, 6, EQUIP, ITEM))
+        let worn = b.apply(move_for(other, 3, EQUIP, ITEM))?
+        assert worn.world.tick == 8 && worn.view(other).bag == Bag { bolas: 2, item: ITEM, equipped: true }
+        assert refused_order(mut b, move_for(other, 4, EQUIP, ITEM))
+        assert refused_order(mut b, move_for(other, 4, TRADE, ITEM, winner))
+        // Old answers are immutable, even after the item moved and was equipped.
+        let before = b.clone()
+        assert b.apply(sold.order)? == sold
+        assert b.apply(made.order)? == made
+        assert b.apply(taken.order)? == taken
+        assert refused_order(mut b, move_for(winner, 5, TRADE, ITEM, winner))
+        assert refused_order(mut b, move_for(winner, 3, CRAFT, ITEM))
+        assert refused_order(mut b, move_for(winner, 2, ATTACK, DROP))
+        assert b == before
+    }
+}
+
+test "hunt rules: replaying a stale trade after a return cannot sell the item again" {
+    let b = Book {}
+    for o in [
+        move_for(ROWAN, 1, TARGET, MOB), move_for(ROWAN, 2, THROW, MOB),
+        move_for(ROWAN, 3, ATTACK, MOB), move_for(ROWAN, 4, PICKUP, DROP),
+        move_for(ROWAN, 5, CRAFT, ITEM)
+    ] { let _ = b.apply(o)? }
+    let sale = b.apply(move_for(ROWAN, 6, TRADE, ITEM, BRIAR))?
+    let returned = b.apply(move_for(BRIAR, 1, TRADE, ITEM, ROWAN))?
+    assert returned.world.owner == ROWAN
+    assert b.apply(sale.order)? == sale
+    assert b.world() == returned.world && b.receipts.len() == 7
+    // Equipping is legal now, but changing a previously accepted trade into
+    // that action must still fail. A new number allows the action.
+    assert refused_order(mut b, move_for(ROWAN, 6, EQUIP, ITEM))
+    assert refused_order(mut b, move_for(ROWAN, 8, EQUIP, ITEM))
+    assert b.apply(move_for(ROWAN, 7, EQUIP, ITEM))?.world.rowan.equipped
+}

@@ -1,0 +1,130 @@
+namespace hunt
+
+@derive(std.Json)
+priv struct ForkResult {
+    first: u32, inputs_per_seat: u32, original_order: Order, branch_order: Order,
+    pickup_motes: u32, original: World, branch: World
+}
+
+// Check the client's facts against the seat projection before giving them to
+// the game. A valid frame on its own says nothing about who should receive it.
+priv fn check_frame(mut p: Player, f: Frame, expected: View) fails { Wrong } {
+    let tick = expected.tick
+    if expected != f.reply { fail Wrong { why: "Wrong reply to seat ${p.seat} at tick $tick" } }
+    p.hear(f.reply)?
+    if p.seen() != f.seen || p.retry() != (Order {}) || f.words.len() != 32 {
+        fail Wrong { why: "Wrong client state for seat ${p.seat} at tick $tick" }
+    }
+    let words = p.words()
+    for i in 0..32 {
+        if words[i] != f.words[i] {
+            fail Wrong { why: "Seat ${p.seat} changed checkpoint word $i at tick $tick" }
+        }
+    }
+}
+
+priv fn resend(mut p: Player, f: Frame) fails { Wrong } {
+    p.disconnected()?
+    p.rejoined()?
+    if p.retry() != f.retry || f.retry != f.sent { fail Wrong { why: "Seat ${p.seat} changed its retry" } }
+}
+
+// No connection, files, clock or store. Start at reset, compare the generated
+// orders and replay each recorded answer, including the turn with no first reply.
+priv fn played_hunt(book: Book, left: Tape, right: Tape, restored: u64 = 7) -> Book fails { Wrong } {
+    if left.seat != ROWAN || right.seat != BRIAR || book.receipts.len() != 8 ||
+        left.frames.len() != book.receipts.len() || right.frames.len() != book.receipts.len() {
+        fail Wrong { why: "Need all eight turns from the authority, Rowan and Briar" }
+    }
+    let a = player(ROWAN)?
+    let b = player(BRIAR)?
+    let played = Book {}
+    let idle = Order {}
+    for i in 0..book.receipts.len() {
+        let l = left.frames[i]
+        let r = right.frames[i]
+        let tick = i + 1
+        let one = a.press(l.key)?
+        let two = b.press(r.key)?
+        if one != l.sent || two != r.sent || (one == idle) == (two == idle) {
+            fail Wrong { why: "Client order mismatch at tick $tick" }
+        }
+        let order = if one.actor == ROWAN { one } else { two }
+        // A pre-rename crash discards the first attempt. Only the retry
+        // publishes turn seven. A post-rename crash recovers that turn.
+        let draft = l.retried && restored == 6
+        let receipt = if draft {
+            let abandoned = played.clone()
+            abandoned.apply(order)?
+        } else { played.apply(order)? }
+        if receipt != book.receipts[i] || receipt.world.tick.to_u64() != tick {
+            fail Wrong { why: "Authority order or result changed at tick $tick" }
+        }
+        if l.retried != r.retried { fail Wrong { why: "Only one seat reconnected at tick $tick" } }
+        if l.retried {
+            if order.kind != TRADE { fail Wrong { why: "Unexpected reconnect at tick $tick" } }
+            resend(mut a, l)?
+            resend(mut b, r)?
+            let retry = if order.actor == ROWAN { l.retry } else { r.retry }
+            if played.apply(retry)? != receipt || played.receipts.len() != tick {
+                fail Wrong { why: "The retry changed the receipt or applied twice" }
+            }
+        } else if l.retry != idle || r.retry != idle {
+            fail Wrong { why: "Unexplained retry at tick $tick" }
+        }
+        check_frame(mut a, l, receipt.view(ROWAN))?
+        check_frame(mut b, r, receipt.view(BRIAR))?
+    }
+    played
+}
+
+// The branch gets fresh players and its own blank ledger. Keep all subsequent
+// keys, even ones that now do nothing. A blocked key consumes an input, not
+// an authority turn. No trade means no writer to interrupt in this branch.
+priv fn replay(book: Book, left: Tape, right: Tape, restored: u64 = 7) -> ForkResult fails { Wrong } {
+    let played = played_hunt(book, left, right, restored)?
+    if right.frames[3].key != 'A' || played.receipts[3].order.kind != ATTACK {
+        fail Wrong { why: "No Briar attack to replace at tick 4" }
+    }
+    let a = player(ROWAN)?
+    let b = player(BRIAR)?
+    let branch = Book {}
+    let first = 0u32
+    let idle = Order {}
+    let changed = idle
+    for i in 0..right.frames.len() {
+        let one = a.press(left.frames[i].key)?
+        let two = b.press(if i == 3 { 'B' } else { right.frames[i].key })?
+        if first == 0 && (one != left.frames[i].sent || two != right.frames[i].sent) {
+            first = i.to_u32() + 1
+            changed = two
+        }
+        if one == idle && two == idle { continue }
+        if one != idle && two != idle { fail Wrong { why: "Both hunters acted in one branch turn" } }
+        let answer = branch.apply(if one != idle { one } else { two })?
+        if first == 0 {
+            if answer != played.receipts[i] { fail Wrong { why: "Authority changed before the fork" } }
+            check_frame(mut a, left.frames[i], answer.view(ROWAN))?
+            check_frame(mut b, right.frames[i], answer.view(BRIAR))?
+        } else {
+            a.hear(answer.view(ROWAN))?
+            b.hear(answer.view(BRIAR))?
+        }
+    }
+    let end = branch.world()
+    // Word 1 counts elapsed client ticks even when the server receives nothing.
+    let inputs_per_seat = a.words()[1]
+    if b.words()[1] != inputs_per_seat || inputs_per_seat.to_u64() != right.frames.len() ||
+        a.retry() != idle || b.retry() != idle || a.seen().phase != end.phase || b.seen().phase != end.phase {
+        fail Wrong { why: "The branch did not finish every client input in the same encounter" }
+    }
+    if first != 4 || changed != idle || end != played.receipts[2].world || end.phase != 1 ||
+        end.winner != 0 || end.owner != 0 || end.rowan != a.seen().bag || end.briar != b.seen().bag ||
+        end.briar.motes != 0 || end.rowan.item != 0 || end.briar.item != 0 || played != book {
+        fail Wrong { why: "Second Bolas changed a bag, the common prefix or the original hunt" }
+    }
+    ForkResult {
+        first, inputs_per_seat, original_order: played.receipts[3].order,
+        branch_order: changed, pickup_motes: played.receipts[4].world.briar.motes, original: played.world(), branch: end
+    }
+}

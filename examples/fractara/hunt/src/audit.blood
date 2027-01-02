@@ -1,0 +1,76 @@
+namespace hunt
+
+// The expected run is fixed independently of the server, client and input driver.
+// Even a bad grant that all three processes agree on must fail here.
+priv fn audit(book: Book, left: Tape, right: Tape, crashed: bool) fails { Wrong } {
+    if left.seat != 1 || right.seat != 2 { fail Wrong { why: "Expected Rowan and Briar in separate seats" } }
+    if book.receipts.len() != 8 || left.frames.len() != 8 || right.frames.len() != 8 {
+        fail Wrong { why: "Expected eight ticks each. Found ${book.receipts.len()} receipts, ${left.frames.len()} Rowan and ${right.frames.len()} Briar frames" }
+    }
+    let keys: [u32; 8] = ['T', 'T', 'B', 'A', 'P', 'F', 'G', 'E']
+    let orders: [Order; 8] = [
+        Order { actor: 1, number: 1, kind: TARGET, target: 202 },
+        Order { actor: 2, number: 1, kind: TARGET, target: 202 },
+        Order { actor: 1, number: 2, kind: THROW, target: 202 },
+        Order { actor: 2, number: 2, kind: ATTACK, target: 202 },
+        Order { actor: 2, number: 3, kind: PICKUP, target: 303 },
+        Order { actor: 2, number: 4, kind: CRAFT, target: 42 },
+        Order { actor: 2, number: 5, kind: TRADE, target: 42, to: 1 },
+        Order { actor: 1, number: 3, kind: EQUIP, target: 42 }
+    ]
+    let phases: [u32; 8] = [0, 0, 1, 2, 3, 3, 3, 3]
+    let owners: [u32; 8] = [0, 0, 0, 0, 0, 2, 1, 1]
+    for i in 0..8u64 {
+        let tick = i.to_u32() + 1
+        let world = World {
+            tick, phase: phases[i], winner: if tick >= 4 { 2 } else { 0 }, owner: owners[i],
+            rowan_target: if tick <= 3 { 202 } else { 0 },
+            briar_target: if tick >= 2 && tick <= 3 { 202 } else { 0 },
+            rowan: Bag { bolas: if tick >= 3 { 2 } else { 3 }, motes: 0,
+                item: if tick >= 7 { 42 } else { 0 }, equipped: tick == 8 },
+            briar: Bag { bolas: 3, motes: if tick == 5 { 24 } else { 0 },
+                item: if tick == 6 { 42 } else { 0 }, equipped: false }
+        }
+        if book.receipts[i].order != orders[i] { fail Wrong { why: "Wrong durable order at tick $tick" } }
+        if book.receipts[i].world != world { fail Wrong { why: "Wrong durable world or inventory at tick $tick" } }
+        let retry = crashed && tick == 7
+        audit_frame(left.frames[i], 1, keys[i], orders[i], world, retry)?
+        audit_frame(right.frames[i], 2, keys[i], orders[i], world, retry)?
+    }
+}
+
+priv fn audit_frame(f: Frame, seat: u32, key: u32, order: Order, w: World, retry: bool) fails { Wrong } {
+    let own = seat == order.actor
+    let sent = if own { order } else { Order {} }
+    let tick = w.tick
+    if f.key != (if own { key } else { 0 }) || f.sent != sent {
+        fail Wrong { why: "Wrong key or order for seat $seat at tick $tick" }
+    }
+    if f.retried != retry || f.retry != (if retry { sent } else { Order {} }) {
+        fail Wrong { why: "Wrong recovery attempt for seat $seat at tick $tick" }
+    }
+    let bag = if seat == 1 { w.rowan } else { w.briar }
+    let drop = tick == 4 && seat == 2
+    let expected = View { tick, phase: w.phase, winner: w.winner, owner: w.owner, bag, ack: sent.number,
+        loot: if drop { 303 } else { 0 }, ground: if drop { 24 } else { 0 } }
+    if f.reply != expected || f.seen != expected {
+        fail Wrong { why: "Wrong answer or inventory for seat $seat at tick $tick" }
+    }
+
+    // Check the actual Fractara frame ABI separately from the inventory projection.
+    // Only Briar may see the uncollected drop, and only on the attack tick.
+    let words = f.words
+    let selected = if seat == 1 { w.rowan_target } else { w.briar_target }
+    if words.len() != 32 || words[0] != 3 || words[1] != tick || words[2] != bag.motes ||
+        words[3] != (if drop { 24 } else { 0 }) || words[7] != selected || words[8] != 0 ||
+        words[11] != 1 || words[12] != 202 || words[13] != (if drop { 303 } else { 0 }) ||
+        (words[14] > 0) != (tick < 4) || (words[16] > 0) != (tick == 3) ||
+        words[19] != bag.bolas || words[23] != seat + 3 || words[28] != w.phase || words[29] != 0 {
+        fail Wrong { why: "Wrong encounter checkpoint for seat $seat at tick $tick" }
+    }
+    // At the trade, Rowan has sent one combat request and Briar two. Only
+    // an actual reconnect sends one more and leaves TOLD_RECONNECTED.
+    if tick == 7 && (words[21] != seat + (if retry { 1 } else { 0 }) || (words[26] == 4) != retry) {
+        fail Wrong { why: "Wrong reconnect checkpoint for seat $seat" }
+    }
+}

@@ -1,0 +1,76 @@
+namespace hunt
+
+test "party store: replay checks earlier orders and bags, even when the last tick is intact" {
+    provide { std.sys.Host } {
+        let temp = std.r#test.TempDir.with_prefix("party-damage")?
+        defer { let _ = try (move temp).close() }
+        let dir = temp.path()
+        let (book, _) = recorded_party(true)?
+        let path = "$dir/book"
+        for damage in 0..8 {
+            let bad = book.clone()
+            match damage {
+                0 => { bad.receipts[2].world.bags[15].bolas += 1 },
+                1 => { bad.receipts[6].world.bags[15].item = ITEM },
+                2 => { bad.receipts[0].orders[15].number += 1 },
+                3 => { let _ = bad.receipts[6].orders.remove(15)? },
+                4 => { bad.receipts.push(book.receipts[6].clone()) },
+                5 => { bad = PartyBook {} },
+                _ => {},
+            }
+            let raw = std.json.encode(bad)
+            if damage == 6 { raw = "$raw\n" }
+            if damage == 7 { raw = "{" }
+            std.sys.write_text(path, raw)?
+            let rejected = try {
+                let _ = read_party(dir)?
+                false
+            } catch { Wrong { .. } => true, e => fail e }
+            assert rejected && std.sys.Fs.read_text(path)? == raw
+        }
+    }
+}
+
+test "party store: failed trade sync gives no reply and retry publishes at most once" {
+    provide { std.sys.Host } {
+        let (book, _) = recorded_party(true)?
+        let trade = book.receipts[6]
+        for after in [false, true] {
+            let temp = std.r#test.TempDir.with_prefix("party-sync")?
+            defer { let _ = try (move temp).close() }
+            let dir = temp.path()
+            {
+                let held = hunt_lock(dir)?
+                defer std.sys.Fs.close_quiet(move held)
+                let b = read_party(dir)?
+                for tick in 0..6 { let _ = b.apply(book.receipts[tick].orders)? }
+                publish_hunt(dir, std.json.encode(b), "")?
+                provide { HuntFull(after) } {
+                    let failed = try {
+                        let _ = party_submit(dir, mut b, trade.orders, "")?
+                        false
+                    } catch { std.sys.IoError { .. } => true, e => fail e }
+                    assert failed && b.receipts.len() == 6
+                }
+            }
+            let held = hunt_lock(dir)?
+            defer std.sys.Fs.close_quiet(move held)
+            let again = read_party(dir)?
+            assert again.receipts.len() == (if after { 7u64 } else { 6u64 })
+            assert party_submit(dir, mut again, trade.orders, "")? == trade
+            assert again.receipts.len() == 7 && read_party(dir)? == again
+            std.sys.write_text("$dir/draft", "unpublished")?
+            assert party_submit(dir, mut again, trade.orders, "")? == trade
+            let changed = trade.orders.clone()
+            changed[1].to = 16
+            let rejected = try {
+                let _ = party_submit(dir, mut again, changed, "")?
+                false
+            } catch { Wrong { .. } => true, e => fail e }
+            assert rejected && std.sys.Fs.read_text("$dir/draft")? == "unpublished"
+            assert party_submit(dir, mut again, book.receipts[7].orders, "")? == book.receipts[7]
+            assert !std.sys.Fs.exists("$dir/draft")?
+            assert read_party(dir)? == book
+        }
+    }
+}

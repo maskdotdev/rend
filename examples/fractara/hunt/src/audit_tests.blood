@@ -1,0 +1,65 @@
+namespace hunt
+
+test "hunt audit: each recorder must cover the entire hunt in order" {
+    let (book, a, b) = recorded_hunt(true)?
+    audit(book, a, b, true)?
+    assert (try audit(book, b, a, true)) is .Err(_)
+    for i in 0..8u64 {
+        let missing = book.clone()
+        let _ = missing.receipts.remove(i)?
+        assert (try audit(missing, a, b, true)) is .Err(_)
+        let left = a.clone()
+        let _ = left.frames.remove(i)?
+        assert (try audit(book, left, b, true)) is .Err(_)
+        let right = b.clone()
+        let _ = right.frames.remove(i)?
+        assert (try audit(book, a, right, true)) is .Err(_)
+    }
+    let extra = book.clone()
+    extra.receipts.push(book.receipts[6].clone())
+    assert (try audit(extra, a, b, true)) is .Err(_)
+    let gap = b.clone()
+    gap.frames[6] = b.frames[5].clone()
+    assert (try audit(book, a, gap, true)) is .Err(_)
+}
+
+test "hunt audit: wrong recipient, false recovery and changed attempts fail" {
+    let (book, a, b) = recorded_hunt(true)?
+    let (clean, left, right) = recorded_hunt(false)?
+    audit(clean, left, right, false)?
+    assert (try audit(book, a, b, false)) is .Err(_)
+    assert (try audit(clean, left, right, true)) is .Err(_)
+    let wrong = b.clone()
+    wrong.frames[6].retry.to = 2
+    assert (try audit(book, a, wrong, true)) is .Err(_)
+    let forged = a.clone()
+    forged.frames[6].words = left.frames[6].words.clone()
+    assert (try audit(book, forged, b, true)) is .Err(_)
+    let altered = b.clone()
+    altered.frames[3].key = 'B'
+    assert (try audit(book, a, altered, true)) is .Err(_)
+    let stale = book.clone()
+    stale.receipts[6].order.number = 4
+    assert (try audit(stale, a, b, true)) is .Err(_)
+}
+
+test "hunt audit: catch a leaked drop, wrong private inventory and a duplicate even if everyone agrees" {
+    let (book, a, b) = recorded_hunt(true)?
+    let leak = a.clone()
+    leak.frames[3].words[13] = 303
+    assert (try audit(book, leak, b, true)) is .Err(_)
+    let stale = b.clone()
+    stale.frames[4].seen.bag.motes = 0
+    assert (try audit(book, a, stale, true)) is .Err(_)
+    let short = a.clone()
+    short.frames[0].words.clear()
+    assert (try audit(book, short, b, true)) is .Err(_)
+    let forged = b.clone()
+    let both = book.clone()
+    for i in 6u64..8 {
+        both.receipts[i].world.briar.item = 42
+        forged.frames[i].reply.bag.item = 42
+        forged.frames[i].seen.bag.item = 42
+    }
+    assert (try audit(both, a, forged, true)) is .Err(_)
+}
