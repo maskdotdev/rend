@@ -1,0 +1,285 @@
+// ./tools/checks/run poses [--browser] [--portable] [--mac], or --write
+// Animation that no recording knows. Takes one safeguard after the other out of a private copy of the engine and its tools, and a
+// test has to notice each of them. Then it plays games with a keyboard, sticks, fingers, text and a server beside the same games
+// with poses, whose words stand between those of the others.
+//
+// --portable and --mac have the players of such a game play what a server told it, and --browser plays the keys in a page. --write
+// draws the atlas of tests/games/hopper anew. Without it the atlas has to be what it would draw.
+namespace checks
+
+priv const POSE_GUARDS: [Guard; 14] = [
+    Guard { name: "the pose of another build is none", file: "engine/src/poses.blood", from: "    if h[at] != POSES_MARK {", to: "    if h[at] == 0 {", finds: "poses: everything begins at rest" },
+    Guard { name: "a pose begins with zeros", file: "engine/src/poses.blood", from: "        for i in now..past { h[i] = 0 }\n", to: "", finds: "poses: everything begins at rest" },
+    Guard { name: "every tick hands its pose on", file: "engine/src/poses.blood", from: "    for i in 0..POSES { h[past + i] = h[now + i] }\n", to: "", finds: "poses: everything begins at rest" },
+    Guard { name: "a picture without a pose is at rest", file: "engine/src/poses.blood", from: " && h[poses_at(h.len())] == POSES_MARK {", to: " {", finds: "poses: everything begins at rest" },
+    Guard { name: "a picture between two ticks has both poses", file: "engine/src/poses.blood", from: "blend, h[now..past], h[past..past + POSES]", to: "blend, h[now..past], h[now..past]", finds: "poses: recordings from before" },
+    Guard { name: "a bot of a campaign sees its notes alone", file: "engine/src/play.blood", from: "policy < rules.policies { W.agent(r[0], policy, mut h[..NOTES]) } else { 0 } } // with poses", to: "policy < rules.policies { W.agent(r[0], policy, mut h) } else { 0 } } // with poses", finds: "poses: no bot sees them" },
+    Guard { name: "the bot of a demo sees its notes alone", file: "engine/src/play.blood", from: "        let messages = messages || POSES != 0 // with poses\n", to: "", finds: "poses: no bot sees them" },
+    Guard { name: "a tick that waits moves no pose", file: "engine/src/play.blood", from: "was & OVER != 0, mut o) { return 1 }", to: "was & OVER != 0, mut o) { pose<W>(r[0], p[0], mut h); return 1 }", finds: "poses: no bot sees them" },
+    Guard { name: "a history of another length opens no session", file: "engine/src/play.blood", from: "{ if h.len() != history(box) { return 0 } // with poses", to: "{ // with poses", finds: "poses: no bot sees them" },
+    Guard { name: "every build has a mark of its own", file: "tools/kiln/build/src/stage.blood", from: "std.num.max(mark, 1).to_u64()", to: "std.num.max(mark, 1).to_u64() * 0 + 2", finds: "stage: poses get their room" },
+    Guard { name: "a run goes on from what lies behind the poses", file: "tools/kiln/build/src/stage.blood", from: "\"0\", history_rest(project))", to: "\"0\", 0)", finds: "stage: poses get their room" },
+    Guard { name: "a picture of a run plays its poses", file: "tools/kiln/play/src/runs_play.blood", from: "    let live = live || seen && poses > 0\n", to: "", finds: "poses: everything begins at rest" },
+    Guard { name: "an earlier build has room for its own poses", file: "tools/kiln/play/src/runs_play.blood", from: " - kiln.build.poses_room(project) + poses }", to: " }", finds: "poses: recordings from before" },
+    Guard { name: "a build says how much room its poses take", file: "tools/kiln/build/src/player_text.blood", from: "if poses == 0 { \"\" } else {", to: "if poses != 0 { \"\" } else {", finds: "poses: recordings from before" },
+]
+
+/// So many of them are out at the same time.
+priv const POSE_LANES: u64 = 6
+
+priv fn poses(root: str, browser: bool, portable: bool, mac: bool)
+    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.tasks.Tasks } fails { Wrong } {
+    hopper_art(root, false)?
+    let b = bench_open(root, "poses", browser)?
+    defer bench_close(b)
+    need(b.darwin || !mac, "Only a Mac has the player that --mac checks")?
+    b.home = b.outside.clone()
+
+    let organ = twins(mut b, "organ", [])?
+    let online = twins(mut b, "organ", [("messages", r#"{ "words": 1, "queue": 1, "continuous": true }"#)])?
+    // What fifty rows show, ten thousand show later.
+    let harbor = twins(mut b, "harbor", [harbor_mail("6", HARBOR_FACTS.replace("10000", "50"))])?
+    let (game, chatty, served) = (organ.posed.project.clone(), online.posed.project.clone(), harbor.posed.project.clone())
+    let gesture = keyboard_script(mut b, organ.place, game)?
+
+    let (missed, pressed, sent, told, _, _) = all {
+        pose_lanes(b)?, twins_press(organ, 11)?, twins_press(online, 12)?, twins_told(harbor)?, keyboard_rules(b, game)?, facts_damaged(b, served)?
+    }
+    need(missed.is_empty(), "No test notices when these are missing: ${std.text.join(missed, "; ")}")?
+    say("The tests noticed all ${POSE_GUARDS.len} missing safeguards.")
+    say("${pressed + sent + told} ticks with keys, sticks, fingers, text, facts and damaged messages were the same with poses and without.")
+
+    if portable || mac {
+        let plain = twins(mut b, "harbor", [("typing", "")])?
+        let whole = plain.posed.project.clone()
+        let _ = all {
+            if portable { keyboard_portable(b, game, gesture)? }, if portable { facts_portable(b, whole)? }, if mac { pose_mac(b, whole)? }
+        }
+        if portable { say("The portable player of a game with poses wrote the same recordings, as machine code and in the interpreter.") }
+        if mac { say("The Mac player of a game with poses asked, heard and was told the same.") }
+    }
+    if browser {
+        let typed = b.with(b.fixture("guestbook")?, [("keyboard", r#"{ "KeyQ": 1, "ShiftLeft": 1073741824 }"#)])?
+        pose_pages(b, game, chatty, typed, gesture)?
+        say("The keys of a game with poses passed in Chromium and WebKit.")
+    }
+}
+
+priv fn pose_pages(b: Bench, game: std.json.Value, chatty: std.json.Value, typed: std.json.Value, gesture: [u8]) needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Random, std.tasks.Tasks } fails { Wrong } {
+    let pages: Vec<str> = [b.page(game, "")?, b.page(chatty, "")?, b.page(typed, "")?, b.page(game, with_tape(gesture))?]
+    let _ = all { keyboard_page(b, "chromium", pages, game, typed, gesture)?, keyboard_page(b, "webkit", pages, game, typed, gesture)? }
+}
+
+priv fn pose_mac(b: Bench, game: std.json.Value) needs { std.sys.Fs, std.sys.Process, std.sys.Random } fails { Wrong } {
+    let (run, want) = facts_recorded(b, game)?
+    overwritten(b.kept("told"), run)?
+    facts_mac_plays(b, game, run, want)?
+}
+
+// ---- Without a safeguard ----
+
+/// Takes each of them out. Returns the names of those that no test notices.
+priv fn pose_lanes(b: Bench) -> Vec<str> needs { std.sys.Fs, std.sys.Process, std.sys.Stdio, std.tasks.Tasks } fails { Wrong } {
+    let whole = b.clone()
+    whole.home = b.root.clone()
+    // A private copy of the engine and its tools. Its tests run once, so the lanes have to build little.
+    let sound = whole.checkout("sound", ["rend", "package.lock", "engine", "tools/build-wasm", "tools/bundle", "tools/pixels", "tools/export", "platform/web", "platform/quads",
+        "tests/players", "tests/games/hopper", "tests/games/bell"], "\"engine\", \"engine/motion\", \"platform/quads\", \"tests/players\"")?
+    for (place, word) in [("tests/players", "poses: "), ("tools/kiln/build", "stage: poses get their room")] {
+        let done = pose_asked(sound, place, word)?
+        need(done.code == 0, "The tests fail before anything is taken out:\n${done.out}${done.err}")?
+    }
+    let lanes: Vec<u64> = []
+    for i in 0..POSE_LANES { lanes.push(i) }
+    let missed: Vec<str> = []
+    for lane in std.tasks.par_map_dynamic(lanes, 1, { lane => try { pose_lane(whole, sound, lane)? } }) {
+        match lane {
+            .Err(Wrong { message }) => fail Wrong { message: message.clone() },
+            .Ok(names) => for name in names { missed.push(name.clone()) }
+        }
+    }
+    missed
+}
+
+priv fn pose_asked(b: Bench, place: str, word: str) -> Ran needs { std.sys.Process } fails { Wrong } {
+    let env = b.env.clone()
+    for one in ["BLOOD_NO_VERDICT_CACHE=1", "BLOOD_TEST_TIMEOUT_MS=600000", "BLOOD_JOBS=3"] { env.push(one.clone()) }
+    let blood = b.env[0]["BLOOD=".len()..].clone()
+    ran(blood, ["test", place.clone(), "-k", word.clone(), "--skip-tag", "browser", "--format=compact"], b.root, env)?
+}
+
+/// Its share of them, one after the other in one copy. Returns those that no test notices.
+priv fn pose_lane(b: Bench, sound: Bench, lane: u64) -> Vec<str> needs { std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { Wrong } {
+    let place = b.kept("lane$lane")
+    copied(sound.root, place)?
+    let own = Bench { root: place.clone(), outside: sound.outside.clone(), home: place, name: sound.name.clone(), browser: false, made: [], env: sound.env.clone() }
+    let missed: Vec<str> = []
+    for i in 0..POSE_GUARDS.len {
+        if i % POSE_LANES != lane { continue }
+        let g = POSE_GUARDS[i].clone()
+        edited("${own.root}/${g.file}", g.from, g.to)?
+        let done = pose_asked(own, if g.finds.starts_with("stage: ") { "tools/kiln/build" } else { "tests/players" }, g.finds)?
+        if !piece_noticed(g, done)? { missed.push(g.name.clone()) }
+        copied_over("${sound.root}/${g.file}", "${own.root}/${g.file}")?
+    }
+    missed
+}
+
+// ---- Beside the same game without any ----
+
+priv const POSE_WIDE: u64 = 5
+/// Every bit of a pose is set, and it never forgets that something else wrote into it.
+priv const POSE_WATCH: str = """
+        fn settle(w: Self, mut pose: [u32]) { for i in 0..pose.len() { pose[i] = 0xffffffff } }
+        fn animate(w: Self, before: Self, mut pose: [u32]) { for i in 0..pose.len() { if pose[i] != 0xffffffff { pose[i] = 1 } } }
+
+    """
+
+/// The same rules built twice, and where the poses of the second one begin. Both play one session, tick by tick.
+priv struct Twins { place: str, plain: Machine, posed: Machine, from: u64, source: u64 = 0, seed: u32 = 0, ticks: u64 = 0, refused: u64 = 0 }
+
+priv fn twins(mut b: Bench, game: str, changes: [(str, str)]) -> Twins needs { std.sys.Fs, std.sys.Process, std.sys.Random } fails { Wrong } {
+    let alone = b.fixture(game)?
+    let place = b.fixture(game)?
+    let rules = "impl rend.play.Game for World {\n"
+    edited("$place/src/$game.blood", rules, "$rules$POSE_WATCH")?
+    let more = changes.to_vec()
+    more.push(("poses", "$POSE_WIDE"))
+    let plain = b.sized(b.with(alone, changes)?)?
+    let posed = b.sized(b.with(place, more)?)?
+    let words = count(plain, "history")?
+    same(count(posed, "history")?, words + 1 + 2 * POSE_WIDE, "The words beside the world of $game with poses")?
+    let behind = if lacks(plain, "keyboard") { 0 } else { 2 }
+    Twins {
+        place,
+        plain: machine_of(plain, bytes_of("${b.module(plain, true)?}/game.wasm")?, true)?,
+        posed: machine_of(posed, bytes_of("${b.module(posed, true)?}/game.wasm")?, true)?,
+        from: words - behind - whole(plain, "messages.server.part"),
+    }
+}
+
+/// A number below this one. The same seed always gives the same numbers.
+pub fn Twins.dice(mut t: Twins, below: u32) -> u32 {
+    t.seed = t.seed.wrapping_mul(1664525).wrapping_add(1013904223)
+    (t.seed >> 8) % below
+}
+
+pub fn Twins.open(mut t: Twins, access: u64, source: u64) fails { Wrong } {
+    t.source = source
+    let seed = t.dice(1000)
+    t.plain.open(seed, 0, t.plain.version, access, [])?
+    t.posed.open(seed, 0, t.posed.version, access, [])?
+    t.alike("the start")?
+}
+
+/// One tick of both. Returns whether they took it. Messages without enough room lie in the words behind it, and no host goes on then.
+pub fn Twins.tick(mut t: Twins, keys: u32, x: u32, y: u32, mail: [u32]) -> bool fails { Wrong } {
+    let source = t.source
+    let long = mail.len() > t.from - t.plain.inbox
+    let (before, past) = (t.plain.see(t.plain.past), t.posed.see(t.posed.past))
+    let one = try { t.plain.deliver(mail)?; t.plain.advance(keys, x, y, source)? }
+    let two = try { t.posed.deliver(mail)?; t.posed.advance(keys, x, y, source)? }
+    let taken = match (one, two) {
+        (.Ok(_), .Ok(_)) => true,
+        (.Err(Wrong { message: first }), .Err(Wrong { message: second })) => {
+            need(first.contains("refused") && first == second, "$first And with poses: $second")?
+            t.refused += 1
+            false
+        },
+        _ => fail Wrong { message: "Only one of two games took the messages ${shown(mail)}" },
+    }
+    need(!long || !taken, "A tick took ${mail.len()} words")?
+    if long { t.plain.put(t.plain.past, before); t.posed.put(t.posed.past, past) }
+    t.ticks += 1
+    t.alike("tick ${t.ticks}")?
+    taken
+}
+
+/// Everything but the poses is the same, and those have every bit as soon as a tick moved the world.
+pub fn Twins.alike(mut t: Twins, what: str) fails { Wrong } {
+    need(t.posed.state() == t.plain.state(), "The worlds differ after $what")?
+    need(t.posed.said() == t.plain.said(), "The answers differ after $what")?
+    let past = t.posed.see(t.posed.past)
+    let end = t.from + 1 + 2 * POSE_WIDE
+    need(joined(past[..t.from], past[end..]) == t.plain.see(t.plain.past), "The words beside the world of ${t.place} differ after $what")?
+    let calm = past[t.from] == 0
+    for word in past[t.from + 1..end] { need(word == if calm { 0 } else { 0xffffffff }, "Something else wrote into the poses in $what: ${shown(past[t.from..end])}")? }
+    need(t.posed.draw()? == t.plain.draw()?, "The pictures differ after $what")?
+}
+
+/// The same facts for both, as the message that each of them asks for.
+pub fn Twins.tells(mut t: Twins, news: [Told], mail: [u32]) -> Vec<u32> fails { Wrong } {
+    let one = t.plain.tells(news, mail)?
+    need(t.posed.tells(news, mail)? == one, "The facts for both games differ")?
+    one
+}
+
+/// Messages with a wrong word, one that is missing or some that are too many.
+pub fn Twins.damaged(mut t: Twins, mail: [u32], most: u32) -> Vec<u32> {
+    let out = mail.to_vec()
+    let kind = t.dice(3)
+    if kind == 0 && !out.is_empty() {
+        let i = t.dice(out.len().to_u32()).to_u64()
+        out[i] = if t.dice(2) == 0 { 0xffffffff } else { out[i] ^ 1 << t.dice(32) }
+    } else if kind == 1 && !out.is_empty() { let _ = try out.pop() }
+    else {
+        let words = 1 + t.dice(most)
+        for _ in 0..words { out.push(t.dice(20)) }
+    }
+    out
+}
+
+/// Keys, chords and sticks, in front of a player and in a replay. Returns the number of ticks.
+priv fn twins_press(given: Twins, seed: u32) -> u64 fails { Wrong } {
+    let t = given.clone()
+    t.seed = seed
+    let custom = whole(t.plain.project, "messages.queue") != 0
+    let room = (t.from - t.plain.inbox).to_u32()
+    for round in 0..8u64 {
+        if round % 2 == 0 { t.open(1, 0)? } else { t.open(3, 2)? }
+        for _ in 0..40 {
+            let mail: Vec<u32> = []
+            if t.dice(2) == 0 { mail = joined(mail, [9, 1, t.dice(1 << 20) << 11]) }
+            if t.dice(2) == 0 { mail = joined(mail, [8, 2, t.dice(128), t.dice(128)]) }
+            if custom && t.dice(2) == 0 { mail = joined(mail, [16, 1, t.dice(99)]) }
+            if t.dice(4) == 0 { mail = t.damaged(mail, room) }
+            if mail.len().to_u32() > room + 2 { continue }
+            // The second key ends a run, which then stands still.
+            let keys = if t.dice(40) == 0 { 2 } else { t.dice(2) | t.dice(2) << 2 }
+            let _ = t.tick(keys, t.dice(320), t.dice(180), mail)?
+        }
+    }
+    need(t.refused > 20 && t.refused < t.ticks / 2, "${t.refused} of ${t.ticks} ticks were refused")?
+    t.ticks
+}
+
+/// Ships, a tide and a crew beside fingers, text and messages, once with all that fits into one tick.
+priv fn twins_told(given: Twins) -> u64 fails { Wrong } {
+    let t = given.clone()
+    t.seed = 13
+    let room = (t.from - t.plain.inbox).to_u32()
+    for (access, source) in [(1u64, 0u64), (3, 2)] {
+        t.open(access, source)?
+        let crowd: Vec<u32> = []
+        for kind in 16..20u32 { crowd.push(kind); crowd.push(8); for i in 0..8u32 { crowd.push(kind * i) } }
+        crowd = joined(crowd, touching([finger(0, 9, 9, 0), finger(1, 99, 99, 0)], typed(1, 0, "forty bytes of text for a field of a ga")))
+        need(t.tick(1, 0, 0, [])?, "The first key was refused")?
+        let most = t.tells([ships(fleet(50, 1)), tide(1, 2), Told { name: "crew", rows: [[1], [2], [3]] }], crowd)?
+        need(most.len().to_u32() + 8 > room && t.tick(1, 0, 0, most)?, "A full tick of ${most.len()} words for $room was refused")?
+        let _ = t.tick(0, 0, 0, touching([finger(0, 9, 9, LEFT), finger(1, 99, 99, CANCELED)], []))?
+        for turn in 0..60u32 {
+            let mail: Vec<u32> = []
+            if t.dice(3) == 0 { mail = joined(mail, [16 + t.dice(4), 2, t.dice(50), t.dice(50)]) }
+            if t.dice(3) == 0 { mail = joined(mail, typed(1, t.dice(3), "ship")) }
+            let some = t.dice(51)
+            let salt = t.dice(9)
+            if t.dice(2) == 0 { mail = t.tells([ships(if turn % 2 == 0 { fleet(some, salt) } else { backwards(fleet(some, salt)) }), tide(turn, salt)], mail)? }
+            if t.dice(4) == 0 { mail = t.damaged(mail, room) }
+            if mail.len().to_u32() > room + 8 { continue }
+            // Each key asks the server for something else.
+            let _ = t.tick(t.dice(8), t.dice(5), t.dice(240), mail)?
+        }
+    }
+    need(t.refused > 5 && t.refused < t.ticks / 2, "${t.refused} of ${t.ticks} ticks were refused")?
+    t.ticks
+}

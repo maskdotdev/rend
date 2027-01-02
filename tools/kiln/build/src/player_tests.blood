@@ -511,6 +511,18 @@ test "edited text takes the place of a file" {
     }
 }
 
+test "only a kept build of a game with poses says how much room they take" {
+    provide { std.sys.Host } {
+        let root = std.sys.Fs.resolve(".")?
+        let room = "@export(\"rend_poses\")\npub fn rend_poses() -> u32 { 47 }"
+        for (target, developer, poses, says) in [("web", "press", 23u64, true), ("web", "press", 0, false), ("web", "", 23, false), ("native", "", 23, false)] {
+            let job = player_changed(root, "foxfire", target, developer, ("poses", std.json.Value.from_u64(poses)))?
+            let text = player_text(job, player_required(job))?
+            assert text.contains(room) == says && text.contains("rend_poses") == says
+        }
+    }
+}
+
 test "a game of words names each function that it has no use for by leaving it out" {
     provide { std.sys.Host } {
         let root = std.sys.Fs.resolve(".")?

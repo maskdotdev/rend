@@ -1,0 +1,130 @@
+namespace crane
+
+/// Plays a run with one of the bots.
+fn played(seed: u32, policy: u32) -> World {
+    let w = World {}
+    World.reset(mut w, seed, 0)
+    let notes = [0u32; 32]
+    while !w.over() {
+        let keys = World.agent(w, policy, mut notes)
+        World.step(mut w, rend.play.Input { keys })
+    }
+    w
+}
+
+/// A world in which a crate has just been let go at this place.
+fn dropped(at: i32) -> World {
+    let w = World {}
+    World.reset(mut w, 1, 0)
+    while w.state != HANGS { World.step(mut w, rend.play.Input {}) }
+    w.x = at - w.way * w.speed()
+    World.step(mut w, rend.play.Input { keys: 1 })
+    w
+}
+
+test "a crate stays if its middle has something below it" {
+    for (at, stays, clean) in [(0i32, 1u32, 1u32), (CLEAN, 1, 1), (CLEAN + 1, 1, 0), (-HOLD, 1, 0), (HOLD + 1, 0, 0), (-HOLD - 1, 0, 0)] {
+        let w = dropped(at)
+        assert w.from == at
+        for _ in 0..FALL { World.step(mut w, rend.play.Input {}) }
+        assert w.count == stays && w.clean == clean && w.lost == 0
+        for _ in 0..SINK { World.step(mut w, rend.play.Input {}) }
+        assert w.lost == 1 - stays
+    }
+}
+
+test "a crate falls from where it hangs to where it stands" {
+    let w = dropped(0)
+    assert w.high() == 0 - DROP - TALL / 2
+    w.tick += FALL
+    assert w.high() == 0 - TALL / 2
+}
+
+test "one press lets one crate go" {
+    let w = dropped(0)
+    for _ in 0..200 { World.step(mut w, rend.play.Input { keys: 1 }) }
+    assert w.count == 1 && w.state == HANGS
+}
+
+test "the trolley stays on its rail, and a run without a press ends" {
+    let w = World {}
+    World.reset(mut w, 9, 0)
+    for _ in 0..LONG + 10 {
+        World.step(mut w, rend.play.Input {})
+        assert w.x.abs() <= RAIL
+    }
+    assert w.tick == LONG && World.outcome(w) == 2
+}
+
+// A change to the picture must leave these alone. cases/ has both as recordings.
+test "two runs end as they always did" {
+    let won = played(3, 0)
+    assert World.outcome(won) == 1 && won.count == 10 && won.clean == 10 && won.lost == 0
+    let lost = played(4, 1)
+    assert World.outcome(lost) == 2 && lost.count == 7 && lost.clean == 0 && lost.lost == 3
+}
+
+// ---- What only the picture knows ----
+
+test "the tower is still again before the next crate can reach it" {
+    let w = dropped(HOLD)
+    let pose = [0u32; 52] // `poses` in export.json
+    assert COUNT.end() == pose.len()
+    World.settle(w, mut pose)
+    let most = 0
+    for _ in 0..FALL + LOAD + FALL {
+        let before = w
+        World.step(mut w, rend.play.Input {})
+        World.animate(w, before, mut pose)
+        if w.count == 0 { assert LEAN.show(pose, pose, 256) == 0 && GIVE.show(pose, pose, 256) == 0 }
+        most = std.num.max(most, LEAN.show(pose, pose, 256))
+    }
+    assert w.count == 1 && most > 3 * PX
+    assert LEAN.show(pose, pose, 256).abs() < PX / 4 && GIVE.show(pose, pose, 256).abs() < PX / 4
+    assert (VIEW.show(pose, pose, 256) - TALL).abs() < PX / 4
+}
+
+test "a landing runs down the tower to the firm crates and back up" {
+    for policy in 0..2u32 {
+        let w = World {}
+        World.reset(mut w, 3, 0)
+        let notes = [0u32; 32]
+        let pose = [0u32; 52]
+        World.settle(w, mut pose)
+        let felt = [0u32; 4] // the tick after the landing in which each of four feels it
+        let least = 0
+        while !w.over() {
+            let before = w
+            let keys = World.agent(w, policy, mut notes)
+            World.step(mut w, rend.play.Input { keys })
+            // All of them stand still again when the next one comes.
+            if w.count != before.count { for part in 0..4u64 { assert GIVE.show(pose, pose, 256, part).abs() < PX / 4 && LEAN.show(pose, pose, 256, part).abs() < PX / 4 } }
+            World.animate(w, before, mut pose)
+            let low = 0
+            for part in 0..4u64 {
+                let high = GIVE.show(pose, pose, 256, part)
+                // None is ever pressed to less than half of its height, and none leaves the one below it by much.
+                assert high - low > -TALL / 2 && high - low < TALL / 3
+                least = std.num.min(least, high - low)
+                low = high
+                if w.count == 6 && felt[part] == 0 && high.abs() > PX { felt[part] = w.age() + 1 }
+            }
+        }
+        assert least < -TALL / 8
+        // From the top down, one after the other.
+        if policy == 0 { assert felt[3] > 0 && felt[3] < felt[2] && felt[2] < felt[1] && felt[1] < felt[0] && felt[0] < 8 }
+    }
+}
+
+test "a crate is level when it lands" {
+    let w = dropped(0)
+    let pose = [0u32; 52]
+    World.settle(w, mut pose)
+    TILT.settle(mut pose, 0x900)
+    for _ in 0..FALL {
+        let before = w
+        World.step(mut w, rend.play.Input {})
+        World.animate(w, before, mut pose)
+    }
+    assert w.state == LOADS && TILT.show(pose, pose, 256).abs() < 0x40
+}

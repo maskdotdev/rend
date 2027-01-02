@@ -121,6 +121,7 @@ The [Targets test fixture](docs/playtesting.md) has two overlapping controls. A 
 | [Foxfire](docs/preview.md) | Run `./rend dev --target web` and change a jump during play. Try a [signed update and rollback](docs/pixels.md#try-an-update-in-foxfire). |
 | [Riftfall](docs/milestone-10.md) | Explore 64 chambers in ten dungeons or play the five-room Quick Run. Replay a death and take over. |
 | [Vigil](docs/vigil.md) | Keep one light alive with up to sixteen players. Run `./rend dev vigil --players 1 --bots 7`, or play hundreds of nights without a window in seconds. |
+| [Crane](examples/crane/src/crane.blood) | Run `./rend dev crane` and stack ten crates with one key. The tilt, the squash and the gull are [animation that no recording has](docs/drawing.md#animation-that-no-recording-has). |
 | [Emberfall](docs/milestone-9.md) | Run `./rend playtest emberfall --policy defend --seed 1234` or [compare orders from Python](docs/batch.md). The original game, [Legions](docs/legions.md) and [Grand Siege](docs/grand-siege.md) need local Fractara artwork for graphics. |
 | [Fractara encounter](docs/milestone-3.md) | Play [two clients in one world](docs/milestone-4.md) and restore an earlier checkpoint. Live play needs an authorized Fractara checkout and PostgreSQL 16. |
 

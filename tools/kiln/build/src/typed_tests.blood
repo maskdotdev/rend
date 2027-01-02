@@ -83,6 +83,9 @@ test "a problem becomes the sentence that the web build has" {
         ("trap zeros tick 7", "Tick 7 trapped in memory full of zeros."),
         ("trap zeros draw", "Drawing trapped in memory full of zeros."),
     ] { assert typed_problem(game, types, "problem $line\n") == text }
+    let posed = kiln.base.with_field(game, "poses", std.json.Value.from_u64(2))
+    assert typed_problem(posed, types, "problem trap zeros draw\n") == "Drawing trapped in memory full of zeros. A pose has 2 words. If the last part of it has an end() above that, raise poses in export.json."
+    assert typed_problem(posed, types, "problem trap zeros tick 7\n") == "Tick 7 trapped in memory full of zeros."
     assert typed_commas(7) == "7"
     assert typed_commas(1024) == "1,024"
 }

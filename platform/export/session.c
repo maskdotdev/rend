@@ -14,10 +14,13 @@ _Static_assert(TAPE_WORLD_WORDS == SESSION_WORDS && SESSION_WORDS > 0, "the reco
 #define SESSION_PLACES 0
 #endif
 enum { NOTES = 32, REQUEST = NOTES + 2, INBOX = REQUEST + TAPE_MESSAGE_WORDS };
-#ifdef REND_KEYBOARD // engine/src/keyboard.blood keeps two words behind the inbox
-enum { KEPT = INBOX + TAPE_BATCH + 2 };
+#ifndef SESSION_POSED // how many words engine/src/poses.blood has behind the inbox
+#define SESSION_POSED 0
+#endif
+#ifdef REND_KEYBOARD // engine/src/keyboard.blood keeps two words behind those
+enum { KEPT = INBOX + TAPE_BATCH + SESSION_POSED + 2 };
 #else
-enum { KEPT = INBOX + TAPE_BATCH };
+enum { KEPT = INBOX + TAPE_BATCH + SESSION_POSED };
 #endif
 #ifdef SESSION_SERVER // after the inbox and before the picture places, as engine/src/server.blood lays it out
 enum { TURN = KEPT, ASKED, ASKS, FACTS = ASKS + SESSION_ASKS };

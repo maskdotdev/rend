@@ -1,0 +1,95 @@
+namespace crane
+
+// What moves by itself, in the words of a pose. The world has none of it, so the rules cannot ask for it and no recording knows it.
+// What happened in a tick shows in the worlds before and after it.
+
+const VIEW: motion.Chain = motion.Chain { at: 0, how: motion.coil(60, 260) } // how far the crane has gone up with the tower
+const TILT: motion.Chain = motion.Chain { at: VIEW.end(), how: motion.coil(44, 90) } // of the crate on the hook, as a turn
+const FREE: motion.Chain = motion.Chain { at: TILT.at, how: motion.coil(40, 320) } // the same crate in the air, where it soon is level
+const ROPE: motion.Chain = motion.Chain { at: TILT.end(), parts: 3, how: motion.coil(12, 200), weight: 800 } // the ends of its thirds
+const LONGER: motion.Chain = motion.Chain { at: ROPE.end(), how: motion.coil(10, 300) } // the crate that falls
+// The four crates at the top, from the lowest of them up. Each is a weight on a spring, which stands on the one below it.
+const GIVE: motion.Chain = motion.Chain { at: LONGER.end(), parts: 4, how: motion.coil(9, 300) } // how far its lid is above its place
+const LEAN: motion.Chain = motion.Chain { at: GIVE.end(), parts: 4, how: motion.coil(16, 260) } // and how far it is pushed aside
+const GULL_X: motion.Chain = motion.Chain { at: LEAN.end(), how: motion.coil(46, 270) }
+const GULL_Y: motion.Chain = motion.Chain { at: GULL_X.end(), how: motion.coil(38, 270) }
+const GULL: motion.Clips = motion.Clips { at: GULL_Y.end() }
+const COUNT: motion.Clips = motion.Clips { at: GULL.end() } // how long the number has been there. Its end is `poses` in export.json
+
+const SITS: u32 = 0
+const FLIES: u32 = 1
+const RIGHT: u32 = 2 // comes on top when it looks that way
+const GRAB: u32 = 11 // ticks until the hook is out of sight and has the next crate
+
+/// A crate hangs on the hook, also on its way down.
+fn World.carries(w: World) -> bool { w.state == HANGS || w.state == LOADS && w.count < CRATES && w.age() >= GRAB }
+
+/// A crate is in the air, or what is left of the fall of a lost one.
+fn World.falls(w: World) -> bool { w.state == FALLS || w.state == SINKS }
+
+/// Where the gull wants to be: on the tower, or on the safe side of it while something falls there.
+fn World.perch(w: World) -> (i32, i32) {
+    let top = 0 - w.count.to_i32() * TALL
+    if !w.falls() { return (w.goal(), top) }
+    (w.goal() + if w.from > w.goal() { -92 * PX } else { 92 * PX }, top + 2 * PX)
+}
+
+/// As much of a row as there are crates for. What is below it stands firm.
+fn World.row(w: World, all: motion.Chain) -> motion.Chain { motion.Chain { parts: std.num.min(w.count.to_u64(), all.parts), ..all } }
+
+/// The crate at the top is a new one. It is in its place but still has a speed, which the others have to take up.
+fn World.bears(w: World, all: motion.Chain, mut pose: [u32], speed: i32) {
+    // The lowest of five stands firm from now on.
+    if w.count.to_u64() > all.parts { for word in all.at..all.end() - 3 { pose[word] = pose[word + 3] } }
+    let row = w.row(all)
+    motion.Spring { at: 0 }.save(mut pose, row.end() - 3)
+    row.kick(mut pose, speed, row.parts - 1)
+}
+
+fn rest(w: World, mut pose: [u32]) {
+    ROPE.settle(mut pose, w.x)
+    VIEW.settle(mut pose, w.count.to_i32() * TALL)
+    let (x, y) = w.perch()
+    GULL_X.settle(mut pose, x)
+    GULL_Y.settle(mut pose, y)
+    COUNT.begin(mut pose, w.count)
+    COUNT.play(mut pose, w.count, LONG * 256) // it is an old one
+}
+
+fn moves(w: World, before: World, mut pose: [u32]) {
+    let roll = w.x - before.x
+    VIEW.follow(mut pose, w.count.to_i32() * TALL)
+    if w.carries() { TILT.follow(mut pose, roll * 5 / 4) } else { FREE.follow(mut pose, 0) }
+    if w.carries() {
+        // A load pulls it straight, and then all of it runs as fast as the trolley.
+        ROPE.settle(mut pose, w.x)
+        for part in 0..ROPE.parts { ROPE.kick(mut pose, roll, part) }
+    } else { ROPE.follow(mut pose, w.x) }
+    LONGER.follow(mut pose, if w.state == FALLS { motion.flex(w.high() - before.high(), 7 * PX, 13000) } else { 0 })
+
+    // A landing presses the tower flat and pushes it to the side on which the crate stands out. One that only hits the edge pushes too.
+    // What the top crate feels runs down to the firm ones and comes back up.
+    let off = w.from - before.goal()
+    if w.count != before.count {
+        w.bears(GIVE, mut pose, -2 * DROP / FALL.to_i32()) // the speed at the end of its fall
+        w.bears(LEAN, mut pose, off / 9)
+    } else if before.state == FALLS && w.state == SINKS && w.count != 0 && off.abs() < WIDE {
+        w.row(LEAN).kick(mut pose, off / 18, w.row(LEAN).parts - 1)
+    }
+    w.row(GIVE).follow(mut pose, 0)
+    w.row(LEAN).follow(mut pose, 0)
+    COUNT.play(mut pose, w.count)
+
+    // The gull beats its wings faster on its way up.
+    let (x, y) = w.perch()
+    let old = GULL_Y.show(pose, pose, 256)
+    GULL_X.follow(mut pose, x)
+    GULL_Y.follow(mut pose, y)
+    let now = GULL_Y.show(pose, pose, 256)
+    let far = (x - GULL_X.show(pose, pose, 256)).abs() + (y - now).abs()
+    // It turns away from the crate, looks back from where it waits and keeps looking that way when it is home again.
+    let right = if !w.falls() { pose[GULL.at] >= RIGHT } else { (x > w.goal()) == (w.state == FALLS && w.age() < 13) }
+    let looks = if right { RIGHT } else { 0 }
+    if w.falls() || far > 4 * PX { GULL.play(mut pose, FLIES + looks, (220 + std.num.clamp((old - now) / 3, 0, 260)).to_u32()) }
+    else { GULL.play(mut pose, SITS + looks) }
+}

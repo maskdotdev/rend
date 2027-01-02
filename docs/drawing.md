@@ -958,7 +958,7 @@ An explosion looks good when its parts differ. Let a large flash last a few tick
 
 ## Swings, bounces and drawn movements
 
-Most movements follow from when they began. Keep that tick in the world, and the package [`motion`](../engine/motion/src/motion.blood) says how things stand at any moment. A replay, a fork and the pictures between two ticks need nothing more. A game names it in its `package.blood`, as `deps: [Dep { name: "rend" }, Dep { name: "motion" }]`. One that does not is built without it.
+Most movements follow from when they began. Keep that tick in the world, and the package [`motion`](../engine/motion/src/motion.blood) says how things stand at any moment. A replay, a fork and the pictures between two ticks need nothing more. What has a state of its own, such as a spring, can stay [out of the world and its recordings](#animation-that-no-recording-has). A game names the package in its `package.blood`, as `deps: [Dep { name: "rend" }, Dep { name: "motion" }]`. One that does not is built without it.
 
 ```blood
 const HIT: u32 = 11 // the rule lands the blow in this tick, and the table reads it too
@@ -969,7 +969,7 @@ const SWING: [motion.Key; 4] = [
 const WALK: [motion.Cel; 2] = [
     motion.Cel { from: rend.Rect { x: 0, y: 0, w: 48, h: 48 }, ticks: 6 }, motion.Cel { from: rend.Rect { x: 48, y: 0, w: 48, h: 48 }, ticks: 9 }
 ]
-const TAIL: motion.Pull = motion.pull(24, 150) // swing and brake
+const TAIL: motion.Pull = motion.coil(24, 150) // swing and brake
 
 @derive(Copy) @repr(C)
 pub struct World {
@@ -1002,27 +1002,112 @@ fn World.show(w: World, before: World, blend: u32, mut c: rend.Canvas) {
 | Call | What it gives |
 | --- | --- |
 | `age(before, now, blend, began)` | The time since the tick `began`, in 256ths of a tick. It is below 0 in the pictures that a fast display shows just before that tick |
-| `track(keys, age)` | A value on its way through a table. `ease` says how it comes to a key: `.Line`, `.In` starts slowly, `.Out` ends slowly, `.Both` does both and `.Step` jumps when the time has come. For a wind-up or a follow-through, add a key past the goal |
-| `cel(cels, age)`, `cycle(cels, age)` | The picture of a drawn movement, each with its own number of ticks. `cel` stays on the last one and `cycle` begins again |
+| `track(keys, age)` | A value on its way through a table. `ease` says [how it comes to a key](#how-a-value-comes-to-a-key). For a wind-up, add a key before the start |
+| `ease(age, ticks, how)` | One such way without a table, from 0 to 65536 in `ticks` |
+| `mix(from, to, part)` | The value at a part of the way, in 65536ths. With `ease`, a fade, a growing ring or a number that counts up |
+| `cel(cels, age)`, `cycle(cels, age)`, `shuttle(cels, age)` | The picture of a drawn movement, each with its own number of ticks. `cel` stays on the last one, `cycle` begins again and `shuttle` runs back to the first |
+| `frame(cels, age)`, `length(cels)` | Which picture `cel` shows, for a table of where its hand or its foot is, and how many ticks all of them take |
 | `wobble(age, period, half)` | A swing between -65536 and 65536 that starts at 0. One swing there and back takes `period` ticks, and every `half` ticks it becomes half as wide |
 | `stretch(put, by, foot)` | Taller and thinner by a part in 65536ths, or flatter and wider below 0. The area stays the same, and so does the foot, `foot` units below the middle. Give a number below 0 for something that hangs |
+| `flex(speed, full, most)` | A part for `stretch` that grows with a speed, up to `most` at `full` |
 | `turned(angle)` | An angle that may be below 0, as a turn |
+
+### How a value comes to a key
+
+| `ease` | The way there |
+| --- | --- |
+| `.Line` | Always at the same speed |
+| `.In`, `.Out`, `.Both` | Starts slowly, ends slowly, or both |
+| `.InHard`, `.OutHard`, `.BothHard` | The same with more force. `.OutHard` suits whatever bursts out and comes to rest |
+| `.Step` | Jumps when the time has come |
+| `.Back` | First draws back a tenth of the way, like a jump or a throw |
+| `.Over` | Goes a tenth past the key and returns, like a button that pops up |
+| `.Bounce` | Falls on the key and jumps up three times, each time lower |
+| `.Swing` | Shoots past it and swings until it rests |
+
+### When something begins
 
 **Put what stands still in a hit-stop on a clock that stands still.** An `age` on that clock gives the same picture for every `blend`. An age on a clock that goes on makes a stopped figure tremble on a fast display, even if the rules hold it. Sparks and smoke belong on the clock that goes on. Give `describe` that one too, or fast displays show only 60 pictures a second until the stop is over.
 
 A table begins when `began` is the current tick, so start `now` late enough that nothing seems to have begun at tick 0. When a movement begins during another, its value jumps to the first key. Take the tick of a hit from the same constant as the table, as `HIT` above. Then the picture cannot show the blow before or after the rule counts it. Draw a flash or a splash only from an age of 0 on, or a fast display shows it while the blow is still on its way.
 
-A `Spring` is for something that follows a target nobody knows in advance, like a tail, a rope or a needle. It is a field of three words that steps once per tick. `follow` goes to a place, `aim` to a turn by the shorter way, `kick` pushes it and `show` gives the place between two ticks. `pull(swing, brake)` says how it moves: `swing` is how many ticks it takes to the other side and back, from 4 to 500, and `brake` how many thousandths of its speed it loses in a tick. Write it as a constant, as `TAIL` above. Then the compiler works out the roots and sines in it, and a tick is a few multiplications. It always arrives and then rests. Begin it with `at` where its target is, or it comes flying from 0.
+### Springs
+
+A `Spring` is for something that follows a target nobody knows in advance, like a tail, a rope or a needle. It is a field of three words that steps once per tick. `follow` goes to a place, `aim` to a turn by the shorter way, `kick` pushes it and `show` gives the place between two ticks. `coil(swing, brake)` says how it moves: `swing` is how many ticks it takes to the other side and back, from 4 to 500, and `brake` how many thousandths of its speed friction takes in a tick. Write it as a constant, as `TAIL` above. Then the compiler works out the roots and sines in it, and a tick is a few multiplications. It always arrives and then rests. Begin it with `at` where its target is, or it comes flying from 0.
 
 | `swing` | `brake` | Goes past its target by | Rests after moving 100 pixels |
 | ---: | ---: | ---: | ---: |
 | 24 | 60 | 69% | 321 ticks |
-| 24 | 150 | 38% | 123 ticks |
+| 24 | 150 | 38% | 127 ticks |
 | 24 | 300 | 12% | 58 ticks |
 | 24 | 500 | 2% | 32 ticks |
 | 60 | 150 | 9% | 128 ticks |
 
-Everything here uses whole numbers, so all devices draw the same list. Adding a `Spring` or a tick to the world [ends its older recordings](worlds.md), like any other field. `./rend replay GAME FILE --sheet FILE.png` can [show a movement close up](pixels.md#look-closely-at-a-movement), also between two ticks. [`tests/games/bell`](../tests/games/bell/src/bell.blood) uses all of it in one small game.
+**A coil is the damped spring of physics.** Each tick goes along the solution of its equation, so it does not depend on small steps, and no swing, brake or push makes it run away. Against the same solution in floating point its places differ by less than a thousandth of the way. The target stands still within a tick, and a picture between two ticks is on the straight line between them.
+
+`pull(swing, brake)` is the older one. It swings and dies away the same, but starts half a tick early, and a push does not reach as far as it should, with 24 and 300 by 15%. It stays as it is, because worlds that keep a spring with it have recordings. Use `coil` for everything new.
+
+### Animation that no recording has
+
+A `Spring` in the world is a part of every recording, and adding one [ends the older ones](worlds.md#keep-the-world-honest), like any other field. Ask for `poses` and it belongs to the picture instead. The number is how many words of 32 bits one pose has, up to 4,096. It needs a typed world and any renderer except `pixels`.
+
+```json
+"poses": 14
+```
+
+Three functions of the contract then work with a pose. None of them can change the world.
+
+```blood
+const BODY: motion.Chain = motion.Chain { at: 0, how: motion.coil(13, 210) } // one spring, which is 3 words
+const TAIL: motion.Chain = motion.Chain { at: BODY.end(), parts: 3, how: motion.coil(9, 240) } // each part hangs on the one before
+const LOOK: motion.Clips = motion.Clips { at: TAIL.end() } // 2 words, which makes 14
+
+fn World.stands(w: World) -> bool { w.y >= FLOOR }
+
+// Once, at the start of a run. All words are 0, so only what rests elsewhere needs a line.
+fn settle(w: Self, mut pose: [u32]) { TAIL.settle(mut pose, w.x) }
+
+// After each tick, with the worlds after and before it.
+fn animate(w: Self, before: Self, mut pose: [u32]) {
+    if w.stands() && !before.stands() { BODY.kick(mut pose, -6000) } // it lands and squashes
+    BODY.follow(mut pose, if w.stands() { 0 } else { motion.flex(w.y - before.y, 5 * 256, 17000) }) // and stretches as it flies
+    TAIL.follow(mut pose, w.x)
+    if w.stands() { LOOK.play(mut pose, WALKS, (w.x - before.x).abs().to_u32()) } else { LOOK.play(mut pose, FLIES) }
+}
+
+// In place of `draw`. `past` is the pose that belongs to `before`.
+fn draw_posed(w: Self, before: Self, blend: u32, pose: [u32], past: [u32], mut c: rend.Canvas) {
+    c.stage(256) // places are in 256ths of a pixel
+    let (which, age) = LOOK.show(pose, past, blend)
+    let from = if which == WALKS { motion.cycle(WALK, age) } else { motion.cel(FLY, age) }
+    let put = rend.Put { x: rend.between(before.x, w.x, blend), y: rend.between(before.y, w.y, blend) }
+    c.put(from, motion.stretch(put, BODY.show(pose, past, blend), 24 * 256))
+    for i in 0..3u64 { c.disc(TAIL.show(pose, past, blend, i), put.y, 4 * 256, 0xffd27aff) }
+}
+```
+
+| Part of a pose | What it does |
+| --- | --- |
+| `Chain { at, parts, how, weight }` | Up to 32 springs in a row, three words each from `at`. The first hangs on a target and each other one on the part before it, so a movement runs through them and the end comes to rest last. That is the follow-through of a tail, a scarf or a rope. With one part it is a body that squashes, a needle or a camera. `settle`, `follow`, `aim` and `show` do what they do for a `Spring`, and `kick` can push any part |
+| `Clips { at }` | Which drawn movement a figure is in and for how long, in two words. `play` goes on with a movement or begins another, and `begin` starts the same one again. Its `pace` is 256 for the ticks of the table. A walk that gets it from the distance keeps its feet on the ground |
+| `end()` | The first word behind it, where the next part begins |
+
+**A chain pulls both ways.** Each part also pulls back at the one before it, as masses on springs do, and a tick goes along the solution for all of them at once. `weight` is how heavy a part is, in thousandths of the one before it, from 0 to 1,000. With 1,000 all weigh the same, which is a rope. Less is a tail that gets thinner, and with 0 nothing pulls back. `swing` and `brake` are those of one part alone. A row of equal parts swings slower: two of them take 1.6 times as long, three 2.2 times, four 2.9 times, and each further one adds about 0.64. Much friction makes it slower still. With little friction and a small `weight` the end flies far past the target, like the tip of a whip. A chain of turns has parts that twist each other. It knows no gravity.
+
+**What belongs in the world stays there.** If a rule, a bot or a hit ever asks for it, it is no animation. Where the figure stands and the tick in which it jumped are rules. How far its scarf hangs behind is a pose.
+
+- **The rules cannot tell.** The hash of a run, its recording and its bots are the same with any pose and without one. A game can add `poses` later, and recordings from before still verify.
+- **Every replay shows the same animation,** since a pose follows from nothing but the ticks before it. So do `--sheet`, `--frame` and a video.
+- **A pose begins with `settle`** at the start of a run, when someone takes over a recording and when `./rend dev` brings in new code. Draw so that this looks fine in any moment of a run.
+- **It costs time only where somebody looks.** A playtest, a verification and a tick that waits for the first press leave it alone. A game without the setting is built without all of it.
+
+Each tick moves a pose once, so in a hit-stop it goes on. Leave out the calls for what has to stand still. **Nothing ticks after the end of a run,** so let it end a moment after the last blow, or its animation never comes. `animate` runs in every tick of play, and a call there that breaks a rule of Blood ends the game like one in `step`. `./rend check` plays with poses and finds it.
+
+[`tests/games/hopper`](../tests/games/hopper/src/hopper.blood) is a small game with a frog that squashes, a scarf that trails and a view that follows, and its world knows of none of it. [Crane](../examples/crane/src/moves.blood) got its animation after its rules and its first recordings were done, and they still verify.
+
+### Devices and close-ups
+
+Everything here uses whole numbers, so all devices draw the same list. `./rend replay GAME FILE --sheet FILE.png` can [show a movement close up](pixels.md#look-closely-at-a-movement), also between two ticks. [`tests/games/bell`](../tests/games/bell/src/bell.blood) uses all of it in one small game.
 
 ## The list
 

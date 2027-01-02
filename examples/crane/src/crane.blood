@@ -1,0 +1,133 @@
+namespace crane
+
+// A trolley runs along its rail and a crate hangs below it. Let it go above the tower, and it stays if at least its middle has
+// something to stand on. These are all of the rules. scene.blood has the picture and moves.blood what moves in it.
+
+const CRATES: u32 = 10 // to win
+const LOST: u32 = 3 // and it is over
+const LONG: u32 = 3600
+
+const PX: i32 = 256 // units of a pixel
+const WIDE: i32 = 44 * PX
+const TALL: i32 = 36 * PX
+const HOLD: i32 = 24 * PX // how far from the middle of what is below a crate still stays
+const CLEAN: i32 = 3 * PX
+const RAIL: i32 = 150 * PX // from the middle to where the trolley turns back
+const DROP: i32 = 90 * PX // between the tower and the crate that hangs
+const FALL: u32 = 24 // ticks for that way
+const LOAD: u32 = 26 // ticks until the next crate hangs
+const SINK: u32 = 46 // ticks that a lost one takes from there to the water
+const STAND: u32 = 70 // ticks that the finished tower has to stand
+
+const LOADS: u32 = 0
+const HANGS: u32 = 1
+const FALLS: u32 = 2
+const SINKS: u32 = 3
+
+/// Places count from the middle of the pier, up is below 0.
+@derive(Copy, Eq) @repr(C)
+pub struct World {
+    tick: u32 = 0, seed: u32 = 0, held: u32 = 0,
+    state: u32 = LOADS, since: u32 = 0, // and the tick in which it began
+    x: i32 = 0, way: i32 = 1, // of the trolley
+    from: i32 = 0, // where it let the crate go
+    count: u32 = 0, clean: u32 = 0, lost: u32 = 0,
+    crates: [i32; 10] = [0; 10]
+}
+
+fn World.over(w: World) -> bool { w.count >= CRATES && w.age() >= STAND || w.lost >= LOST || w.tick >= LONG }
+fn World.age(w: World) -> u32 { w.tick - w.since }
+
+/// The middle of what the next crate has to meet.
+fn World.goal(w: World) -> i32 { if w.count == 0 { 0 } else { w.crates[(w.count - 1).to_u64()] } }
+
+/// How far the trolley runs in a tick. It hurries more with every crate.
+fn World.speed(w: World) -> i32 { 2 * PX + 36 * w.count.to_i32() }
+
+/// Where the trolley is a tick later, and which way it then goes.
+fn World.rolls(w: World) -> (i32, i32) {
+    let x = w.x + w.way * w.speed()
+    if x > RAIL { (2 * RAIL - x, -1) } else if x < -RAIL { (-2 * RAIL - x, 1) } else { (x, w.way) }
+}
+
+/// The middle of the crate that hangs or falls.
+fn World.high(w: World) -> i32 {
+    let rest = 0 - w.count.to_i32() * TALL - DROP - TALL / 2
+    if w.state == HANGS || w.state == LOADS { return rest }
+    let t = w.age().to_i32()
+    rest + DROP / (FALL * FALL).to_i32() * t * t
+}
+
+fn World.turns(mut w: World, state: u32) {
+    w.state = state
+    w.since = w.tick
+}
+
+/// The crate is as low as the top of the tower.
+fn World.lands(mut w: World) {
+    let off = (w.from - w.goal()).abs()
+    if off > HOLD {
+        w.state = SINKS // it just goes on falling
+        return
+    }
+    if off <= CLEAN { w.clean += 1 }
+    w.crates[w.count.to_u64()] = w.from
+    w.count += 1
+    w.turns(LOADS)
+}
+
+impl rend.play.Game for World {
+    fn reset(mut w: Self, seed: u32, profile: u32) {
+        w = World { seed }
+        w.x = rend.below(seed, 0, 200).to_i32() * PX - 100 * PX
+        w.way = if rend.below(seed, 1, 2) == 0 { -1 } else { 1 }
+    }
+    fn keep(from: Self, mut to: Self) { to = from }
+
+    fn step(mut w: Self, input: rend.play.Input) {
+        if w.over() { return }
+        w.tick += 1
+        let (x, way) = w.rolls()
+        w.x = x
+        w.way = way
+        let pressed = input.keys != 0 && w.held == 0
+        w.held = input.keys
+        if w.state == LOADS && w.age() >= LOAD && w.count < CRATES { w.turns(HANGS) }
+        else if w.state == HANGS && pressed {
+            w.from = w.x
+            w.turns(FALLS)
+        } else if w.state == FALLS && w.age() == FALL { w.lands() }
+        else if w.state == SINKS && w.age() >= FALL + SINK {
+            w.lost += 1
+            w.turns(LOADS)
+        }
+    }
+
+    fn agent(w: Self, policy: u32, mut notes: [u32]) -> u32 {
+        if w.state != HANGS || w.held != 0 { return 0 }
+        let (x, _) = w.rolls()
+        // The rookie aims somewhere near the tower.
+        let off = if policy == 1 { (rend.below(w.seed, 40 + w.count * 3 + w.lost, 61).to_i32() - 30) * PX } else { 0 }
+        if (x - w.goal() - off).abs() <= w.speed() / 2 { 1 } else { 0 }
+    }
+
+    fn outcome(w: Self) -> u32 { if !w.over() { 0 } else if w.count >= CRATES { 1 } else { 2 } }
+
+    fn observe(w: Self, mut fields: [u32]) -> u32 {
+        fields[0] = w.count
+        fields[1] = w.clean
+        fields[2] = w.lost
+        fields[3] = w.tick
+        4
+    }
+
+    fn describe(w: Self) -> Option<rend.pixels.Scene> {
+        .Some(rend.pixels.Scene { id: if w.over() { 1 } else { 0 }, clock: w.tick, action: !w.over(), home: w.over() })
+    }
+
+    // ---- What only the picture knows ----
+
+    fn settle(w: Self, mut pose: [u32]) { rest(w, mut pose) }
+    fn animate(w: Self, before: Self, mut pose: [u32]) { moves(w, before, mut pose) }
+    fn draw_posed(w: Self, before: Self, blend: u32, pose: [u32], past: [u32], mut c: rend.Canvas) { scene(w, before, blend, pose, past, mut c) }
+}

@@ -1,0 +1,310 @@
+// Animation that no recording knows. tests/games/hopper keeps its squash, its scarf and its blinking in a pose, and
+// tests/games/bell is given one here. The runs, the bots and the recordings have to be those of the same game without any, and a
+// pose has to begin at rest wherever a run does.
+//
+//     ./rend blood test tests/players -k "poses: "
+//
+// The test with the tag browser needs Chromium. Leave it out with --skip-tag browser.
+namespace kiln.players
+
+priv const POSED: u64 = 23 // words of one pose of the hopper
+priv const POSED_NOTES: u64 = 32 // what a bot remembers, in front of the poses
+priv const NOD_WORDS: u64 = 3 // and of the one that the bell gets here
+priv const POSED_BOX: str = "    fn draw(w: Self, before: Self, blend: u32, mut c: rend.Canvas) { c.solid(rend.area(0, 0, 320, 180), 0x183f43ff) }"
+priv const POSED_MOVES: str = "    fn animate(w: Self, before: Self, mut pose: [u32]) {\n"
+
+priv fn posed_rules(root: str, name: str) -> str needs { std.sys.Fs } fails { kiln.base.Invalid } { kiln.host.read_text("$root/tests/games/$name/src/$name.blood")? }
+
+/// These rules with another line. It has to be there once.
+priv fn posed_edit(rules: str, from: str, to: str) -> str fails { kiln.base.Invalid } {
+    if rules.split(from).len() != 2 { fail kiln.base.Invalid { message: "The rules do not have this line once: $from" } }
+    rules.replace(from, to)
+}
+
+/// A build of this fixture with these rules and this many words for a pose.
+priv fn posed_build(root: str, name: str, rules: str, words: u64) -> Pond needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { kiln.base.Invalid } {
+    let found = kiln.build.resolve_game(root, kiln.build.Found { name: name.clone(), home: "tests/games/$name" }, .None, false, true)?.project.clone()
+    let history = kiln.base.whole(found, "history") - kiln.build.poses_room(found)
+    let project = kiln.base.without(found, ["poses"])
+    if words != 0 { project = kiln.base.with_field(project, "poses", std.json.Value.from_u64(words)) }
+    project = kiln.base.with_field(project, "history", std.json.Value.from_u64(history + kiln.build.poses_room(project)))
+    let edits = std.json.object()
+    edits.push("tests/games/$name/src/$name.blood", kiln.base.string_value(rules))
+    project = kiln.base.with_field(project, "edits", edits.finish())
+    let dir = kiln.build.player_checked(root, project, "web", "press")?
+    let bytes = kiln.host.read_bytes("$dir/game.wasm")?
+    Pond { root: root.clone(), project: kiln.build.html_sized(project, dir)?, bytes, module: kiln.wasm.read(bytes)? }
+}
+
+priv fn posed_words(part: kiln.build.ModulePart, memory: [u8]) -> Vec<u32> { [std.bytes.load_u32_le(memory, part.at + 4 * i) for i in 0..part.words] }
+priv fn posed_world(reel: kiln.play.PictureReel) -> Vec<u32> { posed_words(reel.seat.room.world, reel.seat.machine.memory) }
+/// The mark, the pose and the one a tick earlier.
+priv fn posed_state(reel: kiln.play.PictureReel) -> Vec<u32> { posed_words(reel.seat.room.past, reel.seat.machine.memory)[POSED_NOTES..].to_vec() }
+priv fn posed_fill(mut reel: kiln.play.PictureReel, mark: u32, word: u32) {
+    let past = reel.seat.room.past
+    for i in POSED_NOTES..past.words { std.bytes.store_u32_le_slice(mut reel.seat.machine.memory, past.at + 4 * i, if i == POSED_NOTES { mark } else { word }) }
+}
+
+fn Pond.shows(p: Pond, mut reel: kiln.play.PictureReel, blend: u64 = 256) -> Vec<u8> fails { kiln.base.Invalid } { kiln.play.picture_drawn(p.module, mut reel.seat, reel.view, blend)? }
+
+/// A run of the first bot after this many ticks.
+fn Pond.after(p: Pond, ticks: u64, seed: u32 = 3) -> kiln.play.PictureReel fails { kiln.base.Invalid } {
+    let reel = p.reel([], seed)?
+    for _ in 0..ticks { let keys = p.press(mut reel)?; p.tick(mut reel, keys)? }
+    reel
+}
+
+/// Whether this build plays a recording to the same end.
+fn Pond.verifies(p: Pond, file: [u8]) -> bool fails { kiln.base.Invalid } {
+    let names: [str] = []
+    kiln.play.runs_rounds(p.module, p.bytes, p.project, names, kiln.base.tape_open(kiln.build.tape_format(p.project), file)?)?.verified
+}
+
+// ---- Recordings ----
+
+priv fn posed_alike(root: str) needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { kiln.base.Invalid } {
+    let rules = posed_rules(root, "hopper")?
+    let whole = posed_build(root, "hopper", rules, POSED)?
+    // The same game with nothing that moves by itself, and one that was never told about poses and draws one box.
+    let still = posed_build(root, "hopper", posed_edit(rules, POSED_MOVES, "$POSED_MOVES        if LEAPS != 0 { return }\n")?, POSED)?
+    let parts = rules.split("    // ---- What only the picture knows ----\n")
+    let behind = rules.split("\n}\n\n/// A point that is")
+    assert parts.len() == 2 && behind.len() == 2
+    let bare = posed_build(root, "hopper", "${parts[0]}$POSED_BOX\n}\n\n/// A point that is${behind[1]}", 0)?
+    for bot in 0..2u64 {
+        let (tape, ticks) = whole.played(bot, [])?
+        assert ticks > if bot == 0 { 300u64 } else { 90 }
+        assert still.played(bot, [])? == (tape.clone(), ticks) && bare.played(bot, [])? == (tape.clone(), ticks)
+        assert whole.verifies(tape)? && still.verifies(tape)? && bare.verifies(tape)?
+    }
+    // Both draw, and only one of them moves by itself.
+    let (moves, rests) = (whole.after(60)?, still.after(60)?)
+    assert posed_world(moves) == posed_world(rests) && whole.shows(mut moves)? != still.shows(mut rests)?
+}
+
+test "poses: a game records the same with its animation, without it and without poses" {
+    provide { std.sys.Host } {
+        let root = std.sys.Fs.resolve(".")?
+        let done = try { posed_alike(root)? }
+        assert kiln.fixtures.said(done) == ""
+    }
+}
+
+/// How high the bell's own pose stands in a picture of it.
+priv fn posed_nod(shown: [u8]) -> u64 { kiln.build.module_word(shown, 0, POND_WHOLE + 1) }
+
+priv fn posed_old(root: str) needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { kiln.base.Invalid } {
+    let rules = posed_rules(root, "bell")?
+    let before = posed_build(root, "bell", rules, 0)?
+    let nods = posed_edit(rules, "const SWAY: motion.Pull", "const NOD: motion.Chain = motion.Chain { at: 0, how: motion.pull(30, 120) }\nconst SWAY: motion.Pull")?
+    let draws = "    fn draw(w: Self, before: Self, blend: u32, mut c: rend.Canvas) {\n"
+    let more = """
+            fn animate(w: Self, before: Self, mut pose: [u32]) { NOD.follow(mut pose, if w.still != 0 { 9000 } else { 0 }) }
+            fn draw_posed(w: Self, before: Self, blend: u32, pose: [u32], past: [u32], mut c: rend.Canvas) {
+                c.disc(160, 20 + NOD.show(pose, past, blend) / 1000, 6, 0xffffffff)
+                w.draw(before, blend, mut c)
+            }
+
+        """
+    let posed = posed_edit(nods, draws, "$more$draws")?
+    let after = posed_build(root, "bell", posed, NOD_WORDS)?
+    // The same spring as a part of the world is what ends old recordings.
+    let sprung = posed_edit(rules, "sparks: rend.Burst = rend.Burst {}\n", "sparks: rend.Burst = rend.Burst {},\n    nod: motion.Spring = motion.Spring {}\n")?
+    let inside = posed_build(root, "bell", posed_edit(sprung, "        w.held = input.keys\n", "        w.held = input.keys\n        w.nod.follow(SWAY, if w.still != 0 { 9000 } else { 0 })\n")?, 0)?
+    for bot in 0..2u64 {
+        let (old, ticks) = before.played(bot, [])?
+        assert before.verifies(old)? && after.verifies(old)? && !inside.verifies(old)?
+        assert after.played(bot, [])? == (old.clone(), ticks)
+    }
+    // It nods while the hammer stands still, and nothing else of the picture has changed.
+    let (plain, nodding) = (before.reel([])?, after.reel([])?)
+    let places: Vec<u64> = []
+    for _ in 0..60 {
+        let keys = before.press(mut plain)?
+        before.tick(mut plain, keys)?
+        after.tick(mut nodding, keys)?
+        let (one, two) = (before.shows(mut plain, 128)?, after.shows(mut nodding, 128)?)
+        let quads = kiln.build.module_word(one, 0, 32)
+        assert kiln.build.module_word(two, 0, 32) == quads + 1
+        let at = 4 * POND_WHOLE
+        assert two[at + 32..at + 32 * (quads + 1)] == one[at..at + 32 * quads]
+        // A screen that is faster than the ticks sees it go from one pose to the next.
+        let (from, to) = (posed_nod(after.shows(mut nodding, 0)?), posed_nod(after.shows(mut nodding, 256)?))
+        assert places.is_empty() || from == places[places.len() - 1]
+        places.push(to)
+    }
+    assert std.slice.any(places, { one => one != places[0] })
+
+    let (run, _) = before.played(0, [])?
+    posed_kept(before, after, run)?
+    posed_kept(after, before, run)?
+}
+
+/// A run that people shared is judged by the build it was played in, whatever the game asks for by now. It is drawn as it was then,
+/// with its poses or without.
+priv fn posed_kept(build: Pond, now: Pond, run: [u8]) fails { kiln.base.Invalid } {
+    let kept = Pond { root: now.root.clone(), project: now.project.clone(), bytes: build.bytes.clone(), module: kiln.wasm.read(build.bytes)? }
+    assert kept.verifies(run)?
+    // A build with poses plays a whole session without being asked.
+    let asked = kiln.build.poses_room(build.project) == 0
+    let (then, again) = (build.reel([])?, kiln.play.picture_reel(kept.module, kept.bytes, kept.project, [], pond_tape([], 3), asked)?)
+    for _ in 0..40 {
+        let keys = build.press(mut then)?
+        build.tick(mut then, keys)?
+        kept.tick(mut again, keys)?
+    }
+    assert kept.shows(mut again, 128)? == build.shows(mut then, 128)?
+}
+
+test "poses: recordings from before a game had poses still verify" {
+    provide { std.sys.Host } {
+        let root = std.sys.Fs.resolve(".")?
+        let done = try { posed_old(root)? }
+        assert kiln.fixtures.said(done) == ""
+    }
+}
+
+// ---- Rest ----
+
+priv fn posed_rest(root: str) needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { kiln.base.Invalid } {
+    let p = posed_build(root, "hopper", posed_rules(root, "hopper")?, POSED)?
+    let first = p.reel([])?
+    assert posed_state(first).len() == 1 + 2 * POSED && posed_state(first)[0] == 0
+    let opening = p.shows(mut first)?
+
+    // Every tick hands its pose on as the one before.
+    let reel = p.after(50)?
+    for _ in 0..30 {
+        let was = posed_state(reel)
+        let keys = p.press(mut reel)?
+        p.tick(mut reel, keys)?
+        let now = posed_state(reel)
+        assert now[0] == was[0] && now[0] > 1 && now[1 + POSED..].to_vec() == was[1..1 + POSED].to_vec() && now[1..1 + POSED].to_vec() != was[1..1 + POSED].to_vec()
+    }
+    // Whoever only wants pictures of a recording gets them with the same poses.
+    let shots = kiln.play.picture_reel(p.module, p.bytes, p.project, [], pond_tape([], 3), false)?
+    for _ in 0..80 { let keys = p.press(mut shots)?; p.tick(mut shots, keys)? }
+    assert posed_state(shots) == posed_state(reel) && p.shows(mut shots, 100)? == p.shows(mut reel, 100)?
+
+    // Drawing moves nothing, however often a screen asks.
+    let (world, state) = (posed_world(reel), posed_state(reel))
+    let moving = p.shows(mut reel, 100)?
+    for blend in [0u64, 100, 256, 100] { let _ = p.shows(mut reel, blend)? }
+    assert p.shows(mut reel, 100)? == moving && posed_world(reel) == world && posed_state(reel) == state
+
+    // A branch begins with an empty history, and new code finds what the last build left. Both draw at rest, then go on alike.
+    posed_fill(mut reel, 0, 0)
+    let calm = p.shows(mut reel, 100)?
+    assert calm != moving
+    let keys = p.press(mut reel)?
+    p.tick(mut reel, keys)?
+    let (on, drawn) = (posed_state(reel), p.shows(mut reel, 100)?)
+    assert on[0] == state[0] && posed_world(reel) != world
+    let next = posed_world(reel)
+    for mark in [1u32, state[0] ^ 1, 0xffffffff] {
+        let other = p.after(80)?
+        assert posed_world(other) == world
+        posed_fill(mut other, mark, 0xfedcba98)
+        assert p.shows(mut other, 100)? == calm
+        p.tick(mut other, keys)?
+        assert posed_state(other) == on && p.shows(mut other, 100)? == drawn && posed_world(other) == next
+    }
+
+    // So does the next run in the same memory.
+    let version = reel.seat.game.version
+    let none: [u32] = []
+    kiln.play.runs_open(p.module, mut reel.seat, 3, 0, version, none)?
+    assert posed_state(reel) == [0u32 for _ in 0..1 + 2 * POSED] && p.shows(mut reel)? == opening
+}
+
+test "poses: everything begins at rest after a start, a branch and new code" {
+    provide { std.sys.Host } {
+        let root = std.sys.Fs.resolve(".")?
+        let done = try { posed_rest(root)? }
+        assert kiln.fixtures.said(done) == ""
+    }
+}
+
+// ---- Who sees a pose ----
+
+/// Starts the seat as this kind of session and plays ticks from this source, as a host does. `first` are the keys of the first one.
+fn Pond.hosted(p: Pond, access: u64, source: u64, ticks: u64, first: u64 = 0) -> kiln.play.PictureReel fails { kiln.base.Invalid } {
+    let reel = p.reel([])?
+    let r = reel.seat.room
+    let g = reel.seat.game
+    let (kept, version, open, advance) = (g.kept, g.version, g.open, g.advance)
+    if kiln.play.runs_call(p.module, mut reel.seat.machine, "rend_open", open, [3, 0, version, access, r.world.at, 1, r.past.at, r.past.words, r.before.at, kept, r.answer.at, r.answer.words])? != 1 {
+        fail kiln.base.Invalid { message: "The game refused this session" }
+    }
+    for tick in 0..ticks {
+        if kiln.play.runs_call(p.module, mut reel.seat.machine, "rend_advance", advance, [if tick == 0 { first } else { 0 }, 0, 0, source, r.world.at, 1, r.past.at, r.past.words, r.before.at, kept, r.answer.at, r.answer.words])? != 1 {
+            fail kiln.base.Invalid { message: "The game refused tick $tick" }
+        }
+    }
+    reel
+}
+
+priv fn posed_seen(root: str) needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { kiln.base.Invalid } {
+    let rules = posed_rules(root, "hopper")?
+    let p = posed_build(root, "hopper", rules, POSED)?
+    // A bot that noticed more than its notes would stop playing.
+    let wary = posed_build(root, "hopper", posed_edit(rules, "if w.done() || w.state", "if notes.len() != 32 || notes[31] != 0 || w.done() || w.state")?, POSED)?
+    assert wary.played(0, [])? == p.played(0, [])?
+    // The demo of a player asks the bot inside of a tick.
+    let run = posed_world(p.after(240)?)
+    assert posed_world(p.hosted(2, 1, 240)?) == run && posed_world(wary.hosted(2, 1, 240)?) == run
+    // A tick that waits for a press moves neither the world nor the pose.
+    let idle = p.hosted(1, 0, 40)?
+    assert posed_world(idle) == posed_world(p.reel([])?) && posed_state(idle)[0] == 0
+    // The press that wakes the run moves both.
+    let played = p.hosted(1, 0, 40, 1)?
+    assert posed_world(played) != posed_world(idle) && posed_state(played)[0] != 0
+    // A host whose memory is for another build gets no session and no keys.
+    let reel = p.reel([])?
+    let (r, g) = (reel.seat.room, reel.seat.game)
+    let (kept, version, open) = (g.kept, g.version, g.open)
+    for (more, taken) in [(0u64, 1u64), (1, 0)] {
+        assert kiln.play.runs_call(p.module, mut reel.seat.machine, "rend_open", open, [3, 0, version, 0, r.world.at, 1, r.past.at, r.past.words - more, r.before.at, kept, r.answer.at, r.answer.words])? == taken
+    }
+}
+
+test "poses: no bot sees them and no waiting tick moves them" {
+    provide { std.sys.Host } {
+        let root = std.sys.Fs.resolve(".")?
+        let done = try { posed_seen(root)? }
+        assert kiln.fixtures.said(done) == ""
+    }
+}
+
+// ---- A page ----
+
+priv fn posed_page(root: str, mut c: kiln.host.Chrome) needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { kiln.base.Invalid } {
+    let p = posed_build(root, "hopper", posed_rules(root, "hopper")?, POSED)?
+    let (tape, length) = p.played(0, [])?
+    let options = std.json.object()
+    options.push("tape", kiln.base.string_value(kiln.base.base64(tape)))
+    let tab = kiln.fixtures.visit(mut c, "file://${kiln.page.html_build(root, p.project, options.finish())?}?test", [320, 180], true)?
+    let reel = p.reel([], 1)?
+    // The first picture only sets the clock.
+    let _ = c.ask(tab, "advance(1, 0)")?
+    let at = 0u64
+    for tick in [0u64, 1, 40, 41, 75, 130, length / 2, length - 1] {
+        while reel.tick < tick { let keys = p.press(mut reel)?; p.tick(mut reel, keys)? }
+        let _ = c.ask(tab, "advance(${tick - at})")?
+        at = tick
+        if kiln.base.whole(c.ask(tab, "rendTest.stats()")?, "played") != tick { fail kiln.base.Invalid { message: "The page is not at tick $tick" } }
+        if chrome_words(mut c, tab, "rendTest.packets()")? != p.shows(mut reel)? { fail kiln.base.Invalid { message: "The page shows something else at tick $tick" } }
+    }
+}
+
+@tag("browser") @timeout(ms: 120000)
+test "poses: a page shows the same springs and clips tick by tick" {
+    provide { std.sys.Host } {
+        let root = std.sys.Fs.resolve(".")?
+        let c = kiln.host.chrome_open()?
+        let done = try { posed_page(root, mut c)? }
+        let thrown = kiln.host.chrome_close(move c)
+        assert kiln.fixtures.said(done) == ""
+        assert thrown == ""
+    }
+}

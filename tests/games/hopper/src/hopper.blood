@@ -1,0 +1,234 @@
+namespace hopper
+
+// A frog leaps from pad to pad. The rules know where it sits, how long the key is held and when it lands. Everything that only
+// looks alive has its state in a pose, which the recordings do not have: it squashes and stretches, its scarf trails, the pad
+// dips, the view follows and the frog blinks.
+
+const LEAPS: u32 = 8
+const LONG: u32 = 2400
+const FULL: u32 = 45 // ticks until it is ready for the farthest leap
+const FLIGHT: u32 = 30
+const CALM: u32 = 50 // ticks between the last landing and the end, or nobody would see what it does
+const PX: i32 = 256 // units of a pixel
+const PAD: i32 = 20 * PX // from the middle of a pad to where a foot still holds
+const WATER: i32 = 138 * PX
+
+const SITS: u32 = 0
+const FLIES: u32 = 1
+const SWIMS: u32 = 2
+
+// ---- The pose ----
+
+const BODY: motion.Chain = motion.Chain { at: 0, how: motion.coil(13, 210) } // taller, in 65536ths
+const SCARF: motion.Chain = motion.Chain { at: BODY.end(), parts: 4, how: motion.coil(8, 240), weight: 700 } // turns
+const DIP: motion.Chain = motion.Chain { at: SCARF.end(), how: motion.coil(38, 90) } // of the pad below the water
+const EYE: motion.Chain = motion.Chain { at: DIP.end(), how: motion.coil(70, 190) } // what the view looks at
+const LOOK: motion.Clips = motion.Clips { at: EYE.end() }
+
+const HANGS: u32 = 0x5600 // where the scarf comes to rest
+const LANDS: i32 = -6200 // the push that squashes it
+
+// ---- The atlas, which ./tools/checks/run poses draws ----
+
+const FROG: [rend.Rect; 7] = [cell(0), cell(1), cell(2), cell(3), cell(4), cell(5), cell(6)]
+const FOOT: i32 = 18 * PX // below the middle of a cell
+const LEAF: rend.Rect = rend.Rect { x: 0, y: 80, w: 56, h: 20 }
+const BUD: rend.Rect = rend.Rect { x: 64, y: 80, w: 16, h: 16 }
+const BLOOM: rend.Rect = rend.Rect { x: 80, y: 80, w: 16, h: 16 }
+
+const RESTS: u32 = 0
+const WAITS: u32 = 1
+const LEAPING: u32 = 2
+const PADDLES: u32 = 3
+// It blinks twice, a while apart.
+const REST: [motion.Cel; 4] = [
+    motion.Cel { from: FROG[0], ticks: 74 }, motion.Cel { from: FROG[1], ticks: 5 }, motion.Cel { from: FROG[0], ticks: 11 }, motion.Cel { from: FROG[1], ticks: 4 }
+]
+const WAIT: [motion.Cel; 1] = [motion.Cel { from: FROG[2], ticks: 1 }]
+const LEAP: [motion.Cel; 3] = [motion.Cel { from: FROG[3], ticks: 5 }, motion.Cel { from: FROG[4], ticks: 14 }, motion.Cel { from: FROG[5], ticks: 11 }]
+const PADDLE: [motion.Cel; 2] = [motion.Cel { from: FROG[6], ticks: 1 }, motion.Cel { from: FROG[6], ticks: 1 }]
+const WINGS: [motion.Cel; 3] = [
+    motion.Cel { from: rend.Rect { x: 96, y: 40, w: 24, h: 16 }, ticks: 3 }, motion.Cel { from: rend.Rect { x: 120, y: 40, w: 24, h: 16 }, ticks: 1 },
+    motion.Cel { from: rend.Rect { x: 144, y: 40, w: 24, h: 16 }, ticks: 2 }
+]
+const LEAN: [motion.Key; 4] = [
+    motion.Key { at: 0, to: 0 }, motion.Key { at: 5, to: -5200, ease: .Out }, motion.Key { at: 24, to: 4200, ease: .Both }, motion.Key { at: FLIGHT, to: 0, ease: .In }
+]
+
+fn cell(n: u32) -> rend.Rect { rend.Rect { x: n % 5 * 48, y: n / 5 * 40, w: 48, h: 40 } }
+
+// ---- The rules ----
+
+@derive(Copy, Eq) @repr(C)
+pub struct World {
+    tick: u32 = 0, seed: u32 = 0, held: u32 = 0,
+    state: u32 = SITS, since: u32 = 0, // and the tick in which it began
+    power: u32 = 0, leaps: u32 = 0,
+    // Where the frog sits or leapt from, how far this leap goes, and the middles of its pad and the next one.
+    x: i32 = 0, reach: i32 = 0, pad: i32 = 0, next: i32 = 0
+}
+
+fn World.done(w: World) -> bool { w.state == SWIMS || w.leaps >= LEAPS }
+fn World.over(w: World) -> bool { w.done() && w.tick - w.since >= CALM || w.tick >= LONG }
+fn World.ahead(w: World) -> i32 { w.pad + (54 + rend.below(w.seed, w.leaps, 58).to_i32()) * PX }
+fn reached(power: u32) -> i32 { (26 + 2 * power.to_i32()) * PX }
+
+fn World.land(mut w: World) {
+    w.x += w.reach
+    w.since = w.tick
+    w.state = SITS
+    w.reach = 0
+    if (w.x - w.next).abs() <= PAD {
+        w.leaps += 1
+        w.pad = w.next
+        w.next = w.ahead()
+    } else if (w.x - w.pad).abs() > PAD { w.state = SWIMS }
+}
+
+/// Where its feet are.
+fn World.feet(w: World) -> (i32, i32) {
+    if w.state != FLIES { return (w.x, WATER) }
+    let t = (w.tick - w.since).to_i32()
+    let end = FLIGHT.to_i32()
+    let high = 14 * PX + w.reach / 2
+    (w.x + w.reach / end * t, WATER - 4 * high / (end * end) * t * (end - t))
+}
+
+impl rend.play.Game for World {
+    fn reset(mut w: Self, seed: u32, profile: u32) {
+        w = World { seed }
+        w.next = w.ahead()
+    }
+    fn keep(from: Self, mut to: Self) { to = from }
+
+    fn step(mut w: Self, input: rend.play.Input) {
+        if w.over() { return }
+        w.tick += 1
+        if w.done() { return }
+        if w.state == FLIES { if w.tick - w.since >= FLIGHT { w.land() } }
+        else if input.keys != 0 && (w.power != 0 || w.held == 0) { w.power = std.num.min(w.power + 1, FULL) }
+        else if w.power != 0 {
+            w.reach = reached(w.power)
+            w.power = 0
+            w.state = FLIES
+            w.since = w.tick
+        }
+        w.held = input.keys
+    }
+
+    fn agent(w: Self, policy: u32, mut notes: [u32]) -> u32 {
+        if w.done() || w.state != SITS || w.tick - w.since < 20 { return 0 }
+        if w.power == 0 { return if w.held == 0 { 1 } else { 0 } }
+        // The careful one lets go when the leap ends in the middle of the next pad, the wild one somewhere near it.
+        let off = if policy == 1 { (rend.below(w.seed, 90 + w.leaps, 60).to_i32() - 30) * PX } else { 0 }
+        if reached(w.power) < w.next - w.x + off && w.power < FULL { 1 } else { 0 }
+    }
+
+    fn outcome(w: Self) -> u32 { if !w.over() { 0 } else if w.leaps >= LEAPS { 1 } else { 2 } }
+
+    fn observe(w: Self, mut fields: [u32]) -> u32 {
+        fields[0] = w.leaps
+        fields[1] = w.tick
+        2
+    }
+
+    fn describe(w: Self) -> Option<rend.pixels.Scene> {
+        .Some(rend.pixels.Scene { id: if w.over() { 1 } else { 0 }, clock: w.tick, action: !w.over(), home: w.over() })
+    }
+
+    // ---- What only the picture knows ----
+
+    fn settle(w: Self, mut pose: [u32]) {
+        SCARF.settle(mut pose, HANGS.to_i32())
+        EYE.settle(mut pose, w.pad + 62 * PX)
+    }
+
+    fn animate(w: Self, before: Self, mut pose: [u32]) {
+        let (x, y) = w.feet()
+        let (old_x, old_y) = before.feet()
+        EYE.follow(mut pose, w.pad + 62 * PX)
+        // It ducks while the key is held, stretches as fast as it flies, and a landing pushes it flat.
+        if before.state == FLIES && w.state != FLIES {
+            BODY.kick(mut pose, LANDS)
+            DIP.kick(mut pose, 190)
+        }
+        if before.state == SITS && w.state == FLIES { DIP.kick(mut pose, 110) }
+        BODY.follow(mut pose, if w.state == FLIES { motion.flex(y - old_y, 5 * PX, 17000) } else { -19000 * w.power.to_i32() / FULL.to_i32() })
+        DIP.follow(mut pose, 0)
+        SCARF.aim(mut pose, if w.state == FLIES && before.state == FLIES { rend.bearing(old_x - x, old_y - y) } else { HANGS })
+        LOOK.play(mut pose, if w.state == FLIES { LEAPING } else if w.state == SWIMS { PADDLES } else if w.power != 0 { WAITS } else { RESTS })
+    }
+
+    fn draw_posed(w: Self, before: Self, blend: u32, pose: [u32], past: [u32], mut c: rend.Canvas) {
+        for i in 0..6i32 { c.solid(rend.area(0, i * 30, 320, 30), [0x14343affu32, 0x16393eff, 0x183f43ff, 0x1a4547ff, 0x1c4b4bff, 0x1e514fff][i.to_u64()]) }
+        let time = rend.moment(before.tick, w.tick, blend)
+        let eye = EYE.show(pose, past, blend)
+        // Glints on the water drift by more slowly the farther away they are.
+        for i in 0..18i32 {
+            let far = 40 + i * 53 % 130
+            let x = ((i * 97 * PX - eye / (1 + (170 - far) / 40)) % (360 * PX) + 360 * PX) % (360 * PX) / PX - 20
+            c.solid(rend.area(x, far, 10 + far / 9, 1), rend.fade(0x8fd3c4ff, 110 + (i * 41 % 90).to_u32()))
+        }
+        c.look(rend.Camera { x: eye, y: 90 * PX, unit: 256 })
+
+        // The pad gives way under the frog and rocks. Rings run from it.
+        let age = motion.age(before.tick, w.tick, blend, w.since)
+        let dip = DIP.show(pose, past, blend)
+        if w.state != FLIES && w.since != 0 && age >= 0 {
+            let out = motion.ease(age, 50, .OutHard)
+            for ring in 0..2i32 {
+                let wide = motion.mix(24 * PX, (66 - 18 * ring) * PX, out)
+                c.ring(rend.area(w.x - wide, WATER - wide / 4, 2 * wide, wide / 2), rend.fade(0xbfeee0ff, ((65536 - out) / 110).to_u32()), 300)
+            }
+        }
+        c.put(LEAF, rend.Put { x: w.next, y: WATER + 2 * PX, sharp: true })
+        c.put(LEAF, rend.Put { x: w.pad, y: WATER + 2 * PX + dip, turn: motion.turned(dip), sharp: true })
+
+        let (now_x, now_y) = w.feet()
+        let (old_x, old_y) = before.feet()
+        let x = rend.between(old_x, now_x, blend)
+        let y = rend.between(old_y, now_y, blend)
+        let (which, shown) = LOOK.show(pose, past, blend)
+        let from = match which {
+            RESTS => motion.cycle(REST, shown),
+            WAITS => motion.cel(WAIT, shown),
+            LEAPING => motion.cel(LEAP, shown),
+            _ => motion.cycle(PADDLE, shown),
+        }
+        if now_y < WATER { c.ellipse(rend.area(x - 12 * PX, WATER - PX, 24 * PX, 5 * PX), 0x0b2024a0) }
+        else if w.state == SITS { y += dip }
+        let by = BODY.show(pose, past, blend)
+        let lean = if w.state == FLIES { motion.turned(motion.track(LEAN, age)) } else { 0 }
+        let bob = if w.state == SWIMS { rend.sin((time * 5 & 0xffff).to_u32()) / 120 + 6 * PX } else { 0 }
+
+        c.put(from, motion.stretch(rend.Put { x, y: y + bob - FOOT, turn: lean, sharp: true }, by, FOOT))
+
+        // Each piece of the scarf goes where the one before it ended.
+        let tall = (65536 + by).to_i64()
+        let (neck_x, neck_y) = along(x, y + bob, lean + 0xc000, 15 * PX.to_i64() * tall >> 16)
+        for i in 0..4u32 {
+            let (to_x, to_y) = along(neck_x, neck_y, motion.turned(SCARF.show(pose, past, blend, i.to_u64())), 6 * PX.to_i64())
+            c.line(neck_x, neck_y, to_x, to_y, (5 * PX).to_u32() - i * 150, if i % 2 == 0 { 0xe8503aff } else { 0xf6d8a0ff })
+            neck_x = to_x
+            neck_y = to_y
+        }
+
+        // A dragonfly that no rule knows, above the next pad.
+        let fly = (time * 9 & 0xffff).to_u32()
+        c.put(motion.cycle(WINGS, time), rend.Put { x: w.next + rend.cos(fly) / 9, y: 78 * PX + rend.sin(2 * fly) / 24, sharp: true })
+
+        // Every leap opens a flower.
+        c.stage(256)
+        for i in 0..LEAPS {
+            let open = motion.ease(if i + 1 == w.leaps { age } else if i < w.leaps { 0x7fffff } else { -1 }, 18, .Over)
+            let at = rend.Put { x: (18 + i.to_i32() * 17) * PX, y: 17 * PX, sharp: true }
+            c.put(BUD, at)
+            if open > 0 { c.put(BLOOM, rend.Put { scale: motion.mix(0, 256, open).to_u32(), ..at }) }
+        }
+    }
+}
+
+/// A point that is `far` units along a turn from another one.
+fn along(x: i32, y: i32, turn: u32, far: i64) -> (i32, i32) {
+    ((x.to_i64() + ((far * rend.cos(turn).to_i64()) >> 16)).to_i32(), (y.to_i64() + ((far * rend.sin(turn).to_i64()) >> 16)).to_i32())
+}

@@ -232,7 +232,10 @@ priv fn player_window(job: PlayerJob, own: bool) -> str {
 /// Only the headless tools can ask for game observations and search decisions.
 priv fn player_answers(job: PlayerJob, defines: [str]) -> str {
     if job.typed {
-        return "${player_export("rend_outcome", "(r: [World]) -> u32 { World.outcome(r[0]) }")}${player_export("rend_observe", "(r: [World], mut fields: [u32]) -> u32 { World.observe(r[0], mut fields) }")}"
+        // A build is kept for its recordings, and by then the game can have other poses. So it says how much of the history its own take.
+        let poses = poses_room(job.project)
+        let room = if poses == 0 { "" } else { player_export("rend_poses", "() -> u32 { $poses }") }
+        return "$room${player_export("rend_outcome", "(r: [World]) -> u32 { World.outcome(r[0]) }")}${player_export("rend_observe", "(r: [World], mut fields: [u32]) -> u32 { World.observe(r[0], mut fields) }")}"
     }
     let out = ""
     if kiln.base.field(job.project, "policies").len() > 0 {

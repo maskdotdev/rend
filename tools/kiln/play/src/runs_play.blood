@@ -36,16 +36,26 @@ pub struct RunsPlayed {
 
 pub struct RunsSeat { machine: kiln.wasm.Machine, game: RunsGame, room: RunsRoom }
 
+/// Words that the poses of a build take in the history. Only the tools keep earlier builds, and those say it themselves.
+priv fn runs_poses(m: kiln.wasm.Module, mut machine: kiln.wasm.Machine, project: std.json.Value) -> u64 fails { kiln.base.Invalid } {
+    if kiln.wasm.function(m, "rend_outcome").is_none() { return kiln.build.poses_room(project) }
+    if kiln.wasm.function(m, "rend_poses").is_none() { return 0 }
+    kiln.wasm.call(m, mut machine, "rend_poses", [])? & 0xffff_ffff
+}
+
 /// Opens a module with room for a world, but without its pictures. `project` can be newer than the module. A player's
 /// module cannot always judge a run, so ask for that only where it is needed. `live` plays the whole session as in front of a
-/// player, and `seen` has room for the world before, which a picture needs.
+/// player, and `seen` has room for the world before, which a picture needs. Poses move only in a whole session, so a picture of a game
+/// that has some asks for both.
 pub fn runs_seat(m: kiln.wasm.Module, bytes: [u8], project: std.json.Value, names: [str], judge: bool = true, live: bool = false, seen: bool = false) -> RunsSeat
     fails { kiln.base.Invalid } {
     let machine = kiln.wasm.open(m, bytes)?
     let _ = kiln.wasm.call(m, mut machine, "__wasm_call_ctors", [])?
     let typed = kiln.base.flag(project, "typed")
+    let poses = runs_poses(m, mut machine, project)?
+    let live = live || seen && poses > 0
     let words = if typed { kiln.wasm.call(m, mut machine, "rend_size", [])? / 4 } else { kiln.base.whole(project, "words") }
-    let past = if typed || live { kiln.base.whole(project, "history") } else { 0 }
+    let past = if typed || live { kiln.base.whole(project, "history") - kiln.build.poses_room(project) + poses } else { 0 }
     let span = if typed { 1 } else { words }
     let messages = kiln.base.field(project, "messages")
     let server = kiln.base.field(messages, "server")

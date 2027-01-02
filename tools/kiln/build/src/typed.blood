@@ -443,6 +443,9 @@ priv fn typed_trap(project: std.json.Value, words: [str]) -> str {
         _ => "Drawing",
     }
     let hint = if words[2] == "ones" { " It worked in zeros, so reset reads a field before it assigns it." } else { "" }
+    // Reading behind the end of a pose stops the game, and the number is easy to get wrong.
+    let pose = kiln.base.whole(project, "poses")
+    if words[3] == "draw" && pose > 0 { hint = "$hint A pose has $pose ${if pose == 1 { "word" } else { "words" }}. If the last part of it has an end() above that, raise poses in export.json." }
     "$when trapped in memory full of ${words[2]}.$hint"
 }
 

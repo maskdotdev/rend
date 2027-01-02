@@ -8,16 +8,21 @@ priv const BELL_WIDTH: u64 = 128
 priv const BELL_HEIGHT: u64 = 64
 priv const BELL_ATLAS: str = "tests/games/bell/atlas.png"
 
-/// Paints a part of the atlas. `ink` gets the middle of each pixel and gives its color, or 0 where the part ends.
-priv fn bell_part(mut atlas: Vec<u8>, left: u64, top: u64, width: u64, height: u64, ink: |f64, f64| -> u32) {
+/// Paints a part of an atlas that is `across` pixels wide. `ink` gets the middle of each pixel and gives its color, or 0 where
+/// the part ends.
+priv fn drawn_part(mut atlas: Vec<u8>, across: u64, left: u64, top: u64, width: u64, height: u64, ink: |f64, f64| -> u32) {
     for y in 0..height {
         for x in 0..width {
             let color = ink(x.to_f64() + 0.5, y.to_f64() + 0.5)
             if color != 0 {
-                std.bytes.store_u32_be_slice(mut atlas, 4 * ((top + y) * BELL_WIDTH + left + x), color << 8 | 255)
+                std.bytes.store_u32_be_slice(mut atlas, 4 * ((top + y) * across + left + x), color << 8 | 255)
             }
         }
     }
+}
+
+priv fn bell_part(mut atlas: Vec<u8>, left: u64, top: u64, width: u64, height: u64, ink: |f64, f64| -> u32) {
+    drawn_part(mut atlas, BELL_WIDTH, left, top, width, height, ink)
 }
 
 priv fn bell_lit(color: u32, light: f64) -> u32 {
@@ -81,7 +86,7 @@ priv fn bell_atlas() -> Vec<u8> {
     atlas
 }
 
-priv fn bell_chunk(mut out: std.bytes.Bytes, kind: str, body: [u8]) {
+priv fn drawn_chunk(mut out: std.bytes.Bytes, kind: str, body: [u8]) {
     let named = std.bytes.Bytes.new()
     named.push_bytes(std.bytes.of_str(kind))
     named.push_bytes(body)
@@ -90,32 +95,36 @@ priv fn bell_chunk(mut out: std.bytes.Bytes, kind: str, body: [u8]) {
     out.push_u32_be(std.hash.crc32(named.view_of()))
 }
 
-priv fn bell_png(atlas: [u8]) -> Vec<u8> {
+priv fn drawn_png(atlas: [u8], width: u64, height: u64) -> Vec<u8> {
     let rows: Vec<u8> = []
-    for y in 0..BELL_HEIGHT {
+    for y in 0..height {
         rows.push(0u8)
-        rows.append_move(atlas[4 * BELL_WIDTH * y..4 * BELL_WIDTH * (y + 1)].to_vec())
+        rows.append_move(atlas[4 * width * y..4 * width * (y + 1)].to_vec())
     }
     let head = std.bytes.Bytes.new()
-    head.push_u32_be(BELL_WIDTH.to_u32())
-    head.push_u32_be(BELL_HEIGHT.to_u32())
+    head.push_u32_be(width.to_u32())
+    head.push_u32_be(height.to_u32())
     head.push_bytes([8, 6, 0, 0, 0])
     let out = std.bytes.Bytes.new()
     out.push_bytes([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])
-    bell_chunk(mut out, "IHDR", head.view_of())
-    bell_chunk(mut out, "IDAT", std.compress.deflate.deflate_zlib(rows))
-    bell_chunk(mut out, "IEND", [])
+    drawn_chunk(mut out, "IHDR", head.view_of())
+    drawn_chunk(mut out, "IDAT", std.compress.deflate.deflate_zlib(rows))
+    drawn_chunk(mut out, "IEND", [])
     std.bytes.Bytes.into_vec(move out)
 }
 
 pub fn bell(root: str, write: bool) needs { std.sys.Fs, std.sys.Stdio } fails { Wrong } {
-    let file = "$root/$BELL_ATLAS"
-    let atlas = bell_atlas()
-    if write { try { std.sys.Fs.write(file, bell_png(atlas))? } catch { std.sys.IoError { .. } => fail Wrong { message: "Cannot write $file" } } }
+    drawn_same(root, BELL_ATLAS, bell_atlas(), BELL_WIDTH, BELL_HEIGHT, write)?
+}
+
+/// Draws an atlas of the repository anew when `write` is set, and says whether the file shows this drawing.
+priv fn drawn_same(root: str, name: str, atlas: [u8], width: u64, height: u64, write: bool) needs { std.sys.Fs, std.sys.Stdio } fails { Wrong } {
+    let file = "$root/$name"
+    if write { try { std.sys.Fs.write(file, drawn_png(atlas, width, height))? } catch { std.sys.IoError { .. } => fail Wrong { message: "Cannot write $file" } } }
     let saved = picture_bytes(file)?
-    same(saved.len(), atlas.len(), "The size of $BELL_ATLAS")?
+    same(saved.len(), atlas.len(), "The size of $name")?
     let first = atlas.len()
     for i in 0..atlas.len() { if saved[i] != atlas[i] && first == atlas.len() { first = i } }
-    need(first == atlas.len(), "$BELL_ATLAS shows something else from pixel ${first / 4 % BELL_WIDTH},${first / 4 / BELL_WIDTH} on")?
-    say("$BELL_ATLAS shows what the check draws")
+    need(first == atlas.len(), "$name shows something else from pixel ${first / 4 % width},${first / 4 / width} on")?
+    say("$name shows what the check draws")
 }

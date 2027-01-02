@@ -1,0 +1,223 @@
+namespace crane
+
+// How the harbor looks. Nothing here changes the world. Places are in its units, and y counts from the deck of the pier.
+
+const CRATE: [rend.Rect; 3] = [rend.Rect { x: 0, y: 0, w: 88, h: 72 }, rend.Rect { x: 96, y: 0, w: 88, h: 72 }, rend.Rect { x: 192, y: 0, w: 88, h: 72 }]
+const HOOK: rend.Rect = rend.Rect { x: 288, y: 0, w: 32, h: 44 }
+const WHEEL: rend.Rect = rend.Rect { x: 328, y: 0, w: 24, h: 24 }
+const TROLLEY: rend.Rect = rend.Rect { x: 360, y: 0, w: 112, h: 44 }
+const STAR: rend.Rect = rend.Rect { x: 392, y: 80, w: 32, h: 32 }
+const PIER: rend.Rect = rend.Rect { x: 0, y: 136, w: 224, h: 64 }
+const CLOUDS: [rend.Rect; 2] = [rend.Rect { x: 232, y: 136, w: 160, h: 56 }, rend.Rect { x: 400, y: 136, w: 104, h: 48 }]
+const HARBOR: rend.Rect = rend.Rect { x: 0, y: 208, w: 512, h: 112 }
+const SKY: rend.Rect = rend.Rect { x: 1, y: 489, w: 6, h: 62 }
+// Painted capitals. `./rend art crane` prints them beside the sheet.
+const FACE: rend.Letters = rend.Letters { x: 0, y: 328, w: 28, h: 38, columns: 18, widths: [
+        8, 9, 15, 19, 18, 25, 25, 9, 11, 11, 15, 18, 9, 14, 9, 17, 19, 16, 17, 17,
+        19, 18, 19, 16, 19, 19, 9, 9, 17, 17, 17, 16, 25, 19, 20, 19, 21, 17, 16, 21,
+        21, 10, 11, 21, 17, 25, 21, 22, 20, 22, 20, 19, 18, 21, 19, 25, 19, 20, 18,
+    ] }
+
+// The gull sits and blinks, looks around and blinks again. Each picture has its own time.
+const STANDS: rend.Rect = rend.Rect { x: 0, y: 80, w: 64, h: 48 }
+const BLINKS: rend.Rect = rend.Rect { x: 64, y: 80, w: 64, h: 48 }
+const LOOKS: rend.Rect = rend.Rect { x: 128, y: 80, w: 64, h: 48 }
+const WINGS: [rend.Rect; 3] = [rend.Rect { x: 192, y: 80, w: 64, h: 48 }, rend.Rect { x: 256, y: 80, w: 64, h: 48 }, rend.Rect { x: 320, y: 80, w: 64, h: 48 }]
+const SIT: [motion.Cel; 6] = [
+    motion.Cel { from: STANDS, ticks: 52 }, motion.Cel { from: BLINKS, ticks: 4 }, motion.Cel { from: STANDS, ticks: 23 },
+    motion.Cel { from: LOOKS, ticks: 37 }, motion.Cel { from: STANDS, ticks: 9 }, motion.Cel { from: BLINKS, ticks: 5 },
+]
+const FLAP: [motion.Cel; 3] = [motion.Cel { from: WINGS[0], ticks: 5 }, motion.Cel { from: WINGS[1], ticks: 2 }, motion.Cel { from: WINGS[2], ticks: 6 }]
+
+// How high above its place the hook is while it fetches the next crate. It comes down a little too far and back.
+const FETCH: [motion.Key; 3] = [motion.Key { at: 0, to: 0 }, motion.Key { at: GRAB, to: 92 * PX, ease: .In }, motion.Key { at: LOAD, to: 0, ease: .Over }]
+
+const HALF: u32 = 128 // the sheet has two texels for each pixel
+const TOP: i32 = 184 * PX // where the tower ends in the picture
+const ROOF: i32 = 161 * PX // from there up to the middle of the trolley
+const SEA: i32 = 46 * PX // below the deck
+const INK: u32 = 0x2a1f3dff
+
+fn scene(w: World, before: World, blend: u32, pose: [u32], past: [u32], mut c: rend.Canvas) {
+    // On the way to a tick everything still stands as before it.
+    let s = if blend >= 256 { w } else { before }
+    let time = rend.moment(before.tick, w.tick, blend)
+    let age = time - s.since.to_i64() * 256
+    let rise = VIEW.show(pose, past, blend)
+    evening(rise, time, mut c)
+
+    c.look(rend.Camera { x: 0, y: 135 * PX - TOP - rise, unit: 256 })
+    c.put(PIER, rend.Put { x: 0, y: 15 * PX, scale: HALF })
+
+    // Each crate stands on what the one below it leaves. None of them feels the next crate before it is there.
+    let felt = if s.count == w.count { blend } else { 0 }
+    let firm = s.count.to_u64() - s.row(GIVE).parts
+    let low = 0 // how far the lid below it is above its place
+    for i in 0..s.count.to_u64() {
+        let high = if i < firm { 0 } else { GIVE.show(pose, past, felt, i - firm) }
+        let aside = if i < firm { 0 } else { LEAN.show(pose, past, felt, i - firm) }
+        let at = rend.Put { x: s.crates[i] + aside, y: 0 - i.to_i32() * TALL - low - TALL / 2, scale: HALF }
+        c.put(CRATE[i % 3], motion.stretch(at, (high - low) * 65536 / TALL, TALL / 2))
+        low = high
+    }
+    let (count, since) = COUNT.show(pose, past, blend)
+    if count != 0 { landing(s, since, mut c) }
+
+    let x = rend.between(before.x, w.x, blend)
+    let next = CRATE[(s.count % 3).to_u64()]
+    hoist(s, x, 0 - rise, age, next, pose, past, blend, mut c)
+    crane(x, 0 - rise - ROOF, mut c)
+
+    // Until it lands, a crate is exactly where the rules have it.
+    let hang = 0 - s.count.to_i32() * TALL - DROP - TALL / 2
+    let at = rend.Put { x: s.from, y: hang + fallen(age), scale: HALF, turn: motion.turned(TILT.show(pose, past, blend)) }
+    if s.state == FALLS { c.put(next, motion.stretch(at, LONGER.show(pose, past, blend))) }
+    else if s.state == SINKS { sinking(s, at, hang, age, next, mut c) }
+
+    gull(time, pose, past, blend, mut c)
+    c.stage(256)
+    board(s, age, since, mut c)
+}
+
+/// How far a crate has come at an age in 256ths of a tick.
+fn fallen(age: i64) -> i32 { ((DROP / (FALL * FALL).to_i32()).to_i64() * age * age >> 16).to_i32() }
+
+/// Dust to both sides, and a star for a crate that stands almost exactly on the one below.
+fn landing(s: World, age: i64, mut c: rend.Canvas) {
+    let x = s.goal()
+    let top = 0 - s.count.to_i32() * TALL
+    let out = motion.ease(age, 30, .OutHard)
+    if out < 65536 {
+        for side in [-1i32, 1] { for k in 0..3i32 {
+            let wide = motion.mix((7 - k) * PX, (3 - k) * PX, out)
+            let away = x + side * (WIDE / 2 + motion.mix(-4 * PX, (12 + 9 * k) * PX, out))
+            let up = top + TALL - motion.mix(PX, (4 + 3 * k) * PX, out)
+            c.ellipse(rend.area(away - wide, up - wide * 2 / 3, 2 * wide, wide * 4 / 3), rend.fade(0xffe9d4ff, motion.mix(900, 0, out).to_u32()))
+        } }
+    }
+    let below = if s.count > 1 { s.crates[(s.count - 2).to_u64()] } else { 0 }
+    if (x - below).abs() > CLEAN { return }
+    let size = motion.ease(age, 16, .Over) - motion.ease(age - 30 * 256, 14, .Back)
+    if size <= 0 { return }
+    let up = motion.mix(10 * PX, 34 * PX, motion.ease(age, 34, .OutHard))
+    let turn = motion.turned(motion.mix(-0x5000, 0, motion.ease(age, 44, .Swing)))
+    // The gull comes from the other side.
+    let side = if x > below { 30 * PX } else { -30 * PX }
+    c.put(STAR, rend.Put { x: x + side, y: top - up + TALL / 2, scale: motion.mix(0, 190, size).to_u32(), turn })
+}
+
+/// The rope, the hook and the crate on it. After a release the hook jumps up, and the rope trails the trolley and swings out.
+fn hoist(s: World, x: i32, up: i32, age: i64, next: rend.Rect, pose: [u32], past: [u32], blend: u32, mut c: rend.Canvas) {
+    let low = up - DROP - TALL - 6 * PX
+    if s.state == LOADS { low -= motion.track(FETCH, age) }
+    else if s.state != HANGS { low -= motion.mix(0, 7 * PX, motion.wobble(age, 16, 7)) }
+    let (from_x, from_y) = (x, up - ROOF)
+    let turn = 0u32
+    for i in 0..3i32 {
+        let to_x = ROPE.show(pose, past, blend, i.to_u64())
+        let to_y = up - ROOF + (low - up + ROOF) * (i + 1) / 3
+        c.line(from_x, from_y, to_x, to_y, 2 * 256, INK)
+        turn = motion.turned(rend.bearing(to_x - from_x, to_y - from_y).to_i32() - 0x4000) // the hook hangs on in the same line
+        from_x = to_x
+        from_y = to_y
+    }
+    c.put(HOOK, rend.Put { x: from_x, y: low, scale: HALF, turn })
+    let held = s.state == HANGS || s.carries() && age >= GRAB.to_i64() * 256
+    if held { c.put(next, rend.Put { x, y: low + TALL / 2 + 6 * PX, scale: HALF, turn: motion.turned(TILT.show(pose, past, blend)) }) }
+}
+
+/// A crate that found no hold tips over the edge, clears the pier and goes under.
+fn sinking(s: World, at: rend.Put, hang: i32, age: i64, next: rend.Rect, mut c: rend.Canvas) {
+    let past = age - FALL.to_i64() * 256
+    let side = if s.from < s.goal() { -1 } else { 1i32 }
+    let x = s.from + side * motion.mix(0, std.num.max(90 * PX - side * s.from, 20 * PX), motion.ease(past, 26, .Out))
+    if at.y < SEA + 8 * PX { c.put(next, rend.Put { x, turn: motion.turned(at.turn.to_i32() + side * motion.mix(0, 0x7000, motion.ease(past, SINK, .In))), ..at }) }
+    // The moment in which it meets the water, from the same fall.
+    let meets = rend.root((((SEA - hang).to_i64() << 16) / (DROP / (FALL * FALL).to_i32()).to_i64()).to_u64()).to_i64()
+    let wet = age - meets
+    if wet < 0 { return }
+    let out = motion.ease(wet, 40, .OutHard)
+    let gone = motion.mix(1000, 0, motion.ease(wet, 40, .Line)).to_u32()
+    for ring in 0..2i32 {
+        let wide = motion.mix(8 * PX, (62 - 22 * ring) * PX, out)
+        c.ring(rend.area(x - wide, SEA - wide / 5, 2 * wide, wide * 2 / 5), rend.fade(0xffe7d6ff, gone), 2 * 256)
+    }
+    for i in -3..4i32 {
+        let part = motion.ease(wet, (30 - 3 * i.abs()).to_u32(), .Line)
+        if part == 65536 { continue }
+        // Up and down again in one arc.
+        let arc = (part.to_i64() * (65536 - part.to_i64()) >> 14).to_i32()
+        c.disc(x + motion.mix(i * 5 * PX, i * 15 * PX, part), SEA - motion.mix(0, (52 - 9 * i.abs()) * PX, arc), (4 * PX - i.abs() * 200).to_u32(), 0xffe7d6ff)
+    }
+}
+
+/// The gull knows only the picture. It sits on the tower and gets out of the way of what falls.
+fn gull(time: i64, pose: [u32], past: [u32], blend: u32, mut c: rend.Canvas) {
+    let (which, age) = GULL.show(pose, past, blend)
+    let x = GULL_X.show(pose, past, blend)
+    let y = GULL_Y.show(pose, past, blend) - 12 * PX
+    let flies = which % RIGHT == FLIES
+    let from = if flies { motion.cycle(FLAP, age) } else { motion.cycle(SIT, age) }
+    c.put(from, rend.Put { x, y: if flies { y + rend.sin((time * 6 & 0xffff).to_u32()) / 90 } else { y }, scale: HALF, mirror: which >= RIGHT })
+}
+
+/// The sky, the far side of the harbor and the water, which sink more slowly than the pier while the tower grows.
+fn evening(up: i32, time: i64, mut c: rend.Canvas) {
+    c.stage(256)
+    c.sprite(rend.area(0, up / 2 - 200 * PX, 480 * PX, 470 * PX), SKY, 0xffffffff)
+    for i in 0..5i32 {
+        let drift = (time * 256 / (900 + 200 * i.to_i64())).to_i32()
+        let x = (i * 137 * PX + drift) % (640 * PX) - 80 * PX
+        let cloud = CLOUDS[(i % 2).to_u64()]
+        c.put(cloud, rend.Put { x, y: (92 - i * 74) * PX + up * 3 / 5, scale: 150 + (i % 3).to_u32() * 50, color: 0xffffffd0 })
+    }
+    let sea = 192 * PX + up * 2 / 5
+    c.sprite(rend.area(-16 * PX, sea - 112 * PX, 512 * PX, 112 * PX), HARBOR, 0xffffffff)
+    for i in 0..6i32 { c.solid(rend.area(0, sea + i * i * 3 * PX, 480 * PX, 90 * PX), [0xe79a86ffu32, 0xcf8088ff, 0xab6a8bff, 0x86588aff, 0x684b83ff, 0x50407aff][i.to_u64()]) }
+}
+
+/// The rail across the picture and the trolley below it.
+fn crane(x: i32, y: i32, mut c: rend.Canvas) {
+    for i in -9..9i32 {
+        let left = i * 28 * PX
+        c.line(left, y - 27 * PX, left + 14 * PX, y - 16 * PX, 2 * 256, 0x6a4a72ff)
+        c.line(left + 14 * PX, y - 16 * PX, left + 28 * PX, y - 27 * PX, 2 * 256, 0x6a4a72ff)
+    }
+    c.solid(rend.area(-250 * PX, y - 30 * PX, 500 * PX, 4 * PX), INK)
+    c.solid(rend.area(-250 * PX, y - 18 * PX, 500 * PX, 4 * PX), INK)
+    for side in [-1i32, 1] { c.put(WHEEL, rend.Put { x: x + side * 17 * PX, y: y - 11 * PX, scale: HALF, turn: rolled(x) }) }
+    c.put(TROLLEY, rend.Put { x, y, scale: HALF })
+}
+
+/// The wheels roll along the rail without slipping.
+fn rolled(x: i32) -> u32 { (x.to_i64() * 65536 / (37 * PX).to_i64() & 0xffff).to_u32() }
+
+/// What the player has to know, and the last word. `since` is how long the number has been there.
+fn board(s: World, age: i64, since: i64, mut c: rend.Canvas) {
+    let more = if s.count == 0 { 0 } else { motion.mix(20 * PX, 0, motion.ease(since, 26, .Over)) }
+    let pen = c.number(FACE, s.count, 12 * PX, 36 * PX - more / 2, 34 * PX + more, 0xffffffff)
+    let _ = c.text(FACE, "/10", pen + 2 * PX, 50 * PX, 17 * PX, 0xffe2b0ff)
+    let past = age - FALL.to_i64() * 256
+    for i in 0..LOST {
+        let at = rend.Put { x: (462 - i.to_i32() * 26) * PX, y: 52 * PX, scale: 64 }
+        if i >= LOST - s.lost { c.put(CRATE[i.to_u64()], rend.Put { color: 0x2a1f3d90, ..at }) }
+        else if s.state != SINKS || i + 1 != LOST - s.lost { c.put(CRATE[i.to_u64()], at) }
+        else {
+            // It goes with the crate that it stands for.
+            c.put(CRATE[i.to_u64()], rend.Put { color: 0x2a1f3d90, ..at })
+            let falls = motion.ease(past, 34, .Back)
+            c.put(CRATE[i.to_u64()], rend.Put { y: at.y + motion.mix(0, 60 * PX, falls), turn: motion.turned(motion.mix(0, 0x2800, falls)), color: rend.fade(0xffffffff, motion.mix(1000, 0, motion.ease(past, 34, .In)).to_u32()), ..at })
+        }
+    }
+    if s.tick < 24 && s.count == 0 {
+        let gone = motion.ease(age, 24, .Out)
+        c.centered(FACE, "SPACE LETS IT GO", 240 * PX, 124 * PX - gone / 12, 20 * PX, rend.fade(0xffffffff, motion.mix(1000, 0, gone).to_u32()))
+    }
+    // The last word comes before the end, since nothing moves after it.
+    let (word, begun) = if s.count >= CRATES { ("TEN HIGH", age - 16 * 256) }
+        else if s.lost >= LOST { ("THREE IN THE WATER", 25_600i64) }
+        else if s.state == SINKS && s.lost + 1 == LOST { ("THREE IN THE WATER", past - 8 * 256) }
+        else if s.over() { ("THE TIDE IS IN", 25_600i64) } else { return }
+    c.centered(FACE, word, 240 * PX, motion.mix(-40 * PX, 96 * PX, motion.ease(begun, 36, .Bounce)), 34 * PX, 0xffd65cff)
+    if s.over() { c.centered(FACE, "SPACE BEGINS AGAIN", 240 * PX, 138 * PX, 16 * PX, 0xffffffff) }
+}

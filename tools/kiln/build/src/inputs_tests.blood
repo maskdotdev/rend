@@ -81,6 +81,28 @@ test "refuse overfull inputs and settings the selected renderer cannot use" {
     }
 }
 
+test "poses take a mark and two poses beside the inbox, in a typed world that draws a list" {
+    provide { std.sys.MemFs } {
+        for renderer in ["quads", "sprites", "stage"] {
+            let alone = std.json.Value.parse(configured("{\"renderer\":\"$renderer\",\"poses\":23}")?)?
+            assert kiln.base.field(alone, "poses").as_u64() == .Some(23) && kiln.base.field(alone, "history").as_u64() == .Some(32 + 1 + 2 * 23)
+            assert poses_room(alone) == 47 && history_rest(alone) == 0
+        }
+        assert poses_room(std.json.Value.parse(configured(r#"{"renderer":"quads"}"#)?)?) == 0
+        let heard = std.json.Value.parse(configured(r#"{"renderer":"quads","poses":5,"messages":{"words":4,"queue":2},"pictures":{"places":2,"files":["a.png"]}}"#)?)?
+        assert kiln.base.field(heard, "history").as_u64() == .Some(32 + 2 + 4 + 2 * 6 + 6 + 2 + 11)
+        assert history_rest(heard) == 2
+        for bad in ["0", "4097", "1.5", "\"3\"", "true"] {
+            assert configured("{\"renderer\":\"quads\",\"poses\":$bad}")? == "game needs the words of one pose in poses from 1 to 4096"
+        }
+        let why = "game needs a typed world and the quads, sprites or stage renderer for poses"
+        assert configured(r#"{"renderer":"pixels","poses":3}"#)? == why
+        let words = std.json.Value.parse(r#"{"words":4,"width":320,"height":200,"history":32}"#)?
+        let asked = std.json.Value.parse(r#"{"renderer":"quads","poses":3}"#)?
+        assert try { inputs(asked, words, "game", "/work", "games/x")?.encode() } catch { kiln.base.Invalid { message } => message } == why
+    }
+}
+
 test "prefetch compiles a bounded route without changing the history" {
     provide { std.sys.MemFs } {
         let a = configured(r#"{"renderer":"quads","pictures":{"places":1,"files":["a.png","b.png","c.png"],"blocks":true,"bake":"smaller","mipFirst":true,"prefetch":[3,1,2]}}"#)?

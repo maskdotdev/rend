@@ -13,6 +13,8 @@ pub const STAGE_AXES: u64 = 8
 /// engine/src/keyboard.blood.
 pub const STAGE_KEYBOARD: u64 = 9
 priv const STAGE_KEYBOARD_KEPT: u64 = 2
+/// The most words that one pose of `poses` may have.
+priv const STAGE_POSES_MOST: u64 = 4096
 priv const STAGE_CLIPS: u64 = 255
 priv const STAGE_PIECES: u64 = 65 // PIECE_SLOTS of the engine
 
@@ -85,7 +87,25 @@ pub fn stage_game(root: str, project: std.json.Value, plan: std.json.Value, test
         let text = kiln.host.read_text(kiln.base.path_resolve(root, kiln.base.path_join(home, "session.blood")))?
         files.insert(stage_path(root, name, home, kiln.base.path_join(home, "src/session.blood")), text)
     }
+    stage_poses(mut files, project)?
     members
+}
+
+/// Makes room for the poses of a game that asked. The mark has to change with every line of the game, because new code may keep
+/// something else in the same words, so this comes after all other changes to the files.
+priv fn stage_poses(mut files: Map<str, str>, project: std.json.Value) fails { kiln.base.Invalid } {
+    let path = "engine/src/poses.blood"
+    let words = kiln.base.whole(project, "poses")
+    if words == 0 || !files.contains(path) { return }
+    stage_set(mut files, path, "POSES: u64 = ", "0", words)?
+    let all = std.bytes.Bytes.new()
+    for name in files.keys_view() { all.push_str("$name\n${files.lookup(name) ?? ""}\n") }
+    let digest = kiln.base.sha256(all.view_of())
+    let mark = std.bytes.load_u32_le(digest.view_of(), 0)
+    stage_set(mut files, path, "POSES_MARK: u32 = ", "1", std.num.max(mark, 1).to_u64())?
+    stage_set(mut files, path, "POSES_BEHIND: u64 = ", "0", history_rest(project))?
+    let text = stage_first(stage_text(files, path)?, "[0u32; 1]", "[0u32; $words]")
+    files.insert(path, text)
 }
 
 /// Gives the packages of a game the numbers and settings that its presentation has for them.
@@ -210,6 +230,7 @@ pub fn stage_sizes(mut files: Map<str, str>, project: std.json.Value) fails { ki
     let keys = keyboard_mask(project)
     if keys == 0 { stage_without(mut files, "keyboard") }
     else if files.contains(play) { stage_set(mut files, "engine/src/keyboard.blood", "KEYBOARD: u32 = ", "0", keys)? }
+    if kiln.base.whole(project, "poses") == 0 { stage_without(mut files, "poses") }
     if core_empty(kiln.base.field(presentation, "detail")) { stage_without(mut files, "detail") }
     if core_empty(kiln.base.field(presentation, "round")) { stage_without(mut files, "round") }
     let painted = !core_empty(kiln.base.field(project, "pieces"))
@@ -263,6 +284,12 @@ pub fn keyboard_mask(project: std.json.Value) -> u64 {
 pub fn history_rest(project: std.json.Value) -> u64 {
     let kept = if keyboard_mask(project) == 0 { 0 } else { STAGE_KEYBOARD_KEPT }
     kept + kiln.base.whole(kiln.base.field(kiln.base.field(project, "messages"), "server"), "part") + kiln.base.whole(kiln.base.field(project, "pictures"), "places")
+}
+
+/// Words of the history for the poses of a game, which stand before those of history_rest. Nothing goes on from them.
+pub fn poses_room(project: std.json.Value) -> u64 {
+    let words = kiln.base.whole(project, "poses")
+    if words == 0 { 0 } else { 1 + 2 * words }
 }
 
 /// Leaves a part of the engine out that few games use: its file, and the lines of others that end in its name.

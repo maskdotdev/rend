@@ -42,7 +42,7 @@ Rend reads the manifests and asset settings on each request. The catalog checks 
 | Field | What it holds |
 | --- | --- |
 | `game`, `folder` | What to type for this game in a command, and where it is |
-| `project` | The validated settings with defaults filled in: size, keys, bindings, controls, tape, save keys, policies, metrics and `downloadLimit`. An optional feature that the game does not use, such as `save` or `music`, is absent or `false`. `history` includes the words that Rend adds for messages. A typed world has no `words`, since only its build knows its size |
+| `project` | The validated settings with defaults filled in: size, keys, bindings, controls, tape, save keys, policies, metrics and `downloadLimit`. An optional feature that the game does not use, such as `save` or `music`, is absent or `false`. `history` includes the words that Rend adds for messages and [poses](drawing.md#animation-that-no-recording-has). A typed world has no `words`, since only its build knows its size |
 | `renderers` | Each renderer that the game declares, which one is the default, its presentation and `frameWords`, the size of its drawing buffer. `pixels` has neither of the last two |
 | `recording` | The longest recording in ticks and the most bytes that a recording file may have |
 | `targets` | For each export target and architecture either the `player` that `./rend export` uses without `--player`, or `refused` with the reason |
