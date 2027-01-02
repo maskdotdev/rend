@@ -66,6 +66,8 @@ cd ../moth && ../rend/rend playtest . --policy dodger --seed 1
 - A patch from `tune` counts from the game's folder, so its own Git can apply it.
 - Compact cartridges and [signed updates](#build-and-update) stay in this repository for now.
 
+Two copies of the same external game can share a web or portable module in this Rend checkout. The compiler sees the same `games/NAME` in both. The sources, package manifests, resolved settings and build tools must match. Even a comment in `package.blood` changes the build name. A setting that includes the folder, such as a local sound table, also keeps the builds separate. Native builds and artwork still use the game's folder.
+
 `./tools/checks/run elsewhere` uses a game this way with every command.
 
 ## Play, inspect and change one input

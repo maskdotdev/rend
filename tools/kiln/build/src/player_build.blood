@@ -34,9 +34,9 @@ pub fn player_device(target: str) -> Option<PlayerDevice> {
     .Some(PlayerDevice { triple: triple.clone(), emit: emit.clone(), file: file.clone(), lto })
 }
 
-/// The files of a build and the folders of its packages. `at` is the folder of the game, and `deps` are the packages
-/// that its manifest names.
-priv struct PlayerStage { files: Map<str, str>, members: Vec<str>, at: str, deps: Vec<str> }
+/// The files and members of the staged workspace. `at` is the folder of the game and `deps` are the packages its
+/// manifest names. `homes` are the original folders of the game and its dependencies, before staging.
+priv struct PlayerStage { files: Map<str, str>, members: Vec<str>, at: str, deps: Vec<str>, homes: Vec<str> = [] }
 
 /// The compiler and the environment that it gets.
 priv struct PlayerTools { compiler: str, env: Vec<str> }
@@ -62,8 +62,9 @@ pub fn player_files(job: PlayerJob) -> PlayerStage needs { std.sys.Fs } fails { 
     let plan = source_plan(job.root, Found { name: job.name.clone(), home: job.home.clone() }, "game")?
     let files = Map.new<str, str>()
     let members = stage_game(job.root, job.project, plan, false, mut files)?
-    let names: Vec<str> = []
-    for package in player_items(plan, "packages") { names.push(kiln.base.text(package, "name")) }
+    let packages = player_items(plan, "packages")
+    let names = [kiln.base.text(package, "name") for package in packages]
+    let homes = [kiln.base.text(package, "home") for package in packages]
     let main = kiln.base.field(plan, "packages").at(0) ?? .Null
     if !kiln.base.among(names, "rend") { fail kiln.base.Invalid { message: "${kiln.base.text(main, "home")}/package.blood needs Dep { name: \"rend\" }" } }
     let at = members[0].clone()
@@ -119,7 +120,7 @@ pub fn player_files(job: PlayerJob) -> PlayerStage needs { std.sys.Fs } fails { 
         deps.push("trials")
         members.push(STAGE_WORKER.clone())
     }
-    let stage = PlayerStage { files, members, at, deps }
+    let stage = PlayerStage { files, members, at, deps, homes }
     player_away(mut stage)
     // Admits the generated exports and no others.
     let symbols = if player_joins(job) { "\"rend_*\", \"transport_*\"" } else { "\"rend_*\"" }
@@ -383,8 +384,16 @@ priv fn player_cache_settings(project: std.json.Value, web: bool = false) -> str
 /// Names everything that decides what a build becomes, and the code here that writes and checks it. The staged files hold
 /// what a patch made of them, so rules have the same name before and after someone applies it.
 priv fn player_key(job: PlayerJob, stage: PlayerStage, by: PlayerTools) -> str needs { std.sys.Fs, std.sys.Process } fails { kiln.base.Invalid } {
-    let project = kiln.base.without(job.project, ["patch", "edits", "numbered"])
-    let rows: Vec<str> = [job.target.clone(), job.developer.clone(), player_cache_settings(project, job.target == "web")]
+    let rows: Vec<str> = [job.target.clone(), job.developer.clone()]
+    let omit: Vec<str> = ["patch", "edits", "numbered"]
+    if player_module(job.target) && path_outside(job.home) {
+        // The compiler sees games/NAME. Only the top-level home is for discovery and diagnostics.
+        // Keep resolved paths in other settings, and versions and dependency choices lost in stage_manifest.
+        omit.push("home")
+        for home in stage.homes { rows.push(kiln.host.read_text(kiln.base.path_join(job.root, "$home/package.blood"))?) }
+    }
+    let project = kiln.base.without(job.project, omit)
+    rows.push(player_cache_settings(project, job.target == "web"))
     rows.append_cloned(player_identity(job.root, player_module(job.target), by)?)
     rows.push(kiln.host.package_code(job.root, if player_compact_web(job) { "kiln.cli" } else { "kiln.build" })?)
     rows.push(kiln.host.read_text("${job.root}/$PLAYER_TEMPLATE")?)
