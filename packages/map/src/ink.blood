@@ -27,39 +27,107 @@ fn field(fields: [Field], number: u32) -> Option<Field> {
 @overflow(wrap)
 fn Field.step(f: Field, x: u64, side: u64) -> u32 { ((2 * x + 1) * f.cells.to_u64() * 128 / side + 128).to_u32() }
 
-/// Lays a row over another, as much as the field gives. `steps` says where each pixel lies along the row, and `y` where the
-/// row does.
-@overflow(wrap)
-fn Field.lay(f: Field, steps: [u32], y: u32, over: [u32], mut row: [u32]) {
+/// Two rows of samples and the first pixel row that needs another pair.
+struct Strip { a: [u8], b: [u8], end: u64, empty: bool, full: bool }
+
+@inline(never)
+fn Field.strip(f: Field, rows: [u32], y: u64) -> Strip {
+    let row = rows[y] >> 8
+    let end = y + 1
+    while end < rows.len() && rows[end] >> 8 == row { end += 1 }
     let wide = f.cells.to_u64() + 2
-    let first = (y >> 8).to_u64() * wide
-    let a = f.shares[first..first + wide]
-    let b = f.shares[first + wide..first + 2 * wide]
+    let at = row.to_u64() * wide
+    let shares = f.shares[at..at + 2 * wide]
     let all = 255u8
     let any = 0u8
-    for share in f.shares[first..first + 2 * wide] {
+    for share in shares {
         all &= share
         any |= share
     }
-    if any == 0 { return }
-    if all == 255 {
-        let _ = std.slice.copy_from(mut row, over)
-        return
+    Strip { a: shares[..wide], b: shares[wide..], end, empty: any == 0, full: all == 255 }
+}
+
+/// None of the four samples that can reach a pixel gives this ground any share.
+fn Strip.absent(s: Strip, step: u32) -> bool {
+    let i = (step >> 8).to_u64()
+    s.a[i] | s.a[i + 1] | s.b[i] | s.b[i + 1] == 0
+}
+
+struct Bounds { left: u64, right: u64, top: u64, bottom: u64, full: bool }
+
+/// The part of a band where a ground can show. A draft can skip many rows of a fine field.
+/// Visit just the pairs of sample rows that its pixels use.
+fn Field.bounds(f: Field, steps: [u32], top: u64, deep: u64) -> Bounds {
+    let rows = steps[top..top + deep] // the same scale on both axes
+    let area = Bounds { left: steps.len(), right: 0, top: rows.len(), bottom: 0, full: true }
+    let next = 0u64
+    while next < rows.len() {
+        let y = next
+        let strip = f.strip(rows, y)
+        next = strip.end
+        if !strip.full { area.full = false }
+        if strip.empty { continue }
+        area.top = std.num.min(area.top, y)
+        area.bottom = next
+        let left = 0u64
+        while left < area.left && strip.absent(steps[left]) { left += 1 }
+        area.left = left
+        let right = steps.len()
+        while right > area.right && strip.absent(steps[right - 1]) { right -= 1 }
+        area.right = right
     }
-    let down = y & 255
-    let held = std.u64.MAX
-    let left = 0u32
-    let right = 0u32
-    for i in 0..std.num.min(std.num.min(row.len(), over.len()), steps.len()) {
+    area
+}
+
+/// Interpolate across the two rows of samples at once. Each sum is at most 255 * 256, so the low half never
+/// carries into the high half. Nothing is rounded until the two are mixed down the column.
+@overflow(wrap)
+fn Strip.across(s: Strip, steps: [u32], mut pairs: [u32]) {
+    for i in 0..std.num.min(steps.len(), pairs.len()) {
         let at = (steps[i] >> 8).to_u64()
-        // Many pixels in a row lie between the same places.
-        if at != held {
-            held = at
-            left = a[at].to_u32() * (256 - down) + b[at].to_u32() * down
-            right = a[at + 1].to_u32() * (256 - down) + b[at + 1].to_u32() * down
-        }
         let part = steps[i] & 255
-        let k = partly(256, (left * (256 - part) + right * part + 32768 >> 16).to_u8())
+        let left = s.a[at].to_u32() | s.b[at].to_u32() << 16
+        let right = s.a[at + 1].to_u32() | s.b[at + 1].to_u32() << 16
+        pairs[i] = left * (256 - part) + right * part
+    }
+}
+
+/// Work out the two shares above and below each pixel once for all rows of a strip. Do it a few columns
+/// at a time so that even the widest piece needs only 2 KiB on the stack.
+@inline(never)
+fn Field.lay(f: Field, steps: [u32], rows: [u32], side: u64, over: [u32], mut out: [u32]) {
+    let pairs = [0u32; 512]
+    let next = 0u64
+    while next < rows.len() {
+        let y = next
+        let strip = f.strip(rows, y)
+        next = strip.end
+        if strip.empty { continue }
+        if strip.full {
+            for row in y..next {
+                let at = row * side
+                let _ = std.slice.copy_from(mut out[at..at + steps.len()], over[at..at + steps.len()])
+            }
+            continue
+        }
+        let x = 0u64
+        while x < steps.len() {
+            let n = std.num.min(steps.len() - x, pairs.len())
+            strip.across(steps[x..x + n], mut pairs[..n])
+            for row in y..next {
+                let at = row * side + x
+                combine(pairs[..n], rows[row] & 255, over[at..at + n], mut out[at..at + n])
+            }
+            x += n
+        }
+    }
+}
+
+@overflow(wrap)
+fn combine(pairs: [u32], down: u32, over: [u32], mut row: [u32]) {
+    for i in 0..std.num.min(std.num.min(row.len(), over.len()), pairs.len()) {
+        let pair = pairs[i]
+        let k = partly(256, ((pair & 65535) * (256 - down) + (pair >> 16) * down + 32768 >> 16).to_u8())
         // The alpha holds how deep water is, and half a depth would be a wrong one.
         row[i] = between(row[i], over[i], k) & 0xffffff | (if k < 128 { row[i] } else { over[i] }) & OPAQUE
     }

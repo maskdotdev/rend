@@ -321,6 +321,111 @@ test "a rule paints as much as its field gives, smoothly, and across pieces" {
     }
 }
 
+// Mix two finished pictures pixel by pixel. Weight each of the four samples separately and round only their sum.
+priv fn amount(f: Field, x: u64, y: u64, side: u64) -> u32 {
+    let cells = f.cells.to_u64()
+    let u = ((2 * x + 1) * cells + side) * 128 / side
+    let v = ((2 * y + 1) * cells + side) * 128 / side
+    let sum = 0u64
+    for j in 0..2u64 {
+        for i in 0..2u64 {
+            let wx = if i == 0 { 256 - u % 256 } else { u % 256 }
+            let wy = if j == 0 { 256 - v % 256 } else { v % 256 }
+            sum += wx * wy * f.shares[(v / 256 + j) * (cells + 2) + u / 256 + i].to_u64()
+        }
+    }
+    let part = ((sum + 32768) / 65536).to_u32()
+    if part >= 128 { part + 1 } else { part }
+}
+
+priv fn mixed(a: u32, b: u32, part: u32) -> u32 {
+    let pixel = (if part < 128 { a } else { b }) & 0xff000000
+    for shift in [0u32, 8, 16] {
+        let sum = (a >> shift & 255) * (256 - part) + (b >> shift & 255) * part
+        pixel |= ((sum + 128) / 256) << shift
+    }
+    pixel
+}
+
+test "mixed fields lay whole layers in order, also on short bands and after a resize" {
+    let bytes = town()
+    let paper = sketch("paper")
+    draw(mut paper, 3, [square(0 - 64, 0 - 64, 4224)], "")
+    write(mut bytes, paper)
+    let t = tile()
+    t.read(bytes.view_of())?
+    let art = leaves()
+    let pictures = both(art)
+    let base = [Rule { layer: "paper", color: 0x123456ff },
+        Rule { layer: "land", only: "kind=wood", rim: true, width: 3800, depth: 6000, color: 0x579bd080 }]
+    let first = [Rule { layer: "land", only: "kind=wood", color: 0x50609093, picture: 2, share: 171 },
+        Rule { layer: "roads", only: "kind=street", color: RED, width: 3051 },
+        Rule { layer: "roads", only: "kind=street", color: 0x355721ce, width: 1729, dash: 2310, gap: 832, round: false },
+        Rule { layer: "roads", only: "kind=path", color: 0xffab12af, width: 901, dash: 81, gap: 151 }]
+    // This layer starts opaque so that we can paint it separately, whatever is underneath it.
+    let second = [Rule { layer: "paper", color: 0x845123ff }, Rule { layer: "land", only: "kind=park", picture: 1 },
+        Rule { layer: "roads", color: 0xfedcbaa0, width: 971, round: false }]
+    let plain = base.to_vec()
+    plain.append_cloned(first.to_vec())
+    let rules = plain.clone()
+    for i in base.len()..rules.len() { rules[i].field = 1 }
+    for field in [2u32, 1] {
+        if field == 1 { rules.push(Rule { layer: "paper", color: 0x4080607f }) }
+        for r in second { rules.push(Rule { field, ..r.clone() }) }
+        rules.push(Rule { layer: "missing", color: RED, field })
+    }
+    for field in [3u32, 4, 5] { rules.push(Rule { layer: "paper", color: RED, field }) }
+    let p = painter(1)
+    for (side, cells) in [(319u64, 17u64), (1, 5), (65, 8), (257, 11), (7, 23), (513, 19)] {
+        let wide = cells + 2
+        let a = Vec.filled(wide * wide, 0u8)
+        let b = Vec.filled(wide * wide, 0u8)
+        for j in cells / 2..wide {
+            for i in cells / 3..wide { a[j * wide + i] = (1 + (i * 71 + j * 32) % 255).to_u8() }
+        }
+        for i in 0..3 * wide { b[i] = 255 }
+        b[wide * (cells / 2)] = 128
+        let zero = Vec.filled(wide * wide, 0u8)
+        let fields = [Field { shares: a.view_of(), cells: cells.to_u32() }, Field { shares: b.view_of(), cells: cells.to_u32() },
+            Field { shares: zero.view_of(), cells: cells.to_u32() }, Field { shares: [], cells: 1 }]
+        let piece = if side == 319 || side == 65 { Piece { tile_x: 5, tile_y: 2 } } else { Piece { deeper: 1, x: 1, y: 1, tile_x: 7, tile_y: 4 } }
+        p.resize(side.to_u32())
+        let out = Vec.filled(side * side, 0u32)
+        p.paint_fields(t, bytes.view_of(), piece, 255, rules, pictures, fields, mut out)
+        let under = show(bytes, side.to_u32(), piece, base, pictures)?
+        let one = show(bytes, side.to_u32(), piece, plain, pictures)?
+        let two = show(bytes, side.to_u32(), piece, second, pictures)?
+        for i in 0..out.len() {
+            let k = amount(fields[0], i % side, i / side, side)
+            let m = amount(fields[1], i % side, i / side, side)
+            let first_two = mixed(mixed(under[i], one[i], k), two[i], m)
+            assert out[i] == mixed(mixed(first_two, 0xff608040, 127), two[i], k)
+        }
+        let once = out.clone()
+        let before = std.perf.heap_allocs()
+        p.paint_fields(t, bytes.view_of(), piece, 255, rules, pictures, fields, mut out)
+        assert std.perf.heap_allocs() == before && out == once
+    }
+}
+
+test "a wide line just outside a field still reaches it from every side" {
+    let s = sketch("roads")
+    s.extent = 64
+    for at in [26i64, 45] {
+        draw(mut s, 2, [[at, 12, at, 55]], "")
+        draw(mut s, 2, [[12, at, 55, at]], "")
+    }
+    let bytes = one(s)
+    let a = Vec.filled(100, 0u8)
+    a[55] = 255 // active pixels 28 through 43 on both axes
+    let field = Field { shares: a.view_of(), cells: 8 }
+    let line = Rule { layer: "roads", color: RED, width: 10 * 256 }
+    let full = show(bytes, 64, Piece {}, [line.clone()], [])?
+    let out = show_fields(bytes, 64, Piece {}, [Rule { field: 1, ..line }], [], [field])?
+    for i in 0..out.len() { assert out[i] == mixed(0xff000000, full[i], amount(field, i % 64, i / 64, 64)) }
+    for i in [29 * 64 + 36u64, 42 * 64 + 36, 36 * 64 + 29, 36 * 64 + 42] { assert red(out[i]) > 0 }
+}
+
 test "a stretched picture runs smoothly from texel to texel" {
     let s = sketch("land")
     draw(mut s, 3, [square(0, 0, 4096)], "")

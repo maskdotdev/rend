@@ -84,8 +84,8 @@ fn scale(layer: Layer, piece: Piece, side: i64, down: i64) -> Scale {
 }
 
 /// Whether a thing lies further than `more` outside of a band.
-fn Scale.hides(s: Scale, f: Feature, side: i64, deep: i64, more: i64) -> bool {
-    s.at(f.right) - s.left < 0 - more || s.at(f.bottom) - s.top < 0 - more || s.at(f.left) - s.left > side + more || s.at(f.top) - s.top > deep + more
+fn Scale.hides(s: Scale, f: Feature, right: i64, deep: i64, more: i64, left: i64 = 0) -> bool {
+    s.at(f.right) - s.left < left - more || s.at(f.bottom) - s.top < 0 - more || s.at(f.left) - s.left > right + more || s.at(f.top) - s.top > deep + more
 }
 
 /// Fills `out`, as many pixels as the picture has, with `ground` and then with what the rules find in the tile. `bytes`
@@ -142,10 +142,16 @@ fn Painter.unroll(mut p: Painter, pictures: [Picture], fields: [Field], left: u6
     }
 }
 
+/// Where the band begins and which columns of it can show, in pixels of the piece.
+@derive(Copy)
+struct Band { y: u64, left: u64, right: u64 }
+
 fn Painter.band(mut p: Painter, tile: Tile, bytes: [u8], piece: Piece, ground: u32, rules: [Rule], pictures: [Picture], fields: [Field], left: u64, top: u64, y: u64, mut out: [u32]) {
     let empty = solid(ground)
     for pixel in mut out { pixel = empty }
     let side = p.cover.side
+    let band = Band { y, left: 0, right: side }
+    let deep = p.cover.deep
     let next = 0u64
     while next < rules.len() {
         let i = next
@@ -157,7 +163,7 @@ fn Painter.band(mut p: Painter, tile: Tile, bytes: [u8], piece: Piece, ground: u
             p.shore.spans.clear()
             if p.coast.used == 0 { p.rims(tile, bytes, piece, rule, g.reach, y) } else { p.coast.show(i, y, p.cover.deep, mut p.shore) }
             if g.depth == 0 && p.shore.stretches.len() == 0 { continue }
-            p.collect(tile, bytes, piece, rule, false, y)
+            p.collect(tile, bytes, piece, rule, false, band)
             if p.cover.top >= p.cover.bottom { continue }
             if p.inside.len() < side * p.cover.high { p.inside = Vec.filled(side * p.cover.high, 0) }
             p.cover.keep(mut p.inside.items.slice_mut(0, side * p.cover.deep))
@@ -166,38 +172,38 @@ fn Painter.band(mut p: Painter, tile: Tile, bytes: [u8], piece: Piece, ground: u
         }
         if rule.field == 0 {
             next += 1
-            p.plain(tile, bytes, piece, rule, pictures, left, top, y, mut out)
+            p.plain(tile, bytes, piece, rule, pictures, left, top, band, mut out)
             continue
         }
         while next < rules.len() && rules[next].field == rule.field && !rules[next].follows_rim() { next += 1 }
         if field(fields, rule.field) is .Some(f) {
             // Where a ground is missing or alone, no layer is needed.
-            let wide = f.cells.to_u64() + 2
-            let all = 255u8
-            let any = 0u8
-            for share in f.shares[(f.step(y, side) >> 8).to_u64() * wide..((f.step(y + p.cover.deep - 1, side) >> 8).to_u64() + 2) * wide] {
-                all &= share
-                any |= share
-            }
-            if any == 0 { continue }
-            if all == 255 {
-                for r in rules[i..next] { p.plain(tile, bytes, piece, r, pictures, left, top, y, mut out) }
+            let at = (rule.field.to_u64() - 1) * side
+            let area = f.bounds(p.steps.view_of()[at..at + side], y, deep)
+            if area.left >= area.right { continue }
+            if area.full {
+                for r in rules[i..next] { p.plain(tile, bytes, piece, r, pictures, left, top, band, mut out) }
                 continue
             }
+            // Paint a shorter band. Keep its full width so that edges, dashes and pictures keep their places.
             if p.layer.len() < side * p.cover.high { p.layer = Vec.filled(side * p.cover.high, 0) }
             let layer = p.layer
             p.layer = []
-            let _ = std.slice.copy_from(mut layer.items.slice_mut(0, out.len()), out)
-            for r in rules[i..next] { p.plain(tile, bytes, piece, r, pictures, left, top, y, mut layer.items.slice_mut(0, out.len())) }
-            let steps = p.steps.view_of()[(rule.field.to_u64() - 1) * side..rule.field.to_u64() * side]
-            for row in 0..p.cover.deep { f.lay(steps, f.step(y + row, side), layer.view_of()[row * side..(row + 1) * side], mut out[row * side..(row + 1) * side]) }
+            p.cover.deep = area.bottom - area.top
+            let _ = std.slice.copy_from(mut layer.items.slice_mut(0, side * p.cover.deep), out[area.top * side..area.bottom * side])
+            let part = Band { y: y + area.top, left: area.left, right: area.right }
+            for r in rules[i..next] { p.plain(tile, bytes, piece, r, pictures, left, top, part, mut layer.items.slice_mut(0, side * p.cover.deep)) }
+            p.cover.deep = deep
+            let steps = p.steps.view_of()[at..at + side]
+            f.lay(steps[area.left..area.right], steps[part.y..y + area.bottom], side,
+                layer.view_of()[area.left..], mut out[area.top * side + area.left..])
             p.layer = layer
         }
     }
 }
 
 /// Paints an ordinary rule onto the band.
-fn Painter.plain(mut p: Painter, tile: Tile, bytes: [u8], piece: Piece, rule: Rule, pictures: [Picture], left: u64, top: u64, y: u64, mut out: [u32]) {
+fn Painter.plain(mut p: Painter, tile: Tile, bytes: [u8], piece: Piece, rule: Rule, pictures: [Picture], left: u64, top: u64, band: Band, mut out: [u32]) {
     let side = p.cover.side
     let ink = Ink { color: solid(rule.color), strength: (rule.color & 255) + (rule.color >> 7 & 1), share: std.num.min(rule.share, 256) }
     let d = drape(pictures, rule.picture)
@@ -207,17 +213,17 @@ fn Painter.plain(mut p: Painter, tile: Tile, bytes: [u8], piece: Piece, rule: Ru
         ink.share = (ink.share.to_u64() * rule.dash.to_u64() / turn).to_u32()
     }
     if ink.strength == 0 && (d.is_none() || ink.share == 0) || rule.rim { return }
-    p.collect(tile, bytes, piece, rule, rule.width != 0, y)
+    p.collect(tile, bytes, piece, rule, rule.width != 0, band)
     if d is .Some(over) {
         let first = (rule.picture.to_u64() - 1) * side
-        p.cover.paint_picture(ink, over, left, top + y, p.ways.view_of()[first..first + side], mut p.loom, mut out)
+        p.cover.paint_picture(ink, over, left, top + band.y, p.ways.view_of()[first..first + side], mut p.loom, mut out)
     } else { p.cover.paint(ink, mut out) }
 }
 
 /// Adds what a rule finds, as areas or as lines.
-fn Painter.collect(mut p: Painter, tile: Tile, bytes: [u8], piece: Piece, rule: Rule, lines: bool, y: u64) {
+fn Painter.collect(mut p: Painter, tile: Tile, bytes: [u8], piece: Piece, rule: Rule, lines: bool, band: Band) {
     for layer in tile.layers {
-        if same(rule.layer, 0, rule.layer.len(), bytes, layer.name) { p.cover.shapes(tile, layer, bytes, piece, rule, lines, y.to_i64() * 256) }
+        if same(rule.layer, 0, rule.layer.len(), bytes, layer.name) { p.cover.shapes(tile, layer, bytes, piece, rule, lines, band) }
     }
 }
 
@@ -240,10 +246,10 @@ fn Painter.rims(mut p: Painter, tile: Tile, bytes: [u8], piece: Piece, rule: Rul
 }
 
 @inline(never)
-fn Cover.shapes(mut c: Cover, tile: Tile, layer: Layer, bytes: [u8], piece: Piece, rule: Rule, lines: bool, down: i64) {
+fn Cover.shapes(mut c: Cover, tile: Tile, layer: Layer, bytes: [u8], piece: Piece, rule: Rule, lines: bool, band: Band) {
     let side = c.side.to_i64() * 256
     let deep = c.deep.to_i64() * 256
-    let to = scale(layer, piece, side, down)
+    let to = scale(layer, piece, side, band.y.to_i64() * 256)
     let shape = if lines { LINES } else { AREAS }
     let width = if lines { std.num.min(rule.width, LARGEST.to_u32() * PIXEL) } else { 0 }
     let more = if width == 0 { 0i64 } else { width.to_i64() / 2 + 256 } // how far a line reaches to its side
@@ -254,8 +260,10 @@ fn Cover.shapes(mut c: Cover, tile: Tile, layer: Layer, bytes: [u8], piece: Piec
     let asked = demands(rule.only, bytes, tile.keys.view_of()[layer.keys..layer.keys_end])
     let points = tile.points.view_of()
     let values = tile.values.view_of()[layer.values..layer.values_end]
+    let left = band.left.to_i64() * 256
+    let right = band.right.to_i64() * 256
     for f in tile.features.view_of()[layer.first..layer.last] {
-        if f.shape != shape || to.hides(f, side, deep, more) { continue }
+        if f.shape != shape || to.hides(f, right, deep, more, left) { continue }
         if !asked.met(rule.only, tile.tags.view_of()[f.tag.to_u64()..(f.tag + f.tags).to_u64()], bytes, values) { continue }
         let from = if f.ring == 0 { 0u64 } else { tile.ends[f.ring.to_u64() - 1].to_u64() }
         for r in f.ring.to_u64()..(f.ring + f.rings).to_u64() {

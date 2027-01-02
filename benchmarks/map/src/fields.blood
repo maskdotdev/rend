@@ -1,0 +1,124 @@
+namespace map_bench
+
+// The same gardens, houses and roads in several colors. The dashes go over every ground.
+// No file, clock or random source goes into the scene, so the module can make the same tile.
+
+fn blocks(mut bytes: std.bytes.Bytes, name: str, count: i64, lines: bool) {
+    let layer = std.bytes.Bytes.new()
+    let label = std.bytes.Bytes.new()
+    label.push_str(name)
+    part(mut layer, 1, label)
+    let step = 4096 / count
+    for row in 0..count {
+        for col in 0..(if lines { 2i64 } else { count }) {
+            let pen = Pencil { bytes: std.bytes.Bytes.new(), x: 0, y: 0 }
+            let skew = (row * 53 + col * 17) % 31 - 15
+            number(mut pen.bytes, 9)
+            if lines {
+                let at = row * step + step / 2
+                for i in 0..9i64 {
+                    if i == 1 { number(mut pen.bytes, 8 << 3 | 2) }
+                    let across = i * 528 - 64
+                    let along = at + (i * 37 + row * 23) % 81 - 40
+                    if col == 0 { pen.go(across, along) } else { pen.go(along, across) }
+                }
+            } else {
+                let x = col * step + step / 8
+                let y = row * step + step / 6
+                let w = step * 2 / 3 + skew
+                let h = step / 2 - skew
+                pen.go(x, y)
+                number(mut pen.bytes, 3 << 3 | 2)
+                pen.go(x + w, y - skew)
+                pen.go(x + w + skew, y + h)
+                pen.go(x + skew, y + h + skew)
+                number(mut pen.bytes, 15)
+            }
+            let feature = std.bytes.Bytes.new()
+            number(mut feature, 24)
+            number(mut feature, if lines { 2 } else { 3 })
+            part(mut feature, 4, pen.bytes)
+            part(mut layer, 2, feature)
+        }
+    }
+    part(mut bytes, 3, layer)
+}
+
+struct Town { bytes: std.bytes.Bytes, tile: map.Tile, rules: Vec<map.Rule>, shares: Vec<Vec<u8>>, art: Vec<u32> }
+
+fn town(palettes: u32, dense: bool) -> Town fails { map.Damaged } {
+    let t = Town { bytes: std.bytes.Bytes.new(), tile: map.tile(), rules: [], shares: [], art: [] }
+    blocks(mut t.bytes, "gardens", 9, false)
+    blocks(mut t.bytes, "houses", 31, false)
+    blocks(mut t.bytes, "roads", 17, true)
+    t.tile.read(t.bytes.view_of())?
+    for i in 0..1024u32 { t.art.push(0x60000000 | (i * 53 % 96) * 0x010101) }
+    let colors = [0x397246ffu32, 0xb5955dff, 0x467a8aff, 0x918580ff]
+    for field in 0..palettes {
+        let color = colors[field.to_u64()]
+        t.rules.push(map.Rule { layer: "gardens", color, field, picture: 1, share: 96 })
+        t.rules.push(map.Rule { layer: "houses", color: color ^ 0x78604c48, field })
+        t.rules.push(map.Rule { layer: "roads", color: color ^ 0x18283800, field, width: 940 })
+        t.rules.push(map.Rule { layer: "roads", color: color ^ 0x98a8b000, field, width: 560 })
+        if field == 0 { continue }
+        let shares: Vec<u8> = []
+        for y in 0..34i64 {
+            for x in 0..34i64 {
+                let dx = x - (if field == 2 { 27 } else { 9 })
+                let dy = y - field.to_i64() * 8
+                let noise = (x * 37 + y * 91 + x * y * 5) % 97
+                let k = if dense { 48 + noise + field.to_i64() * 13 } else { 360 - 4 * (dx * dx + dy * dy) + noise }
+                shares.push(std.num.clamp(k, 0, 255).to_u8())
+            }
+        }
+        t.shares.push(move shares)
+    }
+    t.rules.push(map.Rule { layer: "roads", color: 0xffffff98, width: 150, dash: 990, gap: 770 })
+    move t
+}
+
+fn Town.paint(t: Town, mut p: map.Painter, mut out: [u32]) {
+    let fields = [map.Field { shares: [], cells: 32 }; 3]
+    for i in 0..t.shares.len() { fields[i] = map.Field { shares: t.shares[i].view_of(), cells: 32 } }
+    p.paint_fields(t.tile, t.bytes.view_of(), map.Piece {}, 0x6f795aff, t.rules, [map.Picture { pixels: t.art.view_of(), width: 32, repeat: 94 }],
+        fields[..t.shares.len()], mut out)
+}
+
+fn run_fields(args: Vec<str>) needs { std.sys.Fs, std.sys.Stdio } fails { Wrong, std.sys.IoError } {
+    let usage = "Usage: map_bench fields SIDE PALETTES ROUNDS patches|dense [OUT]"
+    if args.len() < 5 || args.len() > 6 || args[4] != "patches" && args[4] != "dense" { fail Wrong { why: usage } }
+    let side = std.num.parse_u64(args[1]) catch { _ => fail Wrong { why: usage } }
+    let palettes = std.num.parse_u64(args[2]) catch { _ => fail Wrong { why: usage } }
+    let rounds = std.num.parse_u64(args[3]) catch { _ => fail Wrong { why: usage } }
+    if side == 0 || side > 4096 || palettes == 0 || palettes > 4 || rounds == 0 || rounds > 65536 {
+        fail Wrong { why: "Give a side from 1 to 4096, 1 to 4 palettes and 1 to 65536 rounds." }
+    }
+    let t = town(palettes.to_u32(), args[4] == "dense") catch { map.Damaged { .. } => fail Wrong { why: "The town is damaged." } }
+    let out = Vec.filled(side * side, 0u32)
+    let paints = Vec.with_capacity(rounds)
+    let before = std.perf.heap_bytes()
+    let painter = map.painter(side.to_u32())
+    t.paint(mut painter, mut out)
+    let bytes = std.perf.heap_bytes() - before
+    let settled = std.perf.heap_allocs()
+    for _ in 0..rounds {
+        let begun = std.perf.now_ns()
+        t.paint(mut painter, mut out)
+        paints.push(std.perf.now_ns() - begun)
+    }
+    let allocs = std.perf.heap_allocs() - settled
+    paints.sort()
+    std.sys.Stdio.write_out("{\"features\":${t.tile.features()},\"paintUs\":${paints[rounds / 2] / 1000},\"bestUs\":${paints[0] / 1000},\"bytes\":$bytes,\"allocs\":$allocs,\"hash\":${hash(out)}}\n")?
+    if args.len() == 6 { write_pixels(args[5], out)? }
+}
+
+/// The same town for a module. The first palette goes on without a field. Each further one has a patch
+/// of its own, or a share everywhere with `dense` set to 1.
+@export("map_fields")
+pub fn paint_fields(side: u32, palettes: u32, dense: u32, mut out: [u32]) -> u32 {
+    if side == 0 || side > 4096 || out.len() != side.to_u64() * side.to_u64() || palettes == 0 || palettes > 4 { return 0 }
+    let t = town(palettes, dense != 0) catch { map.Damaged { .. } => return 0 }
+    let painter = map.painter(side)
+    t.paint(mut painter, mut out)
+    1
+}
