@@ -7,7 +7,7 @@
 // draws the atlas of tests/games/hopper anew. Without it the atlas has to be what it would draw.
 namespace checks
 
-priv const POSE_GUARDS: [Guard; 12] = [
+priv const POSE_GUARDS: [Guard; 14] = [
     Guard { name: "the pose of another build is none", file: "engine/src/poses.blood", from: "    if h[at] != POSES_MARK {", to: "    if h[at] == 0 {", finds: "poses: everything begins at rest" },
     Guard { name: "a pose begins with zeros", file: "engine/src/poses.blood", from: "        for i in now..past { h[i] = 0 }\n", to: "", finds: "poses: everything begins at rest" },
     Guard { name: "every tick hands its pose on", file: "engine/src/poses.blood", from: "    for i in 0..POSES { h[past + i] = h[now + i] }\n", to: "", finds: "poses: everything begins at rest" },
@@ -19,7 +19,9 @@ priv const POSE_GUARDS: [Guard; 12] = [
     Guard { name: "a history of another length opens no session", file: "engine/src/play.blood", from: "{ if h.len() != history(box) { return 0 } // with poses", to: "{ // with poses", finds: "poses: no bot sees them" },
     Guard { name: "every build has a mark of its own", file: "tools/kiln/build/src/stage.blood", from: "std.num.max(mark, 1).to_u64()", to: "std.num.max(mark, 1).to_u64() * 0 + 2", finds: "stage: poses get their room" },
     Guard { name: "a run goes on from what lies behind the poses", file: "tools/kiln/build/src/stage.blood", from: "\"0\", history_rest(project))", to: "\"0\", 0)", finds: "stage: poses get their room" },
-    Guard { name: "a picture of a run plays its poses", file: "tools/kiln/play/src/runs_play.blood", from: "    let live = live || seen && kiln.build.poses_room(project) > 0\n", to: "", finds: "poses: everything begins at rest" },
+    Guard { name: "a picture of a run plays its poses", file: "tools/kiln/play/src/runs_play.blood", from: "    let live = live || seen && poses > 0\n", to: "", finds: "poses: everything begins at rest" },
+    Guard { name: "an earlier build has room for its own poses", file: "tools/kiln/play/src/runs_play.blood", from: " - kiln.build.poses_room(project) + poses }", to: " }", finds: "poses: recordings from before" },
+    Guard { name: "a build says how much room its poses take", file: "tools/kiln/build/src/player_text.blood", from: "if poses == 0 { \"\" } else {", to: "if poses != 0 { \"\" } else {", finds: "poses: recordings from before" },
 ]
 
 /// So many of them are out at the same time.

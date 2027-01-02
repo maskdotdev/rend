@@ -134,6 +134,26 @@ priv fn posed_old(root: str) needs { std.sys.Fs, std.sys.Env, std.sys.Process, s
         places.push(to)
     }
     assert std.slice.any(places, { one => one != places[0] })
+
+    let (run, _) = before.played(0, [])?
+    posed_kept(before, after, run)?
+    posed_kept(after, before, run)?
+}
+
+/// A run that people shared is judged by the build it was played in, whatever the game asks for by now. It is drawn as it was then,
+/// with its poses or without.
+priv fn posed_kept(build: Pond, now: Pond, run: [u8]) fails { kiln.base.Invalid } {
+    let kept = Pond { root: now.root.clone(), project: now.project.clone(), bytes: build.bytes.clone(), module: kiln.wasm.read(build.bytes)? }
+    assert kept.verifies(run)?
+    // A build with poses plays a whole session without being asked.
+    let asked = kiln.build.poses_room(build.project) == 0
+    let (then, again) = (build.reel([])?, kiln.play.picture_reel(kept.module, kept.bytes, kept.project, [], pond_tape([], 3), asked)?)
+    for _ in 0..40 {
+        let keys = build.press(mut then)?
+        build.tick(mut then, keys)?
+        kept.tick(mut again, keys)?
+    }
+    assert kept.shows(mut again, 128)? == build.shows(mut then, 128)?
 }
 
 test "poses: recordings from before a game had poses still verify" {
