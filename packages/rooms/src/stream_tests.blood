@@ -44,6 +44,25 @@ test "stream: one second pieces judge every outgoing record and every age like t
     for share in [0u64, 500, 990, 1000] { assert j.age_share(share) == share_of(old.ages, share) }
 }
 
+test "stream: a picture from the next piece cannot leave with this one" {
+    let m = pond_match(43, 3, Road {})
+    m.host.tape = Tape.new(m.host.plan, 77, 5, 1)
+    m.run(1200, pond_words)
+    // Keep the real bytes, including the later tick, but send them before the
+    // first piece closes. A judge must object before discarding this packet.
+    let end = 0u64
+    while end < m.taps.len() && m.taps[end].tick <= 60 { end += 1 }
+    let at = end
+    while at < m.taps.len() && m.taps[at].channel != net.LOOSE { at += 1 }
+    assert at < m.taps.len() && std.bytes.load_u32_le(m.taps[at].bytes.view_of(), 0) > 60
+    let early = m.taps[at].clone()
+    early.tick = 60
+    m.taps[end - 1] = move early
+    let s = Stream<Pond> { from: 0 }
+    s.read(mut m, pond_words, pond_from) catch { e => { assert e.why == "" } }
+    assert s.judge.ticks == 60 && !s.judge.leaked.is_empty()
+}
+
 test "stream: a late copy is checked at its original tick even after the next piece" {
     let m = pond_match(43, 3, Road {})
     m.host.tape = Tape.new(m.host.plan, 77, 5, 1)

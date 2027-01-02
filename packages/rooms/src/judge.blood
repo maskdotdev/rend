@@ -487,6 +487,7 @@ fn bytes_equal(a: [u8], b: [u8]) -> bool {
 fn leaves(taps: [Tap], forms: [Form], mut wrong: Vec<str>) -> Vec<Leaf> {
     let out: Vec<Leaf> = Vec.with_capacity(taps.len())
     for i in 0..taps.len() {
+        let first = out.len()
         let tick = taps[i].tick
         let channel = taps[i].channel
         let bytes = taps[i].bytes.view_of()
@@ -507,6 +508,13 @@ fn leaves(taps: [Tap], forms: [Form], mut wrong: Vec<str>) -> Vec<Leaf> {
                 if body.len() >= 5 { out.push(Leaf { tick: std.bytes.load_u32_le(body, 0), moves: false, tap: i, from: bytes.len() - r.remaining() - body.len(), to: bytes.len() - r.remaining() }) }
             }
             if r.remaining() != 0 { wrong.push("A picture in tick ${tick} has ${r.remaining()} bytes that belong to nothing.") }
+        }
+        // A resend may refer to an older tick. A future record would leave
+        // with this packet before the streaming judge ever reached its tick.
+        for k in first..out.len() {
+            if out[k].tick > tick {
+                wrong.push("Seat ${taps[i].seat} was sent tick ${out[k].tick} in tick ${tick}.")
+            }
         }
     }
     sort_leaves(mut out)

@@ -10,7 +10,7 @@ namespace checks
 /// `mac` only a Mac needs it, so nothing could notice elsewhere.
 priv struct Guard { name: str, file: str, from: str, to: str, finds: str, mac: bool = false }
 
-priv const ROOM_GUARDS: [Guard; 240] = [
+priv const ROOM_GUARDS: [Guard; 241] = [
     // Rules and bots alone.
     Guard { name: "a new seed starts at tick zero", file: "rooms/sprint", from: "    m.tick = 0\n", to: "", finds: "a sprint starts over" },
     Guard { name: "the picture belongs to this seat", file: "rooms/sprint", from: "R.view(m.room, i,", to: "R.view(m.room, 0,", finds: "a sprint shows a seat" },
@@ -40,6 +40,7 @@ priv const ROOM_GUARDS: [Guard; 240] = [
     Guard { name: "an immediate release differs from an old recording", file: "rooms/player", from: "if p.released == previous + 1 { RELEASED }", to: "if p.released == previous + 1 { 0 }", finds: "an idle release does not erase" },
     Guard { name: "an early release shortens the hold", file: "rooms/player", from: "std.num.min(expiry, p.released - previous - 1)", to: "expiry", finds: "an idle release does not erase" },
     Guard { name: "a release carries no pressed key into the gap", file: "rooms/window", from: "if keeps == RELEASED { keeps = 0 }", to: "if keeps == RELEASED { keeps = 1 }", finds: "an idle release does not erase" },
+    Guard { name: "a record cannot be sent before its tick", file: "rooms/judge", from: "if out[k].tick > tick {", to: "if false {", finds: "stream: a picture from the next piece" },
     Guard { name: "past truth leaves the simulator after its lookback", file: "rooms/stream", from: "    s.judge.trim(r.plan.within(3000))\n", to: "", finds: "stream: a long interruption" },
     Guard { name: "a delayed packet owns its bytes when its trace leaves", file: "rooms/match", from: "std.mem.swap(mut flights[i].bytes, mut taps[at].bytes)", to: "let _ = taps[at].tick", finds: "stream: retiring taps" },
     Guard { name: "queued packets point into the shortened trace", file: "rooms/match", from: "(at - end).to_u32()", to: "at.to_u32()", finds: "stream: retiring taps" },
