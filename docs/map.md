@@ -2,7 +2,7 @@
 
 The optional package [`map`](../packages/map) turns [vector tiles](https://github.com/mapbox/vector-tile-spec), the format in which maps of the world travel, into pictures of the ground. It runs anywhere Blood runs, needs no canvas and no graphics card, and gives the same bytes on every device. A game that does not name it is built without it.
 
-The package can plan a view and paint its pieces. The caller brings the bytes and says how each kind of thing looks. The package knows no server and no style.
+The package can [inspect a tile](#inspect-a-tile), plan a view and paint its pieces. The caller brings the bytes and says how each kind of thing looks. The package knows no server and no style.
 
 ```blood
 let ground = map.tile()
@@ -64,6 +64,39 @@ map.Rule { layer: "water", color: 0xdef3fa6b, width: 1 * 256, rim: true }
 ```
 
 **All shapes of one rule go down together.** Two houses that share a wall show no line between them, crossing roads of one rule do not darken each other, and 2,600 houses cost one pass. For a border around a road, paint it once in the darker color and a little wider, and then once more.
+
+### Inspect a tile
+
+After `ground.read(bytes)`, walk the selected layers in file order. Each lookup takes constant time and allocates nothing. Here we count vertices and bytes of tag text, once per occurrence.
+
+```blood
+let vertices = 0u64
+let text_bytes = 0u64
+for i in 0..ground.layers() {
+    let layer = ground.layer(bytes, i) ?? continue
+    for j in 0..layer.features() {
+        let f = layer.feature(j) ?? continue
+        for k in 0..f.parts() { vertices += f.part(k).len() }
+        for k in 0..f.tags() {
+            let tag = f.tag(k) ?? continue
+            text_bytes += tag.key.len()
+            if tag.value is .Text(text) { text_bytes += text.len() }
+        }
+    }
+}
+```
+
+**Keep the tile and its unpacked bytes unchanged** until done with all views and slices. Pass `layer` the same bytes as `read`. Names, keys and text borrow ranges of those bytes without UTF-8 validation. An out-of-bounds range gives `.None`. A different tile that fits cannot be detected. Every `read` replaces the previous contents and reuses the storage. On `map.Damaged` there are zero layers and features, even if the reader had finished some layers.
+
+- **Count from zero** within each parent, using `u64`. `ground.features()` counts the whole tile. An invalid part gives an empty slice. Other invalid indices give `.None`.
+- A **`map.LayerView`** has a byte slice `name` (empty if omitted) and a `u32` `extent` in units per side, 4096 by default. The `x` and `y` of a `map.Point` are signed `i32`, right and down from the top left, and can lie outside the tile.
+- A **`map.FeatureView`** has inclusive bounds `left`, `top`, `right`, `bottom`. Its `shape` determines what each `part(k)` slice holds — one point (`map.POINTS`), one line (`map.LINES`) or one ring (`map.AREAS`). Rings keep their order and winding, including holes. Closing a ring adds no point.
+- **Tags stay in order**, including duplicates. Each `map.Tag` has a byte slice `key` and a `value` of type `map.TagValue`, either `.Text([u8])` or `.Number(f64)`. The last recognized field of a value wins. Booleans give 0 for zero and 1 otherwise. Unsigned integers stay nonnegative. Large integers can lose precision.
+- **A missing pair still counts** in `tags()`. An index outside the layer's dictionary or a value with no recognized field gives `.None` for that pair. Empty text and zero are present. For each demand in `only`, the painter takes the last matching key in the layer's dictionary, then the first pair with that key index. A missing value there counts as absent, even if a later pair has a value.
+
+The reader checks each layer's extent (1 to 65,536) and skips features in unselected layers. For selected features it joins packed and unpacked tag and geometry fields in order, even across a split coordinate pair. Each feature needs exactly one supported shape and an even number of tag indices. Indices and geometry words must fit in 32 bits. Invalid commands, unsupported wire types for these fields and unfinished parts fail with `map.Damaged`. Features with no geometry words are skipped.
+
+Points accept only `MoveTo`. A line or ring starts with one point from `MoveTo`. Then `LineTo` must add at least one point for a line or two for a ring. Each ring needs one `ClosePath`. The reader checks the commands, leaving coincident vertices, zero area, intersections and the interpretation of holes to the caller.
 
 ### Let grounds run into each other
 
@@ -241,6 +274,8 @@ The numbers are the side of the picture, `deeper`, `x`, `y`, `tile_x`, `tile_y` 
 The times in V8 include making the coast and reading the tile.
 
 `map_bench.views` times the lists of a `View` instead, needs no tile and also counts what they allocate.
+
+`./rend blood test benchmarks/map -k "inspection:"` walks 4,096 tagged points and a coast and checks for heap allocations and buffer copies after reading.
 
 On an i7-13700K under Linux, at 2048 × 2048 pixels for a whole tile (measured on December 29, 2026):
 

@@ -97,6 +97,46 @@ test "the checking program leaves its exports to the library" {
     }
 }
 
+// One compiler stalls on the first build, one on the second. The checker always stalls.
+priv layer TypedTimeout: std.sys.Process {
+    fn run_status(cmd: std.sys.Command) -> std.sys.Output fails { std.sys.IoError } {
+        assert cmd.timeout_ns == 300_000_000_000
+        if cmd.program == "/out/check" || cmd.program == "/slow" ||
+            (cmd.program == "/slow-link" && kiln.base.among(cmd.args, "worker_entry.main")) {
+            fail std.sys.io(.TimedOut, cmd.program)
+        }
+        std.sys.Output { status: .Code { code: 0 }, stdout: "", stderr: "" }
+    }
+    fn self_path() -> str fails { std.sys.IoError } { "" }
+    fn pid() -> u32 { 1 }
+    fn kill(pid: u64, sig: i32) fails { std.os.Errno } { }
+    fn ignore_sigpipe() { }
+    fn exit(code: u8) { }
+}
+
+test "typed timeout: only a running checker suggests a loop in World" {
+    provide { std.sys.MemFs, TypedTimeout } {
+        std.sys.Fs.make_dir_all("/work/worker_entry/src")?
+        kiln.fixtures.put_file("/out/world.h", kiln.fixtures.lens_header())?
+        for (compiler, entry) in [("/slow", "worker_entry.check_profile"), ("/slow-link", "worker_entry.main"), ("/blood", "")] {
+            let said = try { typed_check(typed_game(), compiler, "/work", "/out", 65536, "", "")?; "" }
+                catch { kiln.base.Invalid { message } => message.clone() }
+            let found = diagnose("/repo", "/repo", "playtest", "", said)
+            let reply = std.json.Value.parse(diagnose_json(found))?
+            let cause = kiln.base.text(reply, "cause")
+            let next = kiln.base.text(reply, "next")
+            if entry == "" {
+                assert cause == "Checking the world took longer than five minutes."
+                assert next.contains("loop in World")
+            } else {
+                assert cause.contains("Blood") && cause.contains("compile $entry") && cause.contains("five minutes")
+                assert next.contains("other builds") && !said.contains("loop")
+            }
+            assert diagnose_text(found) == "$cause\nTry $next"
+        }
+    }
+}
+
 test "a failed check leaves the workspace as it was" {
     provide { std.sys.MemFs, std.sys.Process.Test, std.sys.Env.Test, std.sys.Clock.Test } {
         kiln.fixtures.put_file("/repo/tools/pixels/worker/validate.blood.in", "checks @GAME@")?

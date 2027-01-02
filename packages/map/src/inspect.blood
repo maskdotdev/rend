@@ -1,0 +1,79 @@
+namespace map
+
+// A view borrows the tile and the bytes it was read from. Keep both unchanged until done with the view.
+
+/// One of the layers selected by `read`. Each side of the tile is `extent` units long.
+@derive(Copy)
+pub struct LayerView {
+    name: [u8], extent: u32,
+    priv tile: view Tile, priv bytes: [u8], priv layer: view Layer
+}
+
+/// A feature with its shape and the inclusive bounds of all its points in the layer.
+@derive(Copy)
+pub struct FeatureView {
+    shape: u32, left: i32, top: i32, right: i32, bottom: i32,
+    priv tile: view Tile, priv bytes: [u8], priv layer: view Layer, priv feature: view Feature
+}
+
+/// Text as it stands in the tile, or a number as the painter sees it.
+@derive(Copy)
+pub enum TagValue { Text([u8]), Number(f64) }
+
+@derive(Copy)
+pub struct Tag { key: [u8], value: TagValue }
+
+priv fn Text.bytes(t: Text, bytes: [u8]) -> Option<[u8]> from { bytes } {
+    let from = t.at.to_u64()
+    let end = from + t.len.to_u64()
+    if end > bytes.len() { return .None }
+    .Some(bytes[from..end])
+}
+
+pub fn Tile.layers(t: Tile) -> u64 { t.layers.len() }
+
+/// Layer `i` in file order, counting from zero. Give the very same bytes as to `read`.
+pub fn Tile.layer(t: Tile, bytes: [u8], i: u64) -> Option<LayerView> from { t, bytes } {
+    if i >= t.layers.len() { return .None }
+    let l: view Layer = t.layers[i]
+    let name = l.name.bytes(bytes) ?? return .None
+    .Some(LayerView { name, extent: l.extent, tile: t, bytes, layer: l })
+}
+
+pub fn LayerView.features(l: LayerView) -> u64 { l.layer.last - l.layer.first }
+
+/// Feature `i` within this layer, counting from zero.
+pub fn LayerView.feature(l: LayerView, i: u64) -> Option<FeatureView> from { l } {
+    if i >= l.features() { return .None }
+    let f: view Feature = l.tile.features[l.layer.first + i]
+    .Some(FeatureView { shape: f.shape, left: f.left, top: f.top, right: f.right, bottom: f.bottom,
+        tile: l.tile, bytes: l.bytes, layer: l.layer, feature: f })
+}
+
+pub fn FeatureView.parts(f: FeatureView) -> u64 { f.feature.rings.to_u64() }
+
+/// One point, line or ring in drawing order. An invalid index gives an empty slice.
+pub fn FeatureView.part(f: FeatureView, i: u64) -> [Point] from { f } {
+    let points = f.tile.points.view_of()
+    if i >= f.parts() { return points[..0] }
+    let ring = f.feature.ring.to_u64() + i
+    let from = if ring == 0 { 0u64 } else { f.tile.ends[ring - 1].to_u64() }
+    points[from..f.tile.ends[ring].to_u64()]
+}
+
+pub fn FeatureView.tags(f: FeatureView) -> u64 { f.feature.tags.to_u64() / 2 }
+
+/// Pair `i` in file order. An invalid index, an absent value or a reference outside the layer gives `.None`.
+pub fn FeatureView.tag(f: FeatureView, i: u64) -> Option<Tag> from { f } {
+    if i >= f.tags() { return .None }
+    let pair = f.feature.tag.to_u64() + 2 * i
+    let k = f.layer.keys + f.tile.tags[pair].to_u64()
+    let v = f.layer.values + f.tile.tags[pair + 1].to_u64()
+    if k >= f.layer.keys_end || v >= f.layer.values_end { return .None }
+    let key = f.tile.keys[k].bytes(f.bytes) ?? return .None
+    match f.tile.values[v] {
+        .Missing => .None,
+        .Text(t) => .Some(Tag { key, value: .Text(t.bytes(f.bytes) ?? return .None) }),
+        .Number(n) => .Some(Tag { key, value: .Number(n) }),
+    }
+}

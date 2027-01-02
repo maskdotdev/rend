@@ -511,9 +511,23 @@ The extra decoder costs space, and opening a room can take longer. Compare launc
 
 ### Try a smaller web module
 
-If `game.wasm` is close to the 8 MiB limit, try `"compactWeb": true` in `export.json`. Rend asks `wasm-ld` to remove padding from code references with `--compress-relocations`. The linker must support that option. Omit the setting or set it to `false` for the usual build. Since Blood 0.0.27 the usual build leaves no such padding either, so the setting changes nothing.
+If `game.wasm` is close to the 8 MiB limit, try `"webOptimization": "size"` in `export.json`. If it still does not fit, try `"smallest"`. Leave the setting out for the usual release build.
 
-This applies to web modules, including previews and both `web` and `online` exports. It keeps the compiler's optimization level and leaves native and portable players alone. The 8 MiB limit still applies to the uncompressed module. A smaller module may save little after compression. The whole offline page or the first visit to an online game must still stay under `downloadLimit`. Compare the exports and [time the game](#play-the-same-on-every-device) on the devices you care about.
+| `"webOptimization"` | What Blood gets | When to try it |
+| --- | --- | --- |
+| left out | its usual level for a release | always first, because it is usually the fastest |
+| `"size"` | `--opt s` | the module is too large |
+| `"smallest"` | `--opt z` | `"size"` is not enough |
+
+**Smaller code can be slower.** Blood can put less code in a hot loop at the cost of extra calls on each tick or picture. Even `"smallest"` can produce a larger module or download than `"size"`. Build each choice, compare both the module and the compressed download, and time each build on your slowest device. Worlds, recordings and pictures stay the same.
+
+The 8 MiB limit applies to the uncompressed module. The whole offline page or the first visit to an online game must still fit under `downloadLimit`. [Measure the game on each device](#play-the-same-on-every-device) before deciding.
+
+The choice covers the game's own web module in previews, `web` and `online` exports, and the replays and checks that use it. It leaves the separate painter of [painted pieces](drawing.md#paint-parts-of-the-picture) and the native and portable builds alone.
+
+Older projects can keep `"compactWeb": true` with either setting. It asks `wasm-ld` to remove padding from code references with `--compress-relocations`. Since Blood 0.0.27 the usual link already does this.
+
+Every player uses the web module to identify the game in its [release evidence](#prove-it-on-real-devices). If a change of setting changes the module, export all targets again and collect fresh evidence. This includes native and portable targets even when their own code stayed the same.
 
 ### Put a game on a site
 

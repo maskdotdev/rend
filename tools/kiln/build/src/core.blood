@@ -8,9 +8,9 @@ priv const CORE_WORDS: u64 = 4194304
 priv const CORE_NOTES: u64 = 32
 priv const CORE_TAPE_UNITS: u64 = 2048
 
-priv const CORE_SETTINGS: [str; 50] = ["title", "id", "renderer", "display", "description", "width", "height", "words",
+priv const CORE_SETTINGS: [str; 51] = ["title", "id", "renderer", "display", "description", "width", "height", "words",
     "history", "keys", "bindings", "controls", "audio", "save", "policies", "metrics", "tape", "observations",
-    "downloadLimit", "compactWeb", "presentation", "presentations", "server", "sounds", "music", "vibration", "settings", "buttons",
+    "downloadLimit", "compactWeb", "webOptimization", "presentation", "presentations", "server", "sounds", "music", "vibration", "settings", "buttons",
     "reader", "odds", "waits", "messages", "screen", "fingers", "wheel", "axes", "keyboard", "typing", "pictures", "pieces", "library", "art", "icon", "demo",
     "pad", "touch", "backdrop", "recordedReplies", "recorder", "room"]
 priv const CORE_SWITCHES: [str; 7] = ["art", "icon", "demo", "pad", "touch", "backdrop", "recordedReplies"]
@@ -125,9 +125,19 @@ priv fn core(raw: std.json.Value, config: str) -> std.json.Value fails { kiln.ba
         let compact = kiln.base.field(raw, "compactWeb").as_bool() ?? fail kiln.base.Invalid { message: "$config needs true or false for compactWeb" }
         if compact { out.push("compactWeb", .Bool { value: true }) }
     }
+    if kiln.base.has(raw, "webOptimization") {
+        let chosen = kiln.base.field(raw, "webOptimization")
+        if core_optimization(chosen) == "" { fail kiln.base.Invalid { message: "$config needs size or smallest for webOptimization" } }
+        out.push("webOptimization", chosen)
+    }
     out.push("odds", odds)
     if kiln.base.has(raw, "waits") { out.push("waits", waits) }
     out.finish()
+}
+
+/// What the compiler calls a choice of webOptimization. Empty for anything else, which leaves the level to the compiler.
+priv fn core_optimization(chosen: std.json.Value) -> str {
+    match chosen.as_str() ?? "" { "size" => "s", "smallest" => "z", _ => "" }
 }
 
 priv fn core_controls(named: std.json.Value, keys: u64, config: str) -> std.json.Value fails { kiln.base.Invalid } {

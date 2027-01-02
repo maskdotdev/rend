@@ -1,0 +1,188 @@
+namespace map
+
+// One feature in layer "a" with key "k". Keep the wire fields visible, including the ways they can be split.
+priv fn encoded(feature: [u8], fields: [u8] = []) -> std.bytes.Bytes {
+    let layer = std.bytes.Bytes.new()
+    layer.push_bytes([10, 1, 'a', 40, 8, 26, 1, 'k', 18])
+    number(mut layer, feature.len())
+    layer.push_bytes(feature)
+    layer.push_bytes(fields)
+    let out = std.bytes.Bytes.new()
+    part(mut out, 3, layer)
+    out
+}
+
+priv fn damaged_feature(feature: [u8]) {
+    let bytes = encoded(feature, [34, 2, 40, 1])
+    let t = tile()
+    let failed = false
+    t.read(bytes.view_of()) catch { Damaged { at } => {
+        assert at <= bytes.len()
+        failed = true
+    } }
+    assert failed && t.layers() == 0 && t.features() == 0
+}
+
+test "decoding: oversized tag indices never become index zero" {
+    damaged_feature([18, 6, 128, 128, 128, 128, 16, 0, 24, 1, 34, 3, 9, 0, 0])
+    damaged_feature([18, 6, 0, 128, 128, 128, 128, 16, 24, 1, 34, 3, 9, 0, 0])
+    damaged_feature([16, 0, 16, 128, 128, 128, 128, 16, 24, 1, 34, 3, 9, 0, 0])
+    // A tenth byte of 2 would wrap even a 64-bit reader.
+    damaged_feature([18, 11, 0, 128, 128, 128, 128, 128, 128, 128, 128, 128, 2, 24, 1, 34, 3, 9, 0, 0])
+    // A representable index outside the dictionary still gives a missing pair.
+    let bytes = encoded([18, 6, 0, 255, 255, 255, 255, 15, 24, 1, 34, 3, 9, 0, 0], [34, 2, 40, 1])
+    let t = tile()
+    t.read(bytes.view_of())?
+    let layer = t.layer(bytes.view_of(), 0) ?? fail Missing {}
+    let f = layer.feature(0) ?? fail Missing {}
+    assert f.tags() == 1 && f.tag(0).is_none()
+}
+
+test "decoding: unsigned, signed and boolean values keep their own conversions" {
+    let fields = std.bytes.Bytes.new()
+    for (field, n) in [(40u64, 1u64 << 63), (40, std.u64.MAX), (32, std.u64.MAX), (56, 2), (56, std.u64.MAX), (56, 0)] {
+        let v = std.bytes.Bytes.new()
+        number(mut v, field)
+        number(mut v, n)
+        part(mut fields, 4, v)
+    }
+    let bytes = encoded([18, 12, 0, 0, 0, 1, 0, 2, 0, 3, 0, 4, 0, 5, 24, 1, 34, 3, 9, 0, 0], fields.view_of())
+    let t = tile()
+    t.read(bytes.view_of())?
+    let layer = t.layer(bytes.view_of(), 0) ?? fail Missing {}
+    let f = layer.feature(0) ?? fail Missing {}
+    let expected = [9223372036854775808.0f64, 18446744073709551616.0, -1.0, 1.0, 1.0, 0.0]
+    for i in 0..expected.len() {
+        let tag = f.tag(i) ?? fail Missing {}
+        assert tag.value is .Number(n) && n == expected[i]
+    }
+}
+
+priv fn matches(bytes: std.bytes.Bytes, only: str) -> bool fails { Damaged } {
+    let out = show(bytes, 8, Piece {}, [Rule { layer: "a", only: only.clone(), color: RED }], [])?
+    red(out[9]) == 255
+}
+
+test "decoding: absent values stay missing and the last recognized field decides the type" {
+    let square = [18u8, 2, 0, 0, 24, 3, 34, 11, 9, 0, 0, 26, 16, 0, 0, 16, 15, 0, 15]
+    let t = tile()
+    let absent: Vec<Vec<u8>> = [[34, 0], [34, 2, 64, 1]]
+    for fields in absent {
+        let bytes = encoded(square, fields.view_of())
+        t.read(bytes.view_of())?
+        let layer = t.layer(bytes.view_of(), 0) ?? fail Missing {}
+        let f = layer.feature(0) ?? fail Missing {}
+        assert f.tags() == 1 && f.tag(0).is_none()
+        assert !matches(bytes, "k=0")? && matches(bytes, "k!=0")?
+    }
+    let numeric = encoded(square, [34, 7, 10, 1, 'x', 40, 3, 64, 1])
+    t.read(numeric.view_of())?
+    let layer = t.layer(numeric.view_of(), 0) ?? fail Missing {}
+    let f = layer.feature(0) ?? fail Missing {}
+    let tag = f.tag(0) ?? fail Missing {}
+    assert tag.value is .Number(n) && n == 3.0
+    assert matches(numeric, "k=3")? && !matches(numeric, "k=x")?
+    let text = encoded(square, [34, 5, 40, 3, 10, 1, 'x'])
+    assert matches(text, "k=x")? && !matches(text, "k=3")?
+    assert matches(encoded(square, [34, 2, 56, 2]), "k=1")?
+}
+
+test "decoding: missing fields keep their dictionary slots and a later pair cannot replace the first" {
+    let bytes = encoded([18, 4, 0, 0, 0, 1, 24, 3, 34, 11, 9, 0, 0, 26, 16, 0, 0, 16, 15, 0, 15],
+        [34, 0, 34, 2, 40, 7])
+    let t = tile()
+    t.read(bytes.view_of())?
+    let layer = t.layer(bytes.view_of(), 0) ?? fail Missing {}
+    let f = layer.feature(0) ?? fail Missing {}
+    assert f.tags() == 2 && f.tag(0).is_none()
+    let tag = f.tag(1) ?? fail Missing {}
+    assert tag.value is .Number(n) && n == 7.0
+    assert !matches(bytes, "k=7")? && matches(bytes, "k!=7")?
+}
+
+test "decoding: raw tags keep duplicates and rules use the first pair for the last matching key" {
+    let bytes = encoded([18, 6, 0, 0, 1, 1, 1, 2, 24, 3, 34, 11, 9, 0, 0, 26, 16, 0, 0, 16, 15, 0, 15],
+        [26, 1, 'k', 34, 2, 40, 1, 34, 2, 40, 2, 34, 2, 40, 3])
+    let t = tile()
+    t.read(bytes.view_of())?
+    let layer = t.layer(bytes.view_of(), 0) ?? fail Missing {}
+    let f = layer.feature(0) ?? fail Missing {}
+    assert f.tags() == 3
+    for i in 0..3u64 {
+        let tag = f.tag(i) ?? fail Missing {}
+        assert tag.key == b"k" && tag.value is .Number(n) && n == (i + 1).to_f64()
+    }
+    assert matches(bytes, "k=2")? && !matches(bytes, "k=1")? && !matches(bytes, "k=3")?
+}
+
+test "decoding: packed and unpacked geometry and tags form one stream each" {
+    // Break between x and y, include an empty field, interleave tags and an extension, and put the type last.
+    let bytes = encoded([34, 2, 9, 4, 18, 1, 0, 32, 6, 34, 2, 10, 1, 34, 0, 16, 0, 32, 2, 42, 1, 99,
+        34, 6, 9, 8, 3, 10, 4, 10, 24, 2, 34, 0], [34, 3, 10, 1, 'v'])
+    let t = tile()
+    t.read(bytes.view_of())?
+    let layer = t.layer(bytes.view_of(), 0) ?? fail Missing {}
+    let f = layer.feature(0) ?? fail Missing {}
+    assert f.shape == LINES && f.parts() == 2 && f.tags() == 1
+    check_points(f.part(0), [2, 3, 1, 4])
+    check_points(f.part(1), [5, 2, 7, 7])
+    let tag = f.tag(0) ?? fail Missing {}
+    assert tag.key == b"k" && tag.value is .Text(text) && text == b"v"
+
+    let raw = encoded([16, 0, 16, 0, 24, 1, 32, 9, 32, 12, 32, 3], [34, 2, 40, 11])
+    t.read(raw.view_of())?
+    let points = t.layer(raw.view_of(), 0) ?? fail Missing {}
+    let pin = points.feature(0) ?? fail Missing {}
+    check_points(pin.part(0), [6, -2])
+    let number = pin.tag(0) ?? fail Missing {}
+    assert number.value is .Number(n) && n == 11.0
+}
+
+test "decoding: a second packed field continues a ring and never hides a bad first one" {
+    let ring = [9u8, 0, 0, 26, 16, 0, 0, 16, 15, 0, 15]
+    for cut in 0..ring.len() + 1 {
+        let feature = std.bytes.Bytes.new()
+        feature.push_bytes([24, 3, 34, cut.to_u8()])
+        feature.push_bytes(ring[..cut])
+        feature.push_bytes([34, (ring.len() - cut).to_u8()])
+        feature.push_bytes(ring[cut..])
+        assert matches(encoded(feature.view_of()), "")?
+    }
+    damaged_feature([24, 1, 34, 1, 0, 34, 3, 9, 4, 6])
+    damaged_feature([24, 1, 34, 2, 9, 128, 34, 3, 9, 4, 6]) // a varint must end inside its field
+    damaged_feature([24, 1, 34, 2, 9, 0, 16, 0, 16, 0]) // no y, even though other fields follow
+    damaged_feature([24, 1, 34, 3, 9, 0, 0, 16]) // no tag index
+}
+
+test "decoding: commands must agree with a single shape and finish each part" {
+    let invalid: Vec<Vec<u8>> = [
+        [24, 1, 34, 6, 9, 0, 0, 10, 2, 2], // LineTo in points
+        [24, 1, 34, 4, 9, 0, 0, 15], // ClosePath in points
+        [24, 1, 34, 1, 1], // MoveTo with a zero count
+        [24, 2, 34, 3, 9, 0, 0], // line without a second point
+        [24, 2, 34, 7, 9, 0, 0, 10, 2, 2, 15], // ClosePath in a line
+        [24, 2, 34, 8, 17, 0, 0, 2, 2, 10, 4, 4], // a line cannot start twice
+        [24, 3, 34, 7, 9, 0, 0, 10, 2, 2, 15], // only two points in a ring
+        [24, 3, 34, 8, 9, 0, 0, 18, 2, 0, 0, 2], // no ClosePath
+        [24, 3, 34, 9, 9, 0, 0, 18, 2, 0, 0, 2, 23], // ClosePath with count two
+        [24, 3, 34, 12, 9, 0, 0, 18, 2, 0, 0, 2, 15, 10, 2, 2], // LineTo after ClosePath
+        [24, 2, 24, 1, 34, 3, 9, 0, 0], // conflicting types
+        [24, 1, 34, 3, 9, 0, 0, 37, 0, 0, 0, 0], // unsupported geometry wire type
+    ]
+    for feature in invalid { damaged_feature(feature.view_of()) }
+}
+
+test "decoding: unnamed layers and coincident vertices stay readable" {
+    let bytes = [26u8, 12, 18, 10, 24, 2, 34, 6, 9, 0, 0, 10, 0, 0]
+    let t = tile()
+    t.read(bytes)?
+    let layer = t.layer(bytes, 0) ?? fail Missing {}
+    assert layer.name.len() == 0
+    let f = layer.feature(0) ?? fail Missing {}
+    check_points(f.part(0), [0, 0, 0, 0])
+    t.read(bytes, "a")?
+    assert t.layers() == 0
+    // A layer not requested by name is still skipped, even if a feature in it has a bad command.
+    t.read(encoded([24, 1, 34, 6, 9, 0, 0, 10, 2, 2]).view_of(), "b")?
+    assert t.layers() == 0
+}
